@@ -83,14 +83,21 @@ export function parseBearerHeader(
   header: string | undefined
 ): { kind: "token"; token: string } | { kind: "absent" } | { kind: "malformed" } {
   if (header === undefined) return { kind: "absent" };
-  const match = /^bearer(?: +(.*))?$/i.exec(header.trim());
-  if (!match) return { kind: "absent" };
-  const credential = match[1];
-  if (credential === undefined || !/^[A-Za-z0-9\-._~+/]+=*$/.test(credential)) {
-    return { kind: "malformed" };
-  }
+  const value = header.trim();
+  // Linear scan: no regex with overlapping quantifiers (js/polynomial-redos).
+  if (value.length < 6 || value.slice(0, 6).toLowerCase() !== "bearer") return { kind: "absent" };
+  if (value.length === 6) return { kind: "malformed" };
+  if (value[6] !== " ") return { kind: "absent" };
+  let start = 7;
+  while (value[start] === " ") start++;
+  const credential = value.slice(start);
+  let end = credential.length;
+  while (end > 0 && credential[end - 1] === "=") end--;
+  if (end === 0 || !B64_TOKEN_BODY.test(credential.slice(0, end))) return { kind: "malformed" };
   return { kind: "token", token: credential };
 }
+
+const B64_TOKEN_BODY = /^[A-Za-z0-9\-._~+/]+$/;
 
 /**
  * Build the `WWW-Authenticate` header for a rejection (RFC 6750 §3, RFC 9728 §5.1).

@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege for every job: they only check out and build. CodeQL
+# alerts #7/#8/#11/#12 flagged the implicit (repo-default) token scope.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
