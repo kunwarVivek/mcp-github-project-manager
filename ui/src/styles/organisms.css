@@ -55,6 +55,10 @@
   color: var(--color-muted);
   font-size: var(--text-sm);
 }
+.agent-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
 .table__details {
   margin-top: var(--space-xs);
 }
@@ -135,6 +139,9 @@
 .agents {
   display: grid;
   gap: var(--space-md);
+}
+.figures + .agents {
+  margin-top: var(--space-md);
 }
 .agents__item {
   padding-top: var(--space-sm);

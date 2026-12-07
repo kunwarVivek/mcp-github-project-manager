@@ -8,7 +8,14 @@ import type {
 } from "../../../src/domain/briefs";
 import type { NextAction } from "../../../src/domain/contract/actions";
 import { type ToolCallModel, toolCallModel } from "./digest";
-import { clampPercent, formatDate, formatMinutes, formatTokens } from "./format";
+import {
+  clampPercent,
+  formatDate,
+  formatMinutes,
+  formatRelative,
+  formatTokens,
+  pluralize,
+} from "./format";
 
 export type Tone = "good" | "warn" | "bad" | "neutral";
 
@@ -44,7 +51,7 @@ export function milestoneRows(
     title: m.milestone.title,
     due:
       m.daysOverdue !== undefined
-        ? `${formatDate(m.milestone.dueOn ?? "")}, ${m.daysOverdue} d overdue`
+        ? `${formatDate(m.milestone.dueOn ?? "")}, ${pluralize(m.daysOverdue, "day")} overdue`
         : m.milestone.dueOn !== undefined
           ? formatDate(m.milestone.dueOn)
           : "No due date",
@@ -54,7 +61,7 @@ export function milestoneRows(
     rationale: m.rationale,
     slip:
       m.slipDays !== undefined && m.slipDays > 0 && m.projectedFinish !== undefined
-        ? `Projected ${formatDate(m.projectedFinish)}, ${m.slipDays} d late`
+        ? `Projected ${formatDate(m.projectedFinish)}, ${pluralize(m.slipDays, "day")} late`
         : undefined,
     actions: m.nextActions.map(toolCallModel),
   }));
@@ -141,7 +148,10 @@ export interface BudgetRowModel {
   projection?: string;
 }
 
-export function budgetRows(fleet: Pick<FleetBudget, "owners">): BudgetRowModel[] {
+export function budgetRows(
+  fleet: Pick<FleetBudget, "owners">,
+  now: Date = new Date()
+): BudgetRowModel[] {
   const tone = { ok: "good", warning: "warn", exhausted: "bad" } as const;
   return fleet.owners.map((owner) => ({
     agentId: owner.agentId,
@@ -153,6 +163,6 @@ export function budgetRows(fleet: Pick<FleetBudget, "owners">): BudgetRowModel[]
     projection:
       owner.projectedExhaustionAt === undefined
         ? undefined
-        : `Runs out ${formatDate(owner.projectedExhaustionAt)}`,
+        : `Runs out ${formatRelative(owner.projectedExhaustionAt, now)}`,
   }));
 }

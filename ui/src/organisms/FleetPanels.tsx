@@ -42,7 +42,10 @@ export function FleetSummary({ resource }: { resource: Resource<FleetModel> }) {
             <dl className="figures">
               <Figure value={fleet.swarm.agentsTotal} label="Agents" />
               <Figure value={fleet.swarm.healthy} label="Healthy" />
-              <Figure value={fleet.swarm.attention.length} label="Needing attention" />
+              <Figure
+                value={new Set(fleet.swarm.attention.map((row) => row.agentId)).size}
+                label="Needing attention"
+              />
               <Figure value={fleet.swarm.unclaimedReady} label="Ready work unclaimed" />
               <Figure value={fleet.swarm.reviewQueue.depth} label="In review queue" />
               <Figure
@@ -71,12 +74,22 @@ export function AgentAttentionPanel({ resource }: { resource: Resource<FleetMode
         label="agents needing a decision"
         empty={(fleet) =>
           fleet.swarm.attention.length === 0 && !fleet.registryError ? (
-            <>
-              <p className="region__title">Every agent is healthy</p>
-              <p className="region__text">
-                No agent is stale, blocked, over budget or idle while ready work exists.
-              </p>
-            </>
+            fleet.swarm.agentsTotal === 0 ? (
+              <>
+                <p className="region__title">No agents to judge</p>
+                <p className="region__text">
+                  Nobody is registered yet, so there is nobody to be stale, blocked or out of
+                  budget.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="region__title">Every agent is healthy</p>
+                <p className="region__text">
+                  No agent is stale, blocked, over budget or idle while ready work exists.
+                </p>
+              </>
+            )
           ) : undefined
         }
       >
@@ -118,6 +131,7 @@ export function AgentAttentionPanel({ resource }: { resource: Resource<FleetMode
 }
 
 export function BudgetPanel({ resource }: { resource: Resource<FleetModel> }) {
+  const now = useNow();
   return (
     <section aria-labelledby="budget-title" className="panel">
       <PanelHeader
@@ -146,7 +160,7 @@ export function BudgetPanel({ resource }: { resource: Resource<FleetModel> }) {
                 </tr>
               </thead>
               <tbody>
-                {budgetRows(fleet.budget).map((row) => (
+                {budgetRows(fleet.budget, now).map((row) => (
                   <tr key={row.agentId}>
                     <th scope="row">{row.agentId}</th>
                     <td>
@@ -231,6 +245,9 @@ export function AgentRosterPanel() {
                       <th scope="row">
                         <span className="table__title">{entry.agent.name}</span>
                         <span className="table__sub">
+                          <code className="agent-id">{entry.agent.id}</code>
+                        </span>
+                        <span className="table__sub">
                           {entry.agent.role}, {entry.agent.runtime}
                         </span>
                       </th>
@@ -266,12 +283,17 @@ export function AgentRosterPanel() {
                       </td>
                       <td>
                         {entry.lastHeartbeat ? formatRelative(entry.lastHeartbeat, now) : "Never"}
-                        {entry.isStale ? <Badge tone="warn">Stale</Badge> : null}
+                        {entry.isStale ? (
+                          <>
+                            {" "}
+                            <Badge tone="warn">Stale</Badge>
+                          </>
+                        ) : null}
                       </td>
                       <td className="num">
                         {entry.budgetStatus ? (
                           <>
-                            {entry.budgetStatus.usagePercent}%
+                            {entry.budgetStatus.usagePercent}%{" "}
                             {entry.budgetStatus.isExhausted ? (
                               <Badge tone="bad">Exhausted</Badge>
                             ) : entry.budgetStatus.isWarning ? (

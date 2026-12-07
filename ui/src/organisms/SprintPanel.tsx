@@ -1,7 +1,7 @@
 import { useSprintHealth } from "../app/data";
 import { Figure, Meter } from "../atoms";
 import { toolCallModel } from "../lib/digest";
-import { formatDate } from "../lib/format";
+import { formatCount, formatDate, pluralize } from "../lib/format";
 import type { UiRole } from "../lib/roles";
 import { PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
 
@@ -42,7 +42,7 @@ export function SprintPanel({ role }: { role: UiRole }) {
               </p>
               <p className="sprint__dates">
                 {formatDate(health.sprint.startsAt)} to {formatDate(health.sprint.endsAt)},{" "}
-                {health.daysLeft} days left
+                {pluralize(health.daysLeft, "day")} left
               </p>
               <p>{health.rationale}</p>
               <div className="sprint__meters">
@@ -61,10 +61,10 @@ export function SprintPanel({ role }: { role: UiRole }) {
                 </p>
               </div>
               <dl className="figures">
-                <Figure value={health.scope} label={`Scope (${health.unit})`} />
-                <Figure value={health.completed} label="Completed" />
-                <Figure value={health.remaining} label="Remaining" />
-                <Figure value={health.projectedSpill} label="Projected to spill" />
+                <Figure value={formatCount(health.scope)} label={`Scope (${health.unit})`} />
+                <Figure value={formatCount(health.completed)} label="Completed" />
+                <Figure value={formatCount(health.remaining)} label="Remaining" />
+                <Figure value={formatCount(health.projectedSpill)} label="Projected to spill" />
                 <Figure
                   value={`+${health.scopeAdded} / -${health.scopeRemoved}`}
                   label="Scope change"

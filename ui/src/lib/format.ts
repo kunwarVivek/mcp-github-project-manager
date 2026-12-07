@@ -44,6 +44,20 @@ export function formatTokens(count: number): string {
   return String(Math.round(count));
 }
 
+const PLURAL_RULES = new Intl.PluralRules("en");
+
+/** "1 day" / "6 days": the noun agrees with the count (Intl.PluralRules, English). */
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${PLURAL_RULES.select(count) === "one" ? singular : plural}`;
+}
+
+const COUNT_FORMAT = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
+
+/** A measured quantity (points, items) with at most one decimal: "9.1", never "9.1111". */
+export function formatCount(value: number): string {
+  return COUNT_FORMAT.format(value);
+}
+
 export function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0));
 }
