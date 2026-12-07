@@ -306,7 +306,7 @@ export const detectDependencyCycle: Detector = (snapshot, policy, now) => {
               issueId: String(first),
               blockingIssueId: String(edgeTarget),
             },
-            "write",
+            "destructive",
             `Break the cycle by removing ${issueRef(first)} blocked-by ${issueRef(edgeTarget)} (pick the weakest edge)`
           ),
         ],

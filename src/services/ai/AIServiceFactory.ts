@@ -277,6 +277,8 @@ export class AIServiceFactory {
   private static instance: AIServiceFactory;
   private resiliencePolicy?: AIResiliencePolicy;
   private samplingModel: LanguageModel | null = null;
+  /** Whether the current MCP connection can sample; evaluated on every availability check. */
+  private samplingUsable: () => boolean = () => false;
   /** Built models keyed by role; rebuilt when the resolved config changes. */
   private readonly modelCache = new Map<AIModelRole, { signature: string; model: LanguageModel }>();
   private readonly logger: ILogger;
@@ -501,24 +503,29 @@ export class AIServiceFactory {
     if (researchModel) return researchModel;
 
     // Last resort: MCP sampling (the calling agent does the completion)
-    if (this.samplingModel) return this.samplingModel;
+    if (this.samplingModel && this.samplingUsable()) return this.samplingModel;
 
     return null;
   }
 
   /**
    * Register the MCP client's own LLM as a zero-config fallback.
-   * Called after MCP handshake when the client declares sampling capability.
    * This lets all AI tools work without any API keys — the calling agent
-   * (Claude, Codex, Pi) IS the model.
+   * (Claude, Codex, Pi) IS the model. The fallback counts as available only
+   * while `isUsable()` is true (the connected client declared `sampling`), so
+   * `isAIAvailable()` and health report the truth for the current connection
+   * and AI tools fail fast with AI_UNAVAILABLE otherwise.
    */
-  public setSamplingProvider(samplingFn: SamplingRequestFn): void {
+  public setSamplingProvider(samplingFn: SamplingRequestFn, isUsable: () => boolean): void {
+    this.samplingUsable = isUsable;
     // Metered like every other model so sampling spend reaches the agent budget.
     this.samplingModel = wrapLanguageModel({
       model: new SamplingLanguageModel(samplingFn),
       middleware: usageMeteringMiddleware,
     });
-    this.logger.info("🔗 MCP sampling registered as zero-config AI fallback (client LLM)");
+    this.logger.info(
+      "🔗 MCP sampling registered as zero-config AI fallback (used only when the client declares sampling)"
+    );
   }
 
   /**

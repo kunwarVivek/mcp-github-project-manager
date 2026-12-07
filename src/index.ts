@@ -73,7 +73,10 @@ import { ToolRegistry } from "./infrastructure/tools/ToolRegistry";
 import type { AgentBudgetService } from "./services/agent/AgentBudgetService";
 import type { AgentReclaimScheduler } from "./services/agent/AgentReclaimScheduler";
 import type { AIServiceFactory } from "./services/ai/AIServiceFactory";
-import { createClientSamplingFn } from "./services/ai/SamplingLanguageModel";
+import {
+  clientSupportsSampling,
+  createClientSamplingFn,
+} from "./services/ai/SamplingLanguageModel";
 import { GitHubStateSyncService } from "./services/GitHubStateSyncService";
 import { InsightScheduler } from "./services/insights/InsightScheduler";
 import type { InsightService } from "./services/insights/InsightService";
@@ -587,12 +590,15 @@ class GitHubProjectManagerServer {
 
       // Register MCP sampling as zero-config AI fallback.
       // The calling agent (Claude, Codex, Pi) IS the LLM — no API keys needed.
-      // Registered lazily: the sampling function checks client capabilities at
-      // call time because the client hasn't connected yet at this point.
+      // Registered lazily: the client has not connected yet, so the fallback
+      // counts as available only while the connected client declares sampling.
       // On a 2026-07-28 connection (no server-to-client requests) or a client
       // without sampling, an AI tool fails with a typed, actionable error.
       if (!this.aiFactory.isAIAvailable()) {
-        this.aiFactory.setSamplingProvider(createClientSamplingFn(() => this.server?.server));
+        const currentServer = () => this.server?.server;
+        this.aiFactory.setSamplingProvider(createClientSamplingFn(currentServer), () =>
+          clientSupportsSampling(currentServer)
+        );
       }
       this.logger.info("MCP server connected over stdio");
 

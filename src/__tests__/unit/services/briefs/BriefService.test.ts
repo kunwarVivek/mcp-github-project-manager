@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { NextActionSchema } from "../../../../domain/contract/actions";
 import { ValidationError } from "../../../../domain/errors";
 import { type ProjectSnapshot, ProjectSnapshotSchema } from "../../../../domain/insights/snapshot";
+import { effectOf, effectOfCall } from "../../../../infrastructure/tools/compound/shared/spec";
 import {
   compoundSchemas,
   manageStatusUpdatesSchema,
+  specTools,
 } from "../../../../infrastructure/tools/compound/tools";
 import { BriefService } from "../../../../services/briefs/BriefService";
 import type { BriefServiceOptions, SwarmAttentionBrief } from "../../../../services/briefs/types";
@@ -71,6 +73,12 @@ function expectValidActions(actions: unknown[]) {
     expect(schema, `unknown tool ${a.tool}`).toBeDefined();
     const parsed = schema.safeParse(a.args);
     expect(parsed.success, `${a.tool} ${JSON.stringify(a.args)}`).toBe(true);
+    // The effect an agent is told is the one discover_tools publishes for that action.
+    const tool = specTools.find((t) => t.name === a.tool);
+    const declared = tool ? effectOf(tool, String(a.args.action)) : undefined;
+    if (declared !== undefined) {
+      expect(a.effect, `${a.tool}.${String(a.args.action)}`).toBe(effectOfCall(declared, a.args));
+    }
   }
 }
 

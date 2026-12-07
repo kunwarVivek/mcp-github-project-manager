@@ -176,10 +176,13 @@ describe("AI usage metering middleware", () => {
   });
 
   it("meters the MCP sampling fallback model", async () => {
-    factory.setSamplingProvider(async () => ({
-      role: "assistant",
-      content: { type: "text", text: "x".repeat(40) },
-    }));
+    factory.setSamplingProvider(
+      async () => ({
+        role: "assistant",
+        content: { type: "text", text: "x".repeat(40) },
+      }),
+      () => true
+    );
     const model = must(Reflect.get(factory, "samplingModel"), "sampling model") as {
       doGenerate: (o: unknown) => Promise<unknown>;
     };

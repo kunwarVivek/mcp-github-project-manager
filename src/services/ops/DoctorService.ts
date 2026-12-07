@@ -337,6 +337,7 @@ export class DoctorService {
         fix: {
           reason:
             "The token needs contents:write on the repository and no branch ruleset may block `agent-registry`; check GITHUB_OWNER/GITHUB_REPO.",
+          env: { name: "GITHUB_REPO" },
         },
       });
     }
@@ -428,6 +429,11 @@ export class DoctorService {
         area: "ai",
         message:
           "The AI circuit breaker is open after repeated provider failures; AI calls are refused until it half-opens.",
+        fix: {
+          reason:
+            "Check the provider status and API key; the breaker half-opens by itself, then re-check AI availability.",
+          nextAction: projectCall("system", { action: "health_check" }, "read"),
+        },
       });
     }
   }
@@ -513,21 +519,27 @@ function credentialFailure(
         ...base,
         id: "credentials.rate-limited",
         message: `GitHub is rate limiting this token${detail}.`,
-        fix: { reason: "Wait for the window to reset; see the rate-limit findings." },
+        fix: {
+          reason: "Wait for the window to reset; see the rate-limit findings.",
+          nextAction: projectCall("system", { action: "health_check" }, "read"),
+        },
       };
     case "network":
       return {
         ...base,
         id: "credentials.network",
         message: `GitHub is unreachable${detail}.`,
-        fix: { reason: "Check connectivity, proxy settings and GitHub status." },
+        fix: {
+          reason: "Check connectivity, proxy settings and GitHub status, then re-check.",
+          nextAction: projectCall("system", { action: "health_check" }, "read"),
+        },
       };
     default:
       return {
         ...base,
         id: "credentials.unknown",
         message: `GitHub connection failed${detail}.`,
-        fix: { reason: "Run `auth login` or verify the token." },
+        fix: { reason: "Run `auth login` or verify the token.", command: "auth login" },
       };
   }
 }

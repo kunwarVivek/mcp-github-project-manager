@@ -103,6 +103,19 @@ export function effectOf(tool: SpecTool, action: string): ActionEffect | undefin
   return specOf(tool, action)?.effect;
 }
 
+/**
+ * The effect a next-action advertises for one concrete call. It is the target
+ * action's declared effect, except that a call with `dryRun: true` is a
+ * `read`: it plans and changes nothing (the dispatcher already treats it as
+ * non-mutating). This is the one place that rule lives; ADR-015.
+ */
+export function effectOfCall(
+  declared: ActionEffect,
+  args: Record<string, unknown> | undefined
+): ActionEffect {
+  return args?.dryRun === true ? "read" : declared;
+}
+
 /** `{action: effect}` for every action of the tool. */
 export function effectsOf(tool: SpecTool): Record<string, ActionEffect> {
   return Object.fromEntries(tool.specs.map((s) => [s.name, s.effect]));

@@ -7,7 +7,8 @@ import {
   type InsightType,
 } from "../../../../../domain/insights/types";
 import { DEFAULT_STALE_POLICY } from "../../../../../domain/policy";
-import { compoundSchemas } from "../../../../../infrastructure/tools/compound/tools";
+import { effectOf, effectOfCall } from "../../../../../infrastructure/tools/compound/shared/spec";
+import { compoundSchemas, specTools } from "../../../../../infrastructure/tools/compound/tools";
 import {
   DEFAULT_INSIGHT_POLICY,
   DETECTORS,
@@ -273,6 +274,18 @@ describe("detectors", () => {
             parsed.success,
             `${call.tool} ${JSON.stringify(call.args)}: ${parsed.success ? "" : parsed.error.message}`
           ).toBe(true);
+          // The advertised effect is the one discover_tools publishes for the target
+          // action (a dryRun preview is a read), so an agent never sees two answers.
+          const spec = specTools.find((t) => t.name === call.tool);
+          const action = (call.args as { action?: string }).action;
+          if (spec && action !== undefined) {
+            const declared = effectOf(spec, action);
+            expect(declared, `${call.tool}.${action} is not a spec action`).toBeDefined();
+            expect(
+              call.effect,
+              `${call.tool}.${action} advertised as ${call.effect} but declared ${declared}`
+            ).toBe(effectOfCall(declared ?? "write", call.args));
+          }
         }
       }
     });

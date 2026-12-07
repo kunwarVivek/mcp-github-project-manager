@@ -5,7 +5,7 @@ import {
   ListViewSchema,
   type NextAction,
 } from "../../../../domain/contract";
-import { effectOf, type SpecInput, type SpecTool } from "./spec";
+import { effectOf, effectOfCall, type SpecInput, type SpecTool } from "./spec";
 
 /**
  * Tool-layer helpers of response contract v2 (ADR-013, ADR-015). List builders
@@ -68,11 +68,16 @@ export function nextAction<T extends SpecTool>(
   reason: string
 ): NextAction {
   const { action, ...args } = call as { action: string } & Record<string, unknown>;
-  const effect = effectOf(tool, action);
-  if (effect === undefined) throw new Error(`${tool.name} has no action '${action}'`);
+  const declared = effectOf(tool, action);
+  if (declared === undefined) throw new Error(`${tool.name} has no action '${action}'`);
   const parsed = tool.schema.safeParse(call);
   if (!parsed.success) {
     throw new Error(`nextAction ${tool.name}.${action} has invalid args: ${parsed.error.message}`);
   }
-  return { tool: tool.name, args: { action, ...args }, effect, reason };
+  return {
+    tool: tool.name,
+    args: { action, ...args },
+    effect: effectOfCall(declared, args),
+    reason,
+  };
 }

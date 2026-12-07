@@ -84,7 +84,11 @@ export class AgentBudgetService {
     });
   }
 
-  /** Set or update an agent's budget. */
+  /**
+   * Set or update an agent's budget. A subagent has no budget of its own, so
+   * the write lands on its budget owner (the root) — the record every check
+   * and debit reads — and the returned status is the one that now applies.
+   */
   async setBudget(
     agentId: string,
     totalTokens: number,
@@ -98,7 +102,9 @@ export class AgentBudgetService {
         throw new Error(`Agent not found: ${agentId}`);
       }
 
-      await this.agentStore.updateAgent(agentId, (fresh) => {
+      const budgetOwner = await this.resolveBudgetOwner(agent);
+
+      await this.agentStore.updateAgent(budgetOwner.id, (fresh) => {
         const existing = normalizeBudget({ ...(fresh.budget ?? defaultBudget()) });
         const updated: AgentBudget = {
           ...existing,
@@ -108,7 +114,7 @@ export class AgentBudgetService {
           hardStop: hardStop ?? existing.hardStop,
           usedTokens: existing.meteredTokens + existing.reportedTokens,
         };
-        return { ...fresh, budget: updated };
+        return { ...fresh, budget: updated, status: statusForBudget(fresh, updated) };
       });
 
       return this.getBudgetStatus(agentId);
@@ -260,9 +266,7 @@ export class AgentBudgetService {
         budget[counter] += tokens;
         budget.usedTokens = budget.meteredTokens + budget.reportedTokens;
 
-        // Flip status when budget is exhausted
-        const exhausted = budget.hardStop && budget.usedTokens >= budget.totalTokens;
-        return { ...current, budget, status: exhausted ? "budget_exhausted" : current.status };
+        return { ...current, budget, status: statusForBudget(current, budget) };
       });
       return statusOf(updated);
     });
@@ -369,9 +373,28 @@ function applyBudgetReset(agent: Agent, now: Date): Agent {
       usedTokens: 0,
       lastResetAt: now.toISOString(),
     },
-    // Restore agent status if it was budget-exhausted
-    status: agent.status === "budget_exhausted" ? "idle" : agent.status,
+    status: statusForBudget(agent, {
+      ...budget,
+      meteredTokens: 0,
+      reportedTokens: 0,
+      usedTokens: 0,
+    }),
   };
+}
+
+/**
+ * The registry status that follows from `budget`: `budget_exhausted` exactly
+ * while a hard stop is reached, and when it is no longer reached (budget
+ * raised, hard stop off, period reset) the status the agent had before it
+ * ran out: `working` when it still holds a task, else `idle`. Every other
+ * status is left alone. Every write of an owner's budget derives its status
+ * here, so the stored status can never outlive the condition that set it.
+ */
+function statusForBudget(agent: Agent, budget: AgentBudget): Agent["status"] {
+  const exhausted = budget.hardStop === true && budget.usedTokens >= budget.totalTokens;
+  if (exhausted) return "budget_exhausted";
+  if (agent.status !== "budget_exhausted") return agent.status;
+  return agent.currentTaskId ? "working" : "idle";
 }
 
 /**

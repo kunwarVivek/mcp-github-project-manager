@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AGENT_FIELDS } from "../../../../domain/agent-orchestration-types";
+import { effectOf, effectOfCall } from "../../../../infrastructure/tools/compound/shared/spec";
+import { specTools } from "../../../../infrastructure/tools/compound/tools";
 import {
   type DoctorConfig,
   type DoctorDeps,
@@ -177,5 +180,157 @@ describe("DoctorService", () => {
     }).run();
     expect(report.findings.map((f) => f.severity)).toEqual(["critical", "warning"]);
     expect(report.findings[1].fix?.env).toEqual({ name: "AUDIT_LOG_ENABLED", value: "true" });
+  });
+});
+
+describe("DoctorService findings always say how to resolve them", () => {
+  type Health = DoctorHealthSnapshot["services"];
+  const withServices = (over: Partial<Health>): DoctorHealthSnapshot => ({
+    services: { ...healthy.services, ...over },
+  });
+  const github = (error?: {
+    kind: "not_configured" | "bad_credentials" | "missing_scope" | "rate_limited" | "network";
+  }) =>
+    withServices({
+      github: { connected: false, error: error ? { ...error, message: "x" } : undefined },
+    } as Partial<Health>);
+  const scopes = (s: NonNullable<DoctorDeps["scopes"]>) => ({ scopes: s });
+  const bucket = (remaining: number) => ({ remaining, limit: 5000 });
+  const events = { eventsEnabled: true, webhookHost: "0.0.0.0" };
+
+  /** Every scenario the doctor can be asked about, together reaching each finding id. */
+  const SCENARIOS: Array<[string, Partial<DoctorDeps> & { cfg?: Partial<DoctorConfig> }]> = [
+    ["no credential", { health: async () => github({ kind: "not_configured" }) }],
+    ["bad credential", { health: async () => github({ kind: "bad_credentials" }) }],
+    ["credential scope", { health: async () => github({ kind: "missing_scope" }) }],
+    ["rate limited", { health: async () => github({ kind: "rate_limited" }) }],
+    ["network", { health: async () => github({ kind: "network" }) }],
+    ["unknown connection failure", { health: async () => github() }],
+    ["missing scope", scopes(async () => ({ status: "known", scopes: [] }))],
+    ["rejected token", scopes(async () => ({ status: "rejected" }))],
+    ["fine-grained token", scopes(async () => ({ status: "unknown" }))],
+    [
+      "quota",
+      {
+        health: async () =>
+          withServices({
+            github: {
+              ...healthy.services.github,
+              rateLimits: { core: bucket(10), graphql: bucket(300) },
+            },
+          }),
+      },
+    ],
+    [
+      "fields unreadable",
+      {
+        projectFieldNames: async () => {
+          throw new Error("nope");
+        },
+      },
+    ],
+    ["fields missing", { projectFieldNames: async () => [] }],
+    ["registry absent", { registryExists: async () => false }],
+    [
+      "registry unreachable",
+      {
+        registryExists: async () => {
+          throw new Error("403");
+        },
+      },
+    ],
+    [
+      "events open",
+      { cfg: { ...events, eventsAllowUnauthenticated: true, webhookAllowUnsigned: true } },
+    ],
+    ["events no auth", { cfg: events }],
+    [
+      "storage",
+      {
+        storage: async () => [
+          { label: "cache", envVar: "CACHE_DIRECTORY", path: "/c", error: "EACCES" },
+        ],
+      },
+    ],
+    [
+      "ai unavailable",
+      {
+        health: async () =>
+          withServices({
+            ai: {
+              available: false,
+              circuitState: "closed",
+              models: { available: [], unavailable: [] },
+            },
+          }),
+      },
+    ],
+    [
+      "ai circuit open",
+      {
+        health: async () =>
+          withServices({
+            ai: {
+              available: true,
+              circuitState: "open",
+              models: { available: ["main"], unavailable: [] },
+            },
+          }),
+      },
+    ],
+    ["policy", { cfg: { auditEnabled: false, readOnly: true, denyActions: ["x.y"] } }],
+  ];
+
+  async function allFindings() {
+    const found = [];
+    for (const [, scenario] of SCENARIOS) {
+      const report = await doctor({
+        projectFieldNames: async () => Object.values(AGENT_FIELDS),
+        registryExists: async () => true,
+        ...scenario,
+      }).run({ projectId: "PVT_1" });
+      found.push(...report.findings);
+    }
+    return found;
+  }
+
+  it("gives every warning and critical finding a fix (reason plus a call, env var or command)", async () => {
+    const findings = await allFindings();
+    expect(findings.length).toBeGreaterThan(20);
+    for (const finding of findings.filter((f) => f.severity !== "info")) {
+      expect(finding.fix, `${finding.id} has no fix`).toBeDefined();
+      const { nextAction, env, command } = finding.fix ?? {};
+      expect(finding.fix?.reason.length, `${finding.id} fix has no reason`).toBeGreaterThan(0);
+      expect(
+        nextAction !== undefined || env !== undefined || command !== undefined,
+        `${finding.id} fix names no call, env var or command`
+      ).toBe(true);
+    }
+  });
+
+  it("covers every finding id the service can emit", async () => {
+    const emitted = new Set((await allFindings()).map((f) => f.id));
+    const source = readFileSync(
+      new URL("../../../../services/ops/DoctorService.ts", import.meta.url),
+      "utf8"
+    );
+    const declared = [...source.matchAll(/\bid: ["`]([a-z.-]+)["`]/g)].map((m) => m[1]);
+    const dynamic = ["rate-limit.core", "rate-limit.graphql", "storage.cache_directory"];
+    for (const id of declared) expect(emitted.has(id), `no scenario emits ${id}`).toBe(true);
+    for (const id of dynamic) expect(emitted.has(id), `no scenario emits ${id}`).toBe(true);
+  });
+
+  it("offers fix calls whose effect is what discover_tools publishes for the action", async () => {
+    for (const finding of await allFindings()) {
+      const call = finding.fix?.nextAction;
+      if (!call) continue;
+      const tool = specTools.find((t) => t.name === call.tool);
+      const declared = tool ? effectOf(tool, String(call.args.action)) : undefined;
+      expect(
+        declared,
+        `${finding.id}: ${call.tool}.${String(call.args.action)} is not a spec action`
+      ).toBeDefined();
+      expect(call.effect, finding.id).toBe(effectOfCall(declared ?? "write", call.args));
+    }
   });
 });

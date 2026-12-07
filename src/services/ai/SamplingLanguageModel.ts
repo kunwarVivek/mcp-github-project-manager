@@ -83,6 +83,15 @@ export class SamplingUnavailableError extends Error {
 export type SamplingServer = Pick<Server, "getClientCapabilities" | "createMessage">;
 
 /**
+ * True when the connection behind `currentServer` has finished `initialize`
+ * and the client declared the `sampling` capability. Before the handshake, or
+ * for a client without the capability, sampling can never answer.
+ */
+export function clientSupportsSampling(currentServer: () => SamplingServer | undefined): boolean {
+  return currentServer()?.getClientCapabilities()?.sampling !== undefined;
+}
+
+/**
  * A `SamplingRequestFn` that asks the connected MCP client's own LLM.
  *
  * Degrades in order: the client offers sampling and the connection can carry a
@@ -97,7 +106,7 @@ export function createClientSamplingFn(
     // Resolved per call: the connected server instance only exists after the
     // client connects, and a 2026-07-28 probe instance is discarded.
     const server = currentServer();
-    if (!server?.getClientCapabilities()?.sampling) {
+    if (!server || !clientSupportsSampling(() => server)) {
       throw new SamplingUnavailableError("client-unsupported");
     }
 
