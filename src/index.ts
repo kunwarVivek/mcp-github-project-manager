@@ -67,6 +67,7 @@ import {
 } from "./infrastructure/observability/otel";
 import type { FilePersistenceAdapter } from "./infrastructure/persistence/FilePersistenceAdapter";
 import { registerCompoundExecutors } from "./infrastructure/tools/compound/register-executors";
+import { specTools } from "./infrastructure/tools/compound/tools";
 import { ToolRegistry } from "./infrastructure/tools/ToolRegistry";
 import type { AgentBudgetService } from "./services/agent/AgentBudgetService";
 import type { AgentReclaimScheduler } from "./services/agent/AgentReclaimScheduler";
@@ -298,6 +299,7 @@ class GitHubProjectManagerServer {
       name: "github-project-manager",
       version: PACKAGE_VERSION,
       tools: this.toolRegistry.getToolsForMCP(),
+      specTools,
       dispatch: (name, args, trace) => this.dispatchTool(name, args, trace),
       resources: {
         service: this.service,

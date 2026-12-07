@@ -1,21 +1,42 @@
-import { need, unknownAction } from "../../shared/errors";
+import { type ActionOutcome, okOutcome } from "../../../../../domain/contract";
+import type { RepositoryLabel } from "../../../../github/repositories/GitHubLabelRepository";
+import { nextAction, projectList } from "../../shared/contract";
+import { unknownAction } from "../../shared/errors";
 import { getPMS } from "../../shared/services";
-import type { ManageLabelsArgs } from "./schema";
+import { type ManageLabelsArgs, manageLabelsTool } from "./schema";
+
+const toSummary = ({ name, color, description }: RepositoryLabel) => ({
+  name,
+  color,
+  description,
+});
 
 export async function executeManageLabels(args: ManageLabelsArgs): Promise<unknown> {
-  const { action, ...rest } = args;
   const svc = getPMS();
 
-  switch (action) {
-    case "create":
-      return svc.labels.createLabel({
-        name: need(rest.name, "name", "manage_labels", action),
-        color: rest.color,
-        description: rest.description,
+  switch (args.action) {
+    case "list": {
+      const page = await svc.labels.listLabelsPage({ limit: args.limit, cursor: args.cursor });
+      return projectList(page, args.view, toSummary);
+    }
+    case "create": {
+      const label = await svc.labels.createLabel({
+        name: args.name,
+        color: args.color,
+        description: args.description,
       });
-    case "list":
-      return svc.labels.listLabels({ limit: rest.limit });
+      const outcome: ActionOutcome<RepositoryLabel> = okOutcome(label, {
+        nextActions: [
+          nextAction(
+            manageLabelsTool,
+            { action: "list" },
+            `Confirm '${label.name}' is among the repository's labels`
+          ),
+        ],
+      });
+      return outcome;
+    }
     default:
-      unknownAction("manage_labels", action);
+      return unknownAction("manage_labels", (args as { action: string }).action);
   }
 }

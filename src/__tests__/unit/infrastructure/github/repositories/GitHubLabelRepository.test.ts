@@ -92,4 +92,32 @@ describe("GitHubLabelRepository", () => {
       );
     });
   });
+
+  describe("listPage", () => {
+    it("requests the page and reports hasNext from the Link header", async () => {
+      issues.listLabelsForRepo.mockResolvedValueOnce({
+        data: [{ id: 1, name: "bug", color: "ff0000", description: null }],
+        headers: { link: '<https://api.github.com/repositories/1/labels?page=3>; rel="next"' },
+      });
+
+      const result = await repository.listPage({ page: 2, perPage: 1 });
+
+      expect(issues.listLabelsForRepo).toHaveBeenCalledWith({
+        owner: "testOwner",
+        repo: "testRepo",
+        per_page: 1,
+        page: 2,
+      });
+      expect(result).toEqual({
+        items: [{ id: 1, name: "bug", color: "ff0000", description: "" }],
+        hasNext: true,
+      });
+    });
+
+    it("leaves hasNext undefined when GitHub sent no Link header", async () => {
+      issues.listLabelsForRepo.mockResolvedValueOnce({ data: [], headers: {} });
+
+      expect((await repository.listPage({ page: 1, perPage: 10 })).hasNext).toBeUndefined();
+    });
+  });
 });

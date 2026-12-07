@@ -31,13 +31,12 @@ const SCENARIO_LABELS: readonly LabelSpec[] = [
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function labelNames(data: unknown): Set<string> {
-  if (!Array.isArray(data)) {
-    throw new Error(
-      `manage_labels/list returned a non-array: ${JSON.stringify(data)?.slice(0, 300)}`
-    );
+  const items = isRecord(data) ? data.items : undefined;
+  if (!Array.isArray(items)) {
+    throw new Error(`manage_labels/list returned no items: ${JSON.stringify(data)?.slice(0, 300)}`);
   }
   const names = new Set<string>();
-  for (const item of data) {
+  for (const item of items) {
     if (isRecord(item) && typeof item.name === "string") names.add(item.name.toLowerCase());
   }
   return names;

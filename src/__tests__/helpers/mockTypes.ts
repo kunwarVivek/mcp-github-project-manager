@@ -5,7 +5,9 @@ import type { OctokitInstance } from "../../infrastructure/github/types";
 export type GraphqlFn = (query: string, variables?: Record<string, unknown>) => Promise<unknown>;
 
 /** Shape of an Octokit REST endpoint call as seen by a test double. */
-export type RestCallFn = (params: Record<string, unknown>) => Promise<{ data: unknown }>;
+export type RestCallFn = (
+  params: Record<string, unknown>
+) => Promise<{ data: unknown; headers?: Record<string, string | undefined> }>;
 
 /**
  * Present a partial Octokit fake to code that requires the full client.

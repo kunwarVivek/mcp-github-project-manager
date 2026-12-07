@@ -1,0 +1,207 @@
+import { z } from "zod";
+import type { ActionEffect } from "../../../../domain/contract";
+import type { CompoundToolDef, CompoundToolGroup } from "../compound-tool-definitions";
+
+/**
+ * Per-action tool specs (ADR-015). A compound tool is defined by one
+ * `ActionSpec` per action; its input schema, its action list, the effect of
+ * each action (read-only mode, audit) and its `discover_tools` entry are all
+ * derived from that one list, so they cannot drift apart.
+ *
+ * ```ts
+ * const list = defineAction({
+ *   name: "list",
+ *   effect: "read",
+ *   summary: "List labels, newest page first",
+ *   input: z.strictObject({ limit: z.number().int().min(1).max(100).default(100) }),
+ * });
+ * export const manageLabelsTool = defineSpecTool("manage_labels", [list, create] as const);
+ * ```
+ */
+export interface ActionSpec<
+  N extends string = string,
+  I extends z.ZodType = z.ZodObject<z.ZodRawShape, z.core.$strict>,
+> {
+  readonly name: N;
+  readonly effect: ActionEffect;
+  /** One line, outcome first: what the caller gets, not how it is done. */
+  readonly summary: string;
+  /** Parameters of this action, WITHOUT `action` (added by `defineSpecTool`). Must be `z.strictObject`. */
+  readonly input: I;
+  /** Shape of a successful result; documentation and test contract, not published. */
+  readonly output?: z.ZodType;
+}
+
+export type AnyActionSpec = ActionSpec<string, z.ZodType>;
+
+/** The validated argument union of a spec list: `{action: "list", ...} | {action: "create", ...}`. */
+export type SpecArgs<S extends readonly AnyActionSpec[]> = {
+  [K in keyof S]: S[K] extends ActionSpec<infer N, infer I> ? { action: N } & z.output<I> : never;
+}[number];
+
+/** What a caller may send (defaulted parameters optional): the type of a `nextAction` call. */
+export type SpecInput<S extends readonly AnyActionSpec[]> = {
+  [K in keyof S]: S[K] extends ActionSpec<infer N, infer I> ? { action: N } & z.input<I> : never;
+}[number];
+
+export interface SpecTool<S extends readonly AnyActionSpec[] = readonly AnyActionSpec[]> {
+  readonly name: string;
+  readonly specs: S;
+  /** `z.discriminatedUnion("action", …)`: every variant is strict and carries `action: z.literal(name)`. */
+  readonly schema: z.ZodType<SpecArgs<S>>;
+}
+
+const shapeOf = (spec: AnyActionSpec): Record<string, z.ZodType> =>
+  (spec.input as z.ZodObject).shape as Record<string, z.ZodType>;
+
+/** Declares one action; checks the conventions at module load, so a violation fails every test run. */
+export function defineAction<const N extends string, I extends z.ZodObject<z.ZodRawShape>>(
+  spec: ActionSpec<N, I>
+): ActionSpec<N, I> {
+  if (!/^[a-z][a-z0-9_]*$/.test(spec.name)) {
+    throw new Error(`Action name '${spec.name}' must be snake_case.`);
+  }
+  if (spec.summary.trim() === "" || /\n/.test(spec.summary)) {
+    throw new Error(`Action '${spec.name}' needs a one-line summary.`);
+  }
+  if ("action" in spec.input.shape) {
+    throw new Error(`Action '${spec.name}': 'action' is added by defineSpecTool; remove it.`);
+  }
+  if (spec.input._zod.def.catchall?._zod.def.type !== "never") {
+    throw new Error(`Action '${spec.name}': input must be z.strictObject({...}).`);
+  }
+  return spec;
+}
+
+export function defineSpecTool<const S extends readonly AnyActionSpec[]>(
+  name: string,
+  specs: S
+): SpecTool<S> {
+  const names = specs.map((s) => s.name);
+  if (specs.length === 0 || new Set(names).size !== names.length) {
+    throw new Error(`Tool '${name}' needs at least one action and unique action names.`);
+  }
+  const variants = specs.map((spec) =>
+    z.strictObject({ action: z.literal(spec.name), ...shapeOf(spec) }).describe(spec.summary)
+  );
+  const schema = z.discriminatedUnion(
+    "action",
+    variants as unknown as [(typeof variants)[number], ...(typeof variants)[number][]]
+  );
+  return { name, specs, schema: schema as unknown as z.ZodType<SpecArgs<S>> };
+}
+
+export function actionsOf(tool: SpecTool): string[] {
+  return tool.specs.map((s) => s.name);
+}
+
+export function specOf(tool: SpecTool, action: string): AnyActionSpec | undefined {
+  return tool.specs.find((s) => s.name === action);
+}
+
+export function effectOf(tool: SpecTool, action: string): ActionEffect | undefined {
+  return specOf(tool, action)?.effect;
+}
+
+/** `{action: effect}` for every action of the tool. */
+export function effectsOf(tool: SpecTool): Record<string, ActionEffect> {
+  return Object.fromEntries(tool.specs.map((s) => [s.name, s.effect]));
+}
+
+/** One action as `discover_tools` shows it. */
+export interface ActionDescription {
+  action: string;
+  effect: ActionEffect;
+  summary: string;
+  required: string[];
+  optional: string[];
+}
+
+export function describeActions(tool: SpecTool): ActionDescription[] {
+  return tool.specs.map((spec) => {
+    const shape = shapeOf(spec);
+    const keys = Object.keys(shape);
+    return {
+      action: spec.name,
+      effect: spec.effect,
+      summary: spec.summary,
+      required: keys.filter((k) => !shape[k].isOptional()),
+      optional: keys.filter((k) => shape[k].isOptional()),
+    };
+  });
+}
+
+/** The MCP tool definition of a spec tool: effects, annotations and schema all come from the specs. */
+export function specToolDefinition(
+  tool: SpecTool,
+  meta: {
+    title: string;
+    description: string;
+    group: CompoundToolGroup;
+    idempotent?: boolean;
+  }
+): CompoundToolDef {
+  const effects = tool.specs.map((s) => s.effect);
+  return {
+    name: tool.name,
+    title: meta.title,
+    description: meta.description,
+    schema: tool.schema,
+    actionEffects: effectsOf(tool),
+    annotations: {
+      readOnlyHint: effects.every((e) => e === "read"),
+      destructiveHint: effects.includes("destructive"),
+      idempotentHint: meta.idempotent ?? false,
+      openWorldHint: true,
+    },
+    group: meta.group,
+  };
+}
+
+const typeName = (value: unknown): string =>
+  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
+const valueAt = (root: unknown, path: ReadonlyArray<PropertyKey>): unknown =>
+  path.reduce<unknown>(
+    (node, key) =>
+      node !== null && typeof node === "object"
+        ? (node as Record<PropertyKey, unknown>)[key]
+        : undefined,
+    root
+  );
+
+/**
+ * A caller-readable explanation of why `args` do not satisfy the tool's schema,
+ * or undefined when they do. Names unknown parameters together with the valid
+ * ones for that action, missing required parameters, and wrong types with the
+ * expected one. `args.action` must already be one of the tool's actions.
+ */
+export function explainInvalidCall(tool: SpecTool, args: unknown): string | undefined {
+  const parsed = tool.schema.safeParse(args);
+  if (parsed.success) return undefined;
+  const action = (args as { action: string }).action;
+  const spec = specOf(tool, action);
+  const description = spec ? describeActions({ ...tool, specs: [spec] })[0] : undefined;
+  const valid = description ? [...description.required, ...description.optional] : [];
+
+  const lines: string[] = [];
+  for (const issue of parsed.error.issues) {
+    if (issue.code === "unrecognized_keys") {
+      const keys = issue.keys.map((k) => `'${k}'`).join(", ");
+      lines.push(
+        `Unknown parameter ${keys}. Valid parameters for ${tool.name}.${action}: ${valid.join(", ") || "(none)"}.`
+      );
+      continue;
+    }
+    const name = issue.path.join(".");
+    const received = valueAt(args, issue.path);
+    if (issue.code === "invalid_type" && received === undefined) {
+      lines.push(`Missing required parameter '${name}'.`);
+    } else if (issue.code === "invalid_type") {
+      lines.push(`Parameter '${name}' must be ${issue.expected}, received ${typeName(received)}.`);
+    } else {
+      lines.push(`Parameter '${name}' is invalid: ${issue.message}`);
+    }
+  }
+  return `Invalid arguments for ${tool.name} action '${action}'.\n- ${lines.join("\n- ")}`;
+}

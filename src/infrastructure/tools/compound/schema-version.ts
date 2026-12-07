@@ -12,7 +12,7 @@ export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   manage_prs: "1.0.0",
   manage_milestones: "1.0.0",
   manage_sprints: "2.0.0",
-  manage_labels: "1.0.0",
+  manage_labels: "2.0.0",
   manage_automation: "1.0.0",
   manage_iterations: "1.0.0",
   manage_events: "1.0.0",

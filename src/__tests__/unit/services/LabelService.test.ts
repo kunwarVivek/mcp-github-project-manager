@@ -36,6 +36,24 @@ describe("LabelService", () => {
     expect(labelRepo.list).toHaveBeenLastCalledWith(10);
   });
 
+  it("pages labels: the cursor of one page selects the next, and a foreign cursor is refused", async () => {
+    const listPage = vi.fn();
+    const paged = new LabelService(
+      asFactory({ createLabelRepository: () => ({ listPage }) as never })
+    );
+    listPage.mockResolvedValueOnce({ items: [label, label], hasNext: true });
+    listPage.mockResolvedValueOnce({ items: [label], hasNext: false });
+
+    const first = await paged.listLabelsPage({ limit: 2 });
+    expect(first.pageInfo.hasMore).toBe(true);
+    const second = await paged.listLabelsPage({ limit: 2, cursor: first.pageInfo.nextCursor });
+
+    expect(listPage).toHaveBeenNthCalledWith(1, { page: 1, perPage: 2 });
+    expect(listPage).toHaveBeenNthCalledWith(2, { page: 2, perPage: 2 });
+    expect(second.pageInfo.hasMore).toBe(false);
+    await expect(paged.listLabelsPage({ cursor: "bogus" })).rejects.toThrow(/Invalid cursor/);
+  });
+
   it("maps repository failures to domain errors", async () => {
     labelRepo.create.mockRejectedValueOnce(new Error("Label already exists"));
     labelRepo.list.mockRejectedValueOnce(new Error("Not Found"));

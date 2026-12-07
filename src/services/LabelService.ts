@@ -1,5 +1,9 @@
+import { type ListResult, listFromRestPage, restPageFromCursor } from "../domain/contract";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
-import type { GitHubLabelRepository } from "../infrastructure/github/repositories/GitHubLabelRepository";
+import type {
+  GitHubLabelRepository,
+  RepositoryLabel,
+} from "../infrastructure/github/repositories/GitHubLabelRepository";
 import { safeCall } from "./utils/safeCall";
 
 /**
@@ -39,5 +43,21 @@ export class LabelService {
     }>
   > {
     return safeCall(async () => this.labelRepo.list(data.limit || 100));
+  }
+
+  /**
+   * One page of labels as a `ListResult` of full entities. `cursor` is the
+   * `pageInfo.nextCursor` of a previous page; a malformed one is a
+   * `ValidationError`, never a silent restart from page 1.
+   */
+  async listLabelsPage(
+    data: { limit?: number; cursor?: string } = {}
+  ): Promise<ListResult<RepositoryLabel>> {
+    return safeCall(async () => {
+      const perPage = data.limit ?? 100;
+      const page = restPageFromCursor(data.cursor);
+      const result = await this.labelRepo.listPage({ page, perPage });
+      return listFromRestPage(result.items, { page, perPage, hasNext: result.hasNext });
+    });
   }
 }

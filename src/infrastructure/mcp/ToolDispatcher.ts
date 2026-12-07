@@ -63,6 +63,17 @@ function actionOf(args: unknown): string {
 }
 
 /**
+ * The stable `code` of an `ActionOutcome` that reports failure (`{ok: false,
+ * code}`), else undefined. Such a result is an error to the caller even though
+ * the executor returned instead of throwing.
+ */
+function failureCodeOf(result: unknown): string | undefined {
+  if (result === null || typeof result !== "object") return undefined;
+  const { ok, code } = result as { ok?: unknown; code?: unknown };
+  return ok === false && typeof code === "string" ? code : undefined;
+}
+
+/**
  * Whether a call changes state: false for read-only annotated tools and for
  * read-only actions of action-based (compound) tools.
  */
@@ -321,9 +332,13 @@ export class ToolDispatcher {
       content.push({ type: "text", text: budgetWarningLine });
     }
 
+    // `{ok: false, code}` (response contract v2) is returned with isError and the
+    // code in `_meta.error.code`; `ok: true` results are unchanged.
+    const failureCode = failureCodeOf(result);
     const response: CallToolResult = {
       content,
       ...(structuredContent ? { structuredContent } : {}),
+      ...(failureCode ? { isError: true, _meta: { error: { code: failureCode } } } : {}),
     };
     return debitFailure ? withBudgetDebitFailure(response, debitFailure) : response;
   }

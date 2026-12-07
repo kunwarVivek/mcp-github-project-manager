@@ -4,6 +4,7 @@ import { manageReleasesSchema } from "../schemas/release-schemas";
 import { manageWorkflowsSchema } from "../schemas/workflow-schemas";
 import type { ToolAnnotations, ToolDefinition } from "../ToolValidator";
 import { schemaVersionOf } from "./schema-version";
+import { specToolDefinition } from "./shared/spec";
 import {
   agentManageSchema,
   agentWorkSchema,
@@ -16,7 +17,7 @@ import {
   manageEventsSchema,
   manageIssuesSchema,
   manageIterationsSchema,
-  manageLabelsSchema,
+  manageLabelsTool,
   manageMilestonesSchema,
   manageProjectSchema,
   managePrsSchema,
@@ -241,20 +242,12 @@ export const compoundToolDefinitions: CompoundToolDef[] = [
     },
     group: "core",
   },
-  {
-    name: "manage_labels",
+  specToolDefinition(manageLabelsTool, {
     title: "Manage Labels",
     description:
       "Manage repository Labels: create and list labels. Use the `action` field to select the operation.",
-    schema: manageLabelsSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
     group: "core",
-  },
+  }),
   {
     name: "manage_automation",
     title: "Manage Automation",

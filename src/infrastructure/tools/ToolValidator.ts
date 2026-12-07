@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { ActionEffect } from "../../domain/contract";
 import { GitHubApiError } from "../../domain/errors";
 import {
   createErrorResponse,
@@ -55,6 +56,11 @@ export interface ToolDefinition<TInput, TOutput = unknown> {
   outputSchema?: z.ZodType<TOutput>;
   /** Behavior annotations per MCP specification */
   annotations?: ToolAnnotations;
+  /**
+   * Effect of every action, declared by the tool's action specs (see
+   * `compound/shared/spec.ts`). Read-only mode and the audit trail use it.
+   */
+  actionEffects?: Readonly<Record<string, ActionEffect>>;
   /** Executor function for this tool */
   execute?: (args: TInput) => Promise<unknown>;
   examples?: Array<{

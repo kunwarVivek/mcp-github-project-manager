@@ -1,5 +1,6 @@
 import { INVALID_PARAMS, ProtocolError } from "@modelcontextprotocol/server";
 import { findToolReplacement } from "../tools/compound/legacy-tool-replacements";
+import { explainInvalidCall, type SpecTool } from "../tools/compound/shared/spec";
 
 const MAX_SUGGESTIONS = 5;
 
@@ -113,9 +114,27 @@ export function invalidActionResult(tool: string, received: unknown, actions: re
   };
 }
 
+/** Stable `_meta.error.code` of a call whose arguments do not satisfy the tool's schema. */
+export const INVALID_ARGUMENTS_CODE = "InvalidArguments";
+
 /**
- * Makes `tools/call` answer an unknown tool name with `unknownToolError` and an
- * invalid `action` with the list of valid ones.
+ * The tool error for a call to a spec tool whose arguments are wrong, with the
+ * per-parameter explanation of `explainInvalidCall`.
+ */
+export function invalidArgumentsResult(tool: string, action: string, explanation: string) {
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: explanation }],
+    _meta: { error: { code: INVALID_ARGUMENTS_CODE, tool, action } },
+  };
+}
+
+/**
+ * Makes `tools/call` answer an unknown tool name with `unknownToolError`, an
+ * invalid `action` with the list of valid ones and, for a tool built from
+ * action specs (`specTools`), invalid arguments with what is unknown, missing
+ * or mistyped. The spec check runs on the zod schema BEFORE the SDK's JSON
+ * Schema validation, whose messages name no valid parameter.
  *
  * The SDK rejects an unknown name itself, with a bare "Tool x not found",
  * before any handler of ours runs. `McpServer` installs its `tools/call`
@@ -127,9 +146,11 @@ export function invalidActionResult(tool: string, received: unknown, actions: re
  */
 export function guardUnknownTools(
   server: { setRequestHandler: unknown },
-  tools: readonly GuardedTool[]
+  tools: readonly GuardedTool[],
+  specTools: readonly SpecTool[] = []
 ): void {
   const publicToolNames = tools.map((t) => t.name);
+  const specToolsByName = new Map(specTools.map((t) => [t.name, t]));
   const actionsByTool = new Map(tools.map((t) => [t.name, actionsOfSchema(t.inputSchema)]));
   const original = (server.setRequestHandler as (m: string, h: ToolCallHandler) => void).bind(
     server
@@ -147,6 +168,9 @@ export function guardUnknownTools(
               if (typeof action !== "string" || !actions.includes(action)) {
                 return invalidActionResult(name, action, actions);
               }
+              const specTool = specToolsByName.get(name);
+              const explanation = specTool && explainInvalidCall(specTool, args);
+              if (explanation) return invalidArgumentsResult(name, action, explanation);
             }
             return handler(request, ctx);
           }

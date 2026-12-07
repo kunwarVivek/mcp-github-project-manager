@@ -1,4 +1,5 @@
 import type { RestEndpointMethodTypes } from "@octokit/rest";
+import { restHasNext } from "../../../domain/contract";
 import { BaseGitHubRepository } from "./BaseRepository";
 
 type CreateLabelParams = RestEndpointMethodTypes["issues"]["createLabel"]["parameters"];
@@ -48,5 +49,35 @@ export class GitHubLabelRepository extends BaseGitHubRepository {
       color: label.color,
       description: label.description || "",
     }));
+  }
+
+  /**
+   * One page of labels. `hasNext` comes from the response's `Link` header and
+   * is undefined when GitHub sent none (the caller then judges by page fill).
+   */
+  async listPage(options: {
+    page: number;
+    perPage: number;
+  }): Promise<{ items: RepositoryLabel[]; hasNext?: boolean }> {
+    const response = await this.executor.run(
+      "rest",
+      () =>
+        this.octokit.rest.issues.listLabelsForRepo({
+          owner: this.owner,
+          repo: this.repo,
+          per_page: options.perPage,
+          page: options.page,
+        }),
+      "listing labels"
+    );
+    return {
+      items: response.data.map((label) => ({
+        id: label.id,
+        name: label.name,
+        color: label.color,
+        description: label.description || "",
+      })),
+      hasNext: restHasNext(response.headers?.link),
+    };
   }
 }

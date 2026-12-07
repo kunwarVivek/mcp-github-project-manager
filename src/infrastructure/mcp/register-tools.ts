@@ -5,6 +5,7 @@ import {
   type McpServer,
 } from "@modelcontextprotocol/server";
 import type { McpToolListing } from "../tools/compound/compound-tool-definitions";
+import type { SpecTool } from "../tools/compound/shared/spec";
 import { type TraceParent, traceparentFromMeta } from "./traceparent";
 import { guardUnknownTools } from "./unknown-tool";
 
@@ -51,14 +52,17 @@ export function sortedPublicTools(tools: readonly PublicTool[]): PublicTool[] {
  * The guard wraps `setRequestHandler` and MUST be installed before the first
  * `registerTool`, which is when the SDK installs `tools/call`; the server must
  * therefore have been constructed without `capabilities.tools`.
+ * `specTools` are the tools built from action specs; the guard validates their
+ * calls with the zod schema and answers with a per-parameter explanation.
  */
 export function registerPublicTools(
   server: McpServer,
   tools: readonly PublicTool[],
-  dispatch: ToolCallDispatch
+  dispatch: ToolCallDispatch,
+  specTools: readonly SpecTool[] = []
 ): void {
   const ordered = sortedPublicTools(tools);
-  guardUnknownTools(server.server, ordered);
+  guardUnknownTools(server.server, ordered, specTools);
   for (const tool of ordered) {
     server.registerTool(
       tool.name,

@@ -408,16 +408,18 @@ Every sprint action requires `projectId`: a sprint is an iteration of that proje
 
 ## manage_labels
 
-Manage repository labels.
+Manage repository labels. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones.
 
-**Action enum:** `create` | `list`
+**Action enum:** `list` | `create`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `name` (req), `color`, `description` | Create label |
-| `list` | `limit` | List labels |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `list` | read | `limit` (1-100, default 100), `cursor`, `view` (`summary` default \| `detail`) | `ListResult`: `items` (`{name, color, description}`; `detail` adds `id`), `pageInfo {hasMore, nextCursor?}`, `truncated`, `view` |
+| `create` | write | `name` (req, max 50), `color` (6-digit hex, default `ededed`), `description` (max 100) | `ActionOutcome`: `{ok, data: {id, name, color, description}, nextActions}` |
+
+Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is opaque and only valid for the action that produced it.
 
 ### Examples
 
@@ -425,8 +427,9 @@ Manage repository labels.
 // Create a label
 {"tool": "manage_labels", "arguments": {"action": "create", "name": "priority:high", "color": "ff0000", "description": "High priority issues"}}
 
-// List labels
-{"tool": "manage_labels", "arguments": {"action": "list"}}
+// List the first 50 labels, then the next page
+{"tool": "manage_labels", "arguments": {"action": "list", "limit": 50}}
+{"tool": "manage_labels", "arguments": {"action": "list", "limit": 50, "cursor": "<pageInfo.nextCursor>"}}
 ```
 
 ---

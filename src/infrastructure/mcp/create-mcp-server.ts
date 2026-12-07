@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import type { SpecTool } from "../tools/compound/shared/spec";
 import { registerPrompts } from "./prompts";
 import { type PublicTool, registerPublicTools, type ToolCallDispatch } from "./register-tools";
 import { type RegisterResourcesDeps, registerResources } from "./resources";
@@ -7,6 +8,8 @@ export interface McpServerDeps {
   name: string;
   version: string;
   tools: readonly PublicTool[];
+  /** Tools built from action specs (`compound/tools` `specTools`). */
+  specTools?: readonly SpecTool[];
   dispatch: ToolCallDispatch;
   resources: RegisterResourcesDeps;
 }
@@ -30,7 +33,7 @@ export function createMcpServer(deps: McpServerDeps): McpServer {
     { name: deps.name, version: deps.version },
     { capabilities: { resources: {}, prompts: {} } }
   );
-  registerPublicTools(server, deps.tools, deps.dispatch);
+  registerPublicTools(server, deps.tools, deps.dispatch, deps.specTools);
   registerResources(server, deps.resources);
   registerPrompts(server);
   return server;

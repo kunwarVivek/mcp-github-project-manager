@@ -1,16 +1,32 @@
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
 import { AI_SPENDING_TOOL_NAMES } from "../../../ai-spending-tools";
+import {
+  type ActionDescription,
+  actionsOf,
+  describeActions,
+  type SpecTool,
+} from "../../shared/spec";
+import { manageLabelsTool } from "../manage_labels/schema";
 import type { DiscoverToolsArgs } from "./schema";
 
+interface CatalogEntry {
+  tool: string;
+  actions: string[];
+  description: string;
+  /** Per-action effect, summary and parameters; present for tools built from action specs. */
+  actionDetails?: ActionDescription[];
+}
+
+/** The catalog entry of a spec tool, derived from its specs so it cannot drift from the schema. */
+const fromSpecs = (tool: SpecTool, description: string): CatalogEntry => ({
+  tool: tool.name,
+  actions: actionsOf(tool),
+  description,
+  actionDetails: describeActions(tool),
+});
+
 /** Tool catalog keyed by domain. */
-const TOOL_CATALOG: Record<
-  string,
-  {
-    tool: string;
-    actions: string[];
-    description: string;
-  }
-> = {
+const TOOL_CATALOG: Record<string, CatalogEntry> = {
   projects: {
     tool: "manage_project",
     actions: [
@@ -110,11 +126,7 @@ const TOOL_CATALOG: Record<
     description:
       "Sprints — CRUD (delete needs confirm: true), issue assignment, metrics, AI-powered planning",
   },
-  labels: {
-    tool: "manage_labels",
-    actions: ["create", "list"],
-    description: "Labels — create and list repository labels",
-  },
+  labels: fromSpecs(manageLabelsTool, "Labels — create and list repository labels"),
   automation: {
     tool: "manage_automation",
     actions: ["list_workflows", "get_workflow", "delete_workflow"],
@@ -294,7 +306,10 @@ export async function executeDiscoverTools(args: DiscoverToolsArgs): Promise<unk
   if (query) {
     const q = query.toLowerCase();
     const matches = Object.entries(TOOL_CATALOG).filter(
-      ([, v]) => v.description.toLowerCase().includes(q) || v.actions.some((a) => a.includes(q))
+      ([, v]) =>
+        v.description.toLowerCase().includes(q) ||
+        v.actions.some((a) => a.includes(q)) ||
+        v.actionDetails?.some((d) => d.summary.toLowerCase().includes(q))
     );
     const result = Object.fromEntries(matches);
     // Include aiStatus when any AI domain matched

@@ -4,6 +4,7 @@
  * dispatch), helpers shared by several tools under `../shared/`.
  */
 
+import type { SpecTool } from "../shared/spec";
 import { agentManageSchema } from "./agent_manage/schema";
 import { agentWorkSchema } from "./agent_work/schema";
 import { aiAnalyzeSchema } from "./ai_analyze/schema";
@@ -15,7 +16,7 @@ import { manageAutomationSchema } from "./manage_automation/schema";
 import { manageEventsSchema } from "./manage_events/schema";
 import { manageIssuesSchema } from "./manage_issues/schema";
 import { manageIterationsSchema } from "./manage_iterations/schema";
-import { manageLabelsSchema } from "./manage_labels/schema";
+import { manageLabelsSchema, manageLabelsTool } from "./manage_labels/schema";
 import { manageMilestonesSchema } from "./manage_milestones/schema";
 import { manageProjectSchema } from "./manage_project/schema";
 import { managePrsSchema } from "./manage_prs/schema";
@@ -43,6 +44,13 @@ export const compoundSchemas = {
   discover_tools: discoverToolsSchema,
   analytics: analyticsSchema,
 } as const;
+
+/**
+ * Tools defined from per-action specs (ADR-015). The guard validates their calls
+ * with the zod schema and `discover_tools` derives their catalog entry from the specs.
+ * Add a tool here when it is converted.
+ */
+export const specTools: readonly SpecTool[] = [manageLabelsTool];
 
 export type CompoundToolName = keyof typeof compoundSchemas;
 

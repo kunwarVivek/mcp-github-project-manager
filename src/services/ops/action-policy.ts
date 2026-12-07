@@ -9,17 +9,22 @@ const DESTRUCTIVE_ACTION = /^(delete|remove|deregister|cancel|purge|reset|cleanu
 
 interface EffectSource {
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  /** Per-action effects declared by the tool's specs. */
+  actionEffects?: Readonly<Record<string, ActionEffect>>;
 }
 
 /**
- * What a call does to the world, from the tool's annotations and the action name.
- * Anything not recognisably a read is a write, so an unknown action is refused
- * by read-only mode rather than slipping through.
- *
- * A tool annotated read-only is always `read`. A tool without an `action` field
- * (a granular tool) is `destructive` only when its annotations say so.
+ * What a call does to the world. A tool built from action specs declares the
+ * effect of each action (`actionEffects`); an action it does not declare is a
+ * `write`, so it is refused by read-only mode rather than slipping through.
  */
 export function classifyActionEffect(tool: EffectSource, action: string | undefined): ActionEffect {
+  if (tool.actionEffects) return (action && tool.actionEffects[action]) || "write";
+  // W3b: delete this fallback, READ_ACTION and DESTRUCTIVE_ACTION once every
+  // compound tool is built from action specs. Until then, tools without specs get an
+  // effect from annotations and the action name: a tool annotated read-only is
+  // `read`; a granular tool (no action) is `destructive` only when annotated so;
+  // anything not recognisably a read is a `write`.
   if (tool.annotations?.readOnlyHint === true) return "read";
   if (action === undefined)
     return tool.annotations?.destructiveHint === true ? "destructive" : "write";

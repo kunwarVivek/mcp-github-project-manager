@@ -551,8 +551,10 @@ describe("GitHub Project Management Tools E2E", () => {
         "created label"
       );
 
-      MCPTestHelpers.validateToolResponse(response, ["name", "color"]);
-      expect(response.name).toBe(labelName);
+      expect(response.ok).toBe(true);
+      const label = asRecord(response.data, "created label data");
+      MCPTestHelpers.validateToolResponse(label, ["name", "color"]);
+      expect(label.name).toBe(labelName);
     });
 
     it("should list labels", async () => {
@@ -560,9 +562,13 @@ describe("GitHub Project Management Tools E2E", () => {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      const response = await utils.callTool("manage_labels", { action: "list" });
+      const response = asRecord(
+        await utils.callTool("manage_labels", { action: "list" }),
+        "label list"
+      );
 
-      expect(Array.isArray(response)).toBe(true);
+      expect(Array.isArray(response.items)).toBe(true);
+      expect(response.view).toBe("summary");
     });
   });
 });

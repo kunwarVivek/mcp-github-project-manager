@@ -18,6 +18,18 @@ export function coerceParameters(
 
   const coerced = { ...args };
 
+  // A discriminated union (a tool built from per-action specs) coerces with the
+  // variant its discriminator selects; an unknown discriminator is left for validation.
+  if (schema instanceof z.ZodDiscriminatedUnion) {
+    const discriminator = schema._zod.def.discriminator;
+    const variant = (schema.options as z.ZodType[]).find(
+      (option) =>
+        option instanceof z.ZodObject &&
+        option.shape[discriminator]?.safeParse(coerced[discriminator]).success
+    );
+    return variant ? coerceParameters(coerced, variant) : coerced;
+  }
+
   // Get the shape of the schema if it's an object schema
   if (schema instanceof z.ZodObject) {
     const shape = schema.shape;
