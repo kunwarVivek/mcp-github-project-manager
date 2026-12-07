@@ -1,4 +1,5 @@
 import { listFromRestPage, restPageFromCursor } from "../contract/paging";
+import { foldSimilar } from "./grouping";
 import { meetsMinSeverity } from "./scoring";
 import { annotateInsight, emptyInsightState, isInsightSuppressed } from "./state";
 import type {
@@ -59,16 +60,21 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
         !meetsMinSeverity(insight.severity, options.minSeverity));
     (hidden ? dropped : visible).push(insight);
   }
-  visible.sort(compareInsights);
+  // Fold only what is still visible: acked/snoozed members leave, and the group re-forms
+  // from the rest (a new member is never hidden by an earlier ack of its look-alikes).
+  const folded = foldSimilar(visible);
+  const membersOf = new Map(folded.map((g) => [g.insight.id, g.members]));
+  const rows = folded.map((g) => g.insight);
+  rows.sort(compareInsights);
   const perPage = Math.max(1, limit);
   const page = restPageFromCursor(options.cursor);
   const start = (page - 1) * perPage;
-  const kept = visible.slice(start, start + perPage);
+  const kept = rows.slice(start, start + perPage);
   const paging = listFromRestPage(kept, {
     page,
     perPage,
-    hasNext: start + perPage < visible.length,
-    total: visible.length,
+    hasNext: start + perPage < rows.length,
+    total: rows.length,
   });
 
   const byType: Record<string, number> = {};
@@ -77,7 +83,17 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
   return {
     role,
     generatedAt: now.toISOString(),
-    items: kept.map((i) => annotateInsight(i, state, role)),
+    items: kept.map((row) => {
+      const annotated = annotateInsight(row, state, role);
+      const members = row.group === undefined ? undefined : membersOf.get(row.id);
+      if (members === undefined) return annotated;
+      const seen = members
+        .map((m) => state.firstSeen[m.id])
+        .filter((t): t is string => t !== undefined);
+      return seen.length === 0
+        ? annotated
+        : { ...annotated, firstSeenAt: seen.sort()[0] as string };
+    }),
     pageInfo: paging.pageInfo,
     ...(paging.total === undefined ? {} : { total: paging.total }),
     suppressed: { count: dropped.length, byType },

@@ -35,7 +35,7 @@ const insightId = z
   .string()
   .min(1)
   .describe(
-    "`id` of an insight returned by `list` or `list_all`; it stays valid while the cause is"
+    "`id` of an insight returned by `list` or `list_all`; a folded group row's id names its current member set (ack/snooze act on each member; it is refused with INSIGHT_NOT_FOUND once the members change)"
   );
 
 /** An insight as `list_all` shows it by default (`view: "summary"`). */

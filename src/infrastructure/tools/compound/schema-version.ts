@@ -27,7 +27,7 @@ export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   manage_releases: "2.1.0",
   manage_workflows: "2.1.0",
   analytics: "2.1.0",
-  insights: "2.1.0",
+  insights: "2.2.0",
 };
 
 export function schemaVersionOf(tool: string): string {

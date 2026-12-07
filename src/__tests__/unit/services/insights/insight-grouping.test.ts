@@ -61,38 +61,123 @@ describe("insights.list grouping and ranking (3ib.6)", () => {
     expect(legacy?.score).toBeLessThan(live?.score ?? 0);
   });
 
-  it("the folded group keeps its id while look-alike members come and go", async () => {
-    const snap = milestoneBoard();
-    const service = serviceFor(snap);
-    const { items } = await service.list({
-      projectId: "PVT_1",
-      role: "exec",
-      types: ["milestone_at_risk"],
+  describe("ack and snooze of a folded group act on its current members", () => {
+    const legacyMilestone = (n: number, title: string) => ({
+      number: n,
+      title,
+      dueOn: inFuture(30 * DAY),
+      state: "open" as const,
+      openIssues: 3,
+      closedIssues: 0,
     });
-    const groupId = items[1]?.id as string;
+    const list = (service: InsightService) =>
+      service.list({ projectId: "PVT_1", role: "exec", types: ["milestone_at_risk"] });
+    const shared = () => {
+      const doc = emptyInsightState(NOW);
+      const mk = (snap: ProjectSnapshot) =>
+        new InsightService({
+          snapshots: { take: async () => snap },
+          state: {
+            read: async () => doc,
+            update: async (mutate) => {
+              const next = mutate(doc);
+              Object.assign(doc, next);
+              return next;
+            },
+          },
+          now: () => NOW,
+        });
+      return { doc, mk };
+    };
+    const board = (count: number) => {
+      const base = milestoneBoard();
+      return {
+        ...base,
+        milestones: [
+          ...Array.from({ length: count }, (_, i) => legacyMilestone(10 + i, `legacy-${i}`)),
+          ...base.milestones.filter((m) => m.number === 2),
+        ],
+      };
+    };
 
-    // A seventh forgotten milestone appears: same group id.
-    const bigger = serviceFor({
-      ...snap,
-      milestones: [
-        ...snap.milestones,
-        {
-          number: 99,
-          title: "legacy-6",
-          dueOn: inFuture(30 * DAY),
-          state: "open",
-          openIssues: 4,
-          closedIssues: 0,
-        },
-      ],
+    it("a member that appears after the ack is still listed", async () => {
+      const { doc, mk } = shared();
+      const first = await list(mk(board(3)));
+      const group = first.items.find((i) => i.group !== undefined);
+      expect(group?.group?.count).toBe(3);
+
+      const outcome = await mk(board(3)).ack({
+        projectId: "PVT_1",
+        insightId: group?.id as string,
+        role: "exec",
+        by: "me",
+      });
+      expect(outcome.ok).toBe(true);
+      expect(Object.keys(doc.acks)).toHaveLength(3);
+
+      const after = await list(mk(board(4)));
+      const legacy = after.items.filter((i) => i.headline.includes("legacy"));
+      expect(legacy).toHaveLength(1);
+      expect(legacy[0]?.group).toBeUndefined();
+      expect(legacy[0]?.subject.ref).toBe("13");
+      expect(after.suppressed.count).toBe(3);
     });
-    const again = await bigger.list({
-      projectId: "PVT_1",
-      role: "exec",
-      types: ["milestone_at_risk"],
+
+    it("a worsened member resurfaces on its own", async () => {
+      const { mk } = shared();
+      const first = await list(mk(board(3)));
+      const group = first.items.find((i) => i.group !== undefined);
+      await mk(board(3)).ack({
+        projectId: "PVT_1",
+        insightId: group?.id as string,
+        role: "exec",
+        by: "me",
+      });
+      const worse = board(3);
+      const worst = {
+        ...worse,
+        milestones: worse.milestones.map((m) =>
+          m.title === "legacy-0"
+            ? { ...m, dueOn: inFuture(-5 * DAY), openIssues: 40, closedIssues: 0 }
+            : m
+        ),
+      };
+      const after = await list(mk(worst));
+      const back = after.items.filter((i) => i.headline.includes("legacy-0"));
+      expect(back).toHaveLength(1);
     });
-    expect(again.items[1]?.id).toBe(groupId);
-    expect(again.items[1]?.group?.count).toBe(7);
+
+    it("refuses a group id whose member set changed, pointing at list", async () => {
+      const { mk } = shared();
+      const first = await list(mk(board(3)));
+      const group = first.items.find((i) => i.group !== undefined);
+      const outcome = await mk(board(4)).ack({
+        projectId: "PVT_1",
+        insightId: group?.id as string,
+        role: "exec",
+        by: "me",
+      });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.code).toBe("INSIGHT_NOT_FOUND");
+        expect(outcome.nextActions?.[0]?.args).toMatchObject({ action: "list" });
+      }
+    });
+
+    it("unsnooze with the group id lifts every member's snooze", async () => {
+      const { doc, mk } = shared();
+      const group = (await list(mk(board(3)))).items.find((i) => i.group !== undefined);
+      await mk(board(3)).snooze({
+        projectId: "PVT_1",
+        insightId: group?.id as string,
+        role: "exec",
+        by: "me",
+        until: inFuture(3 * DAY),
+      });
+      expect(Object.keys(doc.snoozes)).toHaveLength(3);
+      await mk(board(3)).unsnooze({ insightId: group?.id as string, role: "exec" });
+      expect(Object.keys(doc.snoozes)).toHaveLength(0);
+    });
   });
 
   it("leaves fewer than three look-alikes as separate insights", () => {

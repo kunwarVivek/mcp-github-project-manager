@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { insightId } from "./identity";
 import type { Insight, InsightSubject } from "./types";
 
@@ -100,17 +101,39 @@ function clipHeadline(text: string, max = 100): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
+/** One row of the folded list and the member insights it stands for (a lone insight stands for itself). */
+export interface SimilarGroup {
+  insight: Insight;
+  members: Insight[];
+}
+
+/** Id of a folded row: the type plus a digest of its sorted member ids, so it names exactly that set. */
+function groupRowId(lead: Insight, members: readonly Insight[]): string {
+  const digest = createHash("sha1")
+    .update(
+      members
+        .map((m) => m.id)
+        .sort()
+        .join("\n")
+    )
+    .digest("hex")
+    .slice(0, 12);
+  return insightId(lead.type, { kind: lead.subject.kind, ref: `group:${digest}` });
+}
+
 /**
  * Folds near-identical insights (same type, same severity, same {@link headlineShape}) into
- * ONE insight when at least `min` of them exist: the strongest member leads, `group` carries
+ * ONE row when at least `min` of them exist: the strongest member leads, `group` carries
  * the count and the refs of the top three, and one next call remains. Score and severity are
- * the lead's (the group maximum). The id derives from the shape, so it stays stable while the
- * members come and go. Smaller families pass through. Output order follows first appearance.
+ * the lead's (the group maximum). The row's id identifies its member SET (type + digest of
+ * the member ids): acking or snoozing a row is acting on each of those members, by their own
+ * ids, and a different set is a different id. Smaller families pass through as their own rows.
+ * Output order follows first appearance.
  */
-export function collapseSimilar(
+export function foldSimilar(
   insights: readonly Insight[],
   min: number = SIMILAR_GROUP_MIN
-): Insight[] {
+): SimilarGroup[] {
   const groups = new Map<string, Insight[]>();
   for (const insight of insights) {
     const key = `${insight.type}|${insight.severity}|${headlineShape(insight)}`;
@@ -118,25 +141,36 @@ export function collapseSimilar(
     if (members) members.push(insight);
     else groups.set(key, [insight]);
   }
-  const out: Insight[] = [];
-  for (const [key, members] of groups) {
+  const out: SimilarGroup[] = [];
+  for (const members of groups.values()) {
     if (members.length < min) {
-      out.push(...members);
+      for (const member of members) out.push({ insight: member, members: [member] });
       continue;
     }
     const ranked = [...members].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
     const lead = ranked[0] as Insight;
     const suffix = ` (+${members.length - 1} similar)`;
     out.push({
-      ...lead,
-      id: insightId(lead.type, { kind: lead.subject.kind, ref: `group:${key.split("|")[2]}` }),
-      headline: `${clipHeadline(lead.headline, 100 - suffix.length)}${suffix}`,
-      group: {
-        count: members.length,
-        refs: ranked.slice(0, GROUP_REFS).map((m) => m.subject.ref),
+      members,
+      insight: {
+        ...lead,
+        id: groupRowId(lead, members),
+        headline: `${clipHeadline(lead.headline, 100 - suffix.length)}${suffix}`,
+        group: {
+          count: members.length,
+          refs: ranked.slice(0, GROUP_REFS).map((m) => m.subject.ref),
+        },
+        next: lead.next.slice(0, 1),
       },
-      next: lead.next.slice(0, 1),
     });
   }
   return out;
+}
+
+/** {@link foldSimilar} without the member lists. */
+export function collapseSimilar(
+  insights: readonly Insight[],
+  min: number = SIMILAR_GROUP_MIN
+): Insight[] {
+  return foldSimilar(insights, min).map((g) => g.insight);
 }

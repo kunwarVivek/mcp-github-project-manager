@@ -105,6 +105,8 @@ export const InsightSnoozeSchema = z.object({
   until: z.iso.datetime({ offset: true }),
   note: z.string().optional(),
   scoreAtSnooze: z.number().min(0).max(100),
+  /** Set when the snooze was placed through a folded group row: `unsnooze` accepts that row id too. */
+  groupId: z.string().min(1).optional(),
 });
 export type InsightSnooze = z.infer<typeof InsightSnoozeSchema>;
 

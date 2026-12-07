@@ -7,7 +7,7 @@ import {
 import type { ListResult } from "../../domain/contract/list-result";
 import { listFromRestPage, restPageFromCursor } from "../../domain/contract/paging";
 import { buildAttentionDigest } from "../../domain/insights/digest";
-import { collapseByRootCause, collapseSimilar } from "../../domain/insights/grouping";
+import { collapseByRootCause, collapseSimilar, foldSimilar } from "../../domain/insights/grouping";
 import type { ProjectSnapshot } from "../../domain/insights/snapshot";
 import {
   applyAck,
@@ -154,7 +154,8 @@ export class InsightService {
       const suffix = ` (+${added} related)`;
       return { ...insight, headline: `${clip(insight.headline, 100 - suffix.length)}${suffix}` };
     });
-    const insights = collapseSimilar(rooted);
+    // Look-alikes are folded later, after ack/snooze removed the hidden ones.
+    const insights = rooted;
     return { snapshot, insights, failures: run.failures, now };
   }
 
@@ -241,9 +242,9 @@ export class InsightService {
       this.logger.warn("insight state unreadable; push feed ignores ack/snooze", {
         error: error instanceof Error ? error.message : String(error),
       });
-      return insights;
+      return collapseSimilar(insights);
     }
-    return insights.filter((insight) => !isInsightSuppressed(insight, state, now));
+    return collapseSimilar(insights.filter((insight) => !isInsightSuppressed(insight, state, now)));
   }
 
   /**
@@ -271,41 +272,75 @@ export class InsightService {
     });
   }
 
-  /** The raised insight, or the outcome that says why it cannot be acknowledged by `input.role`. */
+  /**
+   * The raised insights an id stands for (one insight, or the current members of a folded
+   * group row), or the outcome that says why `input.role` cannot act on it. A group id is
+   * resolved against the views a reader could have seen it in: the role's own list and the
+   * role-agnostic feed. An id of a member set that has changed matches neither.
+   */
   private async locate(
     input: AckInput
-  ): Promise<{ insight: Insight; now: Date } | ActionOutcome<never>> {
+  ): Promise<{ targets: Insight[]; groupId?: string; now: Date } | ActionOutcome<never>> {
     const { insights, now } = await this.detect(input.projectId);
-    const insight = insights.find((i) => i.id === input.insightId);
+    let state: InsightStateDocument;
+    try {
+      state = await this.store.read();
+    } catch {
+      state = emptyInsightState(now);
+    }
+    let targets: Insight[] | undefined;
+    let groupId: string | undefined;
+    const single = insights.find((i) => i.id === input.insightId);
+    if (single) targets = [single];
+    else {
+      const views = [
+        insights.filter(
+          (i) => i.roles.includes(input.role) && !isInsightSuppressed(i, state, now, input.role)
+        ),
+        insights.filter((i) => !isInsightSuppressed(i, state, now)),
+      ];
+      for (const view of views) {
+        const hit = foldSimilar(view).find(
+          (g) => g.insight.group !== undefined && g.insight.id === input.insightId
+        );
+        if (hit) {
+          targets = hit.members;
+          groupId = hit.insight.id;
+          break;
+        }
+      }
+    }
     const listCall = (role: InsightRole, reason: string): NextAction => ({
       tool: "insights",
       args: { action: "list", projectId: input.projectId, role },
       effect: "read",
       reason,
     });
-    if (!insight) {
+    if (!targets) {
       return failedOutcome("INSIGHT_NOT_FOUND", {
         state: { insightId: input.insightId },
         nextActions: [
           listCall(
             input.role,
-            "List what is raised now (it may be resolved already) and use an id from there"
+            "List what is raised now (it may be resolved already, or the group's members changed) and use an id from there"
           ),
         ],
       });
     }
-    if (!insight.roles.includes(input.role)) {
+    const forRole = targets.filter((i) => i.roles.includes(input.role));
+    if (forRole.length === 0) {
+      const roles = targets[0]?.roles ?? [];
       return failedOutcome("INSIGHT_NOT_FOR_ROLE", {
-        state: { insightId: input.insightId, role: input.role, roles: insight.roles },
+        state: { insightId: input.insightId, role: input.role, roles },
         nextActions: [
           listCall(
-            insight.roles[0] ?? input.role,
-            `This insight is addressed to ${insight.roles.join(", ")}: list that role's insights`
+            roles[0] ?? input.role,
+            `This insight is addressed to ${roles.join(", ")}: list that role's insights`
           ),
         ],
       });
     }
-    return { insight, now };
+    return { targets: forRole, ...(groupId === undefined ? {} : { groupId }), now };
   }
 
   /**
@@ -315,62 +350,90 @@ export class InsightService {
   async ack(input: AckInput): Promise<ActionOutcome<{ ack: InsightAck }>> {
     const found = await this.locate(input);
     if ("ok" in found) return found;
-    const { insight, now } = found;
-    const written: { value?: InsightAck } = {};
+    const { targets, groupId, now } = found;
+    const written: InsightAck[] = [];
     await this.store.update((fresh) => {
-      const next = applyAck(
-        recordFirstSeen(fresh, [insight.id], now),
-        {
-          insightId: insight.id,
-          by: input.by,
-          role: input.role,
-          scoreAtAck: insight.score,
-          ...(input.note === undefined ? {} : { note: input.note }),
-        },
+      written.length = 0;
+      let next = recordFirstSeen(
+        fresh,
+        targets.map((t) => t.id),
         now
       );
-      written.value = next.acks[stateKey(insight.id, input.role)];
+      for (const insight of targets) {
+        next = applyAck(
+          next,
+          {
+            insightId: insight.id,
+            by: input.by,
+            role: input.role,
+            scoreAtAck: insight.score,
+            ...(input.note === undefined ? {} : { note: input.note }),
+          },
+          now
+        );
+        const entry = next.acks[stateKey(insight.id, input.role)];
+        if (entry) written.push(entry);
+      }
       return next;
     });
-    if (!written.value) throw new Error("insight ack was not recorded");
+    const [first] = written;
+    if (!first) throw new Error("insight ack was not recorded");
     return okOutcome(
-      { ack: written.value },
-      { state: { insightId: insight.id, score: insight.score } }
+      { ack: first },
+      { state: this.outcomeState(input.insightId, targets, groupId) }
     );
+  }
+
+  private outcomeState(insightId: string, targets: readonly Insight[], groupId?: string) {
+    const score = Math.max(...targets.map((t) => t.score));
+    return groupId === undefined
+      ? { insightId, score }
+      : { insightId, score, members: targets.map((t) => t.id) };
   }
 
   /** Hide an insight until `until` (or until it worsens by the resurface delta). */
   async snooze(input: SnoozeInput): Promise<ActionOutcome<{ snooze: InsightSnooze }>> {
     const found = await this.locate(input);
     if ("ok" in found) return found;
-    const { insight, now } = found;
+    const { targets, groupId, now } = found;
     const until = Date.parse(input.until);
     if (Number.isNaN(until) || until <= now.getTime()) {
       return failedOutcome("INVALID_SNOOZE_UNTIL", {
         state: { insightId: input.insightId, until: input.until },
       });
     }
-    const written: { value?: InsightSnooze } = {};
+    const written: InsightSnooze[] = [];
     await this.store.update((fresh) => {
-      const next = applySnooze(
-        recordFirstSeen(fresh, [insight.id], now),
-        {
-          insightId: insight.id,
-          by: input.by,
-          role: input.role,
-          until: new Date(until).toISOString(),
-          scoreAtSnooze: insight.score,
-          ...(input.note === undefined ? {} : { note: input.note }),
-        },
+      written.length = 0;
+      let next = recordFirstSeen(
+        fresh,
+        targets.map((t) => t.id),
         now
       );
-      written.value = next.snoozes[stateKey(insight.id, input.role)];
+      for (const insight of targets) {
+        next = applySnooze(
+          next,
+          {
+            insightId: insight.id,
+            by: input.by,
+            role: input.role,
+            until: new Date(until).toISOString(),
+            scoreAtSnooze: insight.score,
+            ...(groupId === undefined ? {} : { groupId }),
+            ...(input.note === undefined ? {} : { note: input.note }),
+          },
+          now
+        );
+        const entry = next.snoozes[stateKey(insight.id, input.role)];
+        if (entry) written.push(entry);
+      }
       return next;
     });
-    if (!written.value) throw new Error("insight snooze was not recorded");
+    const [first] = written;
+    if (!first) throw new Error("insight snooze was not recorded");
     return okOutcome(
-      { snooze: written.value },
-      { state: { insightId: insight.id, score: insight.score } }
+      { snooze: first },
+      { state: this.outcomeState(input.insightId, targets, groupId) }
     );
   }
 
@@ -388,9 +451,9 @@ export class InsightService {
       const doomed = Object.entries(fresh.snoozes)
         .filter(
           ([key, s]) =>
-            s.insightId === input.insightId &&
+            (s.insightId === input.insightId || s.groupId === input.insightId) &&
             (input.role === undefined ||
-              key === stateKey(input.insightId, input.role) ||
+              key === stateKey(s.insightId, input.role) ||
               s.role === undefined)
         )
         .map(([key]) => key);
