@@ -102,3 +102,6 @@ bun.lockb
 
 # Beads / Dolt files (added by bd init)
 *.gate.lock*
+
+# Seed run artifacts (scripts/seed)
+.seed/

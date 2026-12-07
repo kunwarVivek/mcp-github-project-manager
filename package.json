@@ -106,7 +106,12 @@
     "prepublishOnly": "npm run build",
     "release": "node scripts/release.js",
     "inspect": "npx --yes @modelcontextprotocol/inspector node build/bin.js",
-    "lint:fix": "biome check --write ."
+    "lint:fix": "biome check --write .",
+    "seed": "tsx scripts/seed/cli.ts run --tier full",
+    "seed:smoke": "tsx scripts/seed/cli.ts run --tier smoke",
+    "seed:journey": "tsx scripts/seed/cli.ts journey",
+    "seed:cleanup": "tsx scripts/seed/cli.ts cleanup",
+    "seed:report": "tsx scripts/seed/cli.ts report"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.96",
