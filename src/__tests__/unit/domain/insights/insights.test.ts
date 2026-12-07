@@ -146,6 +146,23 @@ describe("root-cause grouping", () => {
     expect(out.find((i) => i.subject.ref === "#9")?.relatedSubjects).toEqual([]);
   });
 
+  it("keeps a collapsed group's id when the root is not a member and member scores swap", () => {
+    // #3 and #2 are both blocked (root #1 raises nothing): an ack on the group
+    // must still match after the members' scores change places.
+    const before = collapseByRootCause(
+      [make({ ref: "#3", score: 30 }), make({ ref: "#2", score: 80 })],
+      causes
+    );
+    const after = collapseByRootCause(
+      [make({ ref: "#3", score: 90 }), make({ ref: "#2", score: 10 })],
+      causes
+    );
+    expect(before).toHaveLength(1);
+    expect(after).toHaveLength(1);
+    expect(after[0]?.id).toBe(before[0]?.id);
+    expect(after[0]?.score).toBe(90);
+  });
+
   it("never merges insights of different types", () => {
     const out = collapseByRootCause(
       [make({ ref: "#2" }), make({ ref: "#1", type: "stalled_item" })],

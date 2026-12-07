@@ -1,0 +1,626 @@
+import { describe, expect, it } from "vitest";
+import { NextActionSchema } from "../../../../domain/contract/actions";
+import { ValidationError } from "../../../../domain/errors";
+import { type ProjectSnapshot, ProjectSnapshotSchema } from "../../../../domain/insights/snapshot";
+import {
+  compoundSchemas,
+  manageStatusUpdatesSchema,
+} from "../../../../infrastructure/tools/compound/compound-schemas";
+import { manageReleasesSchema } from "../../../../infrastructure/tools/schemas/release-schemas";
+import { BriefService } from "../../../../services/briefs/BriefService";
+import type { BriefServiceOptions, SwarmAttentionBrief } from "../../../../services/briefs/types";
+
+const NOW = new Date("2026-12-07T12:00:00Z");
+const DAY = 86_400_000;
+const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+const fromNow = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+
+type Item = ProjectSnapshot["items"][number];
+type Agent = ProjectSnapshot["agents"][number];
+
+function item(number: number, over: Partial<Item> = {}): Item {
+  return {
+    itemId: `PVTI_${number}`,
+    number,
+    nodeId: `I_${number}`,
+    title: `Item ${number}`,
+    url: `https://github.com/o/r/issues/${number}`,
+    state: "open",
+    labels: [],
+    assignees: [],
+    createdAt: ago(30 * DAY),
+    updatedAt: ago(DAY),
+    rejectionCount: 0,
+    blockedBy: [],
+    fields: {},
+    ...over,
+  } as Item;
+}
+
+function snap(over: Partial<ProjectSnapshot> & { truncation?: object } = {}): ProjectSnapshot {
+  const { truncation, ...rest } = over;
+  return ProjectSnapshotSchema.parse({
+    meta: {
+      projectId: "PVT_1",
+      title: "P",
+      repo: { owner: "o", repo: "r" },
+      takenAt: NOW.toISOString(),
+      graphqlCost: 3,
+      pages: 1,
+      truncation: { notes: [], ...(truncation ?? {}) },
+      totals: { items: 0, pullRequests: 0, milestones: 0 },
+    },
+    items: [],
+    milestones: [],
+    iterations: [],
+    pullRequests: [],
+    agents: [],
+    platform: { claimDrift: {} },
+    ...rest,
+  });
+}
+
+function service(snapshot: ProjectSnapshot, extra: Partial<BriefServiceOptions> = {}) {
+  return new BriefService({ snapshots: { take: async () => snapshot }, now: () => NOW, ...extra });
+}
+
+/** Every recommended call must be accepted by the real tool schema. */
+function expectValidActions(actions: unknown[]) {
+  for (const raw of actions) {
+    const a = NextActionSchema.parse(raw);
+    const schema =
+      a.tool === "manage_releases"
+        ? manageReleasesSchema
+        : compoundSchemas[a.tool as keyof typeof compoundSchemas];
+    expect(schema, `unknown tool ${a.tool}`).toBeDefined();
+    const parsed = schema.safeParse(a.args);
+    expect(parsed.success, `${a.tool} ${JSON.stringify(a.args)}`).toBe(true);
+  }
+}
+
+describe("BriefService.milestoneHealth", () => {
+  // 20 items in milestone 1: `open` still open, the rest closed; `recent` closed in the 14-day window.
+  function milestoneSnap(open: number, recent: number, dueInDays?: number, over = {}) {
+    const closed = 20 - open;
+    const items = [
+      ...Array.from({ length: open }, (_, i) => item(100 + i, { milestoneNumber: 1 })),
+      ...Array.from({ length: closed }, (_, i) =>
+        item(200 + i, {
+          milestoneNumber: 1,
+          state: "closed",
+          closedAt: i < recent ? ago((i + 1) * 0.5 * DAY) : ago(60 * DAY),
+        })
+      ),
+    ];
+    return snap({
+      items,
+      milestones: [
+        {
+          number: 1,
+          title: "v1",
+          state: "open",
+          openIssues: open,
+          closedIssues: closed,
+          ...(dueInDays !== undefined ? { dueOn: fromNow(dueInDays * DAY) } : {}),
+        },
+      ],
+      ...over,
+    });
+  }
+
+  it("on_track when the closing rate finishes before the due date", async () => {
+    // 14 closed in window = 1/day; 6 open -> 6 days; due in 10.
+    const brief = await service(milestoneSnap(6, 14, 10)).milestoneHealth("PVT_1", 1);
+    const m = brief.milestones[0];
+    expect(m.verdict).toBe("on_track");
+    expect(m.rationale).toMatch(/before the due date/);
+    expect(brief.snapshot.complete).toBe(true);
+    expect(brief.generatedAt).toBe(NOW.toISOString());
+  });
+
+  it("at_risk when the slip is within tolerance and carries an action to review open work", async () => {
+    // 10 closed in window = 0.714/day; 10 open -> 14 days; due in 12 -> ~2 days late.
+    const brief = await service(milestoneSnap(10, 10, 12)).milestoneHealth("PVT_1", "v1");
+    const m = brief.milestones[0];
+    expect(m.verdict).toBe("at_risk");
+    expect(m.slipDays).toBeGreaterThan(0);
+    expect(brief.nextActions.length).toBeGreaterThanOrEqual(1);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("off_track when the projection is far past the due date", async () => {
+    // 4 closed in window = 0.29/day; 16 open -> 56 days; due in 10.
+    const brief = await service(milestoneSnap(16, 4, 10)).milestoneHealth("PVT_1", 1);
+    expect(brief.milestones[0].verdict).toBe("off_track");
+  });
+
+  it("off_track when overdue with open items, and says how overdue", async () => {
+    const brief = await service(milestoneSnap(5, 5, -3)).milestoneHealth("PVT_1", 1);
+    expect(brief.milestones[0].verdict).toBe("off_track");
+    expect(brief.milestones[0].daysOverdue).toBe(3);
+  });
+
+  it("unknown without a due date; done when everything is closed (with a close action)", async () => {
+    const unknown = await service(milestoneSnap(5, 5)).milestoneHealth("PVT_1", 1);
+    expect(unknown.milestones[0].verdict).toBe("unknown");
+    const done = await service(milestoneSnap(0, 5, 5)).milestoneHealth("PVT_1", 1);
+    expect(done.milestones[0].verdict).toBe("done");
+    expect(done.nextActions[0]).toMatchObject({ tool: "manage_milestones", effect: "write" });
+    expectValidActions(done.nextActions);
+  });
+
+  it("judges every open milestone worst-first when none is named", async () => {
+    const s = snap({
+      milestones: [
+        { number: 1, title: "fine", state: "open", openIssues: 0, closedIssues: 4 },
+        {
+          number: 2,
+          title: "late",
+          state: "open",
+          openIssues: 3,
+          closedIssues: 1,
+          dueOn: ago(2 * DAY),
+        },
+        { number: 3, title: "shipped", state: "closed", openIssues: 0, closedIssues: 9 },
+      ],
+    });
+    const brief = await service(s).milestoneHealth("PVT_1");
+    expect(brief.milestones.map((m) => m.milestone.title)).toEqual(["late", "fine"]);
+  });
+
+  it("passes truncation through and never claims completeness", async () => {
+    const brief = await service(
+      milestoneSnap(6, 14, 10, {
+        meta: {
+          ...milestoneSnap(6, 14, 10).meta,
+          truncation: {
+            items: true,
+            pullRequests: false,
+            milestones: false,
+            notes: ["items capped at 2000 of 2310"],
+          },
+        },
+      })
+    ).milestoneHealth("PVT_1", 1);
+    expect(brief.snapshot.complete).toBe(false);
+    expect(brief.snapshot.truncation.items).toBe(true);
+    expect(brief.caveats.join(" ")).toMatch(/items capped at 2000 of 2310/);
+    expect(brief.caveats.join(" ")).toMatch(/lower bound/);
+  });
+
+  it("rejects an unknown milestone instead of returning an empty brief", async () => {
+    await expect(service(snap()).milestoneHealth("PVT_1", 99)).rejects.toThrow(/not found/);
+  });
+});
+
+describe("BriefService.sprintHealth", () => {
+  // 10-day sprint that started 5 days ago (50% elapsed); `done` of 10 items closed.
+  function sprintSnap(done: number) {
+    const start = new Date(NOW.getTime() - 5 * DAY).toISOString().slice(0, 10);
+    const items = Array.from({ length: 10 }, (_, i) =>
+      item(i + 1, {
+        state: i < done ? "closed" : "open",
+        createdAt: ago(20 * DAY),
+        priority: i === 9 ? "low" : "high",
+        sprint: { iterationId: "IT_1", title: "S1", startDate: start, durationDays: 10 },
+      })
+    );
+    return snap({
+      items,
+      iterations: [{ id: "IT_1", title: "S1", startDate: start, durationDays: 10, done: false }],
+    });
+  }
+
+  it("is on_track at the ideal burndown, at_risk just behind it, off_track far behind", async () => {
+    // started at local midnight 5 days ago -> slightly more than 50% elapsed, so ideal ~ <5 remaining
+    expect((await service(sprintSnap(6)).sprintHealth("PVT_1")).health.verdict).toBe("on_track");
+    expect((await service(sprintSnap(4)).sprintHealth("PVT_1")).health.verdict).toBe("at_risk");
+    const behind = await service(sprintSnap(1)).sprintHealth("PVT_1");
+    expect(behind.health.verdict).toBe("off_track");
+    expect(behind.health.projectedSpill).toBeGreaterThan(0);
+  });
+
+  it("recommends cutting the lowest-priority unclaimed item when work will spill", async () => {
+    const brief = await service(sprintSnap(1)).sprintHealth("PVT_1");
+    const cut = brief.nextActions.find((a) => a.args.action === "remove_issues");
+    // Lowest priority goes first (#10 is the only "low"), then the newest of the rest.
+    expect(cut).toMatchObject({
+      effect: "write",
+      args: { issueIds: expect.arrayContaining(["10", "9"]) },
+    });
+    expect((cut?.args.issueIds as string[] | undefined)?.[0]).toBe("10");
+    expectValidActions(brief.nextActions);
+  });
+
+  it("an on_track sprint needs no decision", async () => {
+    expect((await service(sprintSnap(6)).sprintHealth("PVT_1")).nextActions).toEqual([]);
+  });
+
+  it("asks for a sprintId when none is running, and rejects an unknown id", async () => {
+    await expect(service(snap()).sprintHealth("PVT_1")).rejects.toBeInstanceOf(ValidationError);
+    await expect(service(snap()).sprintHealth("PVT_1", "nope")).rejects.toThrow(/not found/);
+  });
+
+  it("flags truncation on the sprint scope", async () => {
+    const base = sprintSnap(5);
+    const brief = await service({
+      ...base,
+      meta: { ...base.meta, truncation: { ...base.meta.truncation, items: true } },
+    }).sprintHealth("PVT_1");
+    expect(brief.snapshot.complete).toBe(false);
+    expect(brief.caveats.join(" ")).toMatch(/capped item list/);
+  });
+});
+
+describe("BriefService.releaseReadiness", () => {
+  const milestones = [
+    { number: 1, title: "v1", state: "open" as const, openIssues: 0, closedIssues: 2 },
+  ];
+  const pr = (number: number, over: object = {}) => ({
+    number,
+    title: `PR ${number}`,
+    url: "u",
+    state: "open" as const,
+    isDraft: false,
+    createdAt: ago(DAY),
+    updatedAt: ago(DAY),
+    reviewDecision: "approved" as const,
+    ciState: "success" as const,
+    linkedIssueNumbers: [1],
+    ...over,
+  });
+  const closedItems = [
+    item(1, { milestoneNumber: 1, state: "closed", closedAt: ago(DAY) }),
+    item(2, { milestoneNumber: 1, state: "closed", closedAt: ago(DAY) }),
+  ];
+
+  it("is ready only when nothing blocks", async () => {
+    const brief = await service(snap({ items: closedItems, milestones })).releaseReadiness(
+      "PVT_1",
+      1
+    );
+    expect(brief.readiness.ready).toBe(true);
+    expect(brief.readiness.blocking).toEqual([]);
+    expect(brief.nextActions.length).toBeGreaterThanOrEqual(1);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("blocks on open issues, red CI and unreviewed PRs with the ref and reason", async () => {
+    const s = snap({
+      items: [item(3, { milestoneNumber: 1 }), ...closedItems],
+      milestones: [{ ...milestones[0], openIssues: 1 }],
+      pullRequests: [
+        pr(10, { ciState: "failure", linkedIssueNumbers: [3] }),
+        pr(11, { reviewDecision: "review_required", linkedIssueNumbers: [1] }),
+        pr(12, { linkedIssueNumbers: [99] }), // unrelated PR must not block
+      ],
+    });
+    const brief = await service(s).releaseReadiness("PVT_1", "v1");
+    const kinds = brief.readiness.blocking.map((b) => `${b.kind}:${b.ref}`).sort();
+    expect(brief.readiness.ready).toBe(false);
+    expect(kinds).toEqual(["failing_ci:#10", "open_issue:#3", "unreviewed_pr:#11"]);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("an approved, green, unmerged PR is still a (merge) blocker", async () => {
+    const brief = await service(
+      snap({ items: closedItems, milestones, pullRequests: [pr(10)] })
+    ).releaseReadiness("PVT_1", 1);
+    expect(brief.readiness.blocking.map((b) => b.kind)).toEqual(["open_pr"]);
+  });
+
+  it("GitHub's open count beats a capped or off-board item list", async () => {
+    const s = snap({
+      items: closedItems,
+      milestones: [{ ...milestones[0], openIssues: 4 }],
+    });
+    const brief = await service(s).releaseReadiness("PVT_1", 1);
+    expect(brief.readiness.ready).toBe(false);
+    expect(brief.readiness.blocking[0].reason).toMatch(/4 open issue/);
+  });
+
+  it("warns that ready is unconfirmed when pull requests were capped", async () => {
+    const base = snap({ items: closedItems, milestones });
+    const brief = await service({
+      ...base,
+      meta: { ...base.meta, truncation: { ...base.meta.truncation, pullRequests: true } },
+    }).releaseReadiness("PVT_1", 1);
+    expect(brief.snapshot.complete).toBe(false);
+    expect(brief.caveats.join(" ")).toMatch(/unconfirmed/);
+  });
+});
+
+describe("BriefService.statusUpdateDraft", () => {
+  const lateMilestone = {
+    number: 1,
+    title: "v1",
+    state: "open" as const,
+    openIssues: 3,
+    closedIssues: 1,
+    dueOn: ago(2 * DAY),
+  };
+
+  it("suggests the worst component status and previews a valid create call without posting", async () => {
+    const s = snap({
+      milestones: [lateMilestone],
+      items: [
+        item(1, {
+          milestoneNumber: 1,
+          state: "closed",
+          closedAt: ago(DAY),
+          title: "Shipped thing",
+        }),
+      ],
+    });
+    const brief = await service(s).statusUpdateDraft("PVT_1");
+    expect(brief.draft.suggestedStatus).toBe("OFF_TRACK");
+    expect(brief.draft.body).toContain("Shipped thing");
+    expect(brief.draft.body).toMatch(/## Risks/);
+    const [create] = brief.nextActions;
+    expect(create).toMatchObject({ tool: "manage_status_updates", effect: "write" });
+    const parsed = manageStatusUpdatesSchema.parse(create.args);
+    expect(parsed.action).toBe("create");
+    expect(parsed.status).toBe("OFF_TRACK");
+    expect(parsed.body).toBe(brief.draft.body);
+    expect(parsed.projectId).toBe("PVT_1");
+  });
+
+  it("targetDate is the nearest upcoming due date", async () => {
+    const s = snap({
+      milestones: [
+        { ...lateMilestone, number: 1, title: "far", dueOn: fromNow(30 * DAY) },
+        { ...lateMilestone, number: 2, title: "near", dueOn: fromNow(5 * DAY) },
+      ],
+    });
+    const brief = await service(s).statusUpdateDraft("PVT_1");
+    expect(brief.draft.targetDate).toBe(fromNow(5 * DAY).slice(0, 10));
+  });
+
+  it("is INACTIVE with an explanation when nothing can be judged", async () => {
+    const brief = await service(snap()).statusUpdateDraft("PVT_1");
+    expect(brief.draft.suggestedStatus).toBe("INACTIVE");
+    expect(brief.draft.rationale[0]).toMatch(/No open milestone/);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("warns the draft is built from a partial snapshot", async () => {
+    const base = snap();
+    const brief = await service({
+      ...base,
+      meta: { ...base.meta, truncation: { ...base.meta.truncation, items: true } },
+    }).statusUpdateDraft("PVT_1");
+    expect(brief.caveats.join(" ")).toMatch(/partial snapshot/);
+  });
+});
+
+describe("BriefService.sprintPlanPreview", () => {
+  const upcoming = fromNow(2 * DAY).slice(0, 10);
+  const base = {
+    iterations: [{ id: "IT_2", title: "S2", startDate: upcoming, durationDays: 14, done: false }],
+  };
+
+  it("fits ranked ready work into capacity and explains what was left out", async () => {
+    const s = snap({
+      ...base,
+      items: [
+        item(1, { priority: "high", points: 5 }),
+        item(2, { priority: "high", points: 8 }),
+        item(3, { priority: "low", points: 3 }),
+        item(4, { priority: "medium", points: 1, blockedBy: [{ number: 9, state: "open" }] }),
+        item(5, { priority: "high", points: 2, claimedBy: "agent-1" }),
+      ],
+    });
+    const brief = await service(s).sprintPlanPreview("PVT_1", { capacity: 10 });
+    // high #1 (5) fits, high #2 (8) does not (5 left), low #3 (3) fits.
+    expect(brief.plan.proposed).toEqual(["#1", "#3"]);
+    expect(brief.exclusions).toEqual([
+      { ref: "#2", reason: expect.stringMatching(/size 8 points exceeds the 5 left/) },
+    ]);
+    expect(brief.notReady).toEqual({ blocked: 1, claimed: 1, inReview: 0 });
+    expect(brief.sprint?.id).toBe("IT_2");
+    const add = brief.nextActions.find((a) => a.args.action === "add_issues");
+    expect(add?.args.issueIds).toEqual(["1", "3"]);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("commits carry-over from finished sprints before new work", async () => {
+    const old = {
+      id: "IT_1",
+      title: "S1",
+      startDate: ago(20 * DAY).slice(0, 10),
+      durationDays: 14,
+      done: true,
+    };
+    const s = snap({
+      iterations: [old, ...base.iterations],
+      items: [
+        item(1, {
+          points: 6,
+          sprint: { iterationId: "IT_1", title: "S1", startDate: old.startDate, durationDays: 14 },
+        }),
+        item(2, { points: 6 }),
+      ],
+    });
+    const brief = await service(s).sprintPlanPreview("PVT_1", { capacity: 8 });
+    expect(brief.plan.carryOver.refs).toEqual(["#1"]);
+    expect(brief.plan.proposed).toEqual([]);
+    expect(brief.plan.overcommit.isOvercommitted).toBe(true);
+  });
+
+  it("derives capacity from velocity and warns when there is no history to do so", async () => {
+    const brief = await service(
+      snap({ ...base, items: [item(1, { points: 3 })] })
+    ).sprintPlanPreview("PVT_1");
+    expect(brief.plan.capacity).toBe(0);
+    expect(brief.caveats.join(" ")).toMatch(/No finished sprints/);
+  });
+
+  it("flags unestimated work instead of silently sizing it", async () => {
+    const brief = await service(
+      snap({ ...base, items: [item(1, { points: 3 }), item(2)] })
+    ).sprintPlanPreview("PVT_1", { capacity: 10 });
+    expect(brief.unestimated).toEqual(["#2"]);
+  });
+});
+
+describe("BriefService.swarmAttention", () => {
+  const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+    id,
+    name: id,
+    status: "idle",
+    ...over,
+  });
+  const reasons = (b: SwarmAttentionBrief) =>
+    b.swarm.attention.map((a) => `${a.agentId}:${a.reason}`);
+
+  it("uses one stale threshold with a per-role override", async () => {
+    const s = snap({
+      agents: [
+        agent("w1", {
+          role: "worker",
+          status: "working",
+          currentTaskId: "5",
+          lastHeartbeat: ago(60 * 60_000),
+        }),
+        agent("r1", {
+          role: "reviewer",
+          status: "working",
+          currentTaskId: "6",
+          lastHeartbeat: ago(60 * 60_000),
+        }),
+        agent("w2", {
+          role: "worker",
+          status: "working",
+          currentTaskId: "7",
+          lastHeartbeat: ago(10 * 60_000),
+        }),
+      ],
+    });
+    const brief = await service(s, {
+      stalePolicy: () => ({ defaultMinutes: 30, perRole: { reviewer: 120 } }),
+    }).swarmAttention("PVT_1");
+    expect(reasons(brief)).toEqual(["w1:stale"]);
+    expect(brief.swarm.healthy).toBe(2);
+    expect(brief.swarm.agentsTotal).toBe(3);
+    expect(brief.swarm.attention[0].sinceMinutes).toBe(60);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("defaults to the 30 minute policy", async () => {
+    const s = snap({
+      agents: [
+        agent("w1", { status: "working", currentTaskId: "5", lastHeartbeat: ago(31 * 60_000) }),
+      ],
+    });
+    expect(reasons(await service(s).swarmAttention("PVT_1"))).toEqual(["w1:stale"]);
+  });
+
+  it("never calls needs_review or offline agents stale", async () => {
+    const s = snap({
+      agents: [
+        agent("a", {
+          status: "needs_review",
+          currentTaskId: "5",
+          lastHeartbeat: ago(600 * 60_000),
+        }),
+        agent("b", { status: "offline", lastHeartbeat: ago(600 * 60_000) }),
+      ],
+    });
+    const brief = await service(s).swarmAttention("PVT_1");
+    expect(brief.swarm.attention).toEqual([]);
+    expect(brief.swarm.healthy).toBe(2);
+  });
+
+  it("surfaces exhausted/near budgets and blocked agents first, with the blocked issue to read", async () => {
+    const s = snap({
+      agents: [
+        agent("near", {
+          status: "working",
+          lastHeartbeat: ago(60_000),
+          budget: { used: 85, total: 100 },
+        }),
+        agent("out", { status: "budget_exhausted", budget: { used: 100, total: 100 } }),
+        agent("stuck", { status: "blocked", currentTaskId: "12", lastHeartbeat: ago(60_000) }),
+        agent("fine", {
+          status: "working",
+          lastHeartbeat: ago(60_000),
+          budget: { used: 10, total: 100 },
+        }),
+      ],
+    });
+    const brief = await service(s).swarmAttention("PVT_1");
+    expect(reasons(brief)).toEqual([
+      "out:budget_exhausted",
+      "stuck:blocked",
+      "near:budget_warning",
+    ]);
+    expect(brief.swarm.attention[1].next[0].args).toEqual({ action: "get", issueNumber: 12 });
+    expect(brief.swarm.healthy).toBe(1);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("flags idle agents only while ready work waits, and counts the review queue", async () => {
+    const withWork = snap({
+      agents: [agent("idle", { lastHeartbeat: ago(60_000) })],
+      items: [item(1), item(2, { reviewState: "review", updatedAt: ago(90 * 60_000) })],
+    });
+    const brief = await service(withWork).swarmAttention("PVT_1");
+    expect(reasons(brief)).toEqual(["idle:idle_with_work_available"]);
+    expect(brief.swarm.unclaimedReady).toBe(1);
+    expect(brief.swarm.reviewQueue).toEqual({ depth: 1, oldestMinutes: 90 });
+    expectValidActions(brief.nextActions);
+
+    const noWork = snap({ agents: [agent("idle", { lastHeartbeat: ago(60_000) })] });
+    expect((await service(noWork).swarmAttention("PVT_1")).swarm.attention).toEqual([]);
+  });
+
+  it("says the registry was unreadable instead of reporting an empty fleet as healthy", async () => {
+    const s = snap({
+      platform: {
+        claimDrift: { registryClaims: [], boardClaims: [] },
+        registryError: "409 conflict",
+      },
+    });
+    const brief = await service(s).swarmAttention("PVT_1");
+    expect(brief.registryError).toBe("409 conflict");
+    expect(brief.caveats.join(" ")).toMatch(/registry unreadable/i);
+  });
+});
+
+describe("BriefService.fleetBudget", () => {
+  const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+    id,
+    name: id,
+    status: "working",
+    ...over,
+  });
+
+  it("rolls subagents into the owner once and orders by urgency", async () => {
+    const s = snap({
+      agents: [
+        agent("root", { budget: { used: 900, total: 1000, warningFraction: 0.8 } }),
+        agent("child", { parentId: "root", budget: { used: 900, total: 1000, ownerId: "root" } }),
+        agent("ok", { budget: { used: 100, total: 1000 } }),
+        agent("gone", { budget: { used: 500, total: 500 } }),
+        agent("nobudget"),
+      ],
+    });
+    const brief = await service(s).fleetBudget("PVT_1");
+    expect(brief.fleet.owners.map((o) => `${o.agentId}:${o.state}`)).toEqual([
+      "gone:exhausted",
+      "root:warning",
+      "ok:ok",
+    ]);
+    expect(brief.fleet.usedTokens).toBe(1500); // root counted once, not twice
+    expect(brief.fleet.warning).toBe(1);
+    expect(brief.fleet.exhausted).toBe(1);
+    expect(brief.caveats.join(" ")).toMatch(/nobudget/);
+    expect(brief.nextActions.map((a) => a.args.agentId)).toEqual(["gone", "root"]);
+    expectValidActions(brief.nextActions);
+  });
+
+  it("recommends nothing when every budget is healthy", async () => {
+    const s = snap({ agents: [agent("a", { budget: { used: 1, total: 100 } })] });
+    expect((await service(s).fleetBudget("PVT_1")).nextActions).toEqual([]);
+  });
+});

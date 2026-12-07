@@ -1,0 +1,316 @@
+import { type ActionOutcome, failedOutcome, okOutcome } from "../../domain/contract/actions";
+import { buildAttentionDigest } from "../../domain/insights/digest";
+import { collapseByRootCause } from "../../domain/insights/grouping";
+import type { ProjectSnapshot } from "../../domain/insights/snapshot";
+import {
+  applyAck,
+  applySnooze,
+  emptyInsightState,
+  isInsightSuppressed,
+  pruneInsightState,
+  recordFirstSeen,
+} from "../../domain/insights/state";
+import type {
+  AttentionDigest,
+  Insight,
+  InsightAck,
+  InsightRole,
+  InsightSeverity,
+  InsightSnooze,
+  InsightStateDocument,
+  InsightType,
+} from "../../domain/insights/types";
+import { getLogger } from "../../infrastructure/logger";
+import {
+  blockedByEdges,
+  DEFAULT_INSIGHT_POLICY,
+  type DetectorFailure,
+  type InsightPolicy,
+  runDetectors,
+} from "./detectors";
+import { clip } from "./detectors/support";
+
+/** What the service needs from the snapshot reader (`ProjectSnapshotService` satisfies it). */
+export interface SnapshotSource {
+  take(projectId: string, options?: { fresh?: boolean }): Promise<ProjectSnapshot>;
+}
+
+/** What the service needs from the state storage (`InsightStateStore` satisfies it). */
+export interface InsightStatePort {
+  read(): Promise<InsightStateDocument>;
+  update(
+    mutator: (fresh: InsightStateDocument) => InsightStateDocument
+  ): Promise<InsightStateDocument>;
+}
+
+export interface InsightServiceDeps {
+  snapshots: SnapshotSource;
+  state: InsightStatePort;
+  /** Thresholds, per-role staleness and severity bands; defaults to {@link DEFAULT_INSIGHT_POLICY}. */
+  getPolicy?: () => Promise<InsightPolicy>;
+  /** Clock, injectable for tests. */
+  now?: () => Date;
+}
+
+export interface InsightListQuery {
+  projectId: string;
+  role: InsightRole;
+  minSeverity?: InsightSeverity;
+  /** Run only these detectors. */
+  types?: readonly InsightType[];
+  /** Top-K (default 10). Everything cut is counted in `suppressed`. */
+  limit?: number;
+  /** Bypass the snapshot memo. */
+  fresh?: boolean;
+}
+
+/** The digest plus what a reader needs to judge how complete it is. */
+export interface InsightListResult extends AttentionDigest {
+  projectId: string;
+  snapshot: { takenAt: string; truncated: boolean; truncationNotes: string[] };
+  /** Non-fatal problems: a detector that threw, state that could not be read or saved. */
+  warnings: string[];
+}
+
+export interface AckInput {
+  projectId: string;
+  insightId: string;
+  by: string;
+  note?: string;
+}
+
+export interface SnoozeInput extends AckInput {
+  /** ISO-8601 instant in the future. */
+  until: string;
+}
+
+interface Current {
+  snapshot: ProjectSnapshot;
+  insights: Insight[];
+  failures: DetectorFailure[];
+}
+
+function hasPrunable(state: InsightStateDocument, active: ReadonlySet<string>, now: Date): boolean {
+  const stale = (id: string): boolean => !active.has(id);
+  return (
+    Object.keys(state.firstSeen).some(stale) ||
+    Object.keys(state.acks).some(stale) ||
+    Object.values(state.snoozes).some(
+      (s) => stale(s.insightId) || Date.parse(s.until) <= now.getTime()
+    )
+  );
+}
+
+/**
+ * Detects, ranks and tracks attention-worthy conditions of one project.
+ *
+ * RECOMMEND-ONLY: insights carry ready-to-send `next` tool calls and the service never
+ * executes them. The only thing it ever writes is its own ack/snooze/first-seen state.
+ */
+export class InsightService {
+  private readonly snapshots: SnapshotSource;
+  private readonly store: InsightStatePort;
+  private readonly getPolicy: () => Promise<InsightPolicy>;
+  private readonly clock: () => Date;
+  private readonly logger = getLogger("InsightService");
+
+  constructor(deps: InsightServiceDeps) {
+    this.snapshots = deps.snapshots;
+    this.store = deps.state;
+    this.getPolicy = deps.getPolicy ?? (async () => DEFAULT_INSIGHT_POLICY);
+    this.clock = deps.now ?? (() => new Date());
+  }
+
+  /** Run detectors on one snapshot and collapse by root cause (no state, no writes). */
+  private async detect(
+    projectId: string,
+    options: { fresh?: boolean; types?: readonly InsightType[] } = {}
+  ): Promise<Current & { now: Date }> {
+    const [snapshot, policy] = await Promise.all([
+      this.snapshots.take(projectId, options.fresh ? { fresh: true } : undefined),
+      this.getPolicy(),
+    ]);
+    const now = this.clock();
+    const run = runDetectors(snapshot, policy, now, options.types);
+
+    const before = new Map(run.insights.map((i) => [i.id, i.relatedSubjects.length]));
+    const insights = collapseByRootCause(run.insights, blockedByEdges(snapshot)).map((insight) => {
+      const added = insight.relatedSubjects.length - (before.get(insight.id) ?? 0);
+      if (added <= 0) return insight;
+      const suffix = ` (+${added} related)`;
+      return { ...insight, headline: `${clip(insight.headline, 100 - suffix.length)}${suffix}` };
+    });
+    return { snapshot, insights, failures: run.failures, now };
+  }
+
+  async list(query: InsightListQuery): Promise<InsightListResult> {
+    const { snapshot, insights, failures, now } = await this.detect(query.projectId, {
+      fresh: query.fresh,
+      types: query.types,
+    });
+    const warnings = failures.map((f) => `detector ${f.type} failed: ${f.error}`);
+
+    let state: InsightStateDocument;
+    try {
+      state = await this.store.read();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn("insight state unreadable; showing insights without ack/snooze", {
+        error: message,
+      });
+      warnings.push(`insight state unreadable (acks and snoozes not applied): ${message}`);
+      state = emptyInsightState(now);
+    }
+
+    const truncated =
+      snapshot.meta.truncation.items ||
+      snapshot.meta.truncation.pullRequests ||
+      snapshot.meta.truncation.milestones;
+    const complete =
+      query.types === undefined &&
+      failures.length === 0 &&
+      !truncated &&
+      snapshot.platform.registryError === undefined;
+    const activeIds = new Set(insights.map((i) => i.id));
+    const reconcile = (doc: InsightStateDocument): InsightStateDocument => {
+      const seen = recordFirstSeen(doc, [...activeIds], now);
+      return complete && hasPrunable(seen, activeIds, now)
+        ? pruneInsightState(seen, activeIds, now)
+        : seen;
+    };
+
+    const reconciled = reconcile(state);
+    if (reconciled !== state) {
+      try {
+        await this.store.update(reconcile);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn("could not persist insight first-seen state", { error: message });
+        warnings.push(`insight state not saved (first-seen times may reset): ${message}`);
+      }
+    }
+
+    const digest = buildAttentionDigest({
+      role: query.role,
+      insights,
+      now,
+      ...(query.limit === undefined ? {} : { limit: query.limit }),
+      ...(query.minSeverity === undefined ? {} : { minSeverity: query.minSeverity }),
+      state: reconciled,
+    });
+    return {
+      ...digest,
+      projectId: query.projectId,
+      snapshot: {
+        takenAt: snapshot.meta.takenAt,
+        truncated,
+        truncationNotes: snapshot.meta.truncation.notes,
+      },
+      warnings,
+    };
+  }
+
+  /**
+   * Every insight currently raised for the project, role-agnostic and unranked, minus the
+   * ones an ack or snooze still hides. Feeds the preventive push, which must see what any
+   * role would. Read-only: it never writes state. An unreadable state shows everything.
+   */
+  async listAll(projectId: string, options: { fresh?: boolean } = {}): Promise<Insight[]> {
+    const { insights, now } = await this.detect(projectId, options);
+    let state: InsightStateDocument;
+    try {
+      state = await this.store.read();
+    } catch (error) {
+      this.logger.warn("insight state unreadable; push feed ignores ack/snooze", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return insights;
+    }
+    return insights.filter((insight) => !isInsightSuppressed(insight, state, now));
+  }
+
+  private async locate(input: AckInput): Promise<{ insight: Insight; now: Date } | undefined> {
+    const { insights, now } = await this.detect(input.projectId);
+    const insight = insights.find((i) => i.id === input.insightId);
+    return insight ? { insight, now } : undefined;
+  }
+
+  /**
+   * Hide an insight until it worsens by the resurface delta. Fails with `INSIGHT_NOT_FOUND`
+   * when no detector raises it now (it may already be resolved). Throws if the write fails.
+   */
+  async ack(input: AckInput): Promise<ActionOutcome<{ ack: InsightAck }>> {
+    const found = await this.locate(input);
+    if (!found)
+      return failedOutcome("INSIGHT_NOT_FOUND", { state: { insightId: input.insightId } });
+    const { insight, now } = found;
+    const written: { value?: InsightAck } = {};
+    await this.store.update((fresh) => {
+      const next = applyAck(
+        recordFirstSeen(fresh, [insight.id], now),
+        {
+          insightId: insight.id,
+          by: input.by,
+          scoreAtAck: insight.score,
+          ...(input.note === undefined ? {} : { note: input.note }),
+        },
+        now
+      );
+      written.value = next.acks[insight.id];
+      return next;
+    });
+    if (!written.value) throw new Error("insight ack was not recorded");
+    return okOutcome(
+      { ack: written.value },
+      { state: { insightId: insight.id, score: insight.score } }
+    );
+  }
+
+  /** Hide an insight until `until` (or until it worsens by the resurface delta). */
+  async snooze(input: SnoozeInput): Promise<ActionOutcome<{ snooze: InsightSnooze }>> {
+    const found = await this.locate(input);
+    if (!found)
+      return failedOutcome("INSIGHT_NOT_FOUND", { state: { insightId: input.insightId } });
+    const { insight, now } = found;
+    const until = Date.parse(input.until);
+    if (Number.isNaN(until) || until <= now.getTime()) {
+      return failedOutcome("INVALID_SNOOZE_UNTIL", {
+        state: { insightId: input.insightId, until: input.until },
+      });
+    }
+    const written: { value?: InsightSnooze } = {};
+    await this.store.update((fresh) => {
+      const next = applySnooze(
+        recordFirstSeen(fresh, [insight.id], now),
+        {
+          insightId: insight.id,
+          by: input.by,
+          until: new Date(until).toISOString(),
+          scoreAtSnooze: insight.score,
+          ...(input.note === undefined ? {} : { note: input.note }),
+        },
+        now
+      );
+      written.value = next.snoozes[insight.id];
+      return next;
+    });
+    if (!written.value) throw new Error("insight snooze was not recorded");
+    return okOutcome(
+      { snooze: written.value },
+      { state: { insightId: insight.id, score: insight.score } }
+    );
+  }
+
+  /** Remove a snooze; the insight shows again immediately. Idempotent. */
+  async unsnooze(input: { insightId: string }): Promise<ActionOutcome<{ removed: boolean }>> {
+    const now = this.clock();
+    const outcome = { removed: false };
+    await this.store.update((fresh) => {
+      outcome.removed = fresh.snoozes[input.insightId] !== undefined;
+      if (!outcome.removed) return fresh;
+      const { [input.insightId]: _gone, ...rest } = fresh.snoozes;
+      return { ...fresh, updatedAt: now.toISOString(), snoozes: rest };
+    });
+    return okOutcome({ removed: outcome.removed }, { state: { insightId: input.insightId } });
+  }
+}

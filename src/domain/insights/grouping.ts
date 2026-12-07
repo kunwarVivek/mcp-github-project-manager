@@ -26,9 +26,11 @@ function sameSubject(a: InsightSubject, b: InsightSubject): boolean {
 /**
  * Collapses insights of the same type whose subjects share a root cause into ONE
  * insight (N items blocked by one issue -> one insight on the root). The lead is
- * the member whose subject is the root, else the highest-scoring member; it keeps
- * its id and gains the others as `relatedSubjects`; score and severity are the
- * group maximum. Insights without a shared root pass through unchanged.
+ * the member whose subject is the root, else the member with the smallest id;
+ * it gains the others as `relatedSubjects`; score and severity are the group
+ * maximum. The group's id is derived from the root, so it stays stable while
+ * member scores change (an ack on the group is never orphaned). Insights
+ * without a shared root pass through unchanged.
  * Output order follows first appearance of each group.
  */
 export function collapseByRootCause(
@@ -51,7 +53,8 @@ export function collapseByRootCause(
       continue;
     }
     const byScore = [...members].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
-    const lead = (members.find((m) => m.subject.ref === root) ?? byScore[0]) as Insight;
+    const byId = [...members].sort((a, b) => a.id.localeCompare(b.id));
+    const lead = (members.find((m) => m.subject.ref === root) ?? byId[0]) as Insight;
     const top = byScore[0] as Insight;
     const related: InsightSubject[] = [...lead.relatedSubjects];
     for (const member of members) {
@@ -64,7 +67,7 @@ export function collapseByRootCause(
     }
     out.push({
       ...lead,
-      id: insightId(lead.type, lead.subject),
+      id: insightId(lead.type, { ...lead.subject, ref: root }),
       score: top.score,
       severity: top.severity,
       relatedSubjects: related,

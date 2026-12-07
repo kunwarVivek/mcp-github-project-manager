@@ -1,0 +1,168 @@
+import { describe, expect, it, vi } from "vitest";
+import { AGENT_REGISTRY_BRANCH } from "../../../../domain/agent-orchestration-types";
+import { applyAck, applySnooze, type emptyInsightState } from "../../../../domain/insights/state";
+import {
+  INSIGHT_STATE_FILE,
+  InsightStateStore,
+} from "../../../../infrastructure/insights/InsightStateStore";
+import { FakeGitHub } from "../../../helpers/FakeGitHub";
+
+const NOW = new Date("2026-03-10T12:00:00.000Z");
+const sleep = async () => {};
+
+function store(fake: FakeGitHub, options: ConstructorParameters<typeof InsightStateStore>[1] = {}) {
+  return new InsightStateStore(fake.asFactory(), { sleep, now: () => NOW, ...options });
+}
+
+const ackOf = (id: string, by: string) => (doc: ReturnType<typeof emptyInsightState>) =>
+  applyAck(doc, { insightId: id, by, scoreAtAck: 40 }, NOW);
+
+describe("InsightStateStore", () => {
+  it("reads an empty state without writing anything when nothing was ever persisted", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    const doc = await store(fake).read();
+    expect(doc.acks).toEqual({});
+    expect(fake.contentWrites).toEqual([]);
+  });
+
+  it("persists an ack next to registry.json and reads it back", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    const s = store(fake);
+    await s.update(ackOf("agent_stale:agent:a1", "alice"));
+    expect(fake.fileText(AGENT_REGISTRY_BRANCH, INSIGHT_STATE_FILE)).toContain("alice");
+    expect(fake.fileText(AGENT_REGISTRY_BRANCH, "registry.json")).toBe("[]");
+    expect((await store(fake).read()).acks["agent_stale:agent:a1"]?.by).toBe("alice");
+  });
+
+  it("writes nothing when the mutation changes nothing", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    await store(fake).update((doc) => doc);
+    expect(fake.contentWrites).toEqual([]);
+  });
+
+  it.each([
+    ["the state file already exists (stale sha -> 409)", true],
+    ["the state file is created by both writers (no sha -> 422)", false],
+  ])("keeps both writers' acks when they race and %s", async (_name, seeded) => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    const a = store(fake);
+    const b = store(fake);
+    if (seeded) await a.update(ackOf("seed:project:x", "seed"));
+
+    fake.pauseWrites();
+    const first = a.update(ackOf("pr_ci_red:pr:#1", "alice"));
+    const second = b.update(ackOf("pr_stale:pr:#2", "bob"));
+    await fake.waitForPendingWrites(2);
+    fake.releaseOneWrite(0); // alice commits
+    fake.releaseOneWrite(0); // bob presents a stale sha / no sha and loses
+    await fake.waitForPendingWrites(1);
+    fake.releaseWrites();
+    await Promise.all([first, second]);
+
+    // alice, bob's losing attempt, bob's retry on the fresh state.
+    expect(fake.contentWrites.length).toBeGreaterThanOrEqual(seeded ? 4 : 3);
+    const final = await store(fake).read();
+    expect(Object.keys(final.acks)).toEqual(
+      expect.arrayContaining(["pr_ci_red:pr:#1", "pr_stale:pr:#2"])
+    );
+    expect(final.acks["pr_ci_red:pr:#1"]?.by).toBe("alice");
+    expect(final.acks["pr_stale:pr:#2"]?.by).toBe("bob");
+  });
+
+  it("a snooze and an ack by different writers both survive", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    const a = store(fake);
+    const b = store(fake);
+    await a.update(ackOf("seed:project:x", "seed"));
+    fake.pauseWrites();
+    const p1 = a.update(ackOf("a:issue:#1", "alice"));
+    const p2 = b.update((doc) =>
+      applySnooze(
+        doc,
+        {
+          insightId: "b:issue:#2",
+          by: "bob",
+          until: "2026-03-11T12:00:00.000Z",
+          scoreAtSnooze: 30,
+        },
+        NOW
+      )
+    );
+    await fake.waitForPendingWrites(2);
+    fake.releaseOneWrite(0);
+    fake.releaseOneWrite(0);
+    await fake.waitForPendingWrites(1);
+    fake.releaseWrites();
+    await Promise.all([p1, p2]);
+    const final = await store(fake).read();
+    expect(final.acks["a:issue:#1"]).toBeDefined();
+    expect(final.snoozes["b:issue:#2"]).toBeDefined();
+  });
+
+  it("gives up with a retryable error when it keeps losing the swap, leaving state intact", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    await store(fake).update(ackOf("seed:project:x", "seed"));
+    fake.rejectContentWrites({ status: 409, message: "is at abc but expected def" });
+    await expect(
+      store(fake, { maxWriteAttempts: 3 }).update(ackOf("x:issue:#1", "alice"))
+    ).rejects.toThrow(/3 writes in a row/);
+    fake.rejectContentWrites(undefined);
+    const state = await store(fake).read();
+    expect(state.acks["seed:project:x"]).toBeDefined();
+    expect(state.acks["x:issue:#1"]).toBeUndefined();
+  });
+
+  it("explains a missing contents:write permission", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    fake.rejectContentWrites({ status: 403, message: "Resource not accessible by integration" });
+    await expect(store(fake).update(ackOf("x:issue:#1", "a"))).rejects.toThrow(/contents: write/);
+  });
+
+  it("fails closed on a corrupt state file instead of overwriting it", async () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    await store(fake).update(ackOf("seed:project:x", "seed"));
+    const { rest } = fake.asFactory().getOctokit();
+    const params = { owner: "test-owner", repo: "test-repo", path: INSIGHT_STATE_FILE };
+    const current = await rest.repos.getContent({ ...params, ref: AGENT_REGISTRY_BRANCH });
+    await rest.repos.createOrUpdateFileContents({
+      ...params,
+      branch: AGENT_REGISTRY_BRANCH,
+      message: "corrupt",
+      content: Buffer.from("{not json", "utf8").toString("base64"),
+      sha: (current.data as { sha: string }).sha,
+    });
+    const writesBefore = fake.contentWrites.length;
+    await expect(store(fake).update(ackOf("x:issue:#1", "a"))).rejects.toThrow(/malformed JSON/);
+    expect(fake.contentWrites.length).toBe(writesBefore);
+    expect(fake.fileText(AGENT_REGISTRY_BRANCH, INSIGHT_STATE_FILE)).toBe("{not json");
+  });
+
+  describe("when the agent-registry branch does not exist", () => {
+    it("refuses to create the branch itself (it would break the agent registry)", async () => {
+      const fake = new FakeGitHub();
+      await expect(store(fake).update(ackOf("x:issue:#1", "a"))).rejects.toThrow(
+        /agent-registry branch does not exist/
+      );
+      expect(fake.hasBranch(AGENT_REGISTRY_BRANCH)).toBe(false);
+    });
+
+    it("asks the agent registry to bootstrap, then writes", async () => {
+      const fake = new FakeGitHub();
+      const ensureBranch = vi.fn(async () => {
+        fake.seedRegistry([]);
+      });
+      await store(fake, { ensureBranch }).update(ackOf("x:issue:#1", "alice"));
+      expect(ensureBranch).toHaveBeenCalledTimes(1);
+      expect(fake.fileText(AGENT_REGISTRY_BRANCH, "registry.json")).toBe("[]");
+      expect((await store(fake).read()).acks["x:issue:#1"]?.by).toBe("alice");
+    });
+  });
+});

@@ -1,0 +1,427 @@
+import { assessMilestoneHealth, assessSprintHealth } from "../../../domain/briefs/health";
+import { urgencyFromHoursToBreach } from "../../../domain/insights/scoring";
+import type { SnapshotItem } from "../../../domain/insights/snapshot";
+import type { Insight } from "../../../domain/insights/types";
+import type { Detector } from "./policy";
+import {
+  buildInsight,
+  clamp01,
+  dateOnly,
+  daysSince,
+  isInProgress,
+  isOpen,
+  issueSubject,
+  itemsCompleteness,
+  MS_PER_DAY,
+  MS_PER_HOUR,
+  openBlockers,
+  pointsOrUndefined,
+  projectSubject,
+  ratio,
+  round,
+  toolCall,
+  topBy,
+} from "./support";
+
+/** Slip (days) at which projection-driven urgency saturates; also stands in for "never finishes". */
+const SATURATED_SLIP_DAYS = 14;
+
+/** A milestone that is slipping or overdue. Breach date is projected from recent closes. */
+export const detectMilestoneAtRisk: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const windowMs = t.milestoneThroughputWindowDays * MS_PER_DAY;
+  const out: Insight[] = [];
+
+  for (const milestone of snapshot.milestones) {
+    if (milestone.state !== "open" || milestone.dueOn === undefined || milestone.openIssues === 0) {
+      continue;
+    }
+    const closedInWindow = snapshot.items.filter((item) => {
+      if (item.milestoneNumber !== milestone.number || item.closedAt === undefined) return false;
+      const age = now.getTime() - Date.parse(item.closedAt);
+      return age >= 0 && age <= windowMs;
+    }).length;
+    const rate = closedInWindow / t.milestoneThroughputWindowDays;
+
+    const health = assessMilestoneHealth({
+      milestone: { number: milestone.number, title: milestone.title, dueOn: milestone.dueOn },
+      open: milestone.openIssues,
+      closed: milestone.closedIssues,
+      throughputPerDay: rate,
+      now,
+      atRiskSlipDays: t.milestoneAtRiskSlipDays,
+    });
+    if (health.verdict !== "at_risk" && health.verdict !== "off_track") continue;
+
+    const hoursToDue = (Date.parse(milestone.dueOn) - now.getTime()) / MS_PER_HOUR;
+    const thin = closedInWindow < 3;
+    const confidence =
+      (health.verdict === "off_track" ? 0.9 : 0.6) * (thin ? 0.7 : 1) * itemsCompleteness(snapshot);
+
+    let headline: string;
+    if (health.daysOverdue !== undefined) {
+      headline = `Milestone ${milestone.title} is ${health.daysOverdue}d overdue with ${milestone.openIssues} open`;
+    } else if (health.slipDays !== undefined) {
+      headline = `Milestone ${milestone.title} will miss ${dateOnly(milestone.dueOn)} by ~${health.slipDays}d`;
+    } else {
+      headline = `Milestone ${milestone.title}: ${milestone.openIssues} open, none closed in ${t.milestoneThroughputWindowDays}d`;
+    }
+
+    const next = [
+      toolCall(
+        "manage_milestones",
+        { action: "get_metrics", milestoneId: String(milestone.number), includeIssues: true },
+        "read",
+        "Inspect which open issues keep the milestone from finishing"
+      ),
+    ];
+    if (health.projectedFinish !== undefined) {
+      next.push(
+        toolCall(
+          "manage_milestones",
+          {
+            action: "update",
+            milestoneId: String(milestone.number),
+            dueDate: health.projectedFinish,
+          },
+          "write",
+          "Re-baseline the due date to the projected finish, or cut scope instead"
+        )
+      );
+    }
+
+    out.push(
+      buildInsight(
+        {
+          type: "milestone_at_risk",
+          subject: { kind: "milestone", ref: String(milestone.number), title: milestone.title },
+          impact: Math.max(0.4, ratio(milestone.openIssues, t.milestoneFullImpactItems)),
+          // A far-off due date is not calm when the projection misses it by a wide margin.
+          urgency: Math.max(
+            urgencyFromHoursToBreach(hoursToDue),
+            0.3 +
+              0.6 *
+                ratio(
+                  health.slipDays ?? (rate === 0 ? SATURATED_SLIP_DAYS : 0),
+                  SATURATED_SLIP_DAYS
+                )
+          ),
+          confidence,
+          headline,
+          evidence: [
+            {
+              metric: "slip_days",
+              value: health.slipDays ?? health.daysOverdue ?? 0,
+              threshold: 0,
+            },
+            { metric: "open_issues", value: milestone.openIssues },
+            {
+              metric: "throughput_per_day",
+              value: round(rate),
+              window: `${t.milestoneThroughputWindowDays}d`,
+            },
+          ],
+          ...(health.projectedFinish
+            ? {
+                forecast: {
+                  breachAt: health.projectedFinish,
+                  confidence: thin ? "low" : "medium",
+                } as const,
+              }
+            : {}),
+          roles: ["exec", "pm", "em"],
+          next,
+        },
+        policy,
+        now
+      )
+    );
+  }
+  return out;
+};
+
+/** The running sprint is behind its ideal burndown and will spill. */
+export const detectSprintOffTrack: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const out: Insight[] = [];
+
+  for (const iteration of snapshot.iterations) {
+    if (iteration.done) continue;
+    const start = Date.parse(iteration.startDate);
+    const end = start + iteration.durationDays * MS_PER_DAY;
+    if (Number.isNaN(start) || now.getTime() < start || now.getTime() >= end) continue;
+
+    const inSprint = snapshot.items.filter((i) => i.sprint?.iterationId === iteration.id);
+    if (inSprint.length === 0) continue;
+    const allPointed = inSprint.every((i) => pointsOrUndefined(i) !== undefined);
+    const unit = allPointed ? "points" : "items";
+    const weight = (i: SnapshotItem): number => (allPointed ? (pointsOrUndefined(i) ?? 0) : 1);
+    const scope = inSprint.reduce((sum, i) => sum + weight(i), 0);
+    const completed = inSprint.filter((i) => !isOpen(i)).reduce((sum, i) => sum + weight(i), 0);
+
+    const health = assessSprintHealth({
+      sprint: {
+        id: iteration.id,
+        title: iteration.title,
+        startsAt: new Date(start).toISOString(),
+        endsAt: new Date(end).toISOString(),
+      },
+      unit,
+      scope,
+      completed,
+      now,
+      tolerance: { onTrack: t.sprintBehindOnTrack, atRisk: t.sprintBehindAtRisk },
+    });
+    if (health.verdict !== "at_risk" && health.verdict !== "off_track") continue;
+
+    const elapsed = clamp01((now.getTime() - start) / (end - start));
+    out.push(
+      buildInsight(
+        {
+          type: "sprint_off_track",
+          subject: { kind: "sprint", ref: iteration.id, title: iteration.title },
+          impact: Math.max(0.3, ratio(health.projectedSpill, scope)),
+          urgency: urgencyFromHoursToBreach((end - now.getTime()) / MS_PER_HOUR),
+          confidence: (0.4 + 0.5 * elapsed) * itemsCompleteness(snapshot),
+          headline: `Sprint ${iteration.title} is ${health.burndown.delta} ${unit} behind; ~${health.projectedSpill} will spill`,
+          evidence: [
+            {
+              metric: "behind_ideal",
+              value: health.burndown.delta,
+              threshold: round(scope * t.sprintBehindOnTrack),
+              window: unit,
+            },
+            { metric: "projected_spill", value: health.projectedSpill, window: unit },
+            { metric: "days_left", value: health.daysLeft },
+          ],
+          forecast: {
+            breachAt: new Date(end).toISOString(),
+            confidence: elapsed < 0.25 ? "low" : elapsed < 0.6 ? "medium" : "high",
+          },
+          roles: ["pm", "em"],
+          next: [
+            toolCall(
+              "analytics",
+              {
+                action: "sprint_burndown",
+                projectId: snapshot.meta.projectId,
+                sprintId: iteration.id,
+              },
+              "read",
+              "See the burndown and which scope was added mid-sprint"
+            ),
+            toolCall(
+              "manage_sprints",
+              { action: "get_metrics", projectId: snapshot.meta.projectId, sprintId: iteration.id },
+              "read",
+              "Check sprint metrics before cutting scope"
+            ),
+          ],
+        },
+        policy,
+        now
+      )
+    );
+  }
+  return out;
+};
+
+/** Items closed per week fell sharply against the recent baseline. */
+export const detectThroughputDrop: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const recentMs = t.throughputRecentDays * MS_PER_DAY;
+  const baselineMs = t.throughputBaselineDays * MS_PER_DAY;
+
+  let recent = 0;
+  let baseline = 0;
+  for (const item of snapshot.items) {
+    if (item.closedAt === undefined) continue;
+    const age = now.getTime() - Date.parse(item.closedAt);
+    if (age < 0) continue;
+    if (age <= recentMs) recent += 1;
+    else if (age <= recentMs + baselineMs) baseline += 1;
+  }
+  const baselinePerWeek = (baseline / t.throughputBaselineDays) * 7;
+  const recentPerWeek = (recent / t.throughputRecentDays) * 7;
+  if (baselinePerWeek < t.throughputMinBaselinePerWeek) return [];
+  const drop = 1 - recentPerWeek / baselinePerWeek;
+  if (drop < t.throughputDropFraction) return [];
+
+  return [
+    buildInsight(
+      {
+        type: "throughput_drop",
+        subject: projectSubject(snapshot),
+        impact: clamp01(drop),
+        urgency: 0.5,
+        confidence: Math.min(1, 0.4 + baselinePerWeek / 20) * itemsCompleteness(snapshot),
+        headline: `Throughput fell ${Math.round(drop * 100)}%: ${round(recentPerWeek, 1)}/week now vs ${round(baselinePerWeek, 1)}/week before`,
+        evidence: [
+          {
+            metric: "closed_per_week_recent",
+            value: round(recentPerWeek, 1),
+            threshold: round(baselinePerWeek * (1 - t.throughputDropFraction), 1),
+            window: `${t.throughputRecentDays}d`,
+          },
+          {
+            metric: "closed_per_week_baseline",
+            value: round(baselinePerWeek, 1),
+            window: `${t.throughputBaselineDays}d`,
+          },
+          { metric: "drop_fraction", value: round(drop), threshold: t.throughputDropFraction },
+        ],
+        roles: ["exec", "pm", "em"],
+        next: [
+          toolCall(
+            "analytics",
+            {
+              action: "throughput",
+              projectId: snapshot.meta.projectId,
+              sinceDays: t.throughputRecentDays + t.throughputBaselineDays,
+              bucket: "week",
+            },
+            "read",
+            "See the weekly throughput trend"
+          ),
+          toolCall(
+            "agent_manage",
+            { action: "get_swarm_status", staleAfterMinutes: policy.stale.defaultMinutes },
+            "read",
+            "Check whether agents are idle, stale or blocked"
+          ),
+        ],
+      },
+      policy,
+      now
+    ),
+  ];
+};
+
+function p90(sortedAscending: number[]): number {
+  const idx = Math.max(0, Math.ceil(0.9 * sortedAscending.length) - 1);
+  return sortedAscending[idx] ?? 0;
+}
+
+/** An in-progress item is far older than recent items took to close. */
+export const detectCycleTimeOutlier: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const windowMs = t.cycleTimeWindowDays * MS_PER_DAY;
+  const samples: number[] = [];
+  for (const item of snapshot.items) {
+    if (item.closedAt === undefined) continue;
+    const sinceClose = now.getTime() - Date.parse(item.closedAt);
+    if (sinceClose < 0 || sinceClose > windowMs) continue;
+    samples.push(Date.parse(item.closedAt) - Date.parse(item.createdAt));
+  }
+  if (samples.length < t.cycleTimeMinSamples) return [];
+  samples.sort((a, b) => a - b);
+  const thresholdMs = Math.max(
+    p90(samples) * t.cycleTimeP90Multiple,
+    t.cycleTimeMinAgeDays * MS_PER_DAY
+  );
+  const thresholdDays = thresholdMs / MS_PER_DAY;
+
+  const outliers = snapshot.items
+    .filter((i) => isInProgress(i) && openBlockers(i).length === 0)
+    .map((item) => ({ item, ageDays: daysSince(item.createdAt, now) }))
+    .filter((o) => o.ageDays * MS_PER_DAY > thresholdMs);
+
+  return topBy(outliers, (o) => o.ageDays, t.maxInsightsPerType).map(({ item, ageDays }) =>
+    buildInsight(
+      {
+        type: "cycle_time_outlier",
+        subject: issueSubject(item),
+        impact: 0.4 + 0.6 * ratio(ageDays / thresholdDays - 1, 3),
+        urgency: 0.5,
+        confidence: Math.min(0.9, 0.4 + samples.length / 40) * itemsCompleteness(snapshot),
+        headline: `#${item.number} in progress ${Math.round(ageDays)}d, typical finish is under ${Math.round(thresholdDays)}d`,
+        evidence: [
+          {
+            metric: "age_days",
+            value: round(ageDays, 1),
+            threshold: round(thresholdDays, 1),
+          },
+          { metric: "closed_samples", value: samples.length, window: `${t.cycleTimeWindowDays}d` },
+        ],
+        roles: ["em", "orchestrator"],
+        next: [
+          toolCall(
+            "manage_issues",
+            { action: "get", issueId: String(item.number) },
+            "read",
+            "Read the issue and its recent activity"
+          ),
+          toolCall(
+            "agent_work",
+            { action: "get_task_context", issueNumber: item.number },
+            "read",
+            "Get the task context to unblock or split the work"
+          ),
+        ],
+      },
+      policy,
+      now
+    )
+  );
+};
+
+/** One owner carries more in-progress items than the WIP limit. */
+export const detectWipOverload: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const byOwner = new Map<string, SnapshotItem[]>();
+  for (const item of snapshot.items) {
+    if (!isInProgress(item)) continue;
+    const owners = item.claimedBy ? [item.claimedBy] : item.assignees;
+    for (const owner of owners) {
+      const list = byOwner.get(owner) ?? [];
+      list.push(item);
+      byOwner.set(owner, list);
+    }
+  }
+  const knownAgents = new Set(snapshot.agents.map((a) => a.id));
+
+  const overloaded = [...byOwner.entries()].filter(([, items]) => items.length > t.wipLimit);
+  return topBy(overloaded, ([, items]) => items.length, t.maxInsightsPerType).map(
+    ([owner, items]) => {
+      const next = [
+        toolCall(
+          "manage_issues",
+          { action: "list", assignee: owner, status: "open" },
+          "read",
+          `List everything ${owner} has open`
+        ),
+      ];
+      if (knownAgents.has(owner)) {
+        next.push(
+          toolCall(
+            "agent_manage",
+            {
+              action: "rebalance_workload",
+              projectId: snapshot.meta.projectId,
+              agentIds: [owner],
+              dryRun: true,
+            },
+            "read",
+            "Preview moving work off the overloaded agent (dry run)"
+          )
+        );
+      }
+      return buildInsight(
+        {
+          type: "wip_overload",
+          subject: { kind: "agent", ref: owner },
+          impact: 0.4 + 0.6 * ratio(items.length - t.wipLimit, t.wipLimit),
+          urgency: 0.5,
+          confidence: 0.8 * itemsCompleteness(snapshot),
+          headline: `${owner} has ${items.length} items in progress (limit ${t.wipLimit})`,
+          evidence: [{ metric: "in_progress_items", value: items.length, threshold: t.wipLimit }],
+          related: items.slice(0, 5).map(issueSubject),
+          roles: ["em", "orchestrator"],
+          next,
+        },
+        policy,
+        now
+      );
+    }
+  );
+};
