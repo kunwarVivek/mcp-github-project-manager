@@ -28,7 +28,7 @@ exactly like `pnpm run <script>`, and `npm test` like `pnpm test`.
 | E2E (mock) | `pnpm run test:e2e` · tools `pnpm run test:e2e:tools` |
 | E2E (live API) | `E2E_REAL_API=true pnpm run test:e2e:tools:real` · agent orchestration tiers: `pnpm run test:e2e:smoke` (~242 GraphQL pts) · `pnpm run test:e2e:full` (~4,500 of 5,000/h) |
 | E2E runner | `pnpm run e2e` — `--suite <name>`, `--real-api`, `--json <path>` (never `--testPathPattern`: Vitest 5 rejects it) |
-| Action sweep | `pnpm run test:e2e:sweep` · gate `pnpm run test:e2e:coverage` — every one of the <!-- count:actions -->191<!-- /count --> actions, no credentials needed |
+| Action sweep | `pnpm run test:e2e:sweep` · gate `pnpm run test:e2e:coverage` — every one of the <!-- count:actions -->193<!-- /count --> actions, no credentials needed |
 | Coverage | `pnpm run test:coverage` |
 | Lint / format | `pnpm run lint` (Biome) · `pnpm run format` |
 | Inspect MCP server | `pnpm run inspect` |
