@@ -14,7 +14,7 @@ Operators need to see what the server did (traces), who changed what (audit), an
 - **Tracing is opt-in.** With `OTEL_EXPORTER_OTLP_ENDPOINT` set (and optionally `OTEL_SERVICE_NAME`), `ToolDispatcher` runs each call inside a `tool.<name>` span (`tool.name`, `tool.action`, `agent.id` attributes) exported over OTLP/HTTP. With it unset nothing is exported and no collector is needed.
 - **Audit is separate from tracing.** The mutation audit log (ADR-009) is a local append-only file, not an OTel signal, so it works with no collector.
 - **Lifecycle.** Both flush in graceful shutdown.
-- **HTTP surface hardening** (same operational pass): the webhook/SSE server binds `127.0.0.1` by default (`WEBHOOK_HOST`), `/events/*` requires `EVENTS_AUTH_TOKEN` (fail closed with 503; `EVENTS_ALLOW_UNAUTHENTICATED=true` is a dev opt-out), `X-Forwarded-For` is honored only from `WEBHOOK_TRUSTED_PROXIES`, and webhook signatures fail closed.
+- **HTTP surface hardening** (same operational pass): the webhook/SSE server binds `127.0.0.1` by default (`HTTP_HOST`), `/events/*` requires `EVENTS_AUTH_TOKEN` (fail closed with 503; `EVENTS_ALLOW_UNAUTHENTICATED=true` is a dev opt-out), `X-Forwarded-For` is honored only from `HTTP_TRUSTED_PROXIES`, and webhook signatures fail closed.
 
 ## Consequences
 

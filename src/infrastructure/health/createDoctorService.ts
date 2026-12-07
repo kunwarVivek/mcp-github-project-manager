@@ -12,13 +12,13 @@ import {
   CACHE_DIRECTORY,
   EVENTS_ALLOW_UNAUTHENTICATED,
   getSecret,
+  HTTP_HOST,
   MCP_DENY_ACTIONS,
   MCP_READ_ONLY,
   OAUTH_ISSUER,
   RATE_LIMIT_FLOOR,
   SSE_ENABLED,
   WEBHOOK_ALLOW_UNSIGNED,
-  WEBHOOK_HOST,
   WEBHOOK_SECRET,
 } from "../../env";
 import {
@@ -40,7 +40,7 @@ export function doctorConfigFromEnv(): DoctorConfig {
     eventsAllowUnauthenticated: EVENTS_ALLOW_UNAUTHENTICATED,
     webhookSecretConfigured: WEBHOOK_SECRET !== "",
     webhookAllowUnsigned: WEBHOOK_ALLOW_UNSIGNED,
-    webhookHost: WEBHOOK_HOST,
+    webhookHost: HTTP_HOST,
     auditEnabled: AUDIT_LOG_ENABLED,
     readOnly: MCP_READ_ONLY,
     denyActions: MCP_DENY_ACTIONS.split(",")

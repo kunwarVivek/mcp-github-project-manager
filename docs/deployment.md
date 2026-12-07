@@ -141,7 +141,7 @@ EVENTS_AUTH_TOKEN=$(openssl rand -hex 32) WEBHOOK_SECRET=$(openssl rand -hex 32)
   verifies GitHub's HMAC signature on webhooks. The container exits at start
   with a message if either is empty.
 - The listener binds `0.0.0.0` inside the container and the port
-  (`WEBHOOK_PORT`, default `3001`) is published. Put TLS and network
+  (`HTTP_PORT`, default `3001`) is published. Put TLS and network
   restrictions in front of it; do not expose it bare to the internet.
 - Healthcheck: `GET /health`. Anonymous callers get `{status}` only; stats need
   the bearer token.
@@ -282,9 +282,9 @@ A partial App configuration falls through to the next credential rather than fai
 | `SECRETS_DIR` | Load secrets from mounted files (Docker/k8s `/run/secrets`); precedes env vars |
 | `WEBHOOK_SECRET` | Webhook HMAC secret (signature validation fails closed) |
 | `WEBHOOK_ALLOW_UNSIGNED` | Accept unsigned webhooks when no secret is set — trusted dev only |
-| `WEBHOOK_PORT` | Webhook server port (default: 3001) |
-| `WEBHOOK_HOST` | Bind address (default: `127.0.0.1`). Set `0.0.0.0` explicitly to expose the listener; containers publishing the port need it |
-| `WEBHOOK_TRUSTED_PROXIES` | Comma-separated proxy IPs whose `X-Forwarded-For` is trusted for rate limiting (default: none) |
+| `HTTP_PORT` | HTTP server port (default: 3001) |
+| `HTTP_HOST` | Bind address (default: `127.0.0.1`). Set `0.0.0.0` explicitly to expose the listener; containers publishing the port need it |
+| `HTTP_TRUSTED_PROXIES` | Comma-separated proxy IPs whose `X-Forwarded-For` is trusted for rate limiting (default: none) |
 | `EVENTS_AUTH_TOKEN` | Bearer token required on `/events/*`; unset => those routes return 503 |
 | `EVENTS_ALLOW_UNAUTHENTICATED` | Serve `/events/*` without a token — trusted dev only (default: `false`) |
 | `SSE_ENABLED` | Enable Server-Sent Events (default: `true`) |
@@ -367,7 +367,7 @@ GitHub API has rate limits:
   `Authorization: Bearer $EVENTS_AUTH_TOKEN` and returns 503 when no token is
   configured (opt out with `EVENTS_ALLOW_UNAUTHENTICATED=true`, dev only).
 - `X-Forwarded-For` is ignored for rate limiting unless the socket peer is listed
-  in `WEBHOOK_TRUSTED_PROXIES`.
+  in `HTTP_TRUSTED_PROXIES`.
 - Logs are redacted — token/secret-shaped keys are stripped and credential-shaped
   values (GitHub/API tokens, JWTs) are scrubbed from every log sink; the GitHub
   config object holds no token material.
@@ -380,7 +380,7 @@ GitHub API has rate limits:
   `EVENTS_ALLOW_UNAUTHENTICATED=true` opts out (trusted dev only).
   `POST /webhooks/github` is unchanged (HMAC only).
 - **Behind a reverse proxy / load balancer:** list the proxy's exact IP(s) in
-  `WEBHOOK_TRUSTED_PROXIES`. The rate limiter otherwise keys on the socket peer
+  `HTTP_TRUSTED_PROXIES`. The rate limiter otherwise keys on the socket peer
   address and ignores `X-Forwarded-For`, so all clients would share the proxy's
   bucket.
 - `WEBHOOK_ALLOWED_ORIGINS=*` aborts startup while `EVENTS_AUTH_TOKEN` or

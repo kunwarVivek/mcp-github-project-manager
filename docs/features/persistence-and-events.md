@@ -189,7 +189,7 @@ const missedEvents = await eventStore.getEventsFromTimestamp('2025-01-15T10:00:0
 HTTP server for receiving GitHub webhooks and serving SSE connections:
 
 ```typescript
-// Start webhook server
+// Start HTTP server
 await webhookServer.start(); // Listens on port 3001
 
 // Endpoints:
@@ -204,8 +204,8 @@ All `/events/*` routes require `Authorization: Bearer $EVENTS_AUTH_TOKEN`; with 
 token configured they fail closed with HTTP 503 (`EVENTS_ALLOW_UNAUTHENTICATED=true`
 disables the check for trusted local development only). `/webhooks/github` is
 authenticated by its HMAC signature and `/health` is open. The listener binds
-`127.0.0.1` unless `WEBHOOK_HOST` is set, and honors `X-Forwarded-For` only from
-`WEBHOOK_TRUSTED_PROXIES`.
+`127.0.0.1` unless `HTTP_HOST` is set, and honors `X-Forwarded-For` only from
+`HTTP_TRUSTED_PROXIES`.
 
 ## Configuration
 
@@ -221,7 +221,7 @@ SYNC_RESOURCES=PROJECT,MILESTONE,ISSUE,SPRINT  # Resource types to sync
 
 # Event System Configuration
 WEBHOOK_SECRET=your-webhook-secret   # GitHub webhook secret for validation
-WEBHOOK_PORT=3001                   # Webhook server port
+HTTP_PORT=3001                   # HTTP server port
 SSE_ENABLED=true                    # Enable Server-Sent Events
 EVENT_RETENTION_DAYS=7              # Event storage retention period
 MAX_EVENTS_IN_MEMORY=1000          # Maximum events in memory buffer
@@ -411,7 +411,7 @@ WEBHOOK_SECRET=your-actual-secret mcp-github-project-manager
 
 **Events not being received:**
 ```bash
-# Check webhook server is running and accessible
+# Check HTTP server is running and accessible
 curl http://localhost:3001/health
 
 # Verify GitHub webhook configuration points to correct URL

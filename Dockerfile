@@ -92,7 +92,7 @@ ENV NODE_OPTIONS="--no-warnings"
 # no listener, so a live process is all there is to check. Otherwise probe the
 # HTTP server's anonymous /health endpoint.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "if(process.env.SSE_ENABLED==='false'&&!process.env.WEBHOOK_SECRET)process.exit(0);fetch('http://127.0.0.1:'+(process.env.WEBHOOK_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" || exit 1
+  CMD node -e "if(process.env.SSE_ENABLED==='false'&&!process.env.WEBHOOK_SECRET)process.exit(0);fetch('http://127.0.0.1:'+(process.env.HTTP_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" || exit 1
 
 USER mcpuser
 

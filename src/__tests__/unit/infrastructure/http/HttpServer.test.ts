@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventStore } from "../../../../infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../infrastructure/events/GitHubWebhookHandler";
-import { WebhookServer } from "../../../../infrastructure/http/WebhookServer";
+import { HttpServer } from "../../../../infrastructure/http/HttpServer";
 import type { ILogger } from "../../../../infrastructure/logger/index";
 import type { SecurityAuditLog } from "../../../../infrastructure/observability/SecurityAuditLog";
 
@@ -19,12 +19,12 @@ vi.mock("../../../../env", async () => {
     WEBHOOK_RATE_LIMIT: 5,
     WEBHOOK_RATE_WINDOW_MS: 1000,
     // Ephemeral port so the bind-host test never collides with a real listener.
-    WEBHOOK_PORT: 0,
+    HTTP_PORT: 0,
     getSecret: (name: string) => secrets.values.get(name),
   };
 });
 
-/** Minimal stand-in for `http.IncomingMessage`, covering only what WebhookServer reads. */
+/** Minimal stand-in for `http.IncomingMessage`, covering only what HttpServer reads. */
 interface MockRequest extends EventEmitter {
   headers: Record<string, string>;
   socket: { remoteAddress: string };
@@ -80,7 +80,7 @@ function createMockRes(): MockResponse {
   return res;
 }
 
-/** Mirrors the GitHubWebhookHandler surface WebhookServer depends on. */
+/** Mirrors the GitHubWebhookHandler surface HttpServer depends on. */
 interface WebhookHandlerMock {
   validateSignature: (payload: string, signature: string) => Promise<boolean>;
   validateWebhookPayload: (eventType: string, payload: unknown) => boolean;
@@ -93,7 +93,7 @@ interface WebhookHandlerMock {
   processWebhookEvent: (event: unknown) => Promise<{ success: boolean; events: unknown[] }>;
 }
 
-/** Mirrors the EventSubscriptionManager surface WebhookServer depends on. */
+/** Mirrors the EventSubscriptionManager surface HttpServer depends on. */
 interface SubscriptionManagerMock {
   on: (event: string, listener: (...args: unknown[]) => void) => void;
   subscribe: (subscription: unknown) => string;
@@ -102,7 +102,7 @@ interface SubscriptionManagerMock {
   getStats: () => unknown;
 }
 
-/** Mirrors the EventStore surface WebhookServer depends on. */
+/** Mirrors the EventStore surface HttpServer depends on. */
 interface EventStoreMock {
   storeEvents: (events: unknown[]) => Promise<void>;
   getEventsFromTimestamp: (timestamp: string, limit?: number) => Promise<unknown[]>;
@@ -114,7 +114,7 @@ interface EventStoreMock {
   getStats: () => Promise<unknown>;
 }
 
-/** Mirrors the SecurityAuditLog surface WebhookServer depends on. */
+/** Mirrors the SecurityAuditLog surface HttpServer depends on. */
 interface SecurityAuditLogMock {
   record: (event: unknown) => void;
   getCounters: () => Record<string, number>;
@@ -124,36 +124,34 @@ interface SecurityAuditLogMock {
 }
 
 /** The private HTTP-handling surface under test, narrowed from the real instance. */
-interface WebhookServerInternals {
+interface HttpServerInternals {
   setCORSHeaders(req: MockRequest, res: MockResponse): void;
   resolveAllowedOrigin(req: MockRequest): string | undefined;
   isRateLimited(ip: string): boolean;
   readRequestBody(req: MockRequest): Promise<string>;
   setSecurityHeaders(res: MockResponse): void;
-  handleGitHubWebhook(req: MockRequest, res: MockResponse): Promise<void>;
-  trackDelivery(delivery: string): void;
   handleRequest(req: MockRequest, res: MockResponse): Promise<void>;
   evictExpiredRateLimits(now?: number): void;
   rateLimitMap: Map<string, unknown>;
   server?: { address(): { address: string; port: number } | string | null };
 }
 
-// WebhookServer's HTTP handling is intentionally private; these tests exercise
+// HttpServer's HTTP handling is intentionally private; these tests exercise
 // it directly through a narrowed view of the same instance instead of driving
 // a real http.Server per scenario. The real methods only ever touch the
 // members MockRequest/MockResponse implement, so the cast is safe in practice
 // even though it can't be expressed as a structural subtype.
-function internals(server: WebhookServer): WebhookServerInternals {
-  return server as unknown as WebhookServerInternals;
+function internals(server: HttpServer): HttpServerInternals {
+  return server as unknown as HttpServerInternals;
 }
 
-describe("WebhookServer", () => {
+describe("HttpServer", () => {
   let webhookHandler: WebhookHandlerMock;
   let subscriptionManager: SubscriptionManagerMock;
   let eventStore: EventStoreMock;
   let logger: ILogger;
   let securityLog: SecurityAuditLogMock;
-  let server: WebhookServer;
+  let server: HttpServer;
 
   beforeEach(() => {
     webhookHandler = {
@@ -185,10 +183,10 @@ describe("WebhookServer", () => {
       reset: vi.fn(),
     };
 
-    // Test doubles implement only the public surface WebhookServer calls; the
+    // Test doubles implement only the public surface HttpServer calls; the
     // real collaborator classes carry private fields these object literals
     // structurally can't match, so the DI boundary needs an unchecked cast.
-    server = new WebhookServer(
+    server = new HttpServer(
       webhookHandler as unknown as GitHubWebhookHandler,
       subscriptionManager as unknown as EventSubscriptionManager,
       eventStore as unknown as EventStore,
@@ -315,12 +313,12 @@ describe("WebhookServer", () => {
     });
   });
 
-  describe("handleGitHubWebhook - content-type validation", () => {
+  describe("POST /webhooks/github - content-type validation", () => {
     it("rejects a non-JSON content type with 415 and logs the security event", async () => {
       const req = createMockReq({ "content-type": "text/plain" });
       const res = createMockRes();
 
-      await internals(server).handleGitHubWebhook(req, res);
+      await internals(server).handleRequest(req, res);
 
       expect(res.statusCode).toBe(415);
       expect(JSON.parse(res.body ?? "")).toEqual({
@@ -336,38 +334,34 @@ describe("WebhookServer", () => {
     });
   });
 
-  describe("handleGitHubWebhook - idempotency", () => {
-    it("short-circuits a duplicate delivery ID as deduplicated, without validating the signature", async () => {
-      internals(server).trackDelivery("delivery-abc");
-
+  describe("POST /webhooks/github - idempotency", () => {
+    async function deliver(delivery: string): Promise<MockResponse> {
       const req = createMockReq({
         "content-type": "application/json",
         "x-github-event": "push",
-        "x-github-delivery": "delivery-abc",
+        "x-github-delivery": delivery,
       });
       const res = createMockRes();
-
-      const promise = internals(server).handleGitHubWebhook(req, res);
-      req.emit("end");
-      await promise;
-
-      expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body ?? "")).toEqual({ success: true, deduplicated: true });
-      expect(webhookHandler.validateSignature).not.toHaveBeenCalled();
-    });
-
-    it("processes a fresh delivery ID normally (not deduplicated)", async () => {
-      const req = createMockReq({
-        "content-type": "application/json",
-        "x-github-event": "push",
-        "x-github-delivery": "delivery-new",
-      });
-      const res = createMockRes();
-
-      const promise = internals(server).handleGitHubWebhook(req, res);
+      const promise = internals(server).handleRequest(req, res);
       req.emit("data", Buffer.from("{}"));
       req.emit("end");
       await promise;
+      return res;
+    }
+
+    it("short-circuits a redelivered delivery ID as deduplicated, without validating the signature again", async () => {
+      await deliver("delivery-abc");
+      expect(webhookHandler.validateSignature).toHaveBeenCalledTimes(1);
+
+      const res = await deliver("delivery-abc");
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body ?? "")).toEqual({ success: true, deduplicated: true });
+      expect(webhookHandler.validateSignature).toHaveBeenCalledTimes(1);
+    });
+
+    it("processes a fresh delivery ID normally (not deduplicated)", async () => {
+      const res = await deliver("delivery-new");
 
       expect(webhookHandler.validateSignature).toHaveBeenCalledTimes(1);
       expect(res.statusCode).toBe(200);
@@ -448,7 +442,7 @@ describe("WebhookServer", () => {
     });
 
     it("allows unauthenticated access only with the explicit opt-out, and warns", async () => {
-      const open = new WebhookServer(
+      const open = new HttpServer(
         webhookHandler as unknown as GitHubWebhookHandler,
         subscriptionManager as unknown as EventSubscriptionManager,
         eventStore as unknown as EventStore,
@@ -467,7 +461,7 @@ describe("WebhookServer", () => {
 
   describe("client IP resolution for rate limiting", () => {
     function limitedServer(trustedProxies?: string[]) {
-      return new WebhookServer(
+      return new HttpServer(
         webhookHandler as unknown as GitHubWebhookHandler,
         subscriptionManager as unknown as EventSubscriptionManager,
         eventStore as unknown as EventStore,
@@ -477,7 +471,7 @@ describe("WebhookServer", () => {
       );
     }
 
-    async function hit(s: WebhookServer, socketIp: string, xff: string, times: number) {
+    async function hit(s: HttpServer, socketIp: string, xff: string, times: number) {
       let last: MockResponse | undefined;
       for (let i = 0; i < times; i++) {
         const req = createMockReq({ "x-forwarded-for": xff }, socketIp);

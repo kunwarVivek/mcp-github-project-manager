@@ -12,7 +12,7 @@ import {
 } from "../../../../../infrastructure/http/auth/createInboundAuthenticator";
 import type { InboundAuthenticator } from "../../../../../infrastructure/http/auth/InboundAuthenticator";
 import { OAuthResourceServerAuthenticator } from "../../../../../infrastructure/http/auth/OAuthResourceServerAuthenticator";
-import { WebhookServer } from "../../../../../infrastructure/http/WebhookServer";
+import { HttpServer } from "../../../../../infrastructure/http/HttpServer";
 import type { ILogger } from "../../../../../infrastructure/logger/index";
 
 const KID = "test-key-1";
@@ -67,7 +67,7 @@ describe("inbound HTTP authentication", () => {
   let signingKey: CryptoKey;
   let authServer: FakeAuthorizationServer;
   let logger: ILogger;
-  let started: WebhookServer[];
+  let started: HttpServer[];
 
   // The global setup file blocks all real network I/O via nock. These tests
   // drive real loopback servers (port 0), so allow loopback only; external
@@ -167,7 +167,7 @@ describe("inbound HTTP authentication", () => {
       })),
       getStats: vi.fn(async () => ({ totalEvents: 7 })),
     };
-    const server = new WebhookServer(
+    const server = new HttpServer(
       webhookHandler as unknown as GitHubWebhookHandler,
       subscriptionManager as unknown as EventSubscriptionManager,
       eventStore as unknown as EventStore,

@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No unreleased changes.
+### Changed
+- **Breaking:** `WebhookServer` is now `HttpServer`, the single HTTP listener, with endpoints registered as route modules (`src/infrastructure/http/routes/`). Environment variables renamed with no aliases: `WEBHOOK_PORT` -> `HTTP_PORT`, `WEBHOOK_HOST` -> `HTTP_HOST`, `WEBHOOK_TRUSTED_PROXIES` -> `HTTP_TRUSTED_PROXIES`. `WEBHOOK_SECRET` and the other `WEBHOOK_*` settings are unchanged.
+- A known path requested with an unsupported method now answers `405` with an `Allow` header (previously `404`); unknown `/events/*` paths still answer `404` only after authentication.
 
 ## [5.1.1] - 2026-11-05
 

@@ -14,10 +14,7 @@ import type { EventStore } from "../../../../infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../infrastructure/events/GitHubWebhookHandler";
 import { RejectAllAuthenticator } from "../../../../infrastructure/http/auth/createInboundAuthenticator";
-import {
-  WebhookServer,
-  type WebhookServerOptions,
-} from "../../../../infrastructure/http/WebhookServer";
+import { HttpServer, type HttpServerOptions } from "../../../../infrastructure/http/HttpServer";
 import type { ILogger } from "../../../../infrastructure/logger/index";
 import type { SecurityAuditLog } from "../../../../infrastructure/observability/SecurityAuditLog";
 
@@ -31,10 +28,10 @@ vi.mock("../../../../env", async () => {
   };
 });
 
-describe("WebhookServer hardening", () => {
+describe("HttpServer hardening", () => {
   let logger: ILogger;
   let record: Mock;
-  let started: WebhookServer[];
+  let started: HttpServer[];
 
   // The global setup blocks network I/O via nock; these tests drive real
   // loopback servers, so allow loopback only.
@@ -56,11 +53,11 @@ describe("WebhookServer hardening", () => {
     for (const server of started) await server.stop();
   });
 
-  function build(options: Partial<WebhookServerOptions> = {}): WebhookServer {
+  function build(options: Partial<HttpServerOptions> = {}): HttpServer {
     const webhookHandler = {};
     const subscriptionManager = { on: vi.fn(), getStats: vi.fn(() => ({ totalSubscriptions: 0 })) };
     const eventStore = { getStats: vi.fn(async () => ({ totalEvents: 0 })) };
-    return new WebhookServer(
+    return new HttpServer(
       webhookHandler as unknown as GitHubWebhookHandler,
       subscriptionManager as unknown as EventSubscriptionManager,
       eventStore as unknown as EventStore,
@@ -78,7 +75,7 @@ describe("WebhookServer hardening", () => {
     );
   }
 
-  async function start(options: Partial<WebhookServerOptions> = {}): Promise<string> {
+  async function start(options: Partial<HttpServerOptions> = {}): Promise<string> {
     const server = build(options);
     await server.start();
     started.push(server);

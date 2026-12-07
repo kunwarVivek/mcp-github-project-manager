@@ -53,7 +53,7 @@ export class MCPToolTestUtils {
       GITHUB_OWNER: process.env.GITHUB_OWNER || "test-owner",
       GITHUB_REPO: process.env.GITHUB_REPO || "test-repo",
       // These suites exercise the stdio protocol, not webhooks. Without this
-      // every spawned server binds WEBHOOK_PORT (default 3001); Vitest runs
+      // every spawned server binds HTTP_PORT (default 3001); Vitest runs
       // files in parallel, so they collided and failed nondeterministically.
       SSE_ENABLED: "false",
     };

@@ -19,6 +19,7 @@ import {
   GITHUB_REPO,
   getGhCliTokenSource,
   getSecret,
+  HTTP_PORT,
   INSIGHT_PROJECT_ID,
   INSIGHT_PUSH_INTERVAL_MS,
   OAUTH_AUDIENCE,
@@ -29,7 +30,6 @@ import {
   SSE_ENABLED,
   SYNC_ENABLED,
   SYNC_TIMEOUT_MS,
-  WEBHOOK_PORT,
   WEBHOOK_SECRET,
 } from "./env";
 import type { ResourceCache } from "./infrastructure/cache/ResourceCache";
@@ -49,7 +49,7 @@ import { warnOnMissingGhScopes } from "./infrastructure/github/auth/gh/ghScopeWa
 import { resolveGitHubAuth } from "./infrastructure/github/auth/resolveGitHubAuth";
 import type { GitHubRepositoryFactory } from "./infrastructure/github/GitHubRepositoryFactory";
 import { createInboundAuthenticator } from "./infrastructure/http/auth/createInboundAuthenticator";
-import { WebhookServer } from "./infrastructure/http/WebhookServer";
+import { HttpServer } from "./infrastructure/http/HttpServer";
 import { getIdempotencyStore } from "./infrastructure/idempotency/IdempotencyStore";
 import type { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, logger, redactSecretPatterns } from "./infrastructure/logger/index";
@@ -108,7 +108,7 @@ class GitHubProjectManagerServer {
   private webhookHandler: GitHubWebhookHandler;
   private subscriptionManager: EventSubscriptionManager;
   private eventStore: EventStore;
-  private webhookServer?: WebhookServer;
+  private httpServer?: HttpServer;
   private gracefulShutdown: GracefulShutdown;
 
   // Observability
@@ -467,18 +467,18 @@ class GitHubProjectManagerServer {
   }
 
   /**
-   * Initialize webhook server
+   * Initialize the HTTP server (webhooks, events, health)
    */
-  private async initializeWebhookServer(): Promise<void> {
+  private async initializeHttpServer(): Promise<void> {
     if (!SSE_ENABLED && !WEBHOOK_SECRET) {
       this.logger.info(
-        "Event system disabled (no SSE and no webhook secret), skipping webhook server"
+        "Event system disabled (no SSE and no webhook secret), skipping HTTP server"
       );
       return;
     }
 
     // Built outside the try/catch below on purpose: an invalid auth config must
-    // abort startup, not degrade to "continuing without webhook server".
+    // abort startup, not degrade to "continuing without HTTP server".
     // The shared token is read through getSecret() per request, so a rotated
     // SECRETS_DIR file takes effect without a restart.
     const inboundAuth = createInboundAuthenticator(
@@ -500,12 +500,12 @@ class GitHubProjectManagerServer {
 
     // Also outside the try/catch: a wildcard WEBHOOK_ALLOWED_ORIGINS combined
     // with credentials must abort startup.
-    this.webhookServer = new WebhookServer(
+    this.httpServer = new HttpServer(
       this.webhookHandler,
       this.subscriptionManager,
       this.eventStore,
       {
-        port: WEBHOOK_PORT,
+        port: HTTP_PORT,
         enableSSE: SSE_ENABLED,
       },
       this.logger,
@@ -514,13 +514,11 @@ class GitHubProjectManagerServer {
     );
 
     try {
-      await this.webhookServer.start();
-      this.logger.info(`Webhook server started on port ${WEBHOOK_PORT}`);
+      await this.httpServer.start();
+      this.logger.info(`HTTP server started on port ${HTTP_PORT}`);
     } catch (error) {
-      this.logger.error("Failed to start webhook server:", error);
-      this.logger.warn(
-        "Continuing without webhook server - real-time events will not be available"
-      );
+      this.logger.error("Failed to start HTTP server:", error);
+      this.logger.warn("Continuing without HTTP server - real-time events will not be available");
     }
   }
 
@@ -536,10 +534,10 @@ class GitHubProjectManagerServer {
       this.insightScheduler?.stop();
       setDomainEventPublisher(undefined);
 
-      // Stop webhook server
-      if (this.webhookServer) {
-        await this.webhookServer.stop();
-        this.logger.info("Webhook server stopped");
+      // Stop HTTP server
+      if (this.httpServer) {
+        await this.httpServer.stop();
+        this.logger.info("HTTP server stopped");
       }
 
       // Close stdio transport
@@ -578,8 +576,8 @@ class GitHubProjectManagerServer {
       // Initialize sync service first
       await this.initializeSync();
 
-      // Initialize webhook server
-      await this.initializeWebhookServer();
+      // Initialize HTTP server
+      await this.initializeHttpServer();
 
       // Serve over stdio. `serveStdio` owns the transport and negotiates the
       // protocol revision per connection (including 2025-era clients), so the
@@ -611,7 +609,7 @@ class GitHubProjectManagerServer {
         process.stderr.write(`- Environment file: ${CLI_OPTIONS.envFile || ".env (default)"}\n`);
         process.stderr.write(`- Sync enabled: ${SYNC_ENABLED}\n`);
         process.stderr.write(`- Cache directory: ${CACHE_DIRECTORY}\n`);
-        process.stderr.write(`- Webhook port: ${WEBHOOK_PORT}\n`);
+        process.stderr.write(`- HTTP port: ${HTTP_PORT}\n`);
         process.stderr.write(`- SSE enabled: ${SSE_ENABLED}\n`);
         process.stderr.write(
           `- Agent auto-reclaim: ${AGENT_RECLAIM_ENABLED ? `enabled (every ${AGENT_RECLAIM_INTERVAL_MS}ms, stale after ${AGENT_STALE_AFTER_MINUTES}min)` : "disabled"}\n`

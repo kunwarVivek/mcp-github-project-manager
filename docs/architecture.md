@@ -160,7 +160,7 @@ External integrations and technical concerns. 15 subdirectories:
 | `secrets/` | `SecretProvider` — layered secret resolution (file-mounted → env var); Vault/AWS SM extension point |
 | `mcp/` | `ToolDispatcher` (argument validation → budget gate → audited execution in an OTel span → budget debit → result formatting), `MCPResponseFormatter`, `resources.ts`, `prompts.ts`, budget-debit metadata |
 | `observability/` | `CorrelationContext` (AsyncLocalStorage trace context), `MutationAuditLog` (append-only redacted JSONL of state-changing calls), `SecurityAuditLog`, `otel.ts` (opt-in OTLP tracing) |
-| `http/` | `WebhookServer` — HTTP server for incoming webhooks and SSE connections |
+| `http/` | `HttpServer` — the one HTTP listener (shared auth, CORS, rate limit, 404/405); features mount as route modules in `http/routes/` (`webhooks`, `events`, `health`, `oauth-metadata`) |
 | `agent/` | `AgentStore` (agent registry: `registry.json` on the `agent-registry` branch, Contents API with sha compare-and-swap), `LegacyAgentRegistry` (one-time import of the old registry issue), `WorkProductStore` (structured issue comments), `ProjectFieldSetup` (custom field provisioning for agent claims) |
 | `idempotency/` | `IdempotencyStore` — `idempotencyKey` replay for create actions (24 h TTL, request fingerprint, audit-log recovery) |
 
@@ -669,10 +669,10 @@ Each role also accepts `AI_<ROLE>_PROVIDER`, `AI_<ROLE>_API_KEY` and
 |----------|---------|---------|
 | `WEBHOOK_SECRET` | `""` | Webhook HMAC secret |
 | `WEBHOOK_ALLOW_UNSIGNED` | `false` | Accept unsigned webhooks (dev only) |
-| `WEBHOOK_PORT` | `3001` | Webhook HTTP server port |
-| `WEBHOOK_HOST` | `127.0.0.1` | Interface the HTTP server binds (loopback by default) |
+| `HTTP_PORT` | `3001` | HTTP server port |
+| `HTTP_HOST` | `127.0.0.1` | Interface the HTTP server binds (loopback by default) |
 | `EVENTS_AUTH_TOKEN` | — | Bearer token required on `/events/*` (503 when unset, unless `EVENTS_ALLOW_UNAUTHENTICATED=true`) |
-| `WEBHOOK_TRUSTED_PROXIES` | — | Comma-separated proxy IPs whose `X-Forwarded-For` is trusted |
+| `HTTP_TRUSTED_PROXIES` | — | Comma-separated proxy IPs whose `X-Forwarded-For` is trusted |
 | `WEBHOOK_TIMEOUT_MS` | `5000` | Webhook processing timeout |
 | `SSE_ENABLED` | `true` | Enable Server-Sent Events endpoint |
 | `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |

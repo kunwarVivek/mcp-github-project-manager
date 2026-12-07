@@ -388,9 +388,9 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 | `SYNC_RESOURCES` | `PROJECT,MILESTONE,ISSUE,SPRINT` | Comma-separated resource types to sync |
 | `WEBHOOK_SECRET` | _(unset)_ | HMAC secret for GitHub webhook signature validation |
 | `WEBHOOK_ALLOW_UNSIGNED` | `false` | **Security:** when no `WEBHOOK_SECRET` is set, webhooks are rejected (fail closed). Set `true` only in trusted dev to accept unsigned webhooks. |
-| `WEBHOOK_PORT` | `3001` | Port for the webhook HTTP listener |
-| `WEBHOOK_HOST` | `127.0.0.1` | Interface the HTTP server binds. Loopback by default; set `0.0.0.0` (or a specific interface) explicitly to accept external traffic — required inside containers that publish `WEBHOOK_PORT`. |
-| `WEBHOOK_TRUSTED_PROXIES` | _(unset)_ | Comma-separated exact IPs of reverse proxies. `X-Forwarded-For` is used for rate-limit keying only when the socket peer is in this list; otherwise it is ignored and the socket address is used. |
+| `HTTP_PORT` | `3001` | Port of the HTTP listener (webhooks, `/events/*`, `/health`, OAuth metadata) |
+| `HTTP_HOST` | `127.0.0.1` | Interface the HTTP server binds. Loopback by default; set `0.0.0.0` (or a specific interface) explicitly to accept external traffic — required inside containers that publish `HTTP_PORT`. |
+| `HTTP_TRUSTED_PROXIES` | _(unset)_ | Comma-separated exact IPs of reverse proxies. `X-Forwarded-For` is used for rate-limit keying only when the socket peer is in this list; otherwise it is ignored and the socket address is used. |
 | `EVENTS_AUTH_TOKEN` | _(unset)_ | Bearer token required on every `/events/*` route (SSE stream, subscribe/unsubscribe, replay, recent). Resolved via `getSecret()` (so `SECRETS_DIR` works) on each request. With no token the routes fail closed (HTTP 503). `/webhooks/github` (HMAC) and `/health` are unaffected. |
 | `EVENTS_ALLOW_UNAUTHENTICATED` | `false` | **Security:** set `true` only in trusted dev to serve `/events/*` without a token; a warning is logged at startup. |
 | `WEBHOOK_TIMEOUT_MS` | `5000` | Webhook request timeout (ms) |
@@ -405,7 +405,7 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 
 ### Inbound HTTP Authentication (`/events/*`)
 
-The webhook listener (`WEBHOOK_PORT`, default `3001`) protects its event
+The HTTP listener (`HTTP_PORT`, default `3001`) protects its event
 endpoints with bearer authentication. With nothing configured (no
 `EVENTS_AUTH_TOKEN`, no `OAUTH_*`, no `EVENTS_ALLOW_UNAUTHENTICATED=true`) these
 endpoints fail closed with `503` ("Events API disabled").
@@ -458,7 +458,7 @@ Logs record reason codes only (`[SECURITY] unauthorized_access`), never tokens.
 **Behind a reverse proxy.** The per-IP rate limit that throttles bearer-token
 guessing is keyed on the socket peer address. Behind a load balancer every
 request would then share the proxy's address, so list the proxy's exact IP(s) in
-`WEBHOOK_TRUSTED_PROXIES`: `X-Forwarded-For` is honored only when the socket peer
+`HTTP_TRUSTED_PROXIES`: `X-Forwarded-For` is honored only when the socket peer
 is in that list; otherwise it is ignored.
 
 `WEBHOOK_ALLOWED_ORIGINS=*` is rejected at startup while `EVENTS_AUTH_TOKEN` or
@@ -758,13 +758,13 @@ services:
       - GITHUB_REPO=${GITHUB_REPO}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - AI_MAIN_MODEL=${AI_MAIN_MODEL:-}
-      - WEBHOOK_PORT=${WEBHOOK_PORT:-3000}
-      - WEBHOOK_HOST=${WEBHOOK_HOST:-0.0.0.0}
+      - HTTP_PORT=${HTTP_PORT:-3000}
+      - HTTP_HOST=${HTTP_HOST:-0.0.0.0}
       - EVENTS_AUTH_TOKEN=${EVENTS_AUTH_TOKEN:-}
       - LOG_FORMAT=${LOG_FORMAT:-json}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     ports:
-      - "${WEBHOOK_PORT:-3000}:${WEBHOOK_PORT:-3000}"
+      - "${HTTP_PORT:-3000}:${HTTP_PORT:-3000}"
     volumes:
       - mcp-cache:/app/cache
     # stdio transport — MCP clients connect via docker attach or exec
@@ -977,9 +977,9 @@ LOG_FORMAT=text
 # SECRETS_DIR=/run/secrets
 # WEBHOOK_SECRET=your_webhook_secret
 # WEBHOOK_ALLOW_UNSIGNED=false
-# WEBHOOK_PORT=3001
-# WEBHOOK_HOST=127.0.0.1          # set 0.0.0.0 to expose externally
-# WEBHOOK_TRUSTED_PROXIES=        # comma-separated proxy IPs whose X-Forwarded-For is trusted
+# HTTP_PORT=3001
+# HTTP_HOST=127.0.0.1          # set 0.0.0.0 to expose externally
+# HTTP_TRUSTED_PROXIES=        # comma-separated proxy IPs whose X-Forwarded-For is trusted
 # EVENTS_AUTH_TOKEN=change_me     # bearer token for /events/*; unset => 503 (fail closed)
 # EVENTS_ALLOW_UNAUTHENTICATED=false
 # AUDIT_LOG_ENABLED=true

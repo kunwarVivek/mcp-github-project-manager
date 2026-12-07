@@ -98,14 +98,14 @@ services:
     environment:
       <<: *server-env
       SSE_ENABLED: "true"
-      WEBHOOK_PORT: ${WEBHOOK_PORT:-3001}
+      HTTP_PORT: ${HTTP_PORT:-3001}
       # Containers must bind all interfaces for the published port to be reachable
-      WEBHOOK_HOST: 0.0.0.0
+      HTTP_HOST: 0.0.0.0
       EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       WEBHOOK_ALLOWED_ORIGINS: ${WEBHOOK_ALLOWED_ORIGINS:-}
     ports:
-      - "${WEBHOOK_PORT:-3001}:${WEBHOOK_PORT:-3001}"
+      - "${HTTP_PORT:-3001}:${HTTP_PORT:-3001}"
     # The server also speaks stdio; keep stdin open so it does not exit on EOF
     stdin_open: true
     healthcheck:
@@ -113,7 +113,7 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:'+(process.env.WEBHOOK_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+        - "fetch('http://127.0.0.1:'+(process.env.HTTP_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
       interval: 30s
       timeout: 5s
       start_period: 10s

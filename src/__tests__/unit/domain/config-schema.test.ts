@@ -52,9 +52,9 @@ describe("config-schema boolean flags", () => {
 
   it("defaults the webhook bind host to loopback and events auth to closed", () => {
     const cfg = validateConfig({ ...requiredGithub });
-    expect(cfg.webhook?.WEBHOOK_HOST).toBe("127.0.0.1");
+    expect(cfg.webhook?.HTTP_HOST).toBe("127.0.0.1");
     expect(cfg.webhook?.EVENTS_ALLOW_UNAUTHENTICATED).toBe(false);
-    expect(cfg.webhook?.WEBHOOK_TRUSTED_PROXIES).toBe("");
+    expect(cfg.webhook?.HTTP_TRUSTED_PROXIES).toBe("");
   });
 
   it("EVENTS_ALLOW_UNAUTHENTICATED=false stays closed", () => {
@@ -83,9 +83,9 @@ describe("config-schema boolean flags", () => {
   });
 
   it("treats empty-string values as unset", () => {
-    const cfg = validateConfig({ ...requiredGithub, EVENT_RETENTION_DAYS: "", WEBHOOK_HOST: "" });
+    const cfg = validateConfig({ ...requiredGithub, EVENT_RETENTION_DAYS: "", HTTP_HOST: "" });
     expect(cfg.sync?.EVENT_RETENTION_DAYS).toBe(7);
-    expect(cfg.webhook?.WEBHOOK_HOST).toBe("127.0.0.1");
+    expect(cfg.webhook?.HTTP_HOST).toBe("127.0.0.1");
   });
 });
 

@@ -113,7 +113,7 @@ export class StdioServer {
 
   /**
    * Spawn the built server over stdio. Defaults keep the suites hermetic:
-   * no webhook server (a fixed WEBHOOK_PORT would collide across parallel
+   * no webhook server (a fixed HTTP_PORT would collide across parallel
    * files), fake credentials, and no `gh auth token` fallback (the host's real
    * gh login must never leak into, or slow down, a test).
    */

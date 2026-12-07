@@ -579,8 +579,8 @@ call volume; see [CONFIGURATION.md](CONFIGURATION.md).
 The event routes require `EVENTS_AUTH_TOKEN` (sent as `Authorization: Bearer …`);
 with no token configured they fail closed with 503. For trusted local development
 only, `EVENTS_ALLOW_UNAUTHENTICATED=true` disables the check. The listener binds
-`127.0.0.1` unless `WEBHOOK_HOST` says otherwise — inside a container publishing
-the port, set `WEBHOOK_HOST=0.0.0.0`.
+`127.0.0.1` unless `HTTP_HOST` says otherwise — inside a container publishing
+the port, set `HTTP_HOST=0.0.0.0`.
 
 ---
 

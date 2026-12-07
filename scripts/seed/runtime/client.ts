@@ -169,7 +169,7 @@ export class SeedClient {
     }
     const env: Record<string, string> = {
       ...baseEnv,
-      // No webhook listener: a fixed WEBHOOK_PORT would collide across runs.
+      // No webhook listener: a fixed HTTP_PORT would collide across runs.
       SSE_ENABLED: "false",
       // The 5-minute auto-reclaim sweep would race the staged stale-agent step.
       AGENT_RECLAIM_ENABLED: "false",

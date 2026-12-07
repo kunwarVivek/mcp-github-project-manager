@@ -305,7 +305,7 @@ export const WEBHOOK_SECRET = getOptionalConfigValue("WEBHOOK_SECRET", "");
 // WEBHOOK_SECRET is set, incoming webhooks are rejected. Set this to true ONLY
 // in trusted local/dev environments to accept unsigned webhooks.
 export const WEBHOOK_ALLOW_UNSIGNED = getBooleanConfigValue("WEBHOOK_ALLOW_UNSIGNED", false);
-export const WEBHOOK_PORT = getNumericConfigValue("WEBHOOK_PORT", 3001);
+export const HTTP_PORT = getNumericConfigValue("HTTP_PORT", 3001);
 export const SSE_ENABLED = getBooleanConfigValue("SSE_ENABLED", true);
 export const EVENT_RETENTION_DAYS = getNumericConfigValue("EVENT_RETENTION_DAYS", 7);
 export const MAX_EVENTS_IN_MEMORY = getNumericConfigValue("MAX_EVENTS_IN_MEMORY", 1000);
@@ -319,14 +319,14 @@ export const WEBHOOK_TIMEOUT_MS = getNumericConfigValue("WEBHOOK_TIMEOUT_MS", 50
 export const WEBHOOK_ALLOWED_ORIGINS = getOptionalConfigValue("WEBHOOK_ALLOWED_ORIGINS", "");
 export const WEBHOOK_RATE_LIMIT = getNumericConfigValue("WEBHOOK_RATE_LIMIT", 100);
 export const WEBHOOK_RATE_WINDOW_MS = getNumericConfigValue("WEBHOOK_RATE_WINDOW_MS", 60000);
-// Network exposure: the HTTP server binds loopback by default. Set WEBHOOK_HOST=0.0.0.0
+// Network exposure: the HTTP server binds loopback by default. Set HTTP_HOST=0.0.0.0
 // (or a specific interface) explicitly to accept external traffic, e.g. GitHub webhook
 // deliveries or remote SSE clients.
-export const WEBHOOK_HOST = getOptionalConfigValue("WEBHOOK_HOST", "127.0.0.1");
+export const HTTP_HOST = getOptionalConfigValue("HTTP_HOST", "127.0.0.1");
 // Comma-separated exact IPs of reverse proxies whose X-Forwarded-For header is trusted
 // for client-address resolution (rate limiting, audit log). Empty = never trust
 // X-Forwarded-For; the socket peer address is used.
-export const WEBHOOK_TRUSTED_PROXIES = getOptionalConfigValue("WEBHOOK_TRUSTED_PROXIES", "");
+export const HTTP_TRUSTED_PROXIES = getOptionalConfigValue("HTTP_TRUSTED_PROXIES", "");
 
 // --- Inbound HTTP authentication (/events/*) -------------------------------
 // The events surface fails closed: with neither an EVENTS_AUTH_TOKEN nor an OAuth
