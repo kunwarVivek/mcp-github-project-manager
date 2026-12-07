@@ -246,11 +246,16 @@ describe("IterationService", () => {
         iterationId: "iter-current",
       });
 
-      expect(result).toEqual({ success: true, assignedCount: 2 });
+      expect(result).toEqual({
+        success: true,
+        assignedCount: 2,
+        assignedItemIds: ["item-1", "item-2"],
+        failed: [],
+      });
       expect(mockFieldValueService.setFieldValue).toHaveBeenCalledTimes(2);
     });
 
-    it("should continue on individual item failure", async () => {
+    it("should continue on individual item failure and report it, not claim success", async () => {
       mockTemplateService.listProjectFields.mockResolvedValueOnce([iterationField]);
       mockFieldValueService.setFieldValue
         .mockRejectedValueOnce(new Error("fail"))
@@ -262,7 +267,13 @@ describe("IterationService", () => {
         iterationId: "iter-current",
       });
 
-      expect(result).toEqual({ success: true, assignedCount: 1 });
+      // A partial failure is not a success: the failing item is named with its reason.
+      expect(result).toEqual({
+        success: false,
+        assignedCount: 1,
+        assignedItemIds: ["good-item"],
+        failed: [{ itemId: "bad-item", reason: "fail" }],
+      });
     });
 
     it("should return success false when all items fail", async () => {
@@ -275,7 +286,15 @@ describe("IterationService", () => {
         iterationId: "iter-current",
       });
 
-      expect(result).toEqual({ success: false, assignedCount: 0 });
+      expect(result).toEqual({
+        success: false,
+        assignedCount: 0,
+        assignedItemIds: [],
+        failed: [
+          { itemId: "bad-1", reason: "fail" },
+          { itemId: "bad-2", reason: "fail" },
+        ],
+      });
     });
 
     it("should throw when no iteration field is found", async () => {

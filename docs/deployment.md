@@ -291,7 +291,7 @@ A partial App configuration falls through to the next credential rather than fai
 | `SYNC_ENABLED` | Enable background GitHub state sync (default: `true`) |
 | `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` / `GITHUB_APP_INSTALLATION_ID` | GitHub App installation auth; outranks the PAT when all three are set (`GITHUB_TOKEN` is then not required) |
 | `RATE_LIMIT_FLOOR` | Remaining GraphQL points below which the client backs off proactively (default: `100`) |
-| `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH` | Append-only redacted JSONL audit of state-changing tool calls (default path: `.mcp-audit/mutations.jsonl`); mount the directory on a persistent volume if you want it to survive restarts |
+| `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH` | Append-only redacted JSONL audit of state-changing tool calls (on by default, `AUDIT_LOG_ENABLED=false` turns it off; default path: `.mcp-audit/mutations.jsonl`); mount the directory on a persistent volume if you want it to survive restarts |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | Opt-in OpenTelemetry tracing (`tool.<name>` spans); nothing is exported when the endpoint is unset |
 
 The full list lives in [CONFIGURATION.md](CONFIGURATION.md).

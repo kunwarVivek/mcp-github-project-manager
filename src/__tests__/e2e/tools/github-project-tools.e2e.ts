@@ -98,7 +98,7 @@ describe("GitHub Project Management Tools E2E", () => {
       const projectData = MCPTestHelpers.createTestData.project();
 
       const response = asRecord(
-        await utils.callTool("manage_project", {
+        await utils.callOutcomeData("manage_project", {
           action: "create",
           ...projectData,
         }),
@@ -137,7 +137,7 @@ describe("GitHub Project Management Tools E2E", () => {
         return;
       }
       const response = asArray(
-        await utils.callTool("manage_project", { action: "list" }),
+        await utils.callListItems("manage_project", { action: "list", limit: 100 }),
         "projects"
       );
 
@@ -181,11 +181,11 @@ describe("GitHub Project Management Tools E2E", () => {
       }
 
       const response = asRecord(
-        await utils.callTool("manage_project", {
+        await utils.callOutcomeData("manage_project", {
           action: "update",
           projectId: createdProjectId,
           title: "Updated Test Project",
-          shortDescription: "Updated description",
+          description: "Updated description",
         }),
         "updated project"
       );
@@ -216,7 +216,7 @@ describe("GitHub Project Management Tools E2E", () => {
       // Use a highly unique title to avoid already_exists from prior runs
       const uniqueTitle = `E2E-MS-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const response = asRecord(
-        await utils.callTool("manage_milestones", {
+        await utils.callOutcomeData("manage_milestones", {
           action: "create",
           title: uniqueTitle,
           description: "E2E test milestone",
@@ -237,7 +237,7 @@ describe("GitHub Project Management Tools E2E", () => {
         return;
       }
       const response = asArray(
-        await utils.callTool("manage_milestones", { action: "list" }),
+        await utils.callListItems("manage_milestones", { action: "list", limit: 100 }),
         "milestones"
       );
 
@@ -260,7 +260,7 @@ describe("GitHub Project Management Tools E2E", () => {
       const updatedTitle = `Updated-MS-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       // Pass node ID directly — repository resolves to number for REST API
       const response = asRecord(
-        await utils.callTool("manage_milestones", {
+        await utils.callOutcomeData("manage_milestones", {
           action: "update",
           milestoneId: createdMilestoneId,
           title: updatedTitle,
@@ -295,7 +295,7 @@ describe("GitHub Project Management Tools E2E", () => {
       const issueData = MCPTestHelpers.createTestData.issue();
 
       const response = asRecord(
-        await utils.callTool("manage_issues", {
+        await utils.callOutcomeData("manage_issues", {
           action: "create",
           ...issueData,
         }),
@@ -314,7 +314,10 @@ describe("GitHub Project Management Tools E2E", () => {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      const response = asArray(await utils.callTool("manage_issues", { action: "list" }), "issues");
+      const response = asArray(
+        await utils.callListItems("manage_issues", { action: "list" }),
+        "issues"
+      );
 
       expect(Array.isArray(response)).toBe(true);
       expect(response.length).toBeGreaterThan(0);
@@ -354,7 +357,7 @@ describe("GitHub Project Management Tools E2E", () => {
       }
       // update uses GraphQL mutation which needs the node ID, not the number
       const response = asRecord(
-        await utils.callTool("manage_issues", {
+        await utils.callOutcomeData("manage_issues", {
           action: "update",
           issueId: createdIssueId,
           title: "Updated Test Issue",
@@ -388,14 +391,19 @@ describe("GitHub Project Management Tools E2E", () => {
       }
       const sprintData = MCPTestHelpers.createTestData.sprint();
 
-      const response = asRecord(
+      const outcome = asRecord(
         await utils.callTool("manage_sprints", {
           action: "create",
-          ...sprintData,
+          title: sprintData.title,
+          description: sprintData.description,
+          startDate: sprintData.startDate,
+          endDate: sprintData.endDate,
           projectId: createdProjectId,
         }),
-        "created sprint"
+        "created sprint outcome"
       );
+      expect(outcome.ok).toBe(true);
+      const response = asRecord(outcome.data, "created sprint");
 
       MCPTestHelpers.validateToolResponse(response, ["id", "title"]);
       expect(response.title).toBe(sprintData.title);
@@ -408,12 +416,15 @@ describe("GitHub Project Management Tools E2E", () => {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      const response = await utils.callTool("manage_sprints", {
-        action: "list",
-        projectId: createdProjectId,
-      });
+      const response = asRecord(
+        await utils.callTool("manage_sprints", {
+          action: "list",
+          projectId: createdProjectId,
+        }),
+        "sprint list"
+      );
 
-      expect(Array.isArray(response)).toBe(true);
+      expect(Array.isArray(response.items)).toBe(true);
     });
 
     it("should add issues to sprint", async () => {
@@ -421,7 +432,7 @@ describe("GitHub Project Management Tools E2E", () => {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      if (!createdSprintId || !createdIssueId) {
+      if (!createdSprintId || !createdIssueNumber) {
         console.log("Skipping: No sprint or issue created to test with");
         return;
       }
@@ -429,7 +440,7 @@ describe("GitHub Project Management Tools E2E", () => {
       const response = await utils.callTool("manage_sprints", {
         action: "add_issues",
         sprintId: createdSprintId,
-        issueIds: [createdIssueId],
+        issueIds: [String(createdIssueNumber)],
         projectId: createdProjectId,
       });
 
@@ -510,11 +521,10 @@ describe("GitHub Project Management Tools E2E", () => {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      const response = await utils.callTool("manage_milestones", {
+      const response = await utils.callListItems("manage_milestones", {
         action: "get_upcoming",
         daysAhead: 90,
         limit: 10,
-        includeIssues: false,
       });
 
       expect(Array.isArray(response)).toBe(true);

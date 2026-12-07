@@ -1,124 +1,373 @@
 import { z } from "zod";
 import {
-  deregisterAgentSchema,
-  getAgentActivitySchema,
-  getAgentMetricsSchema,
-  getBudgetStatusSchema,
-  listAgentsSchema,
-  reclaimStaleTasksSchema,
-  recordUsageSchema,
-  setAgentBudgetSchema,
-  setupAgentFieldsSchema,
-  submitWorkProductSchema,
-} from "../../../schemas/agent-orchestration-schemas";
+  AgentActivityEntrySchema,
+  AgentOperationalStatusSchema,
+  AgentRoleSchema,
+  AgentSchema,
+  BudgetResetPeriodSchema,
+  BudgetStatusSchema,
+  WorkProductSchema,
+} from "../../../../../domain/agent-orchestration-types";
+import { actionOutcomeSchema, listResultSchema } from "../../../../../domain/contract";
 import {
   agentIdSchema,
-  issueNumberSchema,
   projectIdSchema,
   reviewerIdSchema,
+  taskIdSchema,
 } from "../../shared/agent-fields";
+import { pagingInput } from "../../shared/contract";
+import { defineAction, defineSpecTool } from "../../shared/spec";
 
 const positiveIntSchema = z.number().int().positive();
 
-const fractionSchema = z.number().min(0).max(1);
+const staleAfterMinutes = z
+  .number()
+  .positive()
+  .default(30)
+  .describe("Silence (minutes) after which an agent counts as stale");
 
-export const agentManageSchema = z
-  .discriminatedUnion("action", [
-    listAgentsSchema.extend({ action: z.literal("list") }),
-    deregisterAgentSchema.extend({ action: z.literal("deregister") }),
-    getAgentActivitySchema.extend({ action: z.literal("get_activity") }),
-    submitWorkProductSchema.extend({ action: z.literal("submit_work_product") }),
-    getBudgetStatusSchema.extend({ action: z.literal("get_budget") }),
-    setAgentBudgetSchema.omit({ warningFraction: true }).extend({
-      action: z.literal("set_budget"),
-      warningFraction: fractionSchema.optional().describe("Warning threshold as a 0-1 fraction"),
-    }),
-    reclaimStaleTasksSchema.extend({ action: z.literal("reclaim_stale") }),
-    recordUsageSchema.extend({ action: z.literal("record_usage") }),
-    getAgentMetricsSchema.extend({ action: z.literal("get_metrics") }),
-    setupAgentFieldsSchema.extend({ action: z.literal("setup_fields") }),
+const dryRun = (what: string) => z.boolean().optional().describe(`Preview ${what} without writing`);
+
+/** The `data` of an action whose payload is a loose record (report, status, counts). */
+const payload = z.record(z.string(), z.unknown());
+
+const agentSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: z.string(),
+  runtime: z.string(),
+  status: z.string(),
+  taskId: z.string().optional(),
+});
+
+const activitySummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: z.string(),
+  status: z.string(),
+  taskId: z.string().optional(),
+  taskTitle: z.string().optional(),
+  heartbeatAge: z.string().optional(),
+  isStale: z.boolean(),
+  budgetPercent: z.number().optional(),
+  completedToday: z.number(),
+});
+
+const workProductSummarySchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  taskId: z.string(),
+  summary: z.string(),
+  branch: z.string().optional(),
+  prNumber: z.number().optional(),
+  filesChanged: z.number(),
+  tests: z.string().optional(),
+  submittedAt: z.string(),
+});
+
+const swarmAgentSchema = z
+  .object({ id: z.string(), name: z.string(), status: z.string() })
+  .passthrough();
+
+const listAgents = defineAction({
+  name: "list",
+  effect: "read",
+  summary:
+    "List registered agents, one page at a time (id, name, role, runtime, status, held task), optionally by role or status; agent tools are single-repository (the configured repository's registry), owner/repo are not accepted",
+  input: z.strictObject({
+    role: AgentRoleSchema.optional(),
+    status: AgentOperationalStatusSchema.optional(),
+    ...pagingInput({ defaultLimit: 30, maxLimit: 100 }),
+  }),
+  output: listResultSchema(z.union([agentSummarySchema, AgentSchema])),
+});
+
+const deregister = defineAction({
+  name: "deregister",
+  effect: "destructive",
+  summary:
+    "Remove an agent and its subagents from the registry; refused while a budget owner holds a claim or has an exhausted budget",
+  input: z.strictObject({ agentId: agentIdSchema, dryRun: dryRun("the removal") }),
+  output: actionOutcomeSchema(payload),
+});
+
+const getActivity = defineAction({
+  name: "get_activity",
+  effect: "read",
+  summary:
+    "List agent activity, one page at a time: current task, heartbeat age and staleness, budget, tasks completed today",
+  input: z.strictObject({
+    includeOffline: z.boolean().default(false),
+    staleAfterMinutes,
+    ...pagingInput({ defaultLimit: 30, maxLimit: 100 }),
+  }),
+  output: listResultSchema(z.union([activitySummarySchema, AgentActivityEntrySchema])),
+});
+
+const listWorkProducts = defineAction({
+  name: "list_work_products",
+  effect: "read",
+  summary: "List the work products submitted for a task, newest first, one page at a time",
+  input: z.strictObject({
+    taskId: taskIdSchema,
+    ...pagingInput({ defaultLimit: 20, maxLimit: 100 }),
+  }),
+  output: listResultSchema(z.union([workProductSummarySchema, WorkProductSchema])),
+});
+
+const submitWorkProduct = defineAction({
+  name: "submit_work_product",
+  effect: "write",
+  summary: "Record a work product (branch, PR, files, test results) on a task's issue for review",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    taskId: taskIdSchema,
+    branch: z.string().optional(),
+    prNumber: positiveIntSchema.optional(),
+    commitShas: z.array(z.string()).default([]),
+    filesChanged: z.array(z.string()).default([]),
+    testsPassed: z.number().nonnegative().optional(),
+    testsFailed: z.number().nonnegative().optional(),
+    testsTotal: z.number().nonnegative().optional(),
+    summary: z.string().min(1),
+  }),
+  output: actionOutcomeSchema(WorkProductSchema),
+});
+
+const getBudget = defineAction({
+  name: "get_budget",
+  effect: "read",
+  summary:
+    "Show an agent's token budget: total, used, remaining, warning and exhaustion (a subagent shows its root's)",
+  input: z.strictObject({ agentId: agentIdSchema }),
+  output: actionOutcomeSchema(BudgetStatusSchema),
+});
+
+const setBudget = defineAction({
+  name: "set_budget",
+  effect: "write",
+  summary:
+    "Set an agent's token budget; warning fraction, hard stop and reset period keep their value unless given",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    totalTokens: z.number().positive(),
+    warningFraction: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe("Warning threshold as a 0-1 fraction"),
+    hardStop: z.boolean().optional().describe("Refuse checkouts once the budget is exhausted"),
+    resetPeriod: BudgetResetPeriodSchema.optional(),
+  }),
+  output: actionOutcomeSchema(BudgetStatusSchema),
+});
+
+const reclaimStale = defineAction({
+  name: "reclaim_stale",
+  effect: "write",
+  summary:
+    "Free the task claims of agents silent past the stale threshold (dryRun lists them first)",
+  input: z.strictObject({ staleAfterMinutes, dryRun: dryRun("the reclaim") }),
+  output: actionOutcomeSchema(payload),
+});
+
+const recordUsage = defineAction({
+  name: "record_usage",
+  effect: "write",
+  summary: "Add reported token usage to an agent's budget and return the new status",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    tokensUsed: z.number().nonnegative("Token usage must be non-negative"),
+  }),
+  output: actionOutcomeSchema(BudgetStatusSchema),
+});
+
+const getMetrics = defineAction({
+  name: "get_metrics",
+  effect: "read",
+  summary: "Show fleet metrics: agents by state, tasks in progress and completed, token spend",
+  input: z.strictObject({ staleAfterMinutes: z.number().positive().optional() }),
+  output: actionOutcomeSchema(payload),
+});
+
+const setupFields = defineAction({
+  name: "setup_fields",
+  effect: "write",
+  summary:
+    "Create the agent_* custom fields a project needs (idempotent) and report which were created",
+  input: z.strictObject({ projectId: projectIdSchema }),
+  output: actionOutcomeSchema(payload),
+});
+
+const assignTask = defineAction({
+  name: "assign_task",
+  effect: "write",
+  summary: "Assign a specific task to an agent (a PM claim that bypasses the agent's own checkout)",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    projectId: projectIdSchema,
+    taskId: taskIdSchema,
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const getSwarmStatus = defineAction({
+  name: "get_swarm_status",
+  effect: "read",
+  summary:
+    "Show fleet totals (working, idle, blocked, stale, exhausted) and the agents one page at a time",
+  input: z.strictObject({ staleAfterMinutes, ...pagingInput({ defaultLimit: 30, maxLimit: 100 }) }),
+  output: actionOutcomeSchema(
     z.object({
-      action: z.literal("assign_task"),
-      agentId: agentIdSchema,
-      projectId: projectIdSchema,
-      issueNumber: issueNumberSchema,
-    }),
-    z.object({
-      action: z.literal("get_swarm_status"),
-      staleAfterMinutes: z.number().positive().default(30),
-    }),
-    z.object({
-      action: z.literal("rebalance_workload"),
-      projectId: projectIdSchema,
-      staleAfterMinutes: z.number().positive().default(30),
-      maxAssignments: positiveIntSchema.optional(),
-      agentIds: z
-        .array(z.string())
-        .optional()
-        .describe("Filter reassignment to specific agent IDs"),
-      roleFilter: z.string().optional().describe("Filter reassignment to agents with this role"),
-      dryRun: z
-        .boolean()
-        .optional()
-        .describe("Preview the reclaim and the assignments without writing"),
-    }),
-    z.object({
-      action: z.literal("decompose_task"),
-      projectId: projectIdSchema,
-      issueNumber: issueNumberSchema,
-      subtasks: z
-        .array(
-          z.object({
-            title: z.string().min(1),
-            description: z.string().min(1),
-            acceptanceCriteria: z.string().optional(),
-          })
-        )
-        .min(1)
-        .describe("Subtasks for decompose_task — PM splits a rejected task into smaller pieces"),
-    }),
-    z.object({
-      action: z.literal("smart_assign"),
-      projectId: projectIdSchema,
-      maxAssignments: positiveIntSchema.optional(),
-      agentIds: z
-        .array(z.string())
-        .optional()
-        .describe("Filter smart_assign to specific agent IDs"),
-      roleFilter: z.string().optional().describe("Filter smart_assign to agents with this role"),
-      staleAfterMinutes: z.number().positive().default(30),
-      dryRun: z.boolean().optional().describe("Plan assignments without claiming anything"),
-    }),
-    z.object({
-      action: z.literal("converge_project"),
-      projectId: projectIdSchema,
-      reviewerId: reviewerIdSchema
-        .optional()
-        .describe(
-          "Reviewer agent to attribute approve/reject lifecycle actions to, when available"
-        ),
-      dryRun: z
-        .boolean()
-        .optional()
-        .describe("Report what would be approved/rejected/decomposed without writing"),
-    }),
-    z.object({
-      action: z.literal("converge_until_done"),
-      projectId: projectIdSchema,
-      iteration: positiveIntSchema.default(1),
-      maxIterations: positiveIntSchema.default(10),
-    }),
-    z.object({
-      action: z.literal("cleanup_registry"),
-      staleAfterMinutes: z.number().positive().default(30),
-      dryRun: z
-        .boolean()
-        .optional()
-        .describe("Report which stale agents would be removed without removing them"),
-    }),
-  ])
-  .describe(
-    "Agent Management — list, deregister, activity, work products, budget, reclaim, usage, metrics, PM coordination"
-  );
+      totalAgents: z.number(),
+      working: z.number(),
+      idle: z.number(),
+      blocked: z.number(),
+      stale: z.number(),
+      exhausted: z.number(),
+      agents: listResultSchema(swarmAgentSchema),
+    })
+  ),
+});
+
+const rebalanceWorkload = defineAction({
+  name: "rebalance_workload",
+  effect: "write",
+  summary:
+    "Reclaim stale claims, then hand the freed and unclaimed tasks to idle agents (dryRun previews both)",
+  input: z.strictObject({
+    projectId: projectIdSchema,
+    staleAfterMinutes,
+    maxAssignments: positiveIntSchema.optional(),
+    agentIds: z.array(z.string()).optional().describe("Reassign only to these agents"),
+    roleFilter: z.string().optional().describe("Reassign only to agents with this role"),
+    dryRun: dryRun("the reclaim and the assignments"),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const decomposeTask = defineAction({
+  name: "decompose_task",
+  effect: "write",
+  summary:
+    "Split a task into sub-issues linked to it and added to the project; failed steps are listed per target",
+  input: z.strictObject({
+    projectId: projectIdSchema,
+    taskId: taskIdSchema,
+    subtasks: z
+      .array(
+        z.strictObject({
+          title: z.string().min(1),
+          description: z.string().min(1),
+          acceptanceCriteria: z.string().optional(),
+        })
+      )
+      .min(1)
+      .describe("The pieces the task is split into"),
+    dryRun: dryRun("the sub-issues"),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const smartAssign = defineAction({
+  name: "smart_assign",
+  effect: "write",
+  summary:
+    "Match idle agents to unclaimed tasks by score and claim them (dryRun plans without claiming)",
+  input: z.strictObject({
+    projectId: projectIdSchema,
+    maxAssignments: positiveIntSchema.optional(),
+    agentIds: z.array(z.string()).optional().describe("Assign only to these agents"),
+    roleFilter: z.string().optional().describe("Assign only to agents with this role"),
+    staleAfterMinutes,
+    dryRun: dryRun("the assignments"),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const convergeProject = defineAction({
+  name: "converge_project",
+  effect: "write",
+  summary:
+    "Approve, reject or decompose every open task that carries a work product, reporting each failed step",
+  input: z.strictObject({
+    projectId: projectIdSchema,
+    reviewerId: reviewerIdSchema
+      .optional()
+      .describe("Reviewer agent to attribute approve/reject lifecycle actions to"),
+    dryRun: dryRun("what would be approved, rejected or decomposed"),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const convergeUntilDone = defineAction({
+  name: "converge_until_done",
+  effect: "read",
+  summary:
+    "Plan one convergence iteration: where every open issue stands and what to do next (call repeatedly until done)",
+  input: z.strictObject({
+    projectId: projectIdSchema,
+    iteration: positiveIntSchema.default(1),
+    maxIterations: positiveIntSchema.default(10),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const cleanupRegistry = defineAction({
+  name: "cleanup_registry",
+  effect: "destructive",
+  summary:
+    "Remove stale agents from the registry; never one that holds a claim or an exhausted budget (dryRun lists them first)",
+  input: z.strictObject({ staleAfterMinutes, dryRun: dryRun("the removals") }),
+  output: actionOutcomeSchema(payload),
+});
+
+const attention = defineAction({
+  name: "attention",
+  effect: "read",
+  summary:
+    "Show which agents need a human or orchestrator now (blocked, stale, budget, idle with work) and the review queue",
+  input: z.strictObject({ projectId: projectIdSchema }),
+  output: z
+    .object({ swarm: z.object({ attention: z.array(z.unknown()) }).passthrough() })
+    .passthrough(),
+});
+
+const fleetBudget = defineAction({
+  name: "fleet_budget",
+  effect: "read",
+  summary: "Show token burn per budget owner across the fleet, most urgent first",
+  input: z.strictObject({ projectId: projectIdSchema }),
+  output: z
+    .object({ fleet: z.object({ owners: z.array(z.unknown()) }).passthrough() })
+    .passthrough(),
+});
+
+export const agentManageTool = defineSpecTool("agent_manage", [
+  listAgents,
+  deregister,
+  getActivity,
+  listWorkProducts,
+  submitWorkProduct,
+  getBudget,
+  setBudget,
+  reclaimStale,
+  recordUsage,
+  getMetrics,
+  setupFields,
+  assignTask,
+  getSwarmStatus,
+  rebalanceWorkload,
+  decomposeTask,
+  smartAssign,
+  convergeProject,
+  convergeUntilDone,
+  cleanupRegistry,
+  attention,
+  fleetBudget,
+] as const);
+
+export const agentManageSchema = agentManageTool.schema;
 
 export type AgentManageArgs = z.infer<typeof agentManageSchema>;

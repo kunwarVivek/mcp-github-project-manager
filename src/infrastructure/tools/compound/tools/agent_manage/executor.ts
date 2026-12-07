@@ -1,554 +1,610 @@
-import { AGENT_FIELDS, type BudgetStatus } from "../../../../../domain/agent-orchestration-types";
+import type {
+  Agent,
+  AgentActivityEntry,
+  BudgetStatus,
+  WorkProduct,
+} from "../../../../../domain/agent-orchestration-types";
+import {
+  type ActionFailure,
+  type ActionOutcome,
+  failedOutcome,
+  type NextAction,
+  okOutcome,
+} from "../../../../../domain/contract";
 import { AgentAssignmentService } from "../../../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
 import { AgentHeartbeatResolver } from "../../../../../services/agent/AgentHeartbeatResolver";
-import { AgentRegistryCleanupService } from "../../../../../services/agent/AgentRegistryCleanupService";
-import { isAgentStale, staleThresholdMs } from "../../../../../services/agent/AgentStaleness";
+import { AgentMetricsService } from "../../../../../services/agent/AgentMetricsService";
 import {
-  type ConvergeEffects,
-  ProjectConvergenceService,
-} from "../../../../../services/agent/ProjectConvergenceService";
+  AgentQueryService,
+  type SwarmAgentStatus,
+} from "../../../../../services/agent/AgentQueryService";
+import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
+import { AgentRegistryCleanupService } from "../../../../../services/agent/AgentRegistryCleanupService";
+import { createConvergeEffects } from "../../../../../services/agent/ConvergenceEffects";
+import { ProjectConvergenceService } from "../../../../../services/agent/ProjectConvergenceService";
 import { TaskCheckoutService } from "../../../../../services/agent/TaskCheckoutService";
-import { AgentNotFoundError, type AgentStore } from "../../../../agent/AgentStore";
+import {
+  type DecomposeEffects,
+  TaskDecompositionService,
+} from "../../../../../services/agent/TaskDecompositionService";
+import { WorkProductService } from "../../../../../services/agent/WorkProductService";
 import { ItemHeartbeatStore } from "../../../../agent/ItemHeartbeatStore";
 import { ProjectFieldSetup } from "../../../../agent/ProjectFieldSetup";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
-import type { GitHubRepositoryFactory } from "../../../../github/GitHubRepositoryFactory";
-import { projectFieldUnionSelection } from "../../../../github/project-field-fragments";
-import { Logger } from "../../../../logger";
-import {
-  executeDeregisterAgent,
-  executeGetAgentActivity,
-  executeGetAgentMetrics,
-  executeGetBudgetStatus,
-  executeListAgents,
-  executeReclaimStaleTasks,
-  executeRecordUsage,
-  executeSetAgentBudget,
-  executeSubmitWorkProduct,
-} from "../../../agent-orchestration-tools";
 import { getSharedAgentStore } from "../../../shared-services";
 import { executeAddSubIssue } from "../../../sub-issue-tools";
 import { createGitHubFactory } from "../../../tool-factory";
+import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
-import { route, withoutAction } from "../../shared/routing";
-import { getPMS } from "../../shared/services";
-import type { AgentManageArgs } from "./schema";
+import { getBriefService, getPMS } from "../../shared/services";
+import { getMyStateAction } from "../agent_work/next-actions";
+import { agentWorkTool } from "../agent_work/schema";
+import { type AgentManageArgs, agentManageTool } from "./schema";
 
-const logger = Logger.getInstance();
+const agentSummary = (agent: Agent) => ({
+  id: agent.id,
+  name: agent.name,
+  role: agent.role,
+  runtime: agent.runtime,
+  status: agent.status,
+  ...(agent.currentTaskId ? { taskId: agent.currentTaskId } : {}),
+});
 
-const CLEAR_CONVERGENCE_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!) {
-    clearProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId
-    }) { projectV2Item { id } }
-  }
-`;
+const activitySummary = (entry: AgentActivityEntry) => ({
+  id: entry.agent.id,
+  name: entry.agent.name,
+  role: entry.agent.role,
+  status: entry.agent.status,
+  ...(entry.currentTask
+    ? { taskId: entry.currentTask.issueId, taskTitle: entry.currentTask.title }
+    : {}),
+  ...(entry.heartbeatAge ? { heartbeatAge: entry.heartbeatAge } : {}),
+  isStale: entry.isStale,
+  ...(entry.budgetStatus ? { budgetPercent: entry.budgetStatus.usagePercent } : {}),
+  completedToday: entry.completedToday,
+});
 
-const UPDATE_CONVERGENCE_STATUS_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId,
-      itemId: $itemId,
-      fieldId: $fieldId,
-      value: { singleSelectOptionId: $value }
-    }) { projectV2Item { id } }
-  }
-`;
+const workProductSummary = (product: WorkProduct) => ({
+  id: product.id,
+  agentId: product.agentId,
+  taskId: product.taskId,
+  summary: product.summary,
+  ...(product.branch ? { branch: product.branch } : {}),
+  ...(product.prNumber !== undefined ? { prNumber: product.prNumber } : {}),
+  filesChanged: product.filesChanged.length,
+  ...(product.testResults
+    ? { tests: `${product.testResults.passed} passed, ${product.testResults.failed} failed` }
+    : {}),
+  submittedAt: product.submittedAt,
+});
 
-const LIST_CONVERGENCE_FIELDS = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        fields(first: 100) {
-          nodes {
-            ${projectFieldUnionSelection({ singleSelect: "options { id name }" })}
-          }
-        }
-      }
-    }
-  }
-`;
+const swarmSummary = (agent: SwarmAgentStatus) => ({
+  id: agent.id,
+  name: agent.name,
+  role: agent.role,
+  status: agent.status,
+  ...(agent.currentTask ? { taskId: agent.currentTask.id } : {}),
+  heartbeatAge: agent.heartbeatAge,
+  isStale: agent.isStale,
+  isBlocked: agent.isBlocked,
+  ...(agent.budget ? { budgetPercent: agent.budget.usagePercent } : {}),
+});
 
-interface ConvergenceFieldNode {
-  id: string;
-  name: string;
-  options?: Array<{ id: string; name: string }>;
+/** Ok when nothing failed; otherwise `ok:false` with the code and one failure per failed target. */
+function reportOutcome<T>(
+  data: T,
+  failures: ActionFailure[],
+  partialCode: string,
+  nextActions: NextAction[]
+): ActionOutcome<T> {
+  return failures.length === 0
+    ? okOutcome(data, { nextActions })
+    : failedOutcome(partialCode, { data, failures, nextActions });
 }
 
-interface ConvergenceFieldsResponse {
-  node: { fields: { nodes: ConvergenceFieldNode[] } } | null;
-}
+const agentNotFound = (agentId: string): ActionOutcome =>
+  failedOutcome("AGENT_NOT_FOUND", { data: { message: `Agent not found: ${agentId}` } });
 
-async function releaseConvergedTaskOwner(store: AgentStore, taskId: string): Promise<void> {
-  const agents = await store.listAgents();
-  const owner = agents.find((agent) => agent.currentTaskId === taskId);
-  if (!owner) return;
-
-  try {
-    await store.updateAgent(owner.id, (fresh) =>
-      // The owner may have moved on since the listing; only release the task it still holds.
-      fresh.currentTaskId === taskId
-        ? { ...fresh, currentTaskId: undefined, currentTaskTitle: undefined, status: "idle" }
-        : fresh
-    );
-  } catch (error) {
-    // An owner deregistered meanwhile no longer holds anything to release.
-    if (!(error instanceof AgentNotFoundError)) throw error;
-  }
-}
-
-async function clearConvergedProjectState(
-  factory: GitHubRepositoryFactory,
-  issueNumber: number,
-  newStatus: "unclaimed" | "completed"
-): Promise<void> {
-  const config = factory.getConfig();
-  const itemResp = await factory.graphql<{
-    repository: {
-      issue: { projectItems: { nodes: Array<{ id: string; project: { id: string } }> } } | null;
-    };
-  }>(
-    `query($owner: String!, $repo: String!, $number: Int!) {
-      repository(owner: $owner, name: $repo) {
-        issue(number: $number) { projectItems(first: 5) { nodes { id project { id } } } }
-      }
-    }`,
-    { owner: config.owner, repo: config.repo, number: issueNumber }
-  );
-
-  const item = itemResp.repository.issue?.projectItems.nodes[0];
-  if (!item) return;
-
-  const fieldsResp = await factory.graphql<ConvergenceFieldsResponse>(LIST_CONVERGENCE_FIELDS, {
-    projectId: item.project.id,
+function queryService(): AgentQueryService {
+  const factory = createGitHubFactory();
+  const store = getSharedAgentStore();
+  const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
+  return new AgentQueryService({
+    factory,
+    store,
+    budgets: new AgentBudgetService(store),
+    heartbeats: new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)),
+    workProducts: new WorkProductStore(factory),
+    completedToday: () =>
+      new AgentMetricsService(factory, store, new WorkProductStore(factory)).getCompletedToday(),
+    reworkFeedback: (issueNumber) => checkout.getReworkFeedback(issueNumber),
   });
-  const fields = new Map((fieldsResp.node?.fields.nodes ?? []).map((field) => [field.name, field]));
-
-  for (const fieldName of [
-    AGENT_FIELDS.CLAIMED_BY,
-    AGENT_FIELDS.CLAIMED_AT,
-    AGENT_FIELDS.HEARTBEAT_AT,
-    AGENT_FIELDS.PROGRESS,
-  ]) {
-    const field = fields.get(fieldName);
-    if (!field) continue;
-    await factory.graphql(CLEAR_CONVERGENCE_FIELD, {
-      projectId: item.project.id,
-      itemId: item.id,
-      fieldId: field.id,
-    });
-  }
-
-  const statusField = fields.get(AGENT_FIELDS.STATUS);
-  const statusOption = statusField?.options?.find((option) => option.name === newStatus);
-  if (statusField && statusOption) {
-    await factory.graphql(UPDATE_CONVERGENCE_STATUS_FIELD, {
-      projectId: item.project.id,
-      itemId: item.id,
-      fieldId: statusField.id,
-      value: statusOption.id,
-    });
-  }
 }
 
-async function settleConvergedTask(params: {
-  factory: GitHubRepositoryFactory;
-  store: AgentStore;
-  checkoutService: TaskCheckoutService;
-  reviewerId?: string;
-  issueNumber: number;
-  approved: boolean;
-  summary?: string;
-  feedback?: string;
-  fallback: () => Promise<void>;
-}): Promise<void> {
-  const taskId = String(params.issueNumber);
-
-  if (params.reviewerId) {
-    try {
-      const result = params.approved
-        ? await params.checkoutService.approveTask(params.reviewerId, taskId, params.summary)
-        : await params.checkoutService.rejectTask(params.reviewerId, taskId, params.feedback);
-      if (result.success) return;
-      logger.warn(`converge: lifecycle ${params.approved ? "approve" : "reject"} failed`, {
-        taskId,
-        message: result.message,
+/** The writes of a decomposition, on the configured repository. */
+function decomposeEffects(): DecomposeEffects {
+  const factory = createGitHubFactory();
+  const { owner, repo } = factory.getConfig();
+  const octokit = factory.getOctokit();
+  return {
+    getParent: async (issue_number) => {
+      const { data } = await octokit.rest.issues.get({ owner, repo, issue_number });
+      return {
+        title: data.title,
+        labels: data.labels
+          .map((l) => (typeof l === "string" ? l : l.name))
+          .filter((l): l is string => Boolean(l)),
+      };
+    },
+    createSubIssue: async ({ title, body, labels }) => {
+      const { data } = await octokit.rest.issues.create({ owner, repo, title, body, labels });
+      return { number: data.number, title: data.title, nodeId: data.node_id };
+    },
+    linkSubIssue: async (parentIssueNumber, subIssueNumber) => {
+      await executeAddSubIssue({
+        owner,
+        repo,
+        parentIssueNumber,
+        subIssueNumber,
+        replaceParent: false,
       });
-    } catch (error) {
-      logger.warn(`converge: lifecycle ${params.approved ? "approve" : "reject"} threw`, {
-        taskId,
-        error,
-      });
-    }
-  }
-
-  await releaseConvergedTaskOwner(params.store, taskId);
-  await clearConvergedProjectState(
-    params.factory,
-    params.issueNumber,
-    params.approved ? "completed" : "unclaimed"
-  ).catch((error) => {
-    logger.warn(`converge: failed to clear project state for issue #${params.issueNumber}`, error);
-  });
-  await params.fallback();
+    },
+    addToProject: async (projectId, contentId) => {
+      await getPMS().linking.addProjectItem({ projectId, contentId, contentType: "issue" });
+    },
+    commentOnParent: async (issue_number, body) => {
+      await octokit.rest.issues.createComment({ owner, repo, issue_number, body });
+    },
+  };
 }
 
 export async function executeAgentManage(args: AgentManageArgs): Promise<unknown> {
-  const originalAction = args.action;
   switch (args.action) {
-    case "list":
-      return route(executeListAgents, withoutAction(args));
-    case "deregister":
-      return route(executeDeregisterAgent, withoutAction(args));
-    case "get_activity":
-      return route(executeGetAgentActivity, withoutAction(args));
-    case "submit_work_product":
-      return route(executeSubmitWorkProduct, withoutAction(args));
-    case "get_budget":
-      return route(executeGetBudgetStatus, withoutAction(args));
-    case "set_budget": {
-      const budgetArgs = withoutAction(args);
-      return route(executeSetAgentBudget, {
-        ...budgetArgs,
-        warningFraction: budgetArgs.warningFraction ?? 0.8,
+    case "list": {
+      const page = await queryService().listAgentsPage(args);
+      return projectList(page, args.view, agentSummary);
+    }
+
+    case "deregister": {
+      const result = await new AgentRegistrationService(getSharedAgentStore()).deregister(
+        args.agentId,
+        { dryRun: args.dryRun }
+      );
+      if (result.ok) {
+        return okOutcome(result, {
+          nextActions: result.dryRun
+            ? [
+                nextAction(
+                  agentManageTool,
+                  { action: "deregister", agentId: args.agentId },
+                  `Remove the ${result.removed.length} agent record(s) listed`
+                ),
+              ]
+            : [nextAction(agentManageTool, { action: "list" }, "Confirm the registry")],
+        });
+      }
+      return failedOutcome(result.code, {
+        data: { message: result.message },
+        failures: result.blockers.map((b) => ({ target: b.agentId, reason: b.reason })),
+        nextActions:
+          result.code === "AGENT_HOLDS_CLAIM"
+            ? [getMyStateAction(args.agentId, "See the held task, then release or complete it")]
+            : result.code === "BUDGET_EXHAUSTED"
+              ? [
+                  nextAction(
+                    agentManageTool,
+                    { action: "get_budget", agentId: args.agentId },
+                    "Inspect the exhausted budget before deciding to raise it"
+                  ),
+                ]
+              : [],
       });
     }
-    case "record_usage":
-      return route(executeRecordUsage, withoutAction(args));
-    case "get_metrics":
-      return route(executeGetAgentMetrics, withoutAction(args));
-    case "reclaim_stale":
-      return route(executeReclaimStaleTasks, withoutAction(args));
-    case "setup_fields": {
-      const factory = createGitHubFactory();
-      const setup = new ProjectFieldSetup(factory);
-      return setup.ensureFields(args.projectId);
+
+    case "get_activity": {
+      const page = await queryService().activityPage(args);
+      return projectList(page, args.view, activitySummary);
     }
 
-    // ── PM coordination ──────────────────────────────────────────
+    case "list_work_products": {
+      const page = await queryService().listWorkProductsPage({
+        issueNumber: Number(args.taskId),
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(page, args.view, workProductSummary);
+    }
 
-    case "assign_task": {
-      // PM explicitly assigns a task to an agent (bypasses self-service checkout)
+    case "submit_work_product": {
+      const factory = createGitHubFactory();
+      const product: WorkProduct = {
+        id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        agentId: args.agentId,
+        taskId: args.taskId,
+        branch: args.branch,
+        prNumber: args.prNumber,
+        commitShas: args.commitShas,
+        filesChanged: args.filesChanged,
+        testResults:
+          args.testsTotal != null
+            ? {
+                passed: args.testsPassed ?? 0,
+                failed: args.testsFailed ?? 0,
+                skipped: 0,
+                total: args.testsTotal,
+              }
+            : undefined,
+        summary: args.summary,
+        submittedAt: new Date().toISOString(),
+      };
+      await new WorkProductService(factory, new WorkProductStore(factory)).submitWorkProduct(
+        product
+      );
+      return okOutcome(product, {
+        nextActions: [
+          nextAction(
+            agentWorkTool,
+            { action: "submit_for_review", agentId: args.agentId, taskId: args.taskId },
+            `Move task ${args.taskId} into the review queue`
+          ),
+        ],
+      });
+    }
+
+    case "get_budget": {
+      const store = getSharedAgentStore();
+      if (!(await store.getAgent(args.agentId))) return agentNotFound(args.agentId);
+      return okOutcome<BudgetStatus>(
+        await new AgentBudgetService(store).getBudgetStatus(args.agentId)
+      );
+    }
+
+    case "set_budget": {
+      const store = getSharedAgentStore();
+      if (!(await store.getAgent(args.agentId))) return agentNotFound(args.agentId);
+      const status = await new AgentBudgetService(store).setBudget(
+        args.agentId,
+        args.totalTokens,
+        args.warningFraction,
+        args.resetPeriod,
+        args.hardStop
+      );
+      return okOutcome(status, {
+        nextActions: [
+          nextAction(
+            agentManageTool,
+            { action: "get_budget", agentId: args.agentId },
+            "Confirm the new budget"
+          ),
+        ],
+      });
+    }
+
+    case "record_usage": {
+      const store = getSharedAgentStore();
+      const agent = await store.getAgent(args.agentId);
+      if (!agent) return agentNotFound(args.agentId);
+      const status = await new AgentBudgetService(store).recordReportedUsage(
+        args.agentId,
+        args.tokensUsed
+      );
+      return okOutcome(status, {
+        nextActions:
+          status.isExhausted && agent.currentTaskId
+            ? [
+                nextAction(
+                  agentWorkTool,
+                  {
+                    action: "release_task",
+                    agentId: args.agentId,
+                    taskId: agent.currentTaskId,
+                    reason: "Budget exhausted",
+                  },
+                  "The budget is exhausted: stop work and give the task back"
+                ),
+              ]
+            : [],
+      });
+    }
+
+    case "get_metrics": {
       const factory = createGitHubFactory();
       const store = getSharedAgentStore();
-      const contextService = new AgentContextService(factory);
-      const service = new TaskCheckoutService(factory, store, contextService);
-      const result = await service.checkoutTask(args.agentId, {
-        projectId: args.projectId,
-        issueNumber: args.issueNumber,
-      });
-      return result;
+      const metrics = await new AgentMetricsService(
+        factory,
+        store,
+        new WorkProductStore(factory)
+      ).getMetrics(args.staleAfterMinutes);
+      return okOutcome(metrics);
+    }
+
+    case "reclaim_stale": {
+      const factory = createGitHubFactory();
+      const result = await new TaskCheckoutService(
+        factory,
+        getSharedAgentStore(),
+        new AgentContextService(factory)
+      ).reclaimStaleTasks(args.staleAfterMinutes, { dryRun: args.dryRun });
+      return reportOutcome(
+        result,
+        result.failures.map((f) => ({ target: `${f.agentId}/${f.taskId}`, reason: f.reason })),
+        "RECLAIM_PARTIAL",
+        result.dryRun && result.details.length > 0
+          ? [
+              nextAction(
+                agentManageTool,
+                { action: "reclaim_stale", staleAfterMinutes: args.staleAfterMinutes },
+                `Free the ${result.details.length} stale claim(s) listed`
+              ),
+            ]
+          : []
+      );
+    }
+
+    case "setup_fields": {
+      const result = await new ProjectFieldSetup(createGitHubFactory()).ensureFields(
+        args.projectId
+      );
+      return okOutcome(result);
+    }
+
+    case "assign_task": {
+      const factory = createGitHubFactory();
+      const result = await new TaskCheckoutService(
+        factory,
+        getSharedAgentStore(),
+        new AgentContextService(factory)
+      ).checkoutTask(args.agentId, { projectId: args.projectId, issueNumber: Number(args.taskId) });
+      return result.success
+        ? okOutcome(result, {
+            nextActions: [
+              getMyStateAction(
+                args.agentId,
+                `Confirm ${args.agentId} now holds task ${args.taskId}`
+              ),
+            ],
+          })
+        : failedOutcome(result.code ?? "REFUSED", { data: result });
     }
 
     case "get_swarm_status": {
-      // Dashboard: all agents, their tasks, heartbeats, budgets, blocked/stale detection
-      const factory = createGitHubFactory();
-      const store = getSharedAgentStore();
-      const budgetService = new AgentBudgetService(store);
-      const agents = await store.listAgents();
-      const now = Date.now();
-      const staleThreshold = staleThresholdMs(args.staleAfterMinutes);
-      // Working agents beat onto their claimed item, idle ones into the registry.
-      const heartbeats = await new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)).resolve(
-        agents
+      const status = await queryService().swarmStatus(args);
+      return okOutcome(
+        { ...status, agents: projectList(status.agents, args.view, swarmSummary) },
+        {
+          nextActions:
+            status.stale > 0
+              ? [
+                  nextAction(
+                    agentManageTool,
+                    {
+                      action: "reclaim_stale",
+                      staleAfterMinutes: args.staleAfterMinutes,
+                      dryRun: true,
+                    },
+                    `${status.stale} stale agent(s): preview which claims would be freed`
+                  ),
+                ]
+              : [],
+        }
       );
-
-      const agentStatuses = await Promise.all(
-        agents.map(async (agent) => {
-          const latestHeartbeat = heartbeats.get(agent.id)?.lastHeartbeat;
-          const lastHb = latestHeartbeat ? new Date(latestHeartbeat).getTime() : 0;
-          const isStale = isAgentStale(agent, now, staleThreshold, latestHeartbeat);
-          const isBlocked = agent.status === "blocked";
-          let budget: BudgetStatus | undefined;
-          try {
-            budget = await budgetService.getBudgetStatus(agent.id);
-          } catch (err) {
-            logger.debug("Budget fetch failed for agent", { agentId: agent.id, error: err });
-          }
-
-          return {
-            id: agent.id,
-            name: agent.name,
-            role: agent.role,
-            status: agent.status,
-            currentTask: agent.currentTaskId
-              ? { id: agent.currentTaskId, title: agent.currentTaskTitle }
-              : null,
-            lastHeartbeat: latestHeartbeat,
-            heartbeatAge: lastHb ? `${Math.round((now - lastHb) / 60000)}m ago` : "never",
-            isStale,
-            isBlocked,
-            budget: budget
-              ? {
-                  usagePercent: budget.usagePercent,
-                  isWarning: budget.isWarning,
-                  isExhausted: budget.isExhausted,
-                }
-              : null,
-          };
-        })
-      );
-
-      return {
-        totalAgents: agents.length,
-        working: agentStatuses.filter((a) => a.status === "working").length,
-        idle: agentStatuses.filter((a) => a.status === "idle").length,
-        blocked: agentStatuses.filter((a) => a.isBlocked).length,
-        stale: agentStatuses.filter((a) => a.isStale).length,
-        exhausted: agentStatuses.filter((a) => a.budget?.isExhausted).length,
-        agents: agentStatuses,
-      };
     }
 
     case "rebalance_workload": {
       const factory = createGitHubFactory();
       const store = getSharedAgentStore();
       const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
-      const projectId = args.projectId;
-      if (!projectId) return { success: false, message: "projectId is required" };
-      return new AgentAssignmentService(
+      const result = await new AgentAssignmentService(
         factory,
         store,
         new AgentBudgetService(store),
         checkout
-      ).rebalance({
-        projectId,
-        staleAfterMinutes: args.staleAfterMinutes,
-        agentIds: args.agentIds,
-        roleFilter: args.roleFilter,
-        maxAssignments: args.maxAssignments,
-        dryRun: args.dryRun,
-      });
+      ).rebalance(args);
+      return reportOutcome(
+        result,
+        [
+          ...result.stageErrors.map((e) => ({ target: e.stage, reason: e.error })),
+          ...result.skippedAgents
+            .filter((s) => s.reason === "checkout_failed")
+            .map((s) => ({ target: s.agentId, reason: s.detail })),
+        ],
+        "REBALANCE_PARTIAL",
+        result.dryRun
+          ? [
+              nextAction(
+                agentManageTool,
+                {
+                  action: "rebalance_workload",
+                  projectId: args.projectId,
+                  staleAfterMinutes: args.staleAfterMinutes,
+                  ...(args.maxAssignments ? { maxAssignments: args.maxAssignments } : {}),
+                  ...(args.agentIds ? { agentIds: args.agentIds } : {}),
+                  ...(args.roleFilter ? { roleFilter: args.roleFilter } : {}),
+                },
+                "Apply the previewed reclaim and assignments"
+              ),
+            ]
+          : []
+      );
     }
 
     case "smart_assign": {
       const factory = createGitHubFactory();
       const store = getSharedAgentStore();
       const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
-      if (!args.projectId) return { success: false, message: "projectId is required" };
-      return new AgentAssignmentService(
+      const result = await new AgentAssignmentService(
         factory,
         store,
         new AgentBudgetService(store),
         checkout
-      ).smartAssign({
-        projectId: args.projectId,
-        agentIds: args.agentIds,
-        roleFilter: args.roleFilter,
-        maxAssignments: args.maxAssignments,
-        staleAfterMinutes: args.staleAfterMinutes,
-        dryRun: args.dryRun,
-      });
+      ).smartAssign(args);
+      return reportOutcome(
+        result,
+        result.skippedAgents
+          .filter((s) => s.reason === "checkout_failed")
+          .map((s) => ({ target: s.agentId, reason: s.detail })),
+        "ASSIGN_PARTIAL",
+        result.dryRun && result.assignments.length > 0
+          ? [
+              nextAction(
+                agentManageTool,
+                {
+                  action: "smart_assign",
+                  projectId: args.projectId,
+                  staleAfterMinutes: args.staleAfterMinutes,
+                  ...(args.maxAssignments ? { maxAssignments: args.maxAssignments } : {}),
+                  ...(args.agentIds ? { agentIds: args.agentIds } : {}),
+                  ...(args.roleFilter ? { roleFilter: args.roleFilter } : {}),
+                },
+                `Claim the ${result.assignments.length} planned assignment(s)`
+              ),
+            ]
+          : []
+      );
     }
 
     case "decompose_task": {
-      // PM splits a rejected task into smaller sub-issues, links each to
-      // the parent via GitHub's native sub-issue relationship, and adds
-      // them to the project.
-      const factory = createGitHubFactory();
-      const config = factory.getConfig();
-      const octokit = factory.getOctokit();
-      const issueNumber = args.issueNumber;
-      const subtaskDefs = args.subtasks;
-      const projectId = args.projectId;
-
-      if (!issueNumber || !subtaskDefs?.length) {
-        return { success: false, message: "issueNumber and subtasks[] are required" };
-      }
-
-      // Read parent issue for context
-      const { data: parent } = await octokit.rest.issues.get({
-        owner: config.owner,
-        repo: config.repo,
-        issue_number: issueNumber,
+      const result = await new TaskDecompositionService(decomposeEffects()).decompose({
+        parentIssue: Number(args.taskId),
+        projectId: args.projectId,
+        subtasks: args.subtasks,
+        dryRun: args.dryRun,
       });
-
-      // Create sub-issues, link each to the parent, and add to the project
-      const created: Array<{ number: number; title: string; linkedAsSubIssue: boolean }> = [];
-      for (const sub of subtaskDefs) {
-        const body = [
-          sub.description,
-          "",
-          `**Parent task:** #${issueNumber} — ${parent.title}`,
-          "",
-          sub.acceptanceCriteria
-            ? `### Acceptance Criteria\n\n- [ ] ${sub.acceptanceCriteria}`
-            : "",
-          "",
-          `---`,
-          `*Decomposed from #${issueNumber} by PM after review rejection.*`,
-        ]
-          .filter((l) => l !== undefined)
-          .join("\n");
-
-        const { data: newIssue } = await octokit.rest.issues.create({
-          owner: config.owner,
-          repo: config.repo,
-          title: sub.title,
-          body,
-          labels: parent.labels
-            .map((l) => (typeof l === "string" ? l : l.name))
-            .filter((l): l is string => Boolean(l)),
-        });
-
-        // Link as a real GitHub sub-issue of the parent (non-fatal — some
-        // plans/repos don't have the sub-issues API enabled).
-        let linkedAsSubIssue = false;
-        try {
-          await executeAddSubIssue({
-            owner: config.owner,
-            repo: config.repo,
-            parentIssueNumber: issueNumber,
-            subIssueNumber: newIssue.number,
-            replaceParent: false,
-          });
-          linkedAsSubIssue = true;
-        } catch {
-          /* non-fatal — issue is still created and comment-linked below */
-        }
-
-        created.push({ number: newIssue.number, title: newIssue.title, linkedAsSubIssue });
-
-        // Add to project if projectId provided
-        if (projectId) {
-          try {
-            const svc = getPMS();
-            await svc.linking.addProjectItem({
-              projectId,
-              contentId: newIssue.node_id,
-              contentType: "issue",
-            });
-          } catch {
-            /* non-fatal */
-          }
-        }
-      }
-
-      // Comment on parent
-      const subtaskList = created.map((s) => `- #${s.number} ${s.title}`).join("\n");
-      await octokit.rest.issues.createComment({
-        owner: config.owner,
-        repo: config.repo,
-        issue_number: issueNumber,
-        body: `## Task Decomposed by PM\n\nThis task has been split into ${created.length} subtask(s) after review rejection:\n\n${subtaskList}\n\n**Decomposed at:** ${new Date().toISOString()}`,
-      });
-
-      return {
-        parentIssue: issueNumber,
-        subtasks: created,
-        summary: `Decomposed #${issueNumber} into ${created.length} subtask(s): ${created.map((s) => `#${s.number}`).join(", ")}`,
-      };
+      return reportOutcome(
+        result,
+        result.failures,
+        "DECOMPOSE_PARTIAL",
+        result.dryRun
+          ? [
+              nextAction(
+                agentManageTool,
+                {
+                  action: "decompose_task",
+                  projectId: args.projectId,
+                  taskId: args.taskId,
+                  subtasks: args.subtasks,
+                },
+                `Create the ${result.planned.length} planned sub-issue(s)`
+              ),
+            ]
+          : []
+      );
     }
 
     case "converge_project": {
-      // PM drives the project toward completion in one iteration:
-      // for each open issue: validate -> approve/reject -> decompose rejected.
       const factory = createGitHubFactory();
-      const config = factory.getConfig();
-      const octokit = factory.getOctokit();
       const store = getSharedAgentStore();
-      const checkoutService = new TaskCheckoutService(
+      const effects = createConvergeEffects({
         factory,
         store,
-        new AgentContextService(factory)
-      );
-      const projectId = args.projectId;
-      const reviewerId = args.reviewerId;
-
-      if (!projectId) return { success: false, message: "projectId is required" };
-
-      const effects: ConvergeEffects = {
-        settle: async (issue, outcome) => {
-          const base = { factory, store, checkoutService, reviewerId, issueNumber: issue.number };
-          if (outcome.approved) {
-            await settleConvergedTask({
-              ...base,
-              approved: true,
-              summary: outcome.summary,
-              // No .catch: a failed comment/close must reach the report as an error.
-              fallback: async () => {
-                await octokit.rest.issues.createComment({
-                  owner: config.owner,
-                  repo: config.repo,
-                  issue_number: issue.number,
-                  body: `## Auto-Approved by Convergence Loop\n\nAll validation checks passed.\n**Approved at:** ${new Date().toISOString()}`,
-                });
-                await octokit.rest.issues.update({
-                  owner: config.owner,
-                  repo: config.repo,
-                  issue_number: issue.number,
-                  state: "closed",
-                });
-              },
-            });
-          } else {
-            await settleConvergedTask({
-              ...base,
-              approved: false,
-              feedback: outcome.findings.join("; "),
-              fallback: async () => {
-                await octokit.rest.issues.createComment({
-                  owner: config.owner,
-                  repo: config.repo,
-                  issue_number: issue.number,
-                  body: `## Auto-Rejected by Convergence Loop\n\nFindings:\n${outcome.findings.map((f) => `- ${f}`).join("\n")}\n\n**Rejected at:** ${new Date().toISOString()}`,
-                });
-              },
-            });
-          }
+        checkoutService: new TaskCheckoutService(factory, store, new AgentContextService(factory)),
+        reviewerId: args.reviewerId,
+        addToProject: async (projectId, contentId) => {
+          await getPMS().linking.addProjectItem({ projectId, contentId, contentType: "issue" });
         },
-        createFixSubtask: async (issue, findings) => {
-          const failing = findings.filter((f) => f.includes("failing"));
-          const { data: sub } = await octokit.rest.issues.create({
-            owner: config.owner,
-            repo: config.repo,
-            title: `Fix: ${failing.join(", ")} in #${issue.number}`,
-            body: `**Parent task:** #${issue.number} — ${issue.title}\n\nFix the failing tests identified in the convergence review.\n\n### Findings\n${findings.map((f) => `- ${f}`).join("\n")}`,
-            labels: issue.labels,
-          });
-          return { number: sub.number, nodeId: sub.node_id };
-        },
-        addToProject: async (pid, nodeId) => {
-          await getPMS().linking.addProjectItem({
-            projectId: pid,
-            contentId: nodeId,
-            contentType: "issue",
-          });
-        },
-      };
-      return new ProjectConvergenceService(factory, new WorkProductStore(factory)).convergeProject(
-        { projectId, dryRun: args.dryRun },
-        effects
-      );
-    }
-
-    case "cleanup_registry": {
-      return new AgentRegistryCleanupService(getSharedAgentStore()).cleanup({
-        staleAfterMinutes: args.staleAfterMinutes,
-        dryRun: args.dryRun,
       });
+      const report = await new ProjectConvergenceService(
+        factory,
+        new WorkProductStore(factory)
+      ).convergeProject({ projectId: args.projectId, dryRun: args.dryRun }, effects);
+      return reportOutcome(
+        report,
+        report.errors.map((e) => ({
+          target: e.issue !== undefined ? `#${e.issue}` : e.step,
+          reason: `${e.step}: ${e.message}`,
+        })),
+        "CONVERGE_PARTIAL",
+        [
+          nextAction(
+            agentManageTool,
+            { action: "converge_until_done", projectId: args.projectId },
+            "Check how far the project is from done"
+          ),
+        ]
+      );
     }
 
     case "converge_until_done": {
-      // Returns after ONE iteration with a plan for what to do next.
-      // The calling agent runs this in a loop until all issues are closed.
+      if (args.iteration > args.maxIterations) {
+        return okOutcome({
+          done: true,
+          reason: "Max iterations reached",
+          iteration: args.iteration,
+        });
+      }
       const factory = createGitHubFactory();
-      const projectId = args.projectId;
-      const iteration = args.iteration || 1;
-      const maxIterations = args.maxIterations || 10;
-      if (!projectId) return { success: false, message: "projectId is required" };
-      if (iteration > maxIterations)
-        return { done: true, reason: "Max iterations reached", iteration };
-      return new ProjectConvergenceService(factory, new WorkProductStore(factory)).planIteration(
-        projectId,
-        iteration,
-        maxIterations
+      const plan = await new ProjectConvergenceService(
+        factory,
+        new WorkProductStore(factory)
+      ).planIteration(args.projectId, args.iteration, args.maxIterations);
+      const next: NextAction[] = [];
+      if (!plan.done) {
+        if ((plan.progress?.unclaimed ?? 0) > 0) {
+          next.push(
+            nextAction(
+              agentManageTool,
+              { action: "smart_assign", projectId: args.projectId, dryRun: true },
+              `${plan.progress?.unclaimed} unclaimed task(s) are ready: preview who would take them`
+            )
+          );
+        }
+        if ((plan.progress?.withWorkProduct ?? 0) > 0) {
+          next.push(
+            nextAction(
+              agentManageTool,
+              { action: "converge_project", projectId: args.projectId, dryRun: true },
+              `${plan.progress?.withWorkProduct} task(s) carry a work product: preview the verdicts`
+            )
+          );
+        }
+        if (args.iteration < args.maxIterations) {
+          next.push(
+            nextAction(
+              agentManageTool,
+              {
+                action: "converge_until_done",
+                projectId: args.projectId,
+                iteration: args.iteration + 1,
+                maxIterations: args.maxIterations,
+              },
+              "Plan the next iteration once these are done"
+            )
+          );
+        }
+      }
+      return okOutcome(plan, { nextActions: next });
+    }
+
+    case "cleanup_registry": {
+      const result = await new AgentRegistryCleanupService(getSharedAgentStore()).cleanup({
+        staleAfterMinutes: args.staleAfterMinutes,
+        dryRun: args.dryRun,
+      });
+      return reportOutcome(
+        result,
+        result.failed.map((f) => ({ target: f.id, reason: f.error })),
+        "CLEANUP_PARTIAL",
+        result.dryRun && result.wouldRemove > 0
+          ? [
+              nextAction(
+                agentManageTool,
+                { action: "cleanup_registry", staleAfterMinutes: args.staleAfterMinutes },
+                `Remove the ${result.wouldRemove} stale registry record(s) listed`
+              ),
+            ]
+          : []
       );
     }
 
+    case "attention":
+      return getBriefService().swarmAttention(args.projectId);
+
+    case "fleet_budget":
+      return getBriefService().fleetBudget(args.projectId);
+
     default:
-      unknownAction("agent_manage", originalAction);
+      return unknownAction("agent_manage", (args as { action: string }).action);
   }
 }

@@ -1,209 +1,281 @@
+import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
+import { AgentHeartbeatResolver } from "../../../../../services/agent/AgentHeartbeatResolver";
+import { AgentMetricsService } from "../../../../../services/agent/AgentMetricsService";
+import { AgentQueryService } from "../../../../../services/agent/AgentQueryService";
+import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
 import { TaskCheckoutService } from "../../../../../services/agent/TaskCheckoutService";
+import { WorkValidationService } from "../../../../../services/agent/WorkValidationService";
+import { ItemHeartbeatStore } from "../../../../agent/ItemHeartbeatStore";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
-import {
-  executeAgentHeartbeat,
-  executeApproveTask,
-  executeCheckoutTask,
-  executeCheckWorkStatus,
-  executeCompleteTask,
-  executeGetTaskContext,
-  executeRegisterAgent,
-  executeRejectTask,
-  executeReleaseTask,
-  executeSubmitForReview,
-} from "../../../agent-orchestration-tools";
+import { executeCheckWorkStatus } from "../../../agent-orchestration-tools";
 import { getSharedAgentStore } from "../../../shared-services";
 import { createGitHubFactory } from "../../../tool-factory";
-import { route, withoutAction } from "../../shared/routing";
-import type { AgentWorkArgs } from "./schema";
+import { nextAction } from "../../shared/contract";
+import { unknownAction } from "../../shared/errors";
+import { withoutAction } from "../../shared/routing";
+import {
+  checkoutAction,
+  getMyStateAction,
+  nextActionsForState,
+  recoveryActions,
+  startWorkActions,
+} from "./next-actions";
+import { type AgentWorkArgs, agentWorkTool } from "./schema";
+
+/** A lifecycle result as the services report it: a refusal always carries a stable `code`. */
+interface LifecycleResult {
+  success: boolean;
+  code?: string;
+  message: string;
+}
+
+function lifecycleOutcome<R extends LifecycleResult>(
+  result: R,
+  onSuccess: () => ActionOutcome["nextActions"],
+  agentId: string | undefined,
+  projectId?: string
+): ActionOutcome<R> {
+  return result.success
+    ? okOutcome(result, { nextActions: onSuccess() })
+    : failedOutcome(result.code ?? "REFUSED", {
+        data: result,
+        nextActions: recoveryActions(result.code ?? "REFUSED", agentId, projectId),
+      });
+}
+
+function checkoutService(): TaskCheckoutService {
+  const factory = createGitHubFactory();
+  return new TaskCheckoutService(factory, getSharedAgentStore(), new AgentContextService(factory));
+}
 
 export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
   switch (args.action) {
-    case "register":
-      return route(executeRegisterAgent, withoutAction(args));
-    case "checkout_task":
-      return route(executeCheckoutTask, withoutAction(args));
-    case "release_task":
-      return route(executeReleaseTask, withoutAction(args));
-    case "complete_task":
-      return route(executeCompleteTask, withoutAction(args));
-    case "heartbeat":
-      return route(executeAgentHeartbeat, withoutAction(args));
-    case "check_work_status":
-      return route(executeCheckWorkStatus, withoutAction(args));
-    case "get_task_context":
-      return route(executeGetTaskContext, withoutAction(args));
-    case "submit_for_review":
-      return route(executeSubmitForReview, withoutAction(args));
-    case "approve_task":
-      return route(executeApproveTask, withoutAction(args));
-    case "reject_task":
-      return route(executeRejectTask, withoutAction(args));
+    case "register": {
+      const result = await new AgentRegistrationService(getSharedAgentStore()).register(
+        withoutAction(args)
+      );
+      if (!result.ok) return failedOutcome(result.code, { data: { message: result.message } });
+      return okOutcome(result.agent, {
+        nextActions: [
+          checkoutAction(
+            result.agent.id,
+            `Claim the first task for ${result.agent.name} (${result.agent.id})`
+          ),
+        ],
+      });
+    }
+
+    case "get_my_state": {
+      const factory = createGitHubFactory();
+      const store = getSharedAgentStore();
+      const checkout = checkoutService();
+      const state = await new AgentQueryService({
+        factory,
+        store,
+        budgets: new AgentBudgetService(store),
+        heartbeats: new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)),
+        workProducts: new WorkProductStore(factory),
+        completedToday: () =>
+          new AgentMetricsService(
+            factory,
+            store,
+            new WorkProductStore(factory)
+          ).getCompletedToday(),
+        reworkFeedback: (issueNumber) => checkout.getReworkFeedback(issueNumber),
+      }).getAgentState(args.agentId, { staleAfterMinutes: args.staleAfterMinutes });
+      if (!state) {
+        return failedOutcome("AGENT_NOT_FOUND", {
+          data: { message: `Agent not found: ${args.agentId}` },
+        });
+      }
+      return okOutcome(state, { nextActions: nextActionsForState(state) });
+    }
+
+    case "checkout_task": {
+      const result = await checkoutService().checkoutTask(args.agentId, withoutAction(args));
+      return lifecycleOutcome(
+        result,
+        () =>
+          result.issueNumber === undefined
+            ? []
+            : startWorkActions(args.agentId, String(result.issueNumber)),
+        args.agentId,
+        args.projectId
+      );
+    }
+
+    case "release_task": {
+      const result = await checkoutService().releaseTask(args.agentId, args.taskId, args.reason);
+      return lifecycleOutcome(
+        result,
+        () => [checkoutAction(args.agentId, "The task is back in the pool: claim another one")],
+        args.agentId
+      );
+    }
+
+    case "complete_task": {
+      const result = await checkoutService().completeTask(args.agentId, args.taskId, args.summary, {
+        closeIssue: args.closeIssue,
+        prNumber: args.prNumber,
+        autoCheckoutNext: args.autoCheckoutNext,
+      });
+      return lifecycleOutcome(
+        result,
+        () =>
+          result.nextTask?.success && result.nextTask.issueNumber !== undefined
+            ? startWorkActions(args.agentId, String(result.nextTask.issueNumber))
+            : [checkoutAction(args.agentId, "Claim the next task")],
+        args.agentId
+      );
+    }
+
+    case "heartbeat": {
+      const result = await checkoutService().processHeartbeat({
+        ...withoutAction(args),
+        timestamp: new Date().toISOString(),
+      });
+      return lifecycleOutcome(
+        result,
+        () =>
+          args.taskId === undefined
+            ? [getMyStateAction(args.agentId, "See the held task and what to do next")]
+            : [
+                nextAction(
+                  agentWorkTool,
+                  { action: "submit_for_review", agentId: args.agentId, taskId: args.taskId },
+                  "Hand the work to a reviewer once it is done"
+                ),
+                nextAction(
+                  agentWorkTool,
+                  {
+                    action: "release_task",
+                    agentId: args.agentId,
+                    taskId: args.taskId,
+                    reason: args.blockerDescription ?? "Cannot finish",
+                  },
+                  "Give the task back if it is blocked or cannot be finished"
+                ),
+              ],
+        args.agentId
+      );
+    }
+
+    case "check_work_status": {
+      const { structuredContent: status } = await executeCheckWorkStatus(withoutAction(args));
+      return okOutcome(status, {
+        nextActions:
+          status.reviewStatus === "changes_requested"
+            ? [
+                nextAction(
+                  agentWorkTool,
+                  { action: "get_handoff_context", taskId: args.taskId },
+                  "Read the reviewers' feedback before pushing fixes"
+                ),
+              ]
+            : [],
+      });
+    }
+
+    case "get_task_context": {
+      const factory = createGitHubFactory();
+      const issueNumber = Number(args.taskId);
+      const context = await new AgentContextService(factory).getTaskContext(
+        args.taskId,
+        issueNumber
+      );
+      return okOutcome(context, {
+        nextActions: [
+          nextAction(
+            agentWorkTool,
+            { action: "get_handoff_context", taskId: args.taskId },
+            "Add the parent's prior work and rejection feedback to this context"
+          ),
+        ],
+      });
+    }
+
+    case "submit_for_review": {
+      const result = await checkoutService().submitForReview(
+        args.agentId,
+        args.taskId,
+        args.summary
+      );
+      return lifecycleOutcome(
+        result,
+        () => [
+          nextAction(
+            agentWorkTool,
+            { action: "check_work_status", taskId: args.taskId },
+            "Wait for a review verdict, then check the PR and review state"
+          ),
+          getMyStateAction(
+            args.agentId,
+            "Confirm the task is in review and see what to do while waiting"
+          ),
+        ],
+        args.agentId
+      );
+    }
+
+    case "approve_task": {
+      const result = await checkoutService().approveTask(
+        args.reviewerId,
+        args.taskId,
+        args.summary
+      );
+      return lifecycleOutcome(
+        result,
+        () => [checkoutAction(args.reviewerId, "Take the next task awaiting review", true)],
+        args.reviewerId
+      );
+    }
+
+    case "reject_task": {
+      const result = await checkoutService().rejectTask(
+        args.reviewerId,
+        args.taskId,
+        args.feedback
+      );
+      return lifecycleOutcome(
+        result,
+        () => [
+          ...(result.releasedAgentIds ?? [])
+            .filter((id) => id !== args.reviewerId)
+            .map((id) =>
+              checkoutAction(
+                id,
+                `Pick task ${args.taskId} up again: the rejection feedback comes back as reworkFeedback`
+              )
+            ),
+          checkoutAction(args.reviewerId, "Take the next task awaiting review", true),
+        ],
+        args.reviewerId
+      );
+    }
+
     case "validate_work_product": {
       const factory = createGitHubFactory();
-      const wpStore = new WorkProductStore(factory);
-      const issueNumber = parseInt(args.taskId, 10);
-      if (Number.isNaN(issueNumber))
-        return { valid: false, findings: ["Invalid taskId — expected issue number"] };
-
-      // 1. Get work products for this issue
-      const products = await wpStore.listForIssue(issueNumber);
-      if (products.length === 0) {
-        return {
-          valid: false,
-          findings: ["No work product submitted for this task"],
-          recommendation: "reject",
-        };
-      }
-      const latest = products[products.length - 1];
-
-      // 2. Get issue body for acceptance criteria
-      const config = factory.getConfig();
-      const octokit = factory.getOctokit();
-      const { data: issue } = await octokit.rest.issues.get({
-        owner: config.owner,
-        repo: config.repo,
-        issue_number: issueNumber,
-      });
-
-      // 3. Extract acceptance criteria from issue body
-      const body = issue.body || "";
-      const criteriaLines: string[] = [];
-      let inCriteria = false;
-      for (const line of body.split("\n")) {
-        if (/acceptance\s*criteria/i.test(line)) {
-          inCriteria = true;
-          continue;
-        }
-        if (inCriteria && /^\s*[-*]/.test(line)) {
-          criteriaLines.push(line.replace(/^\s*[-*]\s*\[.?\]\s*/, "").trim());
-        } else if (inCriteria && line.trim() === "") {
-          // blank line after criteria section ends it
-        } else if (inCriteria && /^#/.test(line)) {
-          inCriteria = false;
-        }
-      }
-
-      // 4. Validate
-      const findings: string[] = [];
-      if (latest.filesChanged.length === 0) findings.push("No files changed in work product");
-      if (!latest.testResults) findings.push("No test results attached");
-      else {
-        if (latest.testResults.passed === 0) findings.push("Zero tests passing");
-        if (latest.testResults.failed > 0)
-          findings.push(`${latest.testResults.failed} test(s) failing`);
-      }
-      if (!latest.summary || latest.summary.length < 10)
-        findings.push("Work product summary is too brief");
-
-      const valid = findings.length === 0;
-      const recommendation = valid
-        ? "approve"
-        : (latest.testResults?.failed ?? 0) > 0
-          ? "reject"
-          : "needs_work";
-
-      return {
-        valid,
-        findings,
-        workProduct: {
-          id: latest.id,
-          agentId: latest.agentId,
-          files: latest.filesChanged,
-          tests: latest.testResults,
-          branch: latest.branch,
-          summary: latest.summary,
-        },
-        acceptanceCriteria: criteriaLines,
-        recommendation,
-      };
-    }
-    case "get_handoff_context": {
-      // Enriched context for subtask agents — includes parent issue,
-      // prior work product, rejection feedback, and subtask scope
-      const factory = createGitHubFactory();
-      const config = factory.getConfig();
-      const octokit = factory.getOctokit();
-      const wpStore = new WorkProductStore(factory);
-      const checkout = new TaskCheckoutService(
+      const checkout = checkoutService();
+      const validation = await new WorkValidationService(
         factory,
-        getSharedAgentStore(),
-        new AgentContextService(factory)
-      );
-      const issueNumber = parseInt(args.taskId, 10);
-      if (Number.isNaN(issueNumber)) return { error: "Invalid taskId" };
-
-      // 1. Get this issue
-      const { data: issue } = await octokit.rest.issues.get({
-        owner: config.owner,
-        repo: config.repo,
-        issue_number: issueNumber,
-      });
-
-      // 2. Check if this is a sub-issue — look for parent reference in body
-      let parentContext = null;
-      const parentMatch = issue.body?.match(/\*\*Parent task:\*\*\s*#(\d+)/);
-      if (parentMatch) {
-        const parentNumber = parseInt(parentMatch[1], 10);
-        const { data: parent } = await octokit.rest.issues.get({
-          owner: config.owner,
-          repo: config.repo,
-          issue_number: parentNumber,
-        });
-
-        // Get parent's work products (what was already tried)
-        const parentProducts = await wpStore.listForIssue(parentNumber);
-        const latestParentWP =
-          parentProducts.length > 0 ? parentProducts[parentProducts.length - 1] : null;
-
-        // Newest rejection feedback recorded on the parent (all comment pages)
-        const rejectionFeedback = (await checkout.getReworkFeedback(parentNumber))?.body ?? null;
-
-        parentContext = {
-          issueNumber: parentNumber,
-          title: parent.title,
-          body: parent.body?.slice(0, 2000),
-          state: parent.state,
-          priorWorkProduct: latestParentWP
-            ? {
-                files: latestParentWP.filesChanged,
-                tests: latestParentWP.testResults,
-                branch: latestParentWP.branch,
-                summary: latestParentWP.summary,
-              }
-            : null,
-          rejectionFeedback,
-        };
-      }
-
-      // 3. Extract acceptance criteria from this issue
-      const body = issue.body || "";
-      const criteria: string[] = [];
-      let inCriteria = false;
-      for (const line of body.split("\n")) {
-        if (/acceptance\s*criteria/i.test(line)) {
-          inCriteria = true;
-          continue;
-        }
-        if (inCriteria && /^\s*[-*]/.test(line))
-          criteria.push(line.replace(/^\s*[-*]\s*\[.?\]\s*/, "").trim());
-        else if (inCriteria && /^#/.test(line)) inCriteria = false;
-      }
-
-      return {
-        issue: {
-          number: issue.number,
-          title: issue.title,
-          body: issue.body?.slice(0, 2000),
-          labels: issue.labels.map((l) => (typeof l === "string" ? l : l.name)),
-        },
-        acceptanceCriteria: criteria,
-        isSubtask: !!parentContext,
-        parentContext,
-        // Newest rejection feedback on this task's own issue (rework context).
-        reworkFeedback: (await checkout.getReworkFeedback(issueNumber)) ?? null,
-      };
+        new WorkProductStore(factory),
+        (n) => checkout.getReworkFeedback(n)
+      ).validate(Number(args.taskId));
+      return okOutcome(validation);
     }
+
+    case "get_handoff_context": {
+      const factory = createGitHubFactory();
+      const checkout = checkoutService();
+      const handoff = await new WorkValidationService(factory, new WorkProductStore(factory), (n) =>
+        checkout.getReworkFeedback(n)
+      ).handoffContext(Number(args.taskId));
+      return okOutcome(handoff);
+    }
+
+    default:
+      return unknownAction("agent_work", (args as { action: string }).action);
   }
 }

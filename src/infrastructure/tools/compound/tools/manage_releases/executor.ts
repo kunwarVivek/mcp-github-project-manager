@@ -1,77 +1,125 @@
-import type { ManageReleasesArgs } from "../../../schemas/release-schemas";
-import { createGitHubFactory } from "../../../tool-factory";
+import { failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { ReleaseService } from "../../../../../services/ReleaseService";
+import {
+  GitHubReleaseRepository,
+  type Release,
+} from "../../../../github/repositories/GitHubReleaseRepository";
+import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
-import { toPlain } from "../../shared/serialization";
+import { getRepoFactory } from "../../shared/services";
+import { type ManageReleasesArgs, manageReleasesTool } from "./schema";
+
+const toSummary = ({ id, tagName, name, draft, prerelease, publishedAt, url }: Release) => ({
+  id,
+  tagName,
+  name,
+  draft,
+  prerelease,
+  publishedAt,
+  url,
+});
+
+/** Self-constructed per call (ADR-006): the target repository can differ per call. */
+function releaseService(args: { owner?: string; repo?: string }): ReleaseService {
+  const factory = getRepoFactory(args);
+  return new ReleaseService(new GitHubReleaseRepository(factory.getOctokit(), factory.getConfig()));
+}
+
+/** The repository the call named, passed on so a follow-up targets the same one. */
+const scopeOf = ({ owner, repo }: { owner?: string; repo?: string }) => ({
+  ...(owner ? { owner } : {}),
+  ...(repo ? { repo } : {}),
+});
 
 export async function executeManageReleases(args: ManageReleasesArgs): Promise<unknown> {
-  const { action, owner, repo, releaseId, ...rest } = args;
-  const factory = createGitHubFactory(owner, repo);
-  const octokit = factory.getOctokit();
-  const { owner: repoOwner, repo: repoName } = factory.getConfig();
-  const repoParams = { owner: repoOwner, repo: repoName };
+  const svc = releaseService(args);
+  const scope = scopeOf(args);
 
-  switch (action) {
+  switch (args.action) {
     case "create": {
-      const { tag_name, target_commitish, name, body, draft, prerelease, generate_release_notes } =
-        rest;
-      if (!tag_name) {
-        throw new Error("tag_name is required for manage_releases create");
-      }
-      const { data } = await octokit.rest.repos.createRelease({
-        ...repoParams,
-        tag_name,
-        target_commitish,
-        name,
-        body,
-        draft,
-        prerelease,
-        generate_release_notes,
+      const result = await svc.createRelease({
+        tagName: args.tagName,
+        targetCommitish: args.targetCommitish,
+        name: args.name,
+        body: args.body,
+        draft: args.draft,
+        prerelease: args.prerelease,
+        generateReleaseNotes: args.generateReleaseNotes,
       });
-      return toPlain(data);
+      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      return okOutcome(result.value, {
+        nextActions: [
+          nextAction(
+            manageReleasesTool,
+            { action: "get", releaseId: result.value.id, ...scope },
+            "Read the created release"
+          ),
+        ],
+      });
     }
     case "list": {
-      const { data } = await octokit.rest.repos.listReleases(repoParams);
-      return toPlain(data);
+      const page = await svc.listReleasesPage({ limit: args.limit, cursor: args.cursor });
+      return projectList(page, args.view, toSummary);
     }
-    case "get": {
-      if (!releaseId) {
-        throw new Error("releaseId is required for manage_releases get");
-      }
-      const { data } = await octokit.rest.repos.getRelease({
-        ...repoParams,
-        release_id: releaseId,
-      });
-      return toPlain(data);
-    }
+    case "get":
+      return svc.getRelease(args.releaseId);
     case "update": {
-      if (!releaseId) {
-        throw new Error("releaseId is required for manage_releases update");
-      }
-      const { tag_name, target_commitish, name, body, draft, prerelease } = rest;
-      const { data } = await octokit.rest.repos.updateRelease({
-        ...repoParams,
-        release_id: releaseId,
-        tag_name,
-        target_commitish,
-        name,
-        body,
-        draft,
-        prerelease,
+      const result = await svc.updateRelease(args.releaseId, {
+        tagName: args.tagName,
+        targetCommitish: args.targetCommitish,
+        name: args.name,
+        body: args.body,
+        draft: args.draft,
+        prerelease: args.prerelease,
       });
-      return toPlain(data);
+      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      return okOutcome(result.value, {
+        nextActions: [
+          nextAction(
+            manageReleasesTool,
+            { action: "get", releaseId: result.value.id, ...scope },
+            "Read the updated release"
+          ),
+        ],
+      });
     }
     case "delete": {
-      if (!releaseId) {
-        throw new Error("releaseId is required for manage_releases delete");
-      }
-      await octokit.rest.repos.deleteRelease({ ...repoParams, release_id: releaseId });
-      return { success: true, releaseId };
+      const result = await svc.deleteRelease(args.releaseId, { dryRun: args.dryRun });
+      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      return okOutcome(result.value, {
+        nextActions: result.value.dryRun
+          ? [
+              nextAction(
+                manageReleasesTool,
+                { action: "delete", releaseId: args.releaseId, dryRun: false, ...scope },
+                `Delete release '${result.value.release.tagName}' (its git tag is kept)`
+              ),
+            ]
+          : [
+              nextAction(
+                manageReleasesTool,
+                { action: "list", ...scope },
+                "Confirm the release is gone"
+              ),
+            ],
+      });
     }
     case "get_latest": {
-      const { data } = await octokit.rest.repos.getLatestRelease(repoParams);
-      return toPlain(data);
+      const release = await svc.getLatestRelease();
+      return release
+        ? okOutcome(release)
+        : okOutcome(undefined, {
+            state: { hasRelease: false },
+            nextActions: [
+              nextAction(
+                manageReleasesTool,
+                { action: "list", ...scope },
+                "List releases, drafts included, to see what exists"
+              ),
+            ],
+          });
     }
     default:
-      unknownAction("manage_releases", action);
+      return unknownAction("manage_releases", (args as { action: string }).action);
   }
 }

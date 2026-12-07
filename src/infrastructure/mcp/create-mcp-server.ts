@@ -3,6 +3,7 @@ import type { SpecTool } from "../tools/compound/shared/spec";
 import { registerPrompts } from "./prompts";
 import { type PublicTool, registerPublicTools, type ToolCallDispatch } from "./register-tools";
 import { type RegisterResourcesDeps, registerResources } from "./resources";
+import { SERVER_INSTRUCTIONS } from "./server-instructions";
 
 export interface McpServerDeps {
   name: string;
@@ -31,7 +32,7 @@ export interface McpServerDeps {
 export function createMcpServer(deps: McpServerDeps): McpServer {
   const server = new McpServer(
     { name: deps.name, version: deps.version },
-    { capabilities: { resources: {}, prompts: {} } }
+    { capabilities: { resources: {}, prompts: {} }, instructions: SERVER_INSTRUCTIONS }
   );
   registerPublicTools(server, deps.tools, deps.dispatch, deps.specTools);
   registerResources(server, deps.resources);

@@ -1,8 +1,14 @@
 import { inject, injectable } from "tsyringe";
 import { z } from "zod";
+import {
+  type ListResult,
+  type ListView,
+  listFromRestPage,
+  restPageFromCursor,
+} from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
-import type { CreateSprint, Issue, Sprint, SprintIssueFailure } from "../domain/types";
+import type { CreateSprint, Issue, Sprint, SprintIssueFailure, SprintItem } from "../domain/types";
 import { parseResourceStatus } from "../domain/utils/StatusParser";
 import { SprintMetrics as SprintMetricsVO } from "../domain/value-objects/SprintMetrics";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
@@ -29,6 +35,20 @@ const PlanSprintSchema = z.object({
   issueIds: z.array(z.number()),
   projectId: z.string().optional(),
 });
+
+/** What deleting a sprint removes (and, unless `dryRun`, did remove). */
+export interface SprintDeletion {
+  /** True when the iteration was removed from the project; always false for a dry run. */
+  deleted: boolean;
+  dryRun: boolean;
+  sprintId: string;
+  title: string;
+  /** Items that hold this iteration and lose that field value. */
+  assignedItems: number;
+  /** Of those, items whose issue is still open: unfinished work falling back to the backlog. */
+  openItems: number;
+  message: string;
+}
 
 /** A planned sprint plus the issues that could not be assigned to it. */
 export type PlannedSprint = Sprint & { failedIssues: SprintIssueFailure[] };
@@ -361,18 +381,44 @@ export class SprintPlanningService {
   /**
    * Delete a sprint: GitHub has no sprint object of its own, so this removes
    * the iteration from its project field. Items assigned to it lose that field
-   * value. Irreversible.
+   * value. Irreversible. With `dryRun` nothing is changed and the result says
+   * what a real delete would remove.
    *
    * @param data - The sprint (iteration) ID to delete
-   * @returns Success result with message
+   * @throws ResourceNotFoundError if the sprint does not exist
    */
   async deleteSprint(data: {
     sprintId: string;
     projectId?: string;
-  }): Promise<{ success: boolean; message: string }> {
+    dryRun?: boolean;
+  }): Promise<SprintDeletion> {
     return safeCall(async () => {
+      const sprint = await this.sprintRepo.findById(data.sprintId, data.projectId);
+      if (!sprint) {
+        throw new ResourceNotFoundError(ResourceType.SPRINT, data.sprintId);
+      }
+      const items = await this.sprintRepo.getSprintItems(data.sprintId, data.projectId);
+      const base = {
+        sprintId: data.sprintId,
+        title: sprint.title,
+        assignedItems: items.length,
+        openItems: items.filter((item) => item.state !== "CLOSED").length,
+      };
+      if (data.dryRun === true) {
+        return {
+          ...base,
+          deleted: false,
+          dryRun: true,
+          message: `Dry run: deleting sprint '${sprint.title}' would clear its iteration from ${base.assignedItems} item(s) (${base.openItems} still open).`,
+        };
+      }
       await this.sprintRepo.delete(data.sprintId, data.projectId);
-      return { success: true, message: `Sprint ${data.sprintId} has been deleted` };
+      return {
+        ...base,
+        deleted: true,
+        dryRun: false,
+        message: `Sprint '${sprint.title}' has been deleted`,
+      };
     });
   }
 
@@ -393,6 +439,57 @@ export class SprintPlanningService {
 
       // Return plain objects for MCP compatibility
       return sprints;
+    });
+  }
+
+  /**
+   * One page of the project's sprints as a `ListResult`: `limit` per page,
+   * `cursor` from the previous page's `pageInfo.nextCursor`, `total` on the
+   * first page. A sprint list is read in one piece, so paging only bounds the response.
+   */
+  async listSprintsPage(data: {
+    projectId: string;
+    status?: string;
+    limit: number;
+    cursor?: string;
+    view?: ListView;
+  }): Promise<ListResult<Sprint>> {
+    return safeCall(async () => {
+      const page = restPageFromCursor(data.cursor);
+      const sprints = await this.listSprints(data.status ?? "all", data.projectId);
+      const start = (page - 1) * data.limit;
+      return listFromRestPage(sprints.slice(start, start + data.limit), {
+        page,
+        perPage: data.limit,
+        hasNext: start + data.limit < sprints.length,
+        total: sprints.length,
+        view: data.view,
+      });
+    });
+  }
+
+  /**
+   * One page of the items (issues) assigned to a sprint, as a `ListResult`.
+   * @throws ResourceNotFoundError if the sprint does not exist
+   */
+  async listSprintItemsPage(data: {
+    projectId: string;
+    sprintId: string;
+    limit: number;
+    cursor?: string;
+    view?: ListView;
+  }): Promise<ListResult<SprintItem>> {
+    return safeCall(async () => {
+      const page = restPageFromCursor(data.cursor);
+      const items = await this.sprintRepo.getSprintItems(data.sprintId, data.projectId);
+      const start = (page - 1) * data.limit;
+      return listFromRestPage(items.slice(start, start + data.limit), {
+        page,
+        perPage: data.limit,
+        hasNext: start + data.limit < items.length,
+        total: items.length,
+        view: data.view,
+      });
     });
   }
 

@@ -353,7 +353,7 @@ export const detectCycleTimeOutlier: Detector = (snapshot, policy, now) => {
           ),
           toolCall(
             "agent_work",
-            { action: "get_task_context", issueNumber: item.number },
+            { action: "get_task_context", taskId: String(item.number) },
             "read",
             "Get the task context to unblock or split the work"
           ),

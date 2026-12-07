@@ -74,6 +74,7 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
   // Pipeline state
   let projectId = "";
   let prdContent = "";
+  let prdNumber = "";
   let tasks: JsonObject[] = [];
   let materializedIssues: JsonObject[] = [];
   let materializedResult: JsonObject = {};
@@ -112,10 +113,10 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
     if (!utils) return;
 
     const project = asRecord(
-      await utils.callTool("manage_project", {
+      await utils.callOutcomeData("manage_project", {
         action: "create",
         title: `Pipeline E2E ${runId}`,
-        shortDescription: "Full pipeline end-to-end test",
+        description: "Full pipeline end-to-end test",
         visibility: "private",
       }),
       "created project"
@@ -131,29 +132,27 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
   // Stage 2: AI — Generate PRD from project idea
   // ═══════════════════════════════════════════════════════════════════════════
 
-  it("Stage 2: Generate PRD from project idea (AI)", async () => {
+  it("Stage 2: Draft the PRD and store it as an issue (AI)", async () => {
     if (!utils || !projectId) return;
 
-    const result = await utils.callTool("ai_generate", {
-      action: "generate_prd",
-      projectIdea: "A simple command-line todo list application with file persistence",
-      projectName: `TodoCLI-${runId}`,
-      targetUsers: ["developers"],
-      timeline: "2 weeks",
-      complexity: "low",
-      author: "pipeline-e2e",
-    });
+    const result = asRecord(
+      await utils.callTool("ai_generate", {
+        action: "draft_prd",
+        projectIdea: "A simple command-line todo list application with file persistence",
+        projectName: `TodoCLI-${runId}`,
+        targetUsers: ["developers"],
+        timeline: "2 weeks",
+        complexity: "low",
+        author: "pipeline-e2e",
+        apply: true,
+      }),
+      "draft_prd outcome"
+    );
+    const data = asRecord(result.data, "draft_prd data");
 
-    // PRD may come as string or object with content
-    if (typeof result === "string") {
-      prdContent = result;
-    } else {
-      const fields = isRecord(result) ? result : {};
-      const candidate = fields.content || fields.prd;
-      prdContent =
-        typeof candidate === "string" && candidate !== "" ? candidate : JSON.stringify(result);
-    }
-
+    expect(result.ok).toBe(true);
+    prdNumber = requireString(data.issueNumber, "PRD issue number");
+    prdContent = requireString(data.markdown, "PRD markdown");
     expect(prdContent.length).toBeGreaterThan(100);
   }, 60000);
 
@@ -161,28 +160,17 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
   // Stage 3: AI — Parse PRD into tasks
   // ═══════════════════════════════════════════════════════════════════════════
 
-  it("Stage 3: Parse PRD into tasks with dependencies (AI)", async () => {
-    if (!utils || !prdContent) return;
+  it("Stage 3: Plan the stored PRD's tasks with dependencies (AI)", async () => {
+    if (!utils || !prdNumber) return;
 
     const result = await utils.callTool("ai_generate", {
-      action: "parse_prd",
-      prdContent,
+      action: "generate_tasks",
+      prd: prdNumber,
       maxTasks: 4,
       includeSubtasks: false,
-      autoEstimate: true,
-      autoPrioritize: true,
     });
 
-    // Extract tasks from result
-    if (Array.isArray(result)) {
-      tasks = objectsOf(result);
-    } else if (isRecord(result)) {
-      const summary = result.summary;
-      tasks = objectsOf(result.tasks);
-      if (tasks.length === 0 && isRecord(summary)) {
-        tasks = objectsOf(summary.tasks);
-      }
-    }
+    tasks = isRecord(result) ? objectsOf(result.tasks) : [];
 
     expect(tasks.length).toBeGreaterThan(0);
   }, 60000);
@@ -194,7 +182,7 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
   it("Stage 4: Materialize tasks → milestones, sprints, issues", async () => {
     if (!utils || !projectId || tasks.length === 0) return;
 
-    const result = asRecord(
+    const outcome = asRecord(
       await utils.callTool("ai_generate", {
         action: "materialize_tasks",
         projectId,
@@ -212,8 +200,9 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
           tags: t.tags,
         })),
       }),
-      "materialize_tasks result"
+      "materialize_tasks outcome"
     );
+    const result = asRecord(outcome.data, "materialize_tasks data");
 
     const issues = objectsOf(result.issues);
     expect(issues.length).toBeGreaterThan(0);

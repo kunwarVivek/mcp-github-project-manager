@@ -1,156 +1,288 @@
 import { z } from "zod";
+import {
+  actionOutcomeSchema,
+  ListViewSchema,
+  listResultSchema,
+} from "../../../../../domain/contract";
+import { AIResponseMetaSchema } from "../../../../../services/ai/context/response-meta";
+import { agentIdInput, applyInput } from "../../shared/ai";
+import { defineAction, defineSpecTool } from "../../shared/spec";
 
-export const aiGenerateSchema = z
-  .object({
-    /**
-     * Agent this call is made on behalf of. When present, the server debits
-     * the tokens it spends to that agent's budget. Optional: these tools are
-     * also called directly by humans, where there is nothing to debit.
-     */
-    agentId: z.string().optional(),
-    action: z
-      .enum([
-        "generate_prd",
-        "enhance_prd",
-        "parse_prd",
-        "add_feature",
-        "get_next_task",
-        "analyze_complexity",
-        "expand_task",
-        "create_traceability_matrix",
-        "materialize_tasks",
-      ])
-      .describe("The AI generation operation to perform"),
-    // generate_prd
-    projectIdea: z.string().optional(),
-    projectName: z.string().optional(),
+/** Every analysis result carries the grounded-AI `meta` (ADR-013); the rest of the shape is the analysis. */
+const analysisSchema = z.looseObject({ meta: AIResponseMetaSchema });
+
+const outcomeSchema = actionOutcomeSchema(z.looseObject({}));
+
+/** A stored PRD is a GitHub issue; its canonical id is the issue number as a digit string. */
+const prdReference = z
+  .string()
+  .regex(/^[1-9]\d*$/, 'must be a GitHub issue number as a digit string such as "42"')
+  .describe('The PRD issue number as a digit string, e.g. "42"');
+
+const priorityTier = z.enum(["critical", "high", "medium", "low"]);
+
+/**
+ * A task as `generate_tasks` produces it and `materialize_tasks` consumes it:
+ * what `generate_tasks` returns can be passed on unchanged (unknown keys are ignored).
+ */
+const taskSchema = z.object({
+  id: z.string().optional().describe("Task id other tasks' dependencies refer to"),
+  title: z.string().min(1),
+  description: z.string(),
+  complexity: z.number().optional(),
+  estimatedHours: z.number().optional(),
+  priority: z.string().optional(),
+  dependencies: z
+    .array(
+      z.object({
+        id: z.string(),
+        type: z.string().optional(),
+        description: z.string().optional(),
+      })
+    )
+    .optional(),
+  acceptanceCriteria: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        description: z.string(),
+        completed: z.boolean().optional(),
+      })
+    )
+    .optional(),
+  tags: z.array(z.string()).optional(),
+});
+
+const draftPrd = defineAction({
+  name: "draft_prd",
+  effect: "write",
+  summary:
+    "Draft a PRD grounded on the real backlog and sprint; with apply: true store it as a 'prd' issue and return its number",
+  input: z.strictObject({
+    projectIdea: z.string().min(20).describe("The project idea or concept to write the PRD for"),
+    projectName: z.string().min(3).describe("Name of the project (becomes the PRD title)"),
+    author: z.string().min(1).describe("Author recorded in the PRD"),
     targetUsers: z.array(z.string()).optional(),
-    timeline: z.string().optional(),
+    timeline: z.string().optional().describe('Expected timeline, e.g. "3 months"'),
     complexity: z.enum(["low", "medium", "high"]).optional(),
-    author: z.string().optional(),
     stakeholders: z.array(z.string()).optional(),
-    includeResearch: z.boolean().optional(),
-    industryContext: z.string().optional(),
-    // enhance_prd
-    prdContent: z.string().optional(),
+    ...applyInput,
+    ...agentIdInput,
+  }),
+  output: outcomeSchema,
+});
+
+const getPrd = defineAction({
+  name: "get_prd",
+  effect: "read",
+  summary: "Read a stored PRD (its markdown, title, state and URL) by issue number",
+  input: z.strictObject({ prd: prdReference }),
+  output: outcomeSchema,
+});
+
+const revisePrd = defineAction({
+  name: "revise_prd",
+  effect: "write",
+  summary:
+    "Revise a stored PRD with the model; with apply: true write the revision back to the PRD issue",
+  input: z.strictObject({
+    prd: prdReference,
     enhancementType: z
       .enum(["comprehensive", "technical", "user_focused", "business_focused"])
-      .optional(),
-    focusAreas: z.array(z.string()).optional(),
-    targetAudience: z.enum(["technical", "business", "mixed"]).optional(),
-    addMissingElements: z.boolean().optional(),
-    improveExisting: z.boolean().optional(),
-    validateQuality: z.boolean().optional(),
-    // parse_prd
-    maxTasks: z.number().optional(),
+      .default("comprehensive"),
+    focusAreas: z.array(z.string()).optional().describe("Sections or topics to concentrate on"),
+    ...applyInput,
+    ...agentIdInput,
+  }),
+  output: outcomeSchema,
+});
+
+const generateTasks = defineAction({
+  name: "generate_tasks",
+  effect: "read",
+  summary:
+    "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; materialize_tasks creates the issues)",
+  input: z.strictObject({
+    prd: prdReference,
+    maxTasks: z.number().int().min(1).max(50).optional().describe("Upper bound on the task count"),
     includeSubtasks: z.boolean().optional(),
-    autoEstimate: z.boolean().optional(),
-    autoPrioritize: z.boolean().optional(),
-    autoDetectDependencies: z.boolean().optional(),
-    targetComplexity: z.number().optional(),
-    teamSkills: z.array(z.string()).optional(),
-    projectType: z.string().optional(),
-    createLifecycle: z.boolean().optional(),
-    createTraceabilityMatrix: z.boolean().optional(),
-    includeUseCases: z.boolean().optional(),
-    projectId: z.string().optional(),
-    enhancedGeneration: z.boolean().optional(),
-    contextLevel: z.enum(["minimal", "standard", "full"]).optional(),
-    includeBusinessContext: z.boolean().optional(),
-    includeTechnicalContext: z.boolean().optional(),
-    includeImplementationGuidance: z.boolean().optional(),
-    // add_feature
-    featureIdea: z.string().optional(),
-    description: z.string().optional(),
-    targetProject: z.string().optional(),
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const addFeature = defineAction({
+  name: "add_feature",
+  effect: "read",
+  summary:
+    "Analyse a feature request and plan its tasks and lifecycle in memory (nothing is written to GitHub)",
+  input: z.strictObject({
+    featureIdea: z.string().min(10).describe("The feature idea or title"),
+    description: z.string().min(20).describe("Detailed description of the feature"),
+    requestedBy: z.string().min(1).describe("Person requesting the feature"),
+    targetProject: z.string().optional().describe("GitHub project id the tasks are meant for"),
     businessJustification: z.string().optional(),
-    requestedBy: z.string().optional(),
+    targetUsers: z.array(z.string()).optional(),
     autoApprove: z.boolean().optional(),
     expandToTasks: z.boolean().optional(),
-    // get_next_task
-    featureId: z.string().optional(),
-    assignee: z.string().optional(),
-    sprintCapacity: z.number().optional(),
+    createLifecycle: z.boolean().optional(),
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const taskRecommendationSchema = z.looseObject({
+  id: z.string(),
+  title: z.string(),
+  status: z.string(),
+  reason: z.string(),
+});
+
+const getNextTask = defineAction({
+  name: "get_next_task",
+  effect: "read",
+  summary:
+    "Rank the open, unblocked tasks of a project or repository and return the best ones to work on next (deterministic, no AI)",
+  input: z.strictObject({
+    projectId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("GitHub Project (v2) node id; without it the repository's open issues are ranked"),
+    featureId: z.string().optional().describe("Only tasks labelled with this feature"),
+    assignee: z.string().optional().describe("Only tasks assigned to this login"),
+    teamSkills: z
+      .array(z.string())
+      .optional()
+      .describe("Labels the team masters; matching tasks rank higher within a priority"),
     currentPhase: z.enum(["planning", "development", "testing", "review", "deployment"]).optional(),
-    excludeBlocked: z.boolean().optional(),
-    maxComplexity: z.number().optional(),
-    includeAnalysis: z.boolean().optional(),
-    limit: z.number().optional(),
-    // analyze_complexity
-    taskTitle: z.string().optional(),
-    taskDescription: z.string().optional(),
-    currentEstimate: z.number().optional(),
+    excludeBlocked: z.boolean().default(true),
+    maxComplexity: z.number().int().min(1).max(10).optional(),
+    limit: z.number().int().min(1).max(20).default(5).describe("Tasks to return (1-20)"),
+    view: ListViewSchema.default("summary").describe(
+      "summary: id, title, priority, status, reason (default); detail: every field"
+    ),
+  }),
+  output: listResultSchema(taskRecommendationSchema),
+});
+
+const analyzeComplexity = defineAction({
+  name: "analyze_complexity",
+  effect: "read",
+  summary:
+    "Score one task's complexity and estimate its effort, risks and recommendations (nothing is written)",
+  input: z.strictObject({
+    taskTitle: z.string().min(3),
+    taskDescription: z.string().min(10),
+    currentEstimate: z.number().optional().describe("Current estimate in hours, if any"),
     teamExperience: z.enum(["junior", "mid", "senior", "mixed"]).optional(),
     projectContext: z.string().optional(),
     includeBreakdown: z.boolean().optional(),
     includeRisks: z.boolean().optional(),
     includeRecommendations: z.boolean().optional(),
-    // expand_task
-    currentComplexity: z.number().optional(),
-    maxSubtasks: z.number().optional(),
-    maxDepth: z.number().optional(),
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const expandTask = defineAction({
+  name: "expand_task",
+  effect: "read",
+  summary:
+    "Split one complex task into subtasks with estimates, dependencies and acceptance criteria (nothing is written)",
+  input: z.strictObject({
+    taskTitle: z.string().min(3),
+    taskDescription: z.string().min(10),
+    currentComplexity: z.number().min(1).max(10),
+    maxSubtasks: z.number().int().min(2).max(15).optional(),
+    maxDepth: z.number().int().min(1).max(3).optional(),
+    targetComplexity: z.number().min(1).max(5).optional(),
     includeEstimates: z.boolean().optional(),
     includeDependencies: z.boolean().optional(),
     includeAcceptanceCriteria: z.boolean().optional(),
-    // create_traceability_matrix
-    features: z
-      .array(
-        z.object({
-          id: z.string(),
-          title: z.string(),
-          description: z.string(),
-          priority: z.enum(["critical", "high", "medium", "low"]),
-          userStories: z.array(z.string()),
-          acceptanceCriteria: z.array(z.string()),
-          estimatedComplexity: z.number(),
-        })
-      )
-      .optional(),
-    tasks: z
-      .array(
-        z.object({
-          id: z.string().optional(),
-          title: z.string(),
-          description: z.string(),
-          complexity: z.number().optional(),
-          estimatedHours: z.number().optional(),
-          priority: z.enum(["critical", "high", "medium", "low"]).optional(),
-          dependencies: z
-            .array(
-              z.object({
-                id: z.string(),
-                type: z.enum(["blocks", "depends_on", "related_to"]).optional(),
-                description: z.string().optional(),
-              })
-            )
-            .optional(),
-          acceptanceCriteria: z
-            .array(
-              z.object({
-                description: z.string(),
-              })
-            )
-            .optional(),
-          tags: z.array(z.string()).optional(),
-        })
-      )
-      .optional(),
+    projectType: z.string().optional(),
+    teamSkills: z.array(z.string()).optional(),
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const createTraceabilityMatrix = defineAction({
+  name: "create_traceability_matrix",
+  effect: "read",
+  summary:
+    "Link a PRD's requirements to features, use cases and tasks and report coverage gaps (pure computation)",
+  input: z.strictObject({
+    projectId: z.string().min(1),
+    prdContent: z.string().min(100).describe("PRD text to extract requirements from"),
+    features: z.array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        description: z.string(),
+        priority: priorityTier,
+        userStories: z.array(z.string()),
+        acceptanceCriteria: z.array(z.string()),
+        estimatedComplexity: z.number().min(1).max(10),
+      })
+    ),
+    tasks: z.array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        description: z.string(),
+        complexity: z.number().min(1).max(10),
+        estimatedHours: z.number(),
+        priority: priorityTier,
+      })
+    ),
+    includeUseCases: z.boolean().optional(),
     includeTraceabilityLinks: z.boolean().optional(),
     includeCoverageAnalysis: z.boolean().optional(),
     validateCompleteness: z.boolean().optional(),
-    // materialize_tasks — creates GitHub issues from generated tasks
+  }),
+  output: analysisSchema,
+});
+
+const materializeTasks = defineAction({
+  name: "materialize_tasks",
+  effect: "write",
+  summary:
+    "Create GitHub issues, milestones, sprints and blocked-by links for a task plan (idempotent; dryRun: true returns the plan and writes nothing)",
+  input: z.strictObject({
+    projectId: z.string().min(1).describe("GitHub Project (v2) node id the issues are added to"),
+    tasks: z.array(taskSchema).min(1).describe("Tasks as returned by generate_tasks"),
     labelPrefix: z
       .string()
+      .min(1)
       .optional()
-      .describe('Label prefix for materialized issues (e.g. "ai-generated")'),
+      .describe('Label put on every created issue (default "ai-generated")'),
     addToProject: z
       .boolean()
       .optional()
-      .describe("Whether to add created issues to the specified projectId"),
-    dryRun: z.boolean().optional().describe("materialize_tasks: return the plan and write nothing"),
-  })
-  .describe(
-    "AI Generation — PRD generation/enhancement/parsing, feature management, task analysis, task materialization"
-  );
+      .describe("Add the created issues to the project (default true)"),
+    prd: prdReference
+      .optional()
+      .describe("Stored PRD whose sections go into the issue bodies; wins over prdContent"),
+    prdContent: z.string().optional().describe("PRD text whose sections go into the issue bodies"),
+    dryRun: z.boolean().optional().describe("Return the plan and write nothing"),
+  }),
+  output: outcomeSchema,
+});
+
+export const aiGenerateTool = defineSpecTool("ai_generate", [
+  draftPrd,
+  getPrd,
+  revisePrd,
+  generateTasks,
+  addFeature,
+  getNextTask,
+  analyzeComplexity,
+  expandTask,
+  createTraceabilityMatrix,
+  materializeTasks,
+] as const);
+
+export const aiGenerateSchema = aiGenerateTool.schema;
 
 export type AiGenerateArgs = z.infer<typeof aiGenerateSchema>;

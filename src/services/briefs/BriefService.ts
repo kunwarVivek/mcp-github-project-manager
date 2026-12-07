@@ -313,7 +313,7 @@ export class BriefService {
         reason: `Open in "${m.title}": ${item.title}`,
         next: {
           tool: "manage_issues",
-          args: { action: "get", issueNumber: item.number },
+          args: { action: "get", issueId: String(item.number) },
           effect: "read",
           reason: "Read the issue to decide whether to finish, defer or descope it.",
         },
@@ -673,7 +673,7 @@ export class BriefService {
     if (plan.overcommit.isOvercommitted) {
       nextActions.push({
         tool: "manage_issues",
-        args: { action: "list", projectId: snapshot.meta.projectId, status: "open", limit: 50 },
+        args: { action: "list", status: "open", limit: 50 },
         effect: "read",
         reason: `Carry-over plus backlog exceeds capacity by ${plan.overcommit.by} ${unit}; review what to drop or split.`,
       });
@@ -795,7 +795,7 @@ export class BriefService {
             taskNumber !== undefined
               ? {
                   tool: "manage_issues",
-                  args: { action: "get", issueNumber: taskNumber },
+                  args: { action: "get", issueId: String(taskNumber) },
                   effect: "read",
                   reason: "Read the issue and its blockers to unblock the agent.",
                 }

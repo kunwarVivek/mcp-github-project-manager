@@ -154,7 +154,6 @@ export type SetAgentBudgetArgs = z.infer<typeof setAgentBudgetSchema>;
 // ============================================================================
 
 export const checkWorkStatusSchema = z.object({
-  agentId: z.string().min(1),
   taskId: z.string().min(1),
   prNumber: z.number().int().positive().optional(),
 });

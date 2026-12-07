@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { actionOutcomeSchema, listResultSchema } from "../../../../../domain/contract";
 import { pagingInput } from "../../shared/contract";
+import { repoScopeInput } from "../../shared/repo-scope";
 import { defineAction, defineSpecTool } from "../../shared/spec";
 
 /** A label as `list` shows it by default (`view: "summary"`). */
@@ -16,7 +17,10 @@ const listLabels = defineAction({
   name: "list",
   effect: "read",
   summary: "List the repository's labels, one page at a time (name, color, description)",
-  input: z.strictObject(pagingInput({ defaultLimit: 100, maxLimit: 100 })),
+  input: z.strictObject({
+    ...repoScopeInput,
+    ...pagingInput({ defaultLimit: 100, maxLimit: 100 }),
+  }),
   output: listResultSchema(z.union([labelSummarySchema, labelDetailSchema])),
 });
 
@@ -32,6 +36,7 @@ const createLabel = defineAction({
       .optional()
       .describe("Hex color, with or without '#'; defaults to ededed"),
     description: z.string().max(100).optional().describe("Short description (max 100 characters)"),
+    ...repoScopeInput,
   }),
   output: actionOutcomeSchema(labelDetailSchema),
 });

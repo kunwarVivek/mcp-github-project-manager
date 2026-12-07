@@ -135,7 +135,7 @@ export const detectClaimWithoutProgress: Detector = (snapshot, policy, now) => {
           next: [
             toolCall(
               "agent_work",
-              { action: "check_work_status", agentId, taskId: String(item.number) },
+              { action: "check_work_status", taskId: String(item.number) },
               "read",
               "Check what the agent has produced so far"
             ),
@@ -293,7 +293,7 @@ export const detectAgentBlocked: Detector = (snapshot, policy, now) => {
         : [
             toolCall(
               "agent_work",
-              { action: "get_task_context", issueNumber: task },
+              { action: "get_task_context", taskId: String(task) },
               "read",
               "Read the task context to find what the agent is blocked on"
             ),

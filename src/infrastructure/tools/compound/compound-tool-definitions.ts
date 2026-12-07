@@ -1,29 +1,29 @@
 import { type ZodTypeAny, z } from "zod";
-import { manageBranchesSchema } from "../schemas/branch-protection-schemas";
-import { manageReleasesSchema } from "../schemas/release-schemas";
-import { manageWorkflowsSchema } from "../schemas/workflow-schemas";
 import type { ToolAnnotations, ToolDefinition } from "../ToolValidator";
 import { schemaVersionOf } from "./schema-version";
 import { specToolDefinition } from "./shared/spec";
 import {
-  agentManageSchema,
-  agentWorkSchema,
-  aiAnalyzeSchema,
-  aiGenerateSchema,
-  aiPlanSchema,
-  analyticsSchema,
+  agentManageTool,
+  agentWorkTool,
+  aiAnalyzeTool,
+  aiGenerateTool,
+  aiPlanTool,
+  analyticsTool,
   discoverToolsSchema,
-  manageAutomationSchema,
-  manageEventsSchema,
-  manageIssuesSchema,
-  manageIterationsSchema,
+  insightsTool,
+  manageAutomationTool,
+  manageBranchesTool,
+  manageEventsTool,
+  manageIssuesTool,
   manageLabelsTool,
-  manageMilestonesSchema,
-  manageProjectSchema,
-  managePrsSchema,
-  manageSprintsSchema,
-  manageStatusUpdatesSchema,
-  systemSchema,
+  manageMilestonesTool,
+  manageProjectTool,
+  managePrsTool,
+  manageReleasesTool,
+  manageSprintsTool,
+  manageStatusUpdatesTool,
+  manageWorkflowsTool,
+  systemTool,
 } from "./tools";
 
 /**
@@ -172,222 +172,97 @@ export interface CompoundToolDef<TInput = unknown, TOutput = unknown>
 }
 
 export const compoundToolDefinitions: CompoundToolDef[] = [
-  {
-    name: "manage_project",
+  specToolDefinition(manageProjectTool, {
     title: "Manage Projects",
     description:
-      "Manage GitHub Projects (v2): create, list, get, update, delete projects; manage readme, fields, views, items; handle templates and link to repos/teams. Use the `action` field to select the operation.",
-    schema: manageProjectSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage GitHub Projects (v2): create, list, get, update, delete (dryRun previews) projects; manage readme, fields, views, items and field values; handle templates, repo/team links and collaborator roles. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_issues",
+  }),
+  specToolDefinition(manageIssuesTool, {
     title: "Manage Issues",
     description:
-      "Manage GitHub Issues: create, list, get, update issues; manage comments and drafts; search with advanced filters; manage sub-issues. Use the `action` field to select the operation.",
-    schema: manageIssuesSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage GitHub Issues: create, list, get, update issues; search with GitHub query syntax; manage comments, drafts, sub-issues, blocking dependencies and issue types. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_prs",
+  }),
+  specToolDefinition(managePrsTool, {
     title: "Manage Pull Requests",
     description:
-      "Manage Pull Requests: create, get, list, update, merge PRs; list and create reviews. Use the `action` field to select the operation.",
-    schema: managePrsSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage Pull Requests: create, get, list, update, merge (dryRun previews) PRs; list and create reviews. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_milestones",
+  }),
+  specToolDefinition(manageMilestonesTool, {
     title: "Manage Milestones",
     description:
-      "Manage Milestones: create, list, update, delete milestones; get metrics; find overdue and upcoming milestones. Use the `action` field to select the operation.",
-    schema: manageMilestonesSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage Milestones: create, list, update, delete (dryRun previews) milestones; get progress metrics; find overdue and upcoming milestones. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_sprints",
+  }),
+  specToolDefinition(manageSprintsTool, {
     title: "Manage Sprints",
     description:
-      "Manage Sprints: create, list, update, delete sprints (delete requires confirm: true); get current sprint; add/remove issues; get metrics and plan. Use the `action` field to select the operation.",
-    schema: manageSprintsSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage Sprints (project iterations): create, list, update, plan and delete sprints (delete previews with dryRun, else needs confirm: true); get the current sprint, its metrics and items; assign issues or project items; read the iteration configuration and find an iteration by date. Use the `action` field to select the operation.",
     group: "core",
-  },
+  }),
   specToolDefinition(manageLabelsTool, {
     title: "Manage Labels",
     description:
       "Manage repository Labels: create and list labels. Use the `action` field to select the operation.",
     group: "core",
   }),
-  {
-    name: "manage_automation",
+  specToolDefinition(manageAutomationTool, {
     title: "Manage Automation",
     description:
-      "Manage Project Automations: list, get and delete the automation workflows of a GitHub project. Use the `action` field to select the operation.",
-    schema: manageAutomationSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage Project Automations: list, get and delete (dryRun previews) the automation workflows of a GitHub project. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_iterations",
-    title: "Manage Iterations",
-    description:
-      "Manage Project Iterations: get configuration, current iteration, items; find by date; assign items. Use the `action` field to select the operation.",
-    schema: manageIterationsSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
-    group: "core",
-  },
-  {
-    name: "manage_events",
+  }),
+  specToolDefinition(manageEventsTool, {
     title: "Manage Events",
     description:
-      "Manage Events: subscribe to project events, get recent events, replay events. Use the `action` field to select the operation.",
-    schema: manageEventsSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage Events: subscribe to project events, list recent events, replay events since a timestamp (CloudEvents, paged). Use the `action` field to select the operation.",
     group: "events",
-  },
-  {
-    name: "manage_status_updates",
+  }),
+  specToolDefinition(manageStatusUpdatesTool, {
     title: "Manage Status Updates",
     description:
-      "Manage project Status Updates: create, list, and get status updates. Use the `action` field to select the operation.",
-    schema: manageStatusUpdatesSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage project Status Updates: create, list (paged) and get status updates. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "ai_generate",
+  }),
+  specToolDefinition(aiGenerateTool, {
     title: "AI Generation",
     description:
-      "AI-powered generation: generate/enhance/parse PRDs, add features, get next tasks, analyze complexity, expand tasks, create traceability matrices. Use the `action` field to select the operation.",
-    schema: aiGenerateSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "AI-powered generation: draft, store, revise and read PRDs (a PRD is a GitHub issue), break a PRD into tasks, add features, rank next tasks, analyze complexity, expand tasks, build traceability matrices, materialize tasks as issues. Use the `action` field to select the operation.",
     group: "ai",
-  },
-  {
-    name: "ai_analyze",
+  }),
+  specToolDefinition(aiAnalyzeTool, {
     title: "AI Analysis",
     description:
-      "AI-powered analysis: enrich issues (single/bulk), triage issues, schedule triaging, suggest labels, detect duplicates, find related issues. Use the `action` field to select the operation.",
-    schema: aiAnalyzeSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "AI-powered analysis: enrich and triage issues (single/bulk, preview unless apply: true), structure issue text, suggest labels, detect duplicates, find related issues. Results carry `meta` (degraded/model/usage/groundedOn). Use the `action` field to select the operation.",
     group: "ai",
-  },
-  {
-    name: "ai_plan",
+  }),
+  specToolDefinition(aiPlanTool, {
     title: "AI Planning",
     description:
-      "AI-powered planning: calculate capacity, prioritize backlog, assess risk, suggest sprint composition, generate roadmaps and visualizations. Use the `action` field to select the operation.",
-    schema: aiPlanSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "AI-powered planning: calculate capacity, prioritize backlog, assess risk, suggest sprint composition, generate and apply roadmaps, build roadmap visualizations. Results carry `meta` (degraded/model/usage/groundedOn). Use the `action` field to select the operation.",
     group: "ai",
-  },
-  {
-    name: "agent_work",
+  }),
+  specToolDefinition(agentWorkTool, {
     title: "Agent Work",
     description:
-      "Agent work operations: register agents, checkout/release/complete tasks, send heartbeats, submit/check review state, validate work products, and get handoff context. Use the `action` field to select the operation.",
-    schema: agentWorkSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Agent work operations: register agents, see an agent's own state with its next step (get_my_state), checkout/release/complete tasks, heartbeat, submit and review (approve/reject) work, check PR status, validate work products, and get handoff context. Every result carries nextActions. Use the `action` field to select the operation.",
     group: "agents",
-  },
-  {
-    name: "agent_manage",
+  }),
+  specToolDefinition(agentManageTool, {
     title: "Agent Management",
     description:
-      "Agent management: list/deregister agents, activity, work products, budgets (warningFraction), stale reclaim, smart assignment, workload rebalancing, convergence, and registry cleanup. Use the `action` field to select the operation.",
-    schema: agentManageSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Agent management: list/deregister agents, activity and work products (paged), what needs attention (attention) and fleet token burn (fleet_budget), budgets, stale reclaim, smart assignment, workload rebalancing, decomposition, convergence and registry cleanup (all with dryRun). Use the `action` field to select the operation.",
     group: "agents",
-  },
-  {
-    name: "system",
+  }),
+  specToolDefinition(systemTool, {
     title: "System",
     description:
-      "System operations: health check and project field setup. Use the `action` field to select the operation.",
-    schema: systemSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+      "System operations: health check, doctor (diagnose and fix setup), audit query, active policy, project field setup. Use the `action` field to select the operation.",
     group: "system",
-  },
+    idempotent: true,
+  }),
   {
     name: "discover_tools",
     title: "Discover Tools",
@@ -402,62 +277,37 @@ export const compoundToolDefinitions: CompoundToolDef[] = [
     },
     group: "system",
   },
-  {
-    name: "manage_branches",
+  specToolDefinition(insightsTool, {
+    title: "Insights",
+    description:
+      "What needs attention, ranked for a role (exec, pm, em, orchestrator, worker, reviewer): list the top insights with ready-to-send next calls, list all, acknowledge or snooze one. Use the `action` field to select the operation.",
+    group: "core",
+  }),
+  specToolDefinition(manageBranchesTool, {
     title: "Manage Branches",
     description:
-      "Manage GitHub Branch Protection: get, update, and delete a branch's protection rules; list repository branches. Use the `action` field to select the operation.",
-    schema: manageBranchesSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage GitHub branch protection: get, update (merged onto current rules, dryRun previews) and delete (dryRun previews) a branch's protection rules; list repository branches. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_releases",
+  }),
+  specToolDefinition(manageReleasesTool, {
     title: "Manage Releases",
     description:
-      "Manage GitHub Releases: create, list, get, update, delete releases; get the latest release. Use the `action` field to select the operation.",
-    schema: manageReleasesSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage GitHub Releases: create, list, get, update, delete (dryRun previews) releases; get the latest release. Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "manage_workflows",
+  }),
+  specToolDefinition(manageWorkflowsTool, {
     title: "Manage Workflows",
     description:
-      "Manage GitHub Actions Workflows: list workflows, trigger dispatch events, inspect run status and logs, list runs, and cancel runs. Use the `action` field to select the operation.",
-    schema: manageWorkflowsSchema,
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
+      "Manage GitHub Actions Workflows: list workflows, trigger dispatch events, inspect run status and logs, list runs, and cancel runs (dryRun previews). Use the `action` field to select the operation.",
     group: "core",
-  },
-  {
-    name: "analytics",
+  }),
+  specToolDefinition(analyticsTool, {
     title: "Analytics",
     description:
-      "Read-only project analytics: sprint velocity and burndown, cycle time, throughput, and a project summary. Use the `action` field to select the report.",
-    schema: analyticsSchema,
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+      "Read-only project analytics and role briefs: sprint velocity and burndown, cycle time, throughput, project summary; milestone health, sprint health, release readiness, status update draft and sprint plan preview, each with the recommended next calls. Use the `action` field to select the report.",
     group: "core",
-  },
+    idempotent: true,
+  }),
 ];
 
 /** The shape of one entry of the MCP `tools/list` response. */

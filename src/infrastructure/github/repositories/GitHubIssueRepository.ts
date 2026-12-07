@@ -577,33 +577,8 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
    */
   async findPage(filters: IssueListFilters = {}): Promise<IssuePage> {
     const limit = Math.min(Math.max(1, filters.limit ?? 30), MAX_ISSUE_LIST_LIMIT);
-
-    // GraphQL `IssueFilters`: `null` means "has none", `*` means "has any".
-    // Callers use the REST-style words `none` / `*` for the same filters.
-    const filterBy: Record<string, string | null> = {};
-    if (filters.assignee) {
-      filterBy.assignee = filters.assignee === "none" ? null : filters.assignee;
-    }
-    if (filters.milestoneId === "none" || filters.milestoneId === "*") {
-      filterBy.milestoneNumber = filters.milestoneId === "none" ? null : "*";
-    } else if (filters.milestoneId) {
-      const milestoneNumber = await this.resolveMilestoneNumber(filters.milestoneId);
-      if (milestoneNumber === null) {
-        return { issues: [], totalCount: 0, truncated: false };
-      }
-      filterBy.milestoneNumber = String(milestoneNumber);
-    }
-
-    const state = filters.state ?? "open";
-    const variables = {
-      states: state === "all" ? null : [state === "closed" ? "CLOSED" : "OPEN"],
-      labels: filters.labels && filters.labels.length > 0 ? filters.labels : null,
-      filterBy: Object.keys(filterBy).length > 0 ? filterBy : null,
-      orderBy: {
-        field: filters.sort === "updated" ? "UPDATED_AT" : "CREATED_AT",
-        direction: filters.direction === "asc" ? "ASC" : "DESC",
-      },
-    };
+    const variables = await this.listVariables(filters);
+    if (variables === null) return { issues: [], totalCount: 0, truncated: false };
 
     const nodes: GitHubIssue[] = [];
     let totalCount = 0;
@@ -623,6 +598,70 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
 
     const issues = nodes.slice(0, limit).map((issue) => this.mapGitHubIssueToIssue(issue));
     return { issues, totalCount, truncated: totalCount > issues.length };
+  }
+
+  /**
+   * ONE page of filtered, ordered issues as a GraphQL connection page: the
+   * building block of the cursor-paged `list` action. `after` is the
+   * `endCursor` of the previous page; the filters are the ones of
+   * {@link findPage} and run on GitHub. A milestone that does not exist
+   * matches nothing (an empty, complete page).
+   */
+  async findIssuePage(
+    filters: Omit<IssueListFilters, "limit"> & { limit: number; after?: string }
+  ): Promise<{
+    nodes: Issue[];
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    totalCount: number;
+  }> {
+    const variables = await this.listVariables(filters);
+    if (variables === null) {
+      return { nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, totalCount: 0 };
+    }
+    const connection = await this.queryIssuePage(
+      variables,
+      filters.after ?? null,
+      Math.min(Math.max(1, filters.limit), 100)
+    );
+    if (!connection) {
+      return { nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, totalCount: 0 };
+    }
+    return {
+      nodes: connection.nodes.map((issue) => this.mapGitHubIssueToIssue(issue)),
+      pageInfo: connection.pageInfo,
+      totalCount: connection.totalCount,
+    };
+  }
+
+  /**
+   * The GraphQL variables of an issue listing; `null` when the milestone filter
+   * names a milestone that does not exist (nothing can match).
+   */
+  private async listVariables(filters: IssueListFilters): Promise<Record<string, unknown> | null> {
+    // GraphQL `IssueFilters`: `null` means "has none", `*` means "has any".
+    // Callers use the REST-style words `none` / `*` for the same filters.
+    const filterBy: Record<string, string | null> = {};
+    if (filters.assignee) {
+      filterBy.assignee = filters.assignee === "none" ? null : filters.assignee;
+    }
+    if (filters.milestoneId === "none" || filters.milestoneId === "*") {
+      filterBy.milestoneNumber = filters.milestoneId === "none" ? null : "*";
+    } else if (filters.milestoneId) {
+      const milestoneNumber = await this.resolveMilestoneNumber(filters.milestoneId);
+      if (milestoneNumber === null) return null;
+      filterBy.milestoneNumber = String(milestoneNumber);
+    }
+
+    const state = filters.state ?? "open";
+    return {
+      states: state === "all" ? null : [state === "closed" ? "CLOSED" : "OPEN"],
+      labels: filters.labels && filters.labels.length > 0 ? filters.labels : null,
+      filterBy: Object.keys(filterBy).length > 0 ? filterBy : null,
+      orderBy: {
+        field: filters.sort === "updated" ? "UPDATED_AT" : "CREATED_AT",
+        direction: filters.direction === "asc" ? "ASC" : "DESC",
+      },
+    };
   }
 
   /** Every issue that matches `variables`, following cursors (bounded by MAX_CONNECTION_PAGES). */

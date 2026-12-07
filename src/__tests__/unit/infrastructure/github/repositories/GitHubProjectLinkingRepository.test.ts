@@ -369,4 +369,48 @@ describe("GitHubProjectLinkingRepository", () => {
       );
     });
   });
+  describe("listItemsPage", () => {
+    const itemNode = (id: string) => ({
+      id,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      content: { id: `I_${id}`, title: `Issue ${id}`, __typename: "Issue" },
+      fieldValues: { nodes: [{ name: "Todo", field: { id: "PVTSSF_1", name: "Status" } }] },
+    });
+
+    it("reads one page after the cursor it is given and reports where the next one starts", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        node: {
+          items: {
+            totalCount: 3,
+            pageInfo: { hasNextPage: true, endCursor: "next-cursor" },
+            nodes: [itemNode("PVTI_1"), itemNode("PVTI_2")],
+          },
+        },
+      });
+
+      const page = await repository.listItemsPage("PROJECT_1", { limit: 2, after: "prev-cursor" });
+
+      expect(mockGraphql).toHaveBeenCalledWith(
+        expect.stringContaining("items(first: $limit, after: $after)"),
+        expect.objectContaining({ projectId: "PROJECT_1", limit: 2, after: "prev-cursor" })
+      );
+      expect(page.totalCount).toBe(3);
+      expect(page.pageInfo).toEqual({ hasNextPage: true, endCursor: "next-cursor" });
+      expect(page.nodes.map((i) => i.id)).toEqual(["PVTI_1", "PVTI_2"]);
+      expect(page.nodes[0].fieldValuesByName).toEqual({ Status: "Todo" });
+    });
+
+    it("treats an unknown project as an empty, complete page", async () => {
+      mockGraphql.mockResolvedValueOnce({ node: null });
+
+      const page = await repository.listItemsPage("PROJECT_X", { limit: 10 });
+
+      expect(page).toEqual({
+        nodes: [],
+        pageInfo: { hasNextPage: false, endCursor: null },
+        totalCount: 0,
+      });
+    });
+  });
 });

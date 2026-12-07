@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import {
+  type Agent,
+  MAX_AGENT_CHILDREN,
+  MAX_AGENT_HIERARCHY_DEPTH,
+} from "../../../domain/agent-orchestration-types";
+import { AgentRegistrationService } from "../../../services/agent/AgentRegistrationService";
+import { InMemoryAgentStore } from "../../helpers/InMemoryAgentStore";
+
+const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+  id,
+  name: id,
+  role: "engineer",
+  runtime: "claude-code",
+  capabilities: [],
+  status: "idle",
+  registeredAt: "2026-12-07T00:00:00Z",
+  ...over,
+});
+
+/** A store whose removal cascades to subagents, like the real registry. */
+function cascadingStore(agents: Agent[]) {
+  const store = new InMemoryAgentStore(agents);
+  return Object.assign(store, {
+    removeAgentCascade: async (id: string) => {
+      const doomed = new Set([id]);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const a of store.agents.values()) {
+          if (a.parentAgentId && doomed.has(a.parentAgentId) && !doomed.has(a.id)) {
+            doomed.add(a.id);
+            grew = true;
+          }
+        }
+      }
+      for (const removed of doomed) store.agents.delete(removed);
+      return doomed.size;
+    },
+  });
+}
+
+const input = (over = {}) => ({
+  name: "worker",
+  role: "engineer" as const,
+  runtime: "claude-code" as const,
+  capabilities: [],
+  ...over,
+});
+
+const exhausted = {
+  totalTokens: 100,
+  meteredTokens: 0,
+  reportedTokens: 100,
+  usedTokens: 100,
+  warningFraction: 0.8,
+  hardStop: true,
+};
+
+describe("AgentRegistrationService.register", () => {
+  it("a subagent starts on its parent's task", async () => {
+    const store = cascadingStore([
+      agent("boss", { status: "working", currentTaskId: "42", currentTaskTitle: "Add login" }),
+    ]);
+
+    const result = await new AgentRegistrationService(store).register(
+      input({ parentAgentId: "boss" })
+    );
+
+    expect(result.ok).toBe(true);
+    if (result.ok)
+      expect(result.agent).toMatchObject({ currentTaskId: "42", parentAgentId: "boss" });
+  });
+
+  it("refuses nesting past the depth limit and fan-out past the child limit, creating nothing", async () => {
+    let chain: Agent[] = [agent("l0")];
+    for (let i = 1; i < MAX_AGENT_HIERARCHY_DEPTH; i++) {
+      chain = [...chain, agent(`l${i}`, { parentAgentId: `l${i - 1}` })];
+    }
+    const deep = cascadingStore(chain);
+    const tooDeep = await new AgentRegistrationService(deep).register(
+      input({ parentAgentId: chain[chain.length - 1].id })
+    );
+    expect(tooDeep).toMatchObject({ ok: false, code: "HIERARCHY_TOO_DEEP" });
+    expect(deep.agents.size).toBe(chain.length);
+
+    const kids = Array.from({ length: MAX_AGENT_CHILDREN }, (_, i) =>
+      agent(`k${i}`, { parentAgentId: "boss" })
+    );
+    const wide = cascadingStore([agent("boss"), ...kids]);
+    const tooMany = await new AgentRegistrationService(wide).register(
+      input({ parentAgentId: "boss" })
+    );
+    expect(tooMany).toMatchObject({ ok: false, code: "TOO_MANY_SUBAGENTS" });
+    expect(wide.agents.size).toBe(kids.length + 1);
+  });
+});
+
+describe("AgentRegistrationService.deregister", () => {
+  it("never removes a root that still holds a task claim, and says which agent blocks it", async () => {
+    const store = cascadingStore([
+      agent("boss", { status: "working", currentTaskId: "42" }),
+      agent("kid", { parentAgentId: "boss", currentTaskId: "42" }),
+    ]);
+
+    const result = await new AgentRegistrationService(store).deregister("boss");
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "AGENT_HOLDS_CLAIM",
+      blockers: [{ agentId: "boss", reason: "holds_claim" }],
+    });
+    expect(store.agents.size).toBe(2);
+  });
+
+  it("never removes a root with an exhausted budget: a re-registration would start with a fresh one", async () => {
+    const store = cascadingStore([
+      agent("spent", { status: "budget_exhausted", budget: exhausted }),
+    ]);
+
+    const result = await new AgentRegistrationService(store).deregister("spent");
+
+    expect(result).toMatchObject({ ok: false, code: "BUDGET_EXHAUSTED" });
+    expect(store.agents.has("spent")).toBe(true);
+  });
+
+  it("removes a subagent even while it holds its parent's task, leaving the parent's claim alone", async () => {
+    const store = cascadingStore([
+      agent("boss", { status: "working", currentTaskId: "42" }),
+      agent("kid", { parentAgentId: "boss", currentTaskId: "42" }),
+    ]);
+
+    const result = await new AgentRegistrationService(store).deregister("kid");
+
+    expect(result).toMatchObject({ ok: true, removed: ["kid"] });
+    expect([...store.agents.keys()]).toEqual(["boss"]);
+  });
+
+  it("a dry run lists the records that would go (the subtree) and writes nothing", async () => {
+    const store = cascadingStore([
+      agent("boss"),
+      agent("kid", { parentAgentId: "boss" }),
+      agent("other"),
+    ]);
+
+    const preview = await new AgentRegistrationService(store).deregister("boss", { dryRun: true });
+    expect(preview).toMatchObject({ ok: true, dryRun: true, removed: ["boss", "kid"] });
+    expect(store.agents.size).toBe(3);
+
+    const done = await new AgentRegistrationService(store).deregister("boss");
+    expect(done).toMatchObject({ ok: true, dryRun: false });
+    expect([...store.agents.keys()]).toEqual(["other"]);
+  });
+
+  it("an unknown agent is AGENT_NOT_FOUND", async () => {
+    const result = await new AgentRegistrationService(cascadingStore([])).deregister("ghost");
+    expect(result).toMatchObject({ ok: false, code: "AGENT_NOT_FOUND" });
+  });
+});

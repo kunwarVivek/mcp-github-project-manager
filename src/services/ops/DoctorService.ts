@@ -321,9 +321,8 @@ export class DoctorService {
             "agent_work",
             {
               action: "register",
-              agentId: "orchestrator",
               name: "orchestrator",
-              role: "orchestrator",
+              role: "pm",
             },
             "write"
           ),

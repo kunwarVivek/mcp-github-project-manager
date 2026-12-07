@@ -1,4 +1,5 @@
 import type { ProjectWorkflow, ProjectWorkflowRepository } from "../../../domain/automation-types";
+import type { ConnectionPage } from "../../../domain/contract";
 import {
   type DeleteProjectWorkflowResponse,
   type GetProjectWorkflowResponse,
@@ -52,14 +53,21 @@ export class GitHubProjectWorkflowRepository
     }
   }
 
-  async findByProject(projectId: string): Promise<ProjectWorkflow[]> {
+  async findPageByProject(
+    projectId: string,
+    options: { limit: number; after?: string }
+  ): Promise<ConnectionPage<ProjectWorkflow>> {
     const query = `
-      query($projectId: ID!, $first: Int!) {
+      query($projectId: ID!, $first: Int!, $after: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
             id
-            workflows(first: $first) {
+            workflows(first: $first, after: $after) {
               totalCount
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
               nodes {
                 id
                 name
@@ -80,11 +88,18 @@ export class GitHubProjectWorkflowRepository
     try {
       const response = await this.graphql<ListProjectWorkflowsResponse>(query, {
         projectId,
-        first: 100,
+        first: options.limit,
+        after: options.after ?? null,
       });
-      const nodes = response.node?.workflows?.nodes ?? [];
+      const workflows = response.node?.workflows;
 
-      return nodes.map((node) => mapWorkflowNodeToProjectWorkflow(node, projectId));
+      return {
+        nodes: (workflows?.nodes ?? []).map((node) =>
+          mapWorkflowNodeToProjectWorkflow(node, projectId)
+        ),
+        pageInfo: workflows?.pageInfo ?? { hasNextPage: false, endCursor: null },
+        totalCount: workflows?.totalCount,
+      };
     } catch (error) {
       this.logger.error(`Failed to fetch project workflows for project ${projectId}`, error);
       throw this.handleGraphQLError(error);

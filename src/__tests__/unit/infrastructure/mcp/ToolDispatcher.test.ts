@@ -10,6 +10,7 @@ import {
   createMutationAuditLog,
   type MutationAuditRecord,
 } from "../../../../infrastructure/observability/MutationAuditLog";
+import { schemaVersionOf } from "../../../../infrastructure/tools/compound/schema-version";
 import type { ToolDefinition } from "../../../../infrastructure/tools/ToolValidator";
 import {
   BudgetExhaustedError,
@@ -159,7 +160,7 @@ describe("ToolDispatcher", () => {
     const invalid = await dispatcher.dispatch("manage_issues", {});
 
     for (const result of [ok, failed, invalid]) {
-      expect(result._meta).toMatchObject({ schemaVersion: "1.0.0" });
+      expect(result._meta).toMatchObject({ schemaVersion: schemaVersionOf("manage_issues") });
     }
     expect(failed.isError).toBe(true);
   });
@@ -207,7 +208,10 @@ describe("ToolDispatcher", () => {
 
   it("does not record read-only actions or read-only annotated tools", async () => {
     const { dispatcher, sink } = harness({
-      manage: { schema: manageSchema },
+      manage: {
+        schema: manageSchema,
+        actionEffects: { list: "read", get_metrics: "read", create: "write" },
+      },
       discover: { schema: manageSchema, annotations: { readOnlyHint: true } },
     });
 
@@ -216,6 +220,16 @@ describe("ToolDispatcher", () => {
     await dispatcher.dispatch("discover", { action: "create" });
 
     expect(sink.records).toHaveLength(0);
+  });
+
+  it("audits an action whose effect the tool never declared, instead of assuming it only reads", async () => {
+    const { dispatcher, sink } = harness({
+      manage: { schema: manageSchema, actionEffects: { list: "read" } },
+    });
+
+    await dispatcher.dispatch("manage", { action: "get_everything" });
+
+    expect(sink.records).toHaveLength(1);
   });
 
   describe("budget debit", () => {

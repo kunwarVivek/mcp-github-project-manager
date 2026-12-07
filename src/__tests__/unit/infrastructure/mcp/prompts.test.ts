@@ -59,7 +59,7 @@ function getPrompt(name: string): CapturedPrompt {
 }
 
 describe("registerPrompts", () => {
-  it("registers all six prompt templates", () => {
+  it("registers the six analysis templates and the five role rituals", () => {
     expect(Object.keys(prompts).sort()).toEqual(
       [
         "analyze-sprint-risk",
@@ -68,6 +68,11 @@ describe("registerPrompts", () => {
         "review-prd",
         "suggest-issue-labels",
         "triage-issue",
+        "pm_standup",
+        "sprint_planning",
+        "exec_status",
+        "fleet_triage",
+        "review_queue",
       ].sort()
     );
   });

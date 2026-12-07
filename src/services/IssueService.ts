@@ -1,3 +1,11 @@
+import {
+  connectionAfterFromCursor,
+  type ListResult,
+  listFromConnection,
+  listFromRestPage,
+  makeListResult,
+  restPageFromCursor,
+} from "../domain/contract";
 import { ResourceStatus } from "../domain/resource-types";
 import type {
   CreateIssue,
@@ -67,8 +75,32 @@ export class IssueService {
     priority?: string;
     type?: string;
   }): Promise<Issue> {
+    const { issue, typeFailure } = await this.createIssueWithOutcome(data);
+    if (typeFailure !== undefined) {
+      throw new Error(
+        `Issue #${issue.number} was created but setting its type to "${data.type}" failed: ${typeFailure}`
+      );
+    }
+    return issue;
+  }
+
+  /**
+   * Creates an issue and reports a partial failure instead of throwing: the
+   * issue exists even when its organization issue type could not be set, and
+   * `typeFailure` then carries GitHub's reason (the caller must not retry the
+   * create: that would make a duplicate).
+   */
+  async createIssueWithOutcome(data: {
+    title: string;
+    description: string;
+    milestoneId?: string;
+    assignees?: string[];
+    labels?: string[];
+    priority?: string;
+    type?: string;
+  }): Promise<{ issue: Issue; typeFailure?: string }> {
     return safeCall(async () => {
-      const labels = data.labels || [];
+      const labels = [...(data.labels ?? [])];
       if (data.priority) labels.push(`priority:${data.priority}`);
 
       const issueData: CreateIssue = {
@@ -80,7 +112,7 @@ export class IssueService {
       };
 
       const issue = await this.issueRepo.create(issueData);
-      if (!data.type) return issue;
+      if (!data.type) return { issue };
 
       // Native-first: the organization issue type is a separate write. Only when
       // GitHub has no such native type does the repository fall back to a
@@ -89,15 +121,15 @@ export class IssueService {
       try {
         applied = await this.issueRepo.setIssueType(String(issue.number), data.type);
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Issue #${issue.number} was created but setting its type to "${data.type}" failed: ${reason}`
-        );
+        return { issue, typeFailure: error instanceof Error ? error.message : String(error) };
       }
-      if (!applied) return issue;
-      return applied.source === "label"
-        ? { ...issue, labels: [...issue.labels, `type:${applied.name.toLowerCase()}`] }
-        : { ...issue, issueTypeName: applied.name, issueTypeId: applied.id };
+      if (!applied) return { issue };
+      return {
+        issue:
+          applied.source === "label"
+            ? { ...issue, labels: [...issue.labels, `type:${applied.name.toLowerCase()}`] }
+            : { ...issue, issueTypeName: applied.name, issueTypeId: applied.id },
+      };
     });
   }
 
@@ -149,6 +181,49 @@ export class IssueService {
       const issue = await this.issueRepo.findById(issueId);
       // Return plain object for MCP compatibility
       return issue;
+    });
+  }
+
+  /**
+   * One page of issues as a `ListResult`. Status, labels, assignee, milestone
+   * and ordering run on GitHub, so the page and `total` are right for a
+   * repository of any size. `cursor` is the `pageInfo.nextCursor` of the
+   * previous page (foreign or malformed: `ValidationError`); `total` is the
+   * number of matches, reported on the first page.
+   *
+   * `milestone` and `assignee` take the sentinels `none` (has none) and `*`
+   * (has any); a milestone is a number or a node id.
+   */
+  async listIssuesPaged(options: {
+    status?: string;
+    milestone?: string;
+    labels?: string[];
+    assignee?: string;
+    sort?: "created" | "updated";
+    direction?: "asc" | "desc";
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<Issue>> {
+    return safeCall(async () => {
+      const status = options.status ?? "open";
+      const resourceStatus = status === "all" ? undefined : parseResourceStatus(status, "issue");
+      const state =
+        resourceStatus === undefined
+          ? "all"
+          : resourceStatus === ResourceStatus.CLOSED || resourceStatus === ResourceStatus.COMPLETED
+            ? "closed"
+            : "open";
+      const page = await this.issueRepo.findIssuePage({
+        state,
+        labels: options.labels,
+        assignee: options.assignee,
+        milestoneId: options.milestone,
+        sort: options.sort,
+        direction: options.direction,
+        limit: options.limit,
+        after: connectionAfterFromCursor(options.cursor),
+      });
+      return listFromConnection(page, (issue) => issue, { cursor: options.cursor });
     });
   }
 
@@ -259,6 +334,48 @@ export class IssueService {
 
   async listIssueComments(data: { issueNumber: number; limit?: number }): Promise<IssueComment[]> {
     return safeCall(async () => this.commentRepo.list(data.issueNumber, data.limit || 30));
+  }
+
+  /**
+   * One page of an issue's comments, oldest first, as a `ListResult`. `cursor`
+   * is the `pageInfo.nextCursor` of the previous page; a foreign or malformed
+   * one is a `ValidationError`, never a silent restart.
+   */
+  async listIssueCommentsPage(data: {
+    issueNumber: number;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<IssueComment>> {
+    return safeCall(async () => {
+      const page = restPageFromCursor(data.cursor);
+      const result = await this.commentRepo.listPage(data.issueNumber, {
+        page,
+        perPage: data.limit,
+      });
+      return listFromRestPage(result.items, {
+        page,
+        perPage: data.limit,
+        hasNext: result.hasNext,
+      });
+    });
+  }
+
+  /**
+   * Every blocking edge of an issue as a complete `ListResult` (an issue has few
+   * edges; nothing is capped). See {@link listIssueBlockers} for `direction`.
+   */
+  async listIssueBlockersPage(
+    issueId: string,
+    direction: "blocked_by" | "blocking" = "blocked_by"
+  ): Promise<ListResult<IssueDependency>> {
+    const edges = await this.listIssueBlockers(issueId, direction);
+    return makeListResult(edges, { total: edges.length, view: "detail" });
+  }
+
+  /** The organization's issue types as a complete `ListResult`. */
+  async listIssueTypesPage(): Promise<ListResult<IssueTypeDefinition>> {
+    const types = await this.listIssueTypes();
+    return makeListResult(types, { total: types.length, view: "detail" });
   }
 
   async createDraftIssue(data: {

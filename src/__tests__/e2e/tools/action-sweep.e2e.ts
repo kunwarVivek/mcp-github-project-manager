@@ -3,17 +3,25 @@ import { join } from "node:path";
 import nock from "nock";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { registerCompoundExecutors } from "../../../infrastructure/tools/compound/register-executors";
+import { specTools } from "../../../infrastructure/tools/compound/tools";
 import { ToolRegistry } from "../../../infrastructure/tools/ToolRegistry";
-import { getActionCatalog, getToolCatalog, PUBLISHED_SURFACE } from "../utils/action-catalog";
+import {
+  getActionCatalog,
+  getToolCatalog,
+  minimalArgs,
+  PUBLISHED_SURFACE,
+  requiredParams,
+} from "../utils/action-catalog";
 
 /**
- * Action sweep: every action of every public tool, invoked with NO arguments
- * beyond `action`.
+ * Action sweep: every action of every public tool, invoked with the minimal
+ * VALID arguments of its own strict schema (`minimalArgs`), parsed by the
+ * tool's schema exactly as the server's guard does before a handler runs.
  *
  * What this verifies is ROUTING and ARGUMENT VALIDATION, not business
- * correctness: each advertised action reaches a handler, and a handler that
- * is missing its required arguments fails gracefully instead of crashing or
- * hanging. Whether an action does the right thing with valid input is the job
+ * correctness: each advertised action reaches a handler and does not crash or
+ * hang on minimal valid input, and an action with required parameters is
+ * refused by its schema when they are missing. Whether an action does the right thing with valid input is the job
  * of the unit and service suites.
  *
  * The tool e2e suites need live GitHub credentials and skip without them, so
@@ -25,7 +33,7 @@ import { getActionCatalog, getToolCatalog, PUBLISHED_SURFACE } from "../utils/ac
  *
  *  1. UNROUTED: the schema advertises an action with no handler (the client
  *     would get "Unknown <tool> action").
- *  2. CRASH BEFORE ANY REQUEST: an unguarded access on a missing argument
+ *  2. CRASH BEFORE ANY REQUEST: an unguarded access on valid minimal input
  *     (TypeError / ReferenceError / RangeError). A failure AFTER a request was
  *     made is only reported, because there the shape of the stubbed response -
  *     not the product - decides the outcome.
@@ -92,6 +100,10 @@ const CRASH_TYPES = new Set(["TypeError", "ReferenceError", "RangeError"]);
 
 /** Per-action budget. A call that exceeds it is reported, not waited on. */
 const ACTION_TIMEOUT_MS = 30000;
+
+class SchemaError extends Error {
+  public override name = "SchemaError";
+}
 
 class TimeoutError extends Error {
   public override name = "TimeoutError";
@@ -196,7 +208,7 @@ describe("MCP action sweep", () => {
     );
   });
 
-  it("publishes a surface of 21 tools and 175 actions", () => {
+  it("publishes a surface of 21 tools and 191 actions", () => {
     const tools = getToolCatalog();
     const actions = getActionCatalog();
 
@@ -209,13 +221,14 @@ describe("MCP action sweep", () => {
     ).toBe(PUBLISHED_SURFACE.actions);
   });
 
-  it("routes every advertised action and validates missing arguments without crashing", async () => {
+  it("routes every advertised action with minimal valid arguments without crashing", async () => {
     const registry = ToolRegistry.getInstance();
     const catalog = getActionCatalog();
 
     const unrouted: ActionOutcome[] = [];
     const crashedBeforeRequest: ActionOutcome[] = [];
     const timedOut: ActionOutcome[] = [];
+    const unsynthesizable: ActionOutcome[] = [];
 
     for (const entry of catalog) {
       const before = githubRequests;
@@ -225,8 +238,16 @@ describe("MCP action sweep", () => {
         // One slow action must not stall the whole sweep: the AI and GitHub
         // paths have retry policies, and a call that waits for them would
         // otherwise look like a hang.
+        const args = minimalArgs(entry.tool, entry.action);
+        const specTool = specTools.find((t) => t.name === entry.tool);
+        const parsed = specTool?.schema.safeParse(args);
+        if (parsed && !parsed.success) {
+          throw new SchemaError(
+            `${entry.tool}/${entry.action}: synthesized args ${JSON.stringify(args)} fail the schema: ${parsed.error.message}`
+          );
+        }
         const result = await withTimeout(
-          registry.execute(entry.tool, { action: entry.action }),
+          registry.execute(entry.tool, parsed ? (parsed.data as Record<string, unknown>) : args),
           ACTION_TIMEOUT_MS,
           `${entry.tool}/${entry.action} timed out after ${ACTION_TIMEOUT_MS}ms`
         );
@@ -242,7 +263,17 @@ describe("MCP action sweep", () => {
         const message = error instanceof Error ? error.message : String(error);
         const requestedGitHub = githubRequests > before;
 
-        if (errorType === "TimeoutError") {
+        if (errorType === "SchemaError") {
+          outcome = {
+            tool: entry.tool,
+            action: entry.action,
+            status: "graceful-error",
+            error: message,
+            errorType,
+            requestedGitHub,
+          };
+          unsynthesizable.push(outcome);
+        } else if (errorType === "TimeoutError") {
           outcome = {
             tool: entry.tool,
             action: entry.action,
@@ -287,6 +318,12 @@ describe("MCP action sweep", () => {
       outcomes.push(outcome);
     }
 
+    // The sweep must be able to build a valid call for every action.
+    expect(
+      unsynthesizable.map((o) => o.error),
+      "actions whose minimal arguments could not be derived from their schema"
+    ).toEqual([]);
+
     // A schema that advertises an action with no handler: the client would
     // call it and get "Unknown <tool> action".
     expect(
@@ -310,6 +347,23 @@ describe("MCP action sweep", () => {
     // The sweep must have attempted every action in the catalog.
     expect(outcomes.length).toBe(catalog.length);
   }, 900000);
+
+  it("refuses a call that omits a required parameter before any handler runs", () => {
+    const missing: string[] = [];
+    for (const tool of specTools) {
+      for (const spec of tool.specs) {
+        const required = requiredParams(tool.name, spec.name);
+        for (const param of required) {
+          const args = minimalArgs(tool.name, spec.name);
+          delete args[param];
+          const parsed = tool.schema.safeParse(args);
+          const named = !parsed.success && JSON.stringify(parsed.error.issues).includes(param);
+          if (!named) missing.push(`${tool.name}/${spec.name} accepts a call without '${param}'`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
 
   // Tools without an `action` discriminator are invisible to the action sweep above, so each one
   // is executed here explicitly. Today that is `discover_tools`, which takes `domain` / `query`.

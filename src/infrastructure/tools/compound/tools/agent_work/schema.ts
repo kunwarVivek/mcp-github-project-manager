@@ -1,46 +1,241 @@
 import { z } from "zod";
 import {
-  agentHeartbeatSchema,
-  approveTaskSchema,
-  checkoutTaskSchema,
-  checkWorkStatusSchema,
-  completeTaskSchema,
-  getTaskContextSchema,
-  registerAgentSchema,
-  rejectTaskSchema,
-  releaseTaskSchema,
-  submitForReviewSchema,
-} from "../../../schemas/agent-orchestration-schemas";
-import { agentIdSchema } from "../../shared/agent-fields";
+  AgentRoleSchema,
+  AgentRuntimeSchema,
+  AgentSchema,
+  BudgetStatusSchema,
+  CheckoutStrategySchema,
+  TaskCheckoutResultSchema,
+} from "../../../../../domain/agent-orchestration-types";
+import { actionOutcomeSchema } from "../../../../../domain/contract";
+import { agentIdSchema, reviewerIdSchema, taskIdSchema } from "../../shared/agent-fields";
+import { defineAction, defineSpecTool } from "../../shared/spec";
 
-const taskIdSchema = z
-  .string()
-  .regex(/^\d+$/, 'taskId must be the issue number as a digit string, e.g. "42"');
+/** The `data` of an action whose payload is a loose record (message, warnings, report fields). */
+const payload = z.record(z.string(), z.unknown());
 
-export const agentWorkSchema = z
-  .discriminatedUnion("action", [
-    registerAgentSchema.extend({ action: z.literal("register") }),
-    checkoutTaskSchema.extend({ action: z.literal("checkout_task") }),
-    releaseTaskSchema.extend({ action: z.literal("release_task") }),
-    completeTaskSchema.extend({ action: z.literal("complete_task") }),
-    agentHeartbeatSchema.extend({ action: z.literal("heartbeat") }),
-    checkWorkStatusSchema.extend({ action: z.literal("check_work_status") }),
-    getTaskContextSchema.extend({ action: z.literal("get_task_context") }),
-    submitForReviewSchema.extend({ action: z.literal("submit_for_review") }),
-    approveTaskSchema.extend({ action: z.literal("approve_task") }),
-    rejectTaskSchema.extend({ action: z.literal("reject_task") }),
+const register = defineAction({
+  name: "register",
+  effect: "write",
+  summary:
+    "Register an agent in the registry and return its record (the id is used by every other action); agent tools are single-repository: the registry, claims and budgets live on the configured repository and owner/repo are not accepted",
+  input: z.strictObject({
+    name: z.string().min(1, "Agent name is required"),
+    role: AgentRoleSchema.default("engineer"),
+    runtime: AgentRuntimeSchema.default("claude-code"),
+    capabilities: z
+      .array(z.string())
+      .default([])
+      .describe("Skills used by the skills_match strategy"),
+    budgetTokens: z
+      .number()
+      .positive()
+      .optional()
+      .describe("Token budget of this agent (a subagent spends its root's)"),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    parentAgentId: z.string().optional().describe("Register as a subagent of this agent"),
+  }),
+  output: actionOutcomeSchema(AgentSchema),
+});
+
+const getMyState = defineAction({
+  name: "get_my_state",
+  effect: "read",
+  summary:
+    "Show one agent's record, held task (issue title, url, state), budget, heartbeat staleness and rework feedback, with the obvious next call",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    staleAfterMinutes: z
+      .number()
+      .positive()
+      .default(30)
+      .describe("Silence after which the agent counts as stale"),
+  }),
+  output: actionOutcomeSchema(
     z.object({
-      action: z.literal("validate_work_product"),
-      agentId: agentIdSchema,
-      taskId: taskIdSchema,
-    }),
-    z.object({
-      action: z.literal("get_handoff_context"),
-      taskId: taskIdSchema,
-    }),
-  ])
-  .describe(
-    "Agent Work — register, checkout/release/complete tasks, heartbeat, review, work status"
-  );
+      agent: z.object({ id: z.string(), name: z.string(), status: z.string() }).passthrough(),
+      task: z
+        .object({ taskId: z.string(), issueNumber: z.number(), title: z.string() })
+        .passthrough()
+        .nullable(),
+      budget: BudgetStatusSchema.nullable(),
+      heartbeat: z.object({ isStale: z.boolean(), staleAfterMinutes: z.number() }).passthrough(),
+      reworkFeedback: z.object({ body: z.string(), rejectedAt: z.string() }).optional(),
+      caveats: z.array(z.string()),
+    })
+  ),
+});
+
+const checkoutTask = defineAction({
+  name: "checkout_task",
+  effect: "write",
+  summary:
+    "Claim the next task for an agent (by strategy, label, milestone or view) and return its issue, branch suggestion and any rework feedback",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    projectId: z.string().optional().describe("Claim from this project's board"),
+    view: z
+      .string()
+      .optional()
+      .describe("Named project view that defines the claiming pool and its order"),
+    strategy: CheckoutStrategySchema.default("highest_priority"),
+    labels: z.array(z.string()).optional(),
+    milestone: z.string().optional(),
+    skipBlocked: z
+      .boolean()
+      .optional()
+      .describe(
+        "Skip issues whose declared blockers are still open (default true); false claims blocked tasks"
+      ),
+    reviewQueue: z
+      .boolean()
+      .optional()
+      .describe("Claim from the review queue instead of the unclaimed pool (reviewer agents)"),
+  }),
+  output: actionOutcomeSchema(TaskCheckoutResultSchema),
+});
+
+const releaseTask = defineAction({
+  name: "release_task",
+  effect: "write",
+  summary: "Return a held task to the unclaimed pool and record why, so the next claimant sees it",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    taskId: taskIdSchema,
+    reason: z.string().optional(),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const completeTask = defineAction({
+  name: "complete_task",
+  effect: "write",
+  summary: "Close a held task with a summary and clear its claim; optionally claim the next task",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    taskId: taskIdSchema,
+    summary: z.string().min(1, "Completion summary is required"),
+    closeIssue: z.boolean().default(true),
+    prNumber: z.number().int().positive().optional(),
+    autoCheckoutNext: z.boolean().default(true),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const heartbeat = defineAction({
+  name: "heartbeat",
+  effect: "write",
+  summary: "Report liveness and progress on the held task so it is not reclaimed as stale",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    status: z.enum(["working", "blocked", "needs_review"]),
+    taskId: taskIdSchema.optional().describe("Defaults to the task the agent holds"),
+    progress: z.number().min(0).max(100).optional(),
+    progressSummary: z.string().optional(),
+    currentBranch: z.string().optional(),
+    estimatedCompletionMinutes: z.number().positive().optional(),
+    blockerDescription: z.string().optional(),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const checkWorkStatus = defineAction({
+  name: "check_work_status",
+  effect: "read",
+  summary: "Show the PR state, review verdicts and required action for a task's work",
+  input: z.strictObject({
+    taskId: taskIdSchema,
+    prNumber: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("Defaults to the PR of the newest work product"),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const getTaskContext = defineAction({
+  name: "get_task_context",
+  effect: "read",
+  summary:
+    "Show a task's issue, parent, milestone, related issues, acceptance criteria and suggested branch",
+  input: z.strictObject({ taskId: taskIdSchema }),
+  output: actionOutcomeSchema(payload),
+});
+
+const submitForReview = defineAction({
+  name: "submit_for_review",
+  effect: "write",
+  summary: "Move a held task into the review queue; the submitter then waits for a verdict",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    taskId: taskIdSchema,
+    summary: z.string().optional(),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const approveTask = defineAction({
+  name: "approve_task",
+  effect: "write",
+  summary:
+    "Approve a task awaiting review: close its issue and clear its claim (a reviewer cannot approve its own work)",
+  input: z.strictObject({
+    reviewerId: reviewerIdSchema,
+    taskId: taskIdSchema,
+    summary: z.string().optional(),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const rejectTask = defineAction({
+  name: "reject_task",
+  effect: "write",
+  summary:
+    "Reject a task awaiting review: record the feedback on the issue and return it to the pool for rework",
+  input: z.strictObject({
+    reviewerId: reviewerIdSchema,
+    taskId: taskIdSchema,
+    feedback: z.string().optional(),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const validateWorkProduct = defineAction({
+  name: "validate_work_product",
+  effect: "read",
+  summary:
+    "Judge a task's newest work product (files, tests, summary) and recommend approve, reject or needs_work",
+  input: z.strictObject({ taskId: taskIdSchema }),
+  output: actionOutcomeSchema(payload),
+});
+
+const getHandoffContext = defineAction({
+  name: "get_handoff_context",
+  effect: "read",
+  summary:
+    "Show what an agent needs to continue a task: scope, acceptance criteria, parent's prior work, rejection feedback",
+  input: z.strictObject({ taskId: taskIdSchema }),
+  output: actionOutcomeSchema(payload),
+});
+
+export const agentWorkTool = defineSpecTool("agent_work", [
+  register,
+  getMyState,
+  checkoutTask,
+  releaseTask,
+  completeTask,
+  heartbeat,
+  checkWorkStatus,
+  getTaskContext,
+  submitForReview,
+  approveTask,
+  rejectTask,
+  validateWorkProduct,
+  getHandoffContext,
+] as const);
+
+export const agentWorkSchema = agentWorkTool.schema;
 
 export type AgentWorkArgs = z.infer<typeof agentWorkSchema>;

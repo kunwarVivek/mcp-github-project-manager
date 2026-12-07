@@ -1,3 +1,4 @@
+import { connectionAfterFromCursor, type ListResult, listFromConnection } from "../domain/contract";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type {
   GitHubProjectSearchRepository,
@@ -269,5 +270,52 @@ export class ProjectSearchService {
       }),
       pageInfo: page.pageInfo,
     };
+  }
+
+  /**
+   * One page of an issue search as a `ListResult`. `cursor` is the previous
+   * page's `pageInfo.nextCursor`; `total` is GitHub's match count on the first
+   * page. GitHub's search index lags writes and never returns more than 1000
+   * matches.
+   */
+  async searchIssuesPage(data: {
+    query: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<IssueSearchResult>> {
+    const result = await this.searchIssues({
+      query: data.query,
+      first: data.limit,
+      after: connectionAfterFromCursor(data.cursor),
+    });
+    return listFromConnection(
+      { nodes: result.issues, pageInfo: result.pageInfo, totalCount: result.totalCount },
+      (issue) => issue,
+      { cursor: data.cursor }
+    );
+  }
+
+  /**
+   * One page of a project's items that match `filter`, as a `ListResult`.
+   * GitHub cannot filter items server-side, so the filter is applied to each
+   * fetched page: a page may hold fewer than `limit` items (even none) while
+   * `hasMore` is true. No `total`: the project's item count is not the number
+   * of matches.
+   */
+  async filterProjectItemsPage(data: {
+    projectId: string;
+    filter: ProjectItemFilter;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<FilteredProjectItem>> {
+    const result = await this.filterProjectItems({
+      projectId: data.projectId,
+      filter: data.filter,
+      first: data.limit,
+      after: connectionAfterFromCursor(data.cursor),
+    });
+    return listFromConnection({ nodes: result.items, pageInfo: result.pageInfo }, (item) => item, {
+      cursor: data.cursor,
+    });
   }
 }

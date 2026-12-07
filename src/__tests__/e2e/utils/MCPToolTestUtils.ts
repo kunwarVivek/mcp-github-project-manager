@@ -210,6 +210,30 @@ export class MCPToolTestUtils {
     return MCPToolTestUtils.extractData(await this.callToolRaw(toolName, args));
   }
 
+  /**
+   * Call a mutating action and return the `data` of its ActionOutcome. A refusal
+   * (`ok:false`) fails the test with the code and failures, so a call site never
+   * reads a payload that is not there.
+   */
+  async callOutcomeData(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const outcome = await this.callTool(toolName, args);
+    if (!isRecord(outcome) || outcome.ok !== true) {
+      throw new Error(`${toolName} ${String(args.action)} was refused: ${JSON.stringify(outcome)}`);
+    }
+    return outcome.data;
+  }
+
+  /** Call a list action and return the `items` of its ListResult. */
+  async callListItems(toolName: string, args: Record<string, unknown>): Promise<unknown[]> {
+    const page = await this.callTool(toolName, args);
+    if (!isRecord(page) || !Array.isArray(page.items)) {
+      throw new Error(
+        `${toolName} ${String(args.action)} did not return a list: ${JSON.stringify(page)}`
+      );
+    }
+    return page.items;
+  }
+
   private toolCallRequest(toolName: string, args: Record<string, unknown>): JSONRPCRequest {
     return {
       jsonrpc: "2.0",
@@ -258,6 +282,8 @@ export class MCPToolTestUtils {
       action: "filter_items",
       projectId,
       filter: {},
+      limit: 100,
+      view: "detail",
     });
 
     // The compound surface answers with the action's payload; the granular
@@ -297,8 +323,12 @@ export class MCPToolTestUtils {
   async listIssueComments(
     issueNumber: number
   ): Promise<Array<{ id: number; body: string; user: string; createdAt: string }>> {
-    const comments = await this.callTool("manage_issues", { action: "list_comments", issueNumber });
-    if (!Array.isArray(comments)) return [];
+    const comments = await this.callListItems("manage_issues", {
+      action: "list_comments",
+      issueNumber,
+      limit: 100,
+      view: "detail",
+    });
     return comments.map((comment: unknown) => {
       const c = asRecord(comment, "issue comment");
       const { id, body, user, createdAt } = c;
@@ -533,7 +563,7 @@ export const MCPTestHelpers = {
   createTestData: {
     project: (overrides: Record<string, unknown> = {}) => ({
       title: `Test Project ${Date.now()}`,
-      shortDescription: "E2E test project",
+      description: "E2E test project",
       owner: process.env.GITHUB_OWNER || "test-owner",
       visibility: "private" as const,
       ...overrides,

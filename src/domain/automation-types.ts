@@ -1,3 +1,5 @@
+import type { ConnectionPage } from "./contract";
+
 /**
  * Project automation workflows.
  *
@@ -27,8 +29,11 @@ export interface ProjectWorkflow {
 export interface ProjectWorkflowRepository {
   /** Look up a single workflow by its GitHub node ID. */
   findById(id: string): Promise<ProjectWorkflow | null>;
-  /** List every workflow attached to a project. */
-  findByProject(projectId: string): Promise<ProjectWorkflow[]>;
+  /** One page of the workflows attached to a project, with the connection's total count. */
+  findPageByProject(
+    projectId: string,
+    options: { limit: number; after?: string }
+  ): Promise<ConnectionPage<ProjectWorkflow>>;
   /** Delete a workflow. */
   delete(id: string): Promise<void>;
 }

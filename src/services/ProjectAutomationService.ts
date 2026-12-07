@@ -1,9 +1,11 @@
 import { inject, injectable } from "tsyringe";
 import type { ProjectWorkflow, ProjectWorkflowRepository } from "../domain/automation-types";
+import { connectionAfterFromCursor, type ListResult, listFromConnection } from "../domain/contract";
 import { ResourceNotFoundError, ValidationError } from "../domain/errors";
 import { ResourceType } from "../domain/resource-types";
 import type { CustomField, FieldId, ProjectId, ProjectRepository } from "../domain/types";
 import type { ILogger } from "../infrastructure/logger";
+import { type Attempt, attempt } from "./utils/refusal";
 import { safeCall } from "./utils/safeCall";
 
 /** Serializable workflow shape returned to tool callers (no Date fields). */
@@ -52,21 +54,31 @@ export class ProjectAutomationService {
   ) {}
 
   /**
-   * Gets all automation workflows for a project
+   * One page of the automation workflows of a project. `cursor` is the
+   * `nextCursor` of a previous page. The project is verified on the first page.
    */
-  async listWorkflows(projectId: ProjectId): Promise<ProjectWorkflow[]> {
+  async listWorkflowsPage(
+    projectId: ProjectId,
+    options: { limit?: number; cursor?: string } = {}
+  ): Promise<ListResult<ProjectWorkflowDTO>> {
     if (!projectId) {
       throw new ValidationError("Project ID is required");
     }
 
     return safeCall(async () => {
-      // Verify project exists
-      const project = await this.projectRepo.findById(projectId);
-      if (!project) {
-        throw new ResourceNotFoundError(ResourceType.PROJECT, projectId);
+      const after = connectionAfterFromCursor(options.cursor);
+      if (after === undefined) {
+        const project = await this.projectRepo.findById(projectId);
+        if (!project) {
+          throw new ResourceNotFoundError(ResourceType.PROJECT, projectId);
+        }
       }
 
-      return await this.workflowRepo.findByProject(projectId);
+      const page = await this.workflowRepo.findPageByProject(projectId, {
+        limit: options.limit ?? 50,
+        after,
+      });
+      return listFromConnection(page, workflowToDTO, { cursor: options.cursor });
     });
   }
 
@@ -87,16 +99,24 @@ export class ProjectAutomationService {
   }
 
   /**
-   * Deletes an automation workflow
+   * Deletes an automation workflow (irreversible: it is authored in the GitHub UI
+   * and cannot be recreated through the API). With `dryRun` it only reports what
+   * would be deleted. An unknown workflow is NOT_FOUND.
    */
-  async deleteWorkflow(id: string): Promise<void> {
+  async deleteWorkflow(
+    id: string,
+    options: { dryRun?: boolean } = {}
+  ): Promise<Attempt<{ deleted: boolean; dryRun: boolean; workflow: ProjectWorkflowDTO }>> {
     if (!id) {
       throw new ValidationError("Workflow ID is required");
     }
 
-    return safeCall(async () => {
+    return attempt(async () => {
+      const workflow = workflowToDTO(await this.getWorkflowById(id));
+      if (options.dryRun) return { deleted: false, dryRun: true, workflow };
       await this.workflowRepo.delete(id);
       this.logger.info(`Deleted project workflow ${id}`);
+      return { deleted: true, dryRun: false, workflow };
     });
   }
 
@@ -169,10 +189,5 @@ export class ProjectAutomationService {
 
   async getWorkflowDTO(workflowId: string): Promise<ProjectWorkflowDTO> {
     return workflowToDTO(await this.getWorkflowById(workflowId));
-  }
-
-  async listWorkflowDTOs(projectId: string): Promise<ProjectWorkflowDTO[]> {
-    const workflows = await this.listWorkflows(projectId);
-    return workflows.map(workflowToDTO);
   }
 }

@@ -1,3 +1,4 @@
+import { connectionAfterFromCursor, type ListResult, listFromConnection } from "../domain/contract";
 import type {
   LinkedRepositoriesPage,
   LinkedRepository,
@@ -98,6 +99,26 @@ export class ProjectLinkingService {
     return safeCall(() => this.linkingRepo.listItems(data.projectId, data.limit || 50));
   }
 
+  /**
+   * One page of a project's items as a `ListResult` (GitHub's order). `cursor`
+   * is the previous page's `pageInfo.nextCursor`; `total` is the project's item
+   * count on the first page. Right after `addProjectItem` an item can be missing
+   * for a few seconds (GitHub is eventually consistent).
+   */
+  async listProjectItemsPage(data: {
+    projectId: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<ProjectItem>> {
+    return safeCall(async () => {
+      const page = await this.linkingRepo.listItemsPage(data.projectId, {
+        limit: data.limit,
+        after: connectionAfterFromCursor(data.cursor),
+      });
+      return listFromConnection(page, (item) => item, { cursor: data.cursor });
+    });
+  }
+
   // Repository / team links
   async linkProjectToRepository(data: {
     projectId: string;
@@ -169,5 +190,45 @@ export class ProjectLinkingService {
         after: data.after,
       })
     );
+  }
+
+  /** One page of the repositories linked to a project as a `ListResult`; `total` on the first page. */
+  async listLinkedRepositoriesPage(data: {
+    projectId: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<LinkedRepository>> {
+    return safeCall(async () => {
+      const page = await this.linkingRepo.listRepositories({
+        projectId: data.projectId,
+        first: data.limit,
+        after: connectionAfterFromCursor(data.cursor),
+      });
+      return listFromConnection(
+        { nodes: page.repositories, pageInfo: page.pageInfo, totalCount: page.totalCount },
+        (repository) => repository,
+        { cursor: data.cursor }
+      );
+    });
+  }
+
+  /** One page of the teams linked to a project as a `ListResult`; `total` on the first page. */
+  async listLinkedTeamsPage(data: {
+    projectId: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<LinkedTeam>> {
+    return safeCall(async () => {
+      const page = await this.linkingRepo.listTeams({
+        projectId: data.projectId,
+        first: data.limit,
+        after: connectionAfterFromCursor(data.cursor),
+      });
+      return listFromConnection(
+        { nodes: page.teams, pageInfo: page.pageInfo, totalCount: page.totalCount },
+        (team) => team,
+        { cursor: data.cursor }
+      );
+    });
   }
 }

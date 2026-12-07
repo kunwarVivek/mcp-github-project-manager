@@ -77,7 +77,6 @@ describe("check_work_status review handling", () => {
       .mockResolvedValueOnce({ data: [review({ id: 101, login: "octocat", state: "APPROVED" })] });
 
     const result = await executeCheckWorkStatus({
-      agentId: "agent-1",
       taskId: "42",
       prNumber: 7,
     });
@@ -106,7 +105,6 @@ describe("check_work_status review handling", () => {
     });
 
     const result = await executeCheckWorkStatus({
-      agentId: "agent-1",
       taskId: "42",
       prNumber: 7,
     });
@@ -153,7 +151,6 @@ describe("check_work_status review handling", () => {
     });
 
     const result = await executeCheckWorkStatus({
-      agentId: "agent-1",
       taskId: "42",
       prNumber: 7,
     });
@@ -193,7 +190,6 @@ describe("check_work_status review handling", () => {
     });
 
     const result = await executeCheckWorkStatus({
-      agentId: "agent-1",
       taskId: "42",
       prNumber: 7,
     });
@@ -225,7 +221,6 @@ describe("check_work_status review handling", () => {
     });
 
     const result = await executeCheckWorkStatus({
-      agentId: "agent-1",
       taskId: "42",
       prNumber: 7,
     });
@@ -257,7 +252,6 @@ describe("check_work_status review handling", () => {
     });
 
     const result = await executeCheckWorkStatus({
-      agentId: "agent-1",
       taskId: "42",
       prNumber: 7,
     });

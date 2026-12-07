@@ -102,8 +102,11 @@ describe("agent compound schemas", () => {
       agentId: "agent-1",
       totalTokens: 1000,
       warningFraction: 0.75,
-      hardStop: true,
     });
+    // hardStop is not defaulted: re-setting the total must not silently re-enable a hard stop.
+    expect(
+      agentManageSchema.parse({ action: "set_budget", agentId: "agent-1", totalTokens: 1000 })
+    ).not.toHaveProperty("hardStop");
   });
 
   it("advertises action-specific MCP validation for agent compound tools", () => {

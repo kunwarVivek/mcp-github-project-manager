@@ -6,13 +6,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![MseeP.ai Security Assessment Badge](https://mseep.net/pr/kunwarvivek-mcp-github-project-manager-badge.png)](https://mseep.ai/app/kunwarvivek-mcp-github-project-manager)
 
-**The task substrate for AI coding agents.** An [MCP](https://modelcontextprotocol.io) server that turns GitHub Projects v2 into an agentic project-management layer: agents register, self-assign work, heartbeat, submit work products for review, and spend against token budgets — through **<!-- count:tools -->21<!-- /count --> compound tools exposing <!-- count:actions -->175<!-- /count --> actions**, backed entirely by GitHub-native storage. No database, no Redis, no external infra.
+**The task substrate for AI coding agents.** An [MCP](https://modelcontextprotocol.io) server that turns GitHub Projects v2 into an agentic project-management layer: agents register, self-assign work, heartbeat, submit work products for review, and spend against token budgets — through **<!-- count:tools -->21<!-- /count --> compound tools exposing <!-- count:actions -->191<!-- /count --> actions**, backed entirely by GitHub-native storage. No database, no Redis, no external infra.
 
 You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any MCP client). This is the backbone that tells them what to work on and keeps them from colliding.
 
 | Surface | Detail |
 |---|---|
-| Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->175<!-- /count --> actions, `action`-routed |
+| Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->191<!-- /count --> actions, `action`-routed |
 | Resources | 6 read-only GitHub-backed views |
 | Prompts | 6 reusable AI templates |
 | Transport | MCP v2 over stdio (webhook/SSE optional) |
@@ -24,7 +24,7 @@ You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any M
 - **Agents need a work queue, not a chat window.** `agent_work` / `agent_manage` give agents atomic task checkout, heartbeats, and a review loop instead of "go figure it out."
 - **Budgets must be enforced somewhere the agent cannot skip.** Each agent has a token budget with warning thresholds and a hard stop; the server debits itself, and `record_usage` covers the agent's own runtime spend.
 - **AI plans are worthless if they never become issues.** `ai_generate` runs idea → PRD → tasks → materialized GitHub issues, grouped into milestones and sprints.
-- **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->175<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
+- **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->191<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
 - **State should live where the work already is.** The agent registry is a file on a dedicated branch (compare-and-swap writes), task claims are project fields, work products are issue comments — no new infrastructure to operate.
 
 ## Quick start
@@ -91,7 +91,7 @@ Works with any stdio MCP client — Claude Desktop, Claude Code, Codex, Cursor, 
 
 ## The tool surface
 
-Every tool takes an `action` string that routes to the underlying operation, so clients see <!-- count:tools -->21<!-- /count --> schemas instead of <!-- count:actions -->175<!-- /count -->.
+Every tool takes an `action` string that routes to the underlying operation, so clients see <!-- count:tools -->21<!-- /count --> schemas instead of <!-- count:actions -->191<!-- /count -->.
 
 | Tool | Group | Actions | Covers |
 |---|---|---|---|
@@ -99,10 +99,9 @@ Every tool takes an `action` string that routes to the underlying operation, so 
 | `manage_issues` | core | 22 | Issue CRUD, comments, drafts, advanced search, sub-issues, native blockers, issue types |
 | `manage_prs` | core | 7 | Create, list, update, merge, reviews |
 | `manage_milestones` | core | 7 | CRUD, metrics, overdue and upcoming |
-| `manage_sprints` | core | 9 | Create, update, delete (needs `confirm: true`), plan, add/remove issues, metrics |
+| `manage_sprints` | core | 13 | Create, update, delete (`dryRun` or `confirm: true`), plan, add/remove issues, metrics, items, iteration config, find by date, assign items |
 | `manage_labels` | core | 2 | Create and list repository labels |
 | `manage_automation` | core | 3 | Project workflows: list, get, delete |
-| `manage_iterations` | core | 5 | Iteration config, current iteration, items, by-date, assign |
 | `manage_status_updates` | core | 3 | Project status updates: create, list, get |
 | `manage_branches` | core | 4 | Branch protection rules and branch listing |
 | `manage_releases` | core | 6 | Releases: create, list, get, update, delete, latest |
@@ -114,7 +113,7 @@ Every tool takes an `action` string that routes to the underlying operation, so 
 | `agent_work` | agents | 12 | Register, checkout, release, complete, heartbeat, review, task context |
 | `agent_manage` | agents | 18 | Registry, activity, work products, budgets, usage, PM coordination, convergence |
 | `system` | system | 2 | Health check (live GitHub rate-limit probe), project field setup |
-| `analytics` | core | 5 | Read-only sprint velocity and burndown, cycle time, throughput, project summary |
+| `analytics` | core | 10 | Read-only velocity, burndown, cycle time, throughput, project summary, plus milestone / sprint health, release readiness, status draft, sprint plan preview briefs |
 | `discover_tools` | system | meta | Runtime discovery of tools, actions, and parameters |
 
 Call shape — one discriminator, action-specific parameters:
@@ -126,7 +125,7 @@ Call shape — one discriminator, action-specific parameters:
 { "tool": "discover_tools", "arguments": { "domain": "sprints" } }
 ```
 
-`discover_tools` takes an optional `domain` (projects, issues, pull_requests, milestones, sprints, labels, automation, iterations, events, status_updates, analytics, ai_generation, ai_analysis, ai_planning, agents, system) or a free-text `query`. It stays exposed even when tool groups are filtered.
+`discover_tools` takes an optional `domain` (projects, issues, pull_requests, milestones, sprints, labels, automation, events, status_updates, analytics, ai_generation, ai_analysis, ai_planning, agents, system) or a free-text `query`. It stays exposed even when tool groups are filtered.
 
 Cross-cutting contract: create actions accept an optional `idempotencyKey` (a retry within 24 h replays the first result instead of duplicating it); list actions that page return an additive `nextCursor` to pass back as `cursor`; every tool advertises `_meta.schemaVersion`. See [docs/TOOLS.md](docs/TOOLS.md#cross-cutting-parameters).
 
@@ -189,7 +188,7 @@ Where the state lives — no external database:
 | `WEBHOOK_HOST`, `EVENTS_AUTH_TOKEN`, `WEBHOOK_TRUSTED_PROXIES` | no | HTTP hardening: binds `127.0.0.1` by default; `/events/*` needs the bearer token (or OAuth 2.1 settings below); `X-Forwarded-For` trusted only from listed proxies |
 | `SYNC_ENABLED`, `CACHE_DIRECTORY`, `MAX_CACHE_ENTRIES` | no | Bidirectional sync and cache tuning |
 | `RATE_LIMIT_FLOOR` | no | Remaining GraphQL points below which requests back off proactively (default 100) |
-| `AUDIT_LOG_ENABLED`, `AUDIT_LOG_PATH` | no | Append-only, redacted JSONL record of every state-changing tool call (`.mcp-audit/mutations.jsonl`) |
+| `AUDIT_LOG_ENABLED`, `AUDIT_LOG_PATH` | no | Append-only, redacted JSONL record of every state-changing tool call (`.mcp-audit/mutations.jsonl`). On by default; `AUDIT_LOG_ENABLED=false` turns it off |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` | no | Opt-in OpenTelemetry tracing (`tool.<name>` spans) |
 | `AI_SESSION_TOKEN_LIMIT` | no | Per-operation token budget for AI task generation (distinct from per-agent budgets) |
 | `LOG_LEVEL`, `LOG_FORMAT` | no | `debug\|info\|warn\|error`, `text` or `json` |
@@ -270,7 +269,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/contributing/index.md](d
 
 | Guide | What it covers |
 |---|---|
-| [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->175<!-- /count --> actions, per-action parameters |
+| [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->191<!-- /count --> actions, per-action parameters |
 | [Configuration](docs/CONFIGURATION.md) | Every environment variable and per-role AI setup |
 | [Deployment](docs/deployment.md) | Install paths, Docker, MCP client configuration |
 | [Architecture](docs/architecture.md) | Layers, patterns, data flow, agent orchestration |

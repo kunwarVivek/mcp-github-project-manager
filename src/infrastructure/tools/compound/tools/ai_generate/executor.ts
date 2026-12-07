@@ -1,42 +1,266 @@
+import {
+  type ActionFailure,
+  type ActionOutcome,
+  makeListResult,
+  okOutcome,
+} from "../../../../../domain/contract";
+import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
+import { PRDStore, type StoredPRD } from "../../../../../services/ai/context/PRDStore";
+import { StoredPRDTaskService } from "../../../../../services/ai/context/StoredPRDTaskService";
+import {
+  type NextTaskResult,
+  NextTaskService,
+  type TaskRecommendation,
+} from "../../../../../services/NextTaskService";
+import { PRDGenerationService } from "../../../../../services/PRDGenerationService";
+import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
 import { TaskMaterializationService } from "../../../../../services/TaskMaterializationService";
 import { executeAddFeature } from "../../../ai-tasks/AddFeatureTool";
 import { executeAnalyzeTaskComplexity } from "../../../ai-tasks/AnalyzeTaskComplexityTool";
 import { executeCreateTraceabilityMatrix } from "../../../ai-tasks/CreateTraceabilityMatrixTool";
-import { executeEnhancePRD } from "../../../ai-tasks/EnhancePRDTool";
 import { executeExpandTask } from "../../../ai-tasks/ExpandTaskTool";
-import { executeGeneratePRD } from "../../../ai-tasks/GeneratePRDTool";
-import { executeGetNextTask } from "../../../ai-tasks/GetNextTaskTool";
-import { executeParsePRD } from "../../../ai-tasks/ParsePRDTool";
+import { createGitHubFactory } from "../../../tool-factory";
+import { guarded, requireAIModel, runGranular, writeOutcome } from "../../shared/ai";
+import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { route } from "../../shared/routing";
 import { memoOnPMS } from "../../shared/services";
-import type { AiGenerateArgs } from "./schema";
+import { type AiGenerateArgs, aiGenerateTool } from "./schema";
 
 const getMaterializationService = memoOnPMS((pms) => new TaskMaterializationService(pms));
+const getPRDStore = memoOnPMS((pms) => new PRDStore(pms));
+const getPRDService = memoOnPMS(
+  (pms) => new PRDGenerationService(AIServiceFactory.getInstance(), pms)
+);
+const getStoredPRDTasks = memoOnPMS(
+  (pms) =>
+    new StoredPRDTaskService(
+      new PRDStore(pms),
+      new TaskGenerationService(AIServiceFactory.getInstance())
+    )
+);
+
+/** A stored PRD without its body (the body is `get_prd`'s job). */
+const prdHeader = ({ markdown: _body, ...header }: StoredPRD) => header;
+
+const taskSummary = ({
+  id,
+  title,
+  priority,
+  complexity,
+  estimatedHours,
+  status,
+  reason,
+}: TaskRecommendation) => ({ id, title, priority, complexity, estimatedHours, status, reason });
+
+/** Eligible candidates the ranking could choose from (those an open issue blocks are never offered). */
+const eligibleCount = (result: NextTaskResult, excludeBlocked: boolean): number =>
+  Math.max(
+    result.recommendations.length,
+    excludeBlocked ? result.candidateCount - result.blockedCount : result.candidateCount
+  );
 
 export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> {
-  const { action, ...rest } = args;
+  switch (args.action) {
+    case "draft_prd":
+      return guarded(args.action, async (): Promise<ActionOutcome> => {
+        requireAIModel();
+        const applied = args.apply === true;
+        const draft = await getPRDService().draftPRD({
+          projectIdea: args.projectIdea,
+          projectName: args.projectName,
+          author: args.author,
+          targetUsers: args.targetUsers,
+          timeline: args.timeline,
+          complexity: args.complexity,
+          stakeholders: args.stakeholders,
+          apply: args.apply,
+        });
+        const { stored } = draft;
+        return writeOutcome({
+          data: {
+            ...draft,
+            ...(stored ? { issueNumber: stored.issueNumber, url: stored.url } : {}),
+          },
+          changes: [draft.changes],
+          succeeded: draft.changes.applied.length > 0,
+          applied,
+          nextActions: stored
+            ? [
+                nextAction(
+                  aiGenerateTool,
+                  { action: "get_prd", prd: stored.issueNumber },
+                  `Read PRD #${stored.issueNumber} back from GitHub`
+                ),
+                nextAction(
+                  aiGenerateTool,
+                  { action: "generate_tasks", prd: stored.issueNumber },
+                  `Plan the tasks of PRD #${stored.issueNumber}`
+                ),
+              ]
+            : applied
+              ? []
+              : [
+                  nextAction(
+                    aiGenerateTool,
+                    { ...args, apply: true },
+                    "Store a PRD as a 'prd' issue (drafts a fresh PRD; this preview is not reused)"
+                  ),
+                ],
+        });
+      });
 
-  switch (action) {
-    case "generate_prd":
-      return route(executeGeneratePRD, rest);
-    case "enhance_prd":
-      return route(executeEnhancePRD, rest);
-    case "parse_prd":
-      return route(executeParsePRD, rest);
-    case "add_feature":
-      return route(executeAddFeature, rest);
+    case "get_prd":
+      return guarded(`prd:${args.prd}`, async (): Promise<ActionOutcome<StoredPRD>> => {
+        const stored = await getPRDStore().read(args.prd);
+        return okOutcome(stored, {
+          nextActions: [
+            nextAction(
+              aiGenerateTool,
+              { action: "generate_tasks", prd: stored.issueNumber },
+              `Plan the tasks of PRD #${stored.issueNumber}`
+            ),
+          ],
+        });
+      });
+
+    case "revise_prd":
+      return guarded(`prd:${args.prd}`, async (): Promise<ActionOutcome> => {
+        requireAIModel();
+        const applied = args.apply === true;
+        const revision = await getPRDService().reviseStoredPRD({
+          prd: args.prd,
+          enhancementType: args.enhancementType,
+          focusAreas: args.focusAreas,
+          apply: args.apply,
+        });
+        return writeOutcome({
+          data: revision,
+          changes: [revision.changes],
+          succeeded: revision.changes.applied.length > 0,
+          applied,
+          nextActions: applied
+            ? [
+                nextAction(
+                  aiGenerateTool,
+                  { action: "get_prd", prd: args.prd },
+                  `Read the revised PRD #${args.prd}`
+                ),
+              ]
+            : [
+                nextAction(
+                  aiGenerateTool,
+                  { ...args, apply: true },
+                  `Write a revision to PRD #${args.prd} (revises again; this preview is not reused)`
+                ),
+              ],
+        });
+      });
+
+    case "generate_tasks":
+      return guarded(`prd:${args.prd}`, async () => {
+        requireAIModel();
+        const { source, tasks, meta } = await getStoredPRDTasks().generateTasks({
+          prd: args.prd,
+          maxTasks: args.maxTasks,
+          includeSubtasks: args.includeSubtasks,
+        });
+        return { source: prdHeader(source), tasks, meta };
+      });
+
+    case "add_feature": {
+      const { action, agentId, ...params } = args;
+      return guarded(action, async () => {
+        requireAIModel();
+        return runGranular(action, () => route(executeAddFeature, params));
+      });
+    }
+
     case "get_next_task":
-      return route(executeGetNextTask, rest);
-    case "analyze_complexity":
-      return route(executeAnalyzeTaskComplexity, rest);
-    case "expand_task":
-      return route(executeExpandTask, rest);
-    case "create_traceability_matrix":
-      return route(executeCreateTraceabilityMatrix, rest);
+      return guarded(args.action, async () => {
+        const result = await new NextTaskService(createGitHubFactory()).recommend({
+          projectId: args.projectId,
+          featureId: args.featureId,
+          assignee: args.assignee,
+          teamSkills: args.teamSkills,
+          currentPhase: args.currentPhase,
+          excludeBlocked: args.excludeBlocked,
+          maxComplexity: args.maxComplexity,
+          limit: args.limit,
+        });
+        const list = makeListResult(result.recommendations, {
+          total: eligibleCount(result, args.excludeBlocked),
+        });
+        return {
+          ...projectList(list, args.view, taskSummary),
+          candidateCount: result.candidateCount,
+          blockedCount: result.blockedCount,
+          source: result.source,
+        };
+      });
+
+    case "analyze_complexity": {
+      const { action, agentId, ...params } = args;
+      return guarded(action, async () => {
+        requireAIModel();
+        return runGranular(action, () => route(executeAnalyzeTaskComplexity, params));
+      });
+    }
+
+    case "expand_task": {
+      const { action, agentId, ...params } = args;
+      return guarded(action, async () => {
+        requireAIModel();
+        return runGranular(action, () => route(executeExpandTask, params));
+      });
+    }
+
+    case "create_traceability_matrix": {
+      const { action, ...params } = args;
+      return guarded(action, () =>
+        runGranular(action, () => route(executeCreateTraceabilityMatrix, params))
+      );
+    }
+
     case "materialize_tasks":
-      return getMaterializationService().materialize(rest);
+      return guarded(`project:${args.projectId}`, async (): Promise<ActionOutcome> => {
+        const prdContent = args.prd
+          ? (await getPRDStore().read(args.prd)).markdown
+          : args.prdContent;
+        const result = await getMaterializationService().materialize({
+          projectId: args.projectId,
+          tasks: args.tasks,
+          labelPrefix: args.labelPrefix,
+          addToProject: args.addToProject,
+          prdContent,
+          dryRun: args.dryRun,
+        });
+        const failures: ActionFailure[] = [
+          ...(result.errors ?? []).map((e) => ({ target: e.title, reason: e.error })),
+          ...result.dependencies.failed.map((f) => ({
+            target: `${f.task} blocked by ${f.blockedBy}`,
+            reason: f.error,
+          })),
+          ...result.labels.failed.map((f) => ({ target: `label:${f.label}`, reason: f.error })),
+        ];
+        return writeOutcome({
+          data: result,
+          failures,
+          succeeded: result.dryRun || result.issues.length > 0 || result.skipped.length > 0,
+          applied: !result.dryRun,
+          nextActions: result.dryRun
+            ? [
+                nextAction(
+                  aiGenerateTool,
+                  { ...args, dryRun: false },
+                  "Create the planned issues, milestones and sprints"
+                ),
+              ]
+            : [],
+        });
+      });
+
     default:
-      unknownAction("ai_generate", action);
+      return unknownAction("ai_generate", (args as { action: string }).action);
   }
 }

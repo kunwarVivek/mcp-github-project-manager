@@ -233,10 +233,10 @@ describe("Platform Validation E2E", () => {
       }
 
       const project = record(
-        await utils.callTool("manage_project", {
+        await utils.callOutcomeData("manage_project", {
           action: "create",
           title: `Platform Test Project ${runId}`,
-          shortDescription: "E2E test validating platform capabilities",
+          description: "E2E test validating platform capabilities",
           visibility: "private",
         })
       );
@@ -257,7 +257,7 @@ describe("Platform Validation E2E", () => {
       }
 
       const milestone = record(
-        await utils.callTool("manage_milestones", {
+        await utils.callOutcomeData("manage_milestones", {
           action: "create",
           title: `v1.0 Release ${runId}`,
           description: "First release milestone",
@@ -277,7 +277,7 @@ describe("Platform Validation E2E", () => {
       }
 
       const issue = record(
-        await utils.callTool("manage_issues", {
+        await utils.callOutcomeData("manage_issues", {
           action: "create",
           title: `Platform Test Issue ${runId}`,
           description: "Test issue for platform validation",
@@ -292,7 +292,7 @@ describe("Platform Validation E2E", () => {
       issueNumber = num(issue.number, "issue.number");
 
       // Add to project
-      await utils.callTool("manage_project", {
+      await utils.callOutcomeData("manage_project", {
         action: "add_item",
         projectId,
         contentId: issue.id,
@@ -307,7 +307,7 @@ describe("Platform Validation E2E", () => {
       }
 
       const issues = list(
-        await utils.callTool("manage_issues", {
+        await utils.callListItems("manage_issues", {
           action: "list",
           status: "all",
           limit: 10,
@@ -329,7 +329,7 @@ describe("Platform Validation E2E", () => {
       }
 
       const updated = record(
-        await utils.callTool("manage_issues", {
+        await utils.callOutcomeData("manage_issues", {
           action: "update",
           issueId,
           title: `Platform Test Issue Updated ${runId}`,
@@ -607,7 +607,7 @@ describe("Platform Validation E2E", () => {
 
       // Create a task for review
       const issue = record(
-        await utils.callTool("manage_issues", {
+        await utils.callOutcomeData("manage_issues", {
           action: "create",
           title: `Review Test Issue ${runId}`,
           description: "Issue for review workflow test",
@@ -615,7 +615,7 @@ describe("Platform Validation E2E", () => {
           assignees: [],
         })
       );
-      await utils.callTool("manage_project", {
+      await utils.callOutcomeData("manage_project", {
         action: "add_item",
         projectId,
         contentId: issue.id,
@@ -673,7 +673,7 @@ describe("Platform Validation E2E", () => {
         return;
       }
 
-      const sprint = record(
+      const outcome = record(
         await utils.callTool("manage_sprints", {
           action: "create",
           title: `Platform Sprint ${runId}`,
@@ -683,17 +683,19 @@ describe("Platform Validation E2E", () => {
           projectId,
         })
       );
+      expect(outcome.ok).toBe(true);
+      const sprint = asRecord(outcome.data, "created sprint");
 
       expect(sprint.id).toBeDefined();
       expect(sprint.title).toContain("Platform Sprint");
 
-      const sprints = list(
+      const sprints = record(
         await utils.callTool("manage_sprints", {
           action: "list",
           projectId,
         })
       );
-      expect(Array.isArray(sprints)).toBe(true);
+      expect(Array.isArray(sprints.items)).toBe(true);
     });
   });
 

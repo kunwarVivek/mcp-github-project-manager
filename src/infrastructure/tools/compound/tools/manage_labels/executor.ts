@@ -2,6 +2,7 @@ import { type ActionOutcome, okOutcome } from "../../../../../domain/contract";
 import type { RepositoryLabel } from "../../../../github/repositories/GitHubLabelRepository";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
+import { repoScopeArgs, repoScopeOf } from "../../shared/repo-scope";
 import { getPMS } from "../../shared/services";
 import { type ManageLabelsArgs, manageLabelsTool } from "./schema";
 
@@ -12,7 +13,7 @@ const toSummary = ({ name, color, description }: RepositoryLabel) => ({
 });
 
 export async function executeManageLabels(args: ManageLabelsArgs): Promise<unknown> {
-  const svc = getPMS();
+  const svc = getPMS(repoScopeOf(args));
 
   switch (args.action) {
     case "list": {
@@ -29,7 +30,7 @@ export async function executeManageLabels(args: ManageLabelsArgs): Promise<unkno
         nextActions: [
           nextAction(
             manageLabelsTool,
-            { action: "list" },
+            { action: "list", ...repoScopeArgs(args) },
             `Confirm '${label.name}' is among the repository's labels`
           ),
         ],

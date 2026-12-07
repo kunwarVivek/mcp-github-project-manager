@@ -3,7 +3,13 @@ import { type CallToolResult, METHOD_NOT_FOUND, ProtocolError } from "@modelcont
 import { MCPContentType } from "../../domain/mcp-types";
 import { type ActionPolicy, actionDenialReason, DEFAULT_ACTION_POLICY } from "../../domain/policy";
 import { ResourceType } from "../../domain/resource-types";
-import { MCP_DENY_ACTIONS, MCP_READ_ONLY } from "../../env";
+import {
+  GITHUB_OWNER,
+  GITHUB_REPO,
+  getRepoAllowList,
+  MCP_DENY_ACTIONS,
+  MCP_READ_ONLY,
+} from "../../env";
 import {
   type AgentBudgetService,
   type BudgetDebitFailure,
@@ -13,6 +19,7 @@ import { PRDStoreError } from "../../services/ai/context/PRDStore";
 import { AIServiceError } from "../../services/ai/context/response-meta";
 import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
+import { RepoNotAllowedError } from "../github/GitHubRepositoryFactory";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
 import type { ILogger } from "../logger/index";
 import { traceContext } from "../observability/CorrelationContext";
@@ -276,12 +283,19 @@ export class ToolDispatcher {
             args: validatedArgs,
             actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
           },
-          execute
+          execute,
+          // A refusal (`ok: false`) returns instead of throwing; it is still not a success.
+          (outcome) => failureCodeOf(outcome)
         )
       : await execute();
-    if (isMutatingCall(tool, validatedArgs) && asArgs(validatedArgs).dryRun !== true) {
+    if (
+      isMutatingCall(tool, validatedArgs) &&
+      asArgs(validatedArgs).dryRun !== true &&
+      failureCodeOf(result) === undefined
+    ) {
       // Recommend-only stream: a publish failure never fails the tool call
       // (publishDomainEvent never rejects). Args and result stay out: secrets, size.
+      // A refused mutation changed nothing, so it announces nothing.
       void publishDomainEvent({
         kind: DOMAIN_EVENT_KINDS.mutationCompleted,
         resourceType: resourceTypeOfTool(toolName),
@@ -347,7 +361,8 @@ export class ToolDispatcher {
    * Typed failures of the grounded AI and PRD-store services keep their string
    * code (`AI_UNAVAILABLE`, `AI_CALL_FAILED`, `PRD_NOT_FOUND`, ...) in
    * `_meta.error.code`, plus the AI response `meta` (always `degraded: true`),
-   * so a caller branches on the code instead of parsing the message.
+   * so a caller branches on the code instead of parsing the message. A repository
+   * outside GITHUB_REPO_ALLOWLIST is `REPO_NOT_ALLOWED` with the allowed list.
    */
   private typedErrorResult(error: unknown): CallToolResult | undefined {
     if (error instanceof AIServiceError) {
@@ -355,6 +370,19 @@ export class ToolDispatcher {
         content: [{ type: "text", text: error.message }],
         isError: true,
         _meta: { error: { code: error.code, meta: error.meta } },
+      };
+    }
+    if (error instanceof RepoNotAllowedError) {
+      return {
+        content: [{ type: "text", text: error.message }],
+        isError: true,
+        _meta: {
+          error: {
+            code: error.code,
+            repo: `${error.repo.owner}/${error.repo.repo}`,
+            allowed: [`${GITHUB_OWNER}/${GITHUB_REPO}`, ...getRepoAllowList()],
+          },
+        },
       };
     }
     if (error instanceof PRDStoreError) {

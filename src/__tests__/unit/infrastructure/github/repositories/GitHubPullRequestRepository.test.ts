@@ -81,6 +81,8 @@ describe("GitHubPullRequestRepository", () => {
           base: { ref: "main" },
           user: { login: "alice" },
           merged: false,
+          draft: true,
+          updated_at: "2026-01-01T00:00:00Z",
           html_url: "u",
         },
       });
@@ -89,6 +91,8 @@ describe("GitHubPullRequestRepository", () => {
         number: 1,
         title: "PR",
         state: "open",
+        draft: true,
+        updatedAt: "2026-01-01T00:00:00Z",
         body: "desc",
         head: "feature",
         base: "main",
@@ -125,31 +129,52 @@ describe("GitHubPullRequestRepository", () => {
     });
   });
 
-  describe("list", () => {
-    it("defaults to open PRs, 30 per page, and maps a missing author", async () => {
-      pulls.list.mockResolvedValueOnce({
-        data: [
-          { number: 1, title: "A", state: "open", user: { login: "bob" }, html_url: "u1" },
-          { number: 2, title: "B", state: "closed", user: null, html_url: "u2" },
-        ],
-      });
+  describe("listPage", () => {
+    const raw = (number: number, over: Record<string, unknown> = {}) => ({
+      number,
+      title: `PR ${number}`,
+      state: "open",
+      draft: false,
+      body: null,
+      head: { ref: "f" },
+      base: { ref: "m" },
+      user: { login: "bob" },
+      merged_at: null,
+      updated_at: "2026-01-01T00:00:00Z",
+      html_url: `u${number}`,
+      ...over,
+    });
 
-      const result = await repository.list();
+    it("asks for the requested state, page and size and maps a missing author", async () => {
+      pulls.list.mockResolvedValueOnce({ data: [raw(1), raw(2, { user: null })] });
 
-      expect(result[1].user).toBe("unknown");
+      const result = await repository.listPage({ state: "open", page: 3, perPage: 2 });
+
+      expect(result.items[1].user).toBe("unknown");
       expect(pulls.list).toHaveBeenCalledWith(
-        expect.objectContaining({ state: "open", per_page: 30 })
+        expect.objectContaining({ state: "open", per_page: 2, page: 3 })
       );
     });
 
-    it("passes custom state and limit", async () => {
-      pulls.list.mockResolvedValueOnce({ data: [] });
+    it("reports a merged pull request as merged", async () => {
+      pulls.list.mockResolvedValueOnce({
+        data: [raw(1, { state: "closed", merged_at: "2026-01-02T00:00:00Z" })],
+      });
 
-      await repository.list("closed", 5);
+      const result = await repository.listPage({ state: "all", page: 1, perPage: 30 });
 
-      expect(pulls.list).toHaveBeenCalledWith(
-        expect.objectContaining({ state: "closed", per_page: 5 })
-      );
+      expect(result.items[0]).toMatchObject({ state: "closed", merged: true });
+    });
+
+    it("takes the next-page answer from the Link header", async () => {
+      pulls.list.mockResolvedValueOnce({
+        data: [raw(1)],
+        headers: { link: '<https://api.github.com/x?page=2>; rel="next"' },
+      });
+
+      const result = await repository.listPage({ state: "open", page: 1, perPage: 30 });
+
+      expect(result.hasNext).toBe(true);
     });
   });
 
@@ -200,7 +225,7 @@ describe("GitHubPullRequestRepository", () => {
   });
 
   describe("reviews", () => {
-    it("lists reviews and defaults a missing author and body", async () => {
+    it("lists a page of reviews and defaults a missing author and body", async () => {
       pulls.listReviews.mockResolvedValueOnce({
         data: [
           { id: 10, user: { login: "reviewer" }, state: "APPROVED", body: "LGTM" },
@@ -208,10 +233,15 @@ describe("GitHubPullRequestRepository", () => {
         ],
       });
 
-      expect(await repository.listReviews(1)).toEqual([
+      const result = await repository.listReviewsPage(1, { page: 2, perPage: 50 });
+
+      expect(result.items).toEqual([
         { id: 10, user: "reviewer", state: "APPROVED", body: "LGTM" },
         { id: 11, user: "unknown", state: "COMMENTED", body: "" },
       ]);
+      expect(pulls.listReviews).toHaveBeenCalledWith(
+        expect.objectContaining({ pull_number: 1, page: 2, per_page: 50 })
+      );
     });
 
     it("creates a review with its event and inline comments", async () => {

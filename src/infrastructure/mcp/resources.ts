@@ -1,7 +1,14 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { INTERNAL_ERROR, ProtocolError } from "@modelcontextprotocol/server";
+import {
+  INTERNAL_ERROR,
+  INVALID_PARAMS,
+  ProtocolError,
+  ResourceTemplate,
+} from "@modelcontextprotocol/server";
+import { InsightRoleSchema } from "../../domain/insights/types";
 import { GITHUB_OWNER, GITHUB_REPO } from "../../env";
 import type { AIServiceFactory } from "../../services/ai/AIServiceFactory";
+import type { InsightService } from "../../services/insights/InsightService";
 import type { ProjectManagementService } from "../../services/ProjectManagementService";
 import type { AgentStore } from "../agent/AgentStore";
 import { GitHubAuthUnavailableError } from "../github/auth/GitHubAuth";
@@ -22,6 +29,12 @@ export interface RegisterResourcesDeps {
   aiFactory: AIServiceFactory;
   logger: ILogger;
   serverVersion: string;
+  /** The role digest resource; absent = not registered. */
+  attention?: {
+    insights: Pick<InsightService, "list">;
+    /** The project to digest (`INSIGHT_PROJECT_ID`); empty = not configured. */
+    projectId: string;
+  };
 }
 
 function jsonResource(uri: URL, data: unknown) {
@@ -52,8 +65,63 @@ function describeGitHubAuth():
   }
 }
 
+/** Registers `github://attention/{role}`: the role's attention digest for the configured project. */
+function registerAttentionResource(
+  server: McpServer,
+  attention: NonNullable<RegisterResourcesDeps["attention"]>,
+  logger: ILogger
+): void {
+  server.registerResource(
+    "attention",
+    new ResourceTemplate("github://attention/{role}", {
+      list: async () => ({
+        resources: InsightRoleSchema.options.map((role) => ({
+          uri: `github://attention/${role}`,
+          name: `Attention: ${role}`,
+          mimeType: "application/json",
+        })),
+      }),
+    }),
+    {
+      title: "Attention Digest",
+      description:
+        "What needs a role's attention in the configured project (INSIGHT_PROJECT_ID), ranked, with the next calls. Roles: exec, pm, em, orchestrator, worker, reviewer.",
+      mimeType: "application/json",
+    },
+    async (uri, variables) => {
+      logger.debug(`Resource read: ${uri.href}`);
+      const role = InsightRoleSchema.safeParse(variables.role);
+      if (!role.success) {
+        throw new McpError(
+          INVALID_PARAMS,
+          `Unknown role "${String(variables.role)}". Use one of: ${InsightRoleSchema.options.join(", ")}.`
+        );
+      }
+      if (!attention.projectId) {
+        throw new McpError(
+          ErrorCode.InternalError,
+          "The attention digest needs INSIGHT_PROJECT_ID (a GitHub Project node id) set on the server."
+        );
+      }
+      try {
+        return jsonResource(
+          uri,
+          await attention.insights.list({ projectId: attention.projectId, role: role.data })
+        );
+      } catch (error) {
+        logger.error(`Failed to read ${uri.href}`, error);
+        throw new McpError(
+          ErrorCode.InternalError,
+          `Failed to build the attention digest: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  );
+}
+
 /**
- * Registers the six `github://…` MCP resources.
+ * Registers the six `github://…` MCP resources, plus the attention digest when
+ * `deps.attention` is given.
  *
  * Resources are read-only, addressable state snapshots — unlike tools, a
  * client lists and reads them directly for "what's the current state"
@@ -63,6 +131,7 @@ function describeGitHubAuth():
  */
 export function registerResources(server: McpServer, deps: RegisterResourcesDeps): void {
   const { service, toolRegistry, agentStore, aiFactory, logger, serverVersion } = deps;
+  if (deps.attention) registerAttentionResource(server, deps.attention, logger);
 
   server.registerResource(
     "config",

@@ -1,4 +1,5 @@
 import type { RestEndpointMethodTypes } from "@octokit/rest";
+import { restHasNext } from "../../../domain/contract";
 import { BaseGitHubRepository } from "./BaseRepository";
 
 type CreateCommentParams = RestEndpointMethodTypes["issues"]["createComment"]["parameters"];
@@ -66,5 +67,32 @@ export class GitHubIssueCommentRepository extends BaseGitHubRepository {
       { issue_number: issueNumber, per_page: limit }
     );
     return comments.map(toComment);
+  }
+
+  /**
+   * One page of an issue's comments, oldest first. `hasNext` comes from the
+   * response's `Link` header and is undefined when GitHub sent none (the caller
+   * then judges by page fill).
+   */
+  async listPage(
+    issueNumber: number,
+    options: { page: number; perPage: number }
+  ): Promise<{ items: IssueComment[]; hasNext?: boolean }> {
+    const response = await this.executor.run(
+      "rest",
+      () =>
+        this.octokit.rest.issues.listComments({
+          owner: this.owner,
+          repo: this.repo,
+          issue_number: issueNumber,
+          per_page: options.perPage,
+          page: options.page,
+        }),
+      `listing comments of issue #${issueNumber}`
+    );
+    return {
+      items: response.data.map(toComment),
+      hasNext: restHasNext(response.headers?.link),
+    };
   }
 }

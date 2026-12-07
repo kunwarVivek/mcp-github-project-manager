@@ -116,9 +116,39 @@ export type BudgetResetPeriod = "daily" | "weekly" | "monthly" | "never";
 
 export const BudgetResetPeriodSchema = z.enum(["daily", "weekly", "monthly", "never"]);
 
+/**
+ * Stable code of an expected refusal by the task lifecycle (checkout, release,
+ * complete, heartbeat, review). A refusal is a business answer, not an error:
+ * `success: false` always carries one of these.
+ */
+export type TaskRefusalCode =
+  | "INVALID_TASK_ID"
+  | "AGENT_NOT_FOUND"
+  | "NOT_TASK_OWNER"
+  | "NOT_HOLDING_TASK"
+  | "SUBAGENT_CANNOT_CHECKOUT"
+  | "TASK_ALREADY_HELD"
+  | "DEBITS_UNSETTLED"
+  | "BUDGET_EXHAUSTED"
+  | "VIEW_UNUSABLE"
+  | "ISSUE_NOT_IN_PROJECT"
+  | "NO_TASK_AVAILABLE"
+  | "TASK_NOT_CLAIMABLE"
+  | "PROJECT_FIELDS_MISSING"
+  | "CLAIM_CONFLICT"
+  | "CLAIM_LOST"
+  | "RELEASE_FAILED"
+  | "CLOSE_FAILED"
+  | "CLAIM_CLEAR_FAILED"
+  | "FEEDBACK_NOT_RECORDED"
+  | "SELF_REVIEW"
+  | "NOT_IN_REVIEW";
+
 /** Result of a task checkout operation. */
 export interface TaskCheckoutResult {
   success: boolean;
+  /** Present when `success` is false. */
+  code?: TaskRefusalCode;
   issueId?: string;
   issueNumber?: number;
   issueTitle?: string;
@@ -136,6 +166,7 @@ export interface TaskCheckoutResult {
 
 export const TaskCheckoutResultSchema = z.object({
   success: z.boolean(),
+  code: z.string().optional(),
   issueId: z.string().optional(),
   issueNumber: z.number().optional(),
   issueTitle: z.string().optional(),

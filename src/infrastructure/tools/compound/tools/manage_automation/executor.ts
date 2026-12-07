@@ -1,33 +1,52 @@
-import { safeCall } from "../../../../../services/utils/safeCall";
-import { need, unknownAction } from "../../shared/errors";
+import { failedOutcome, okOutcome } from "../../../../../domain/contract";
+import type { ProjectWorkflowDTO } from "../../../../../services/ProjectAutomationService";
+import { nextAction, projectList } from "../../shared/contract";
+import { unknownAction } from "../../shared/errors";
 import { getPMS } from "../../shared/services";
-import type { ManageAutomationArgs } from "./schema";
+import { type ManageAutomationArgs, manageAutomationTool } from "./schema";
+
+const toSummary = ({ id, name, number, enabled }: ProjectWorkflowDTO) => ({
+  id,
+  name,
+  number,
+  enabled,
+});
 
 export async function executeManageAutomation(args: ManageAutomationArgs): Promise<unknown> {
-  const { action, ...rest } = args;
-  const svc = getPMS();
-  const req = <T>(value: T | undefined | null, field: string): T =>
-    need(value, field, "manage_automation", action);
+  const svc = getPMS().automation;
 
-  switch (action) {
+  switch (args.action) {
     case "list_workflows": {
-      const projectId = req(rest.projectId, "projectId");
-      return safeCall(async () => ({
-        workflows: await svc.automation.listWorkflowDTOs(projectId),
-      }));
+      const page = await svc.listWorkflowsPage(args.projectId, {
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(page, args.view, toSummary);
     }
-    case "get_workflow": {
-      const workflowId = req(rest.workflowId, "workflowId");
-      return safeCall(() => svc.automation.getWorkflowDTO(workflowId));
-    }
+    case "get_workflow":
+      return svc.getWorkflowDTO(args.workflowId);
     case "delete_workflow": {
-      const workflowId = req(rest.workflowId, "workflowId");
-      return safeCall(async () => {
-        await svc.automation.deleteWorkflow(workflowId);
-        return { success: true };
+      const result = await svc.deleteWorkflow(args.workflowId, { dryRun: args.dryRun });
+      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      return okOutcome(result.value, {
+        nextActions: result.value.dryRun
+          ? [
+              nextAction(
+                manageAutomationTool,
+                { action: "delete_workflow", workflowId: args.workflowId, dryRun: false },
+                `Delete automation '${result.value.workflow.name}' (cannot be recreated through the API)`
+              ),
+            ]
+          : [
+              nextAction(
+                manageAutomationTool,
+                { action: "list_workflows", projectId: result.value.workflow.projectId },
+                "Confirm the automation is gone"
+              ),
+            ],
       });
     }
     default:
-      unknownAction("manage_automation", action);
+      return unknownAction("manage_automation", (args as { action: string }).action);
   }
 }

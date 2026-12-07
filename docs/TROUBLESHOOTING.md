@@ -675,6 +675,6 @@ Report bugs and feature requests at:
 ## See Also
 
 - [Configuration Guide](CONFIGURATION.md) - Complete configuration reference
-- [Tool Reference](TOOLS.md) - <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->175<!-- /count --> actions)
+- [Tool Reference](TOOLS.md) - <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions)
 - [API Reference](API.md) - Service and infrastructure APIs
 - [Deployment Guide](deployment.md) - Docker and client installation

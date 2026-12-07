@@ -1,5 +1,12 @@
+import {
+  connectionAfterFromCursor,
+  type ListResult,
+  listFromConnection,
+  makeListResult,
+} from "../domain/contract";
 import type {
   CopiedProject,
+  OrganizationTemplate,
   OrganizationTemplatePage,
   ProjectTemplateRepository,
   TemplateProject,
@@ -209,5 +216,46 @@ export class ProjectTemplateService {
         message: `View ${data.viewId} deleted successfully from project ${data.projectId}`,
       };
     });
+  }
+
+  /**
+   * One page of an organization's template projects as a `ListResult`. GitHub
+   * lists all of the organization's projects and the templates are picked out
+   * of each page, so a page can hold fewer than `limit` templates (even none)
+   * while `hasMore` is true; there is no `total`.
+   */
+  async listOrganizationTemplatesPage(data: {
+    org: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<OrganizationTemplate>> {
+    return safeCall(async () => {
+      const page = await this.templateRepo.listOrganizationTemplates({
+        org: data.org,
+        first: data.limit,
+        after: connectionAfterFromCursor(data.cursor),
+      });
+      return listFromConnection(
+        { nodes: page.templates, pageInfo: page.pageInfo },
+        (template) => template,
+        { cursor: data.cursor }
+      );
+    });
+  }
+
+  /** All fields of a project as a complete `ListResult` (GitHub allows few fields per project; nothing is capped). */
+  async listProjectFieldsPage(data: { projectId: string }): Promise<ListResult<CustomField>> {
+    const fields = await this.listProjectFields(data);
+    return makeListResult(fields, { total: fields.length, view: "detail" });
+  }
+
+  /** All views of a project (optionally narrowed by name/id) as a complete `ListResult`. */
+  async listProjectViewsPage(data: {
+    projectId: string;
+    name?: string;
+    viewId?: string;
+  }): Promise<ListResult<ProjectView>> {
+    const views = await this.listProjectViews(data);
+    return makeListResult(views, { total: views.length, view: "detail" });
   }
 }

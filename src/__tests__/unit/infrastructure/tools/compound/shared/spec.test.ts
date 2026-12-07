@@ -75,10 +75,10 @@ describe("discover_tools catalog for a spec tool", () => {
     expect(entry.actionDetails).toEqual(describeActions(manageLabelsTool));
     const create = entry.actionDetails.find((a) => a.action === "create");
     expect(create).toMatchObject({ effect: "write", required: ["name"] });
-    expect(create?.optional).toEqual(["color", "description"]);
+    expect(create?.optional).toEqual(["color", "description", "owner", "repo"]);
     const list = entry.actionDetails.find((a) => a.action === "list");
     expect(list?.required).toEqual([]);
-    expect(list?.optional).toEqual(["limit", "cursor", "view"]);
+    expect(list?.optional).toEqual(["owner", "repo", "limit", "cursor", "view"]);
   });
 
   it("is searchable by what an action does", async () => {

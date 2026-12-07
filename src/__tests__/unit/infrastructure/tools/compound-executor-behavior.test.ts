@@ -5,7 +5,7 @@ import {
   executeManageSprints,
 } from "../../../../infrastructure/tools/compound/tools";
 
-const createIssue = vi.fn();
+const createIssueWithOutcome = vi.fn();
 const updateProject = vi.fn();
 const closeProject = vi.fn();
 const reopenProject = vi.fn();
@@ -13,7 +13,7 @@ const deleteSprint = vi.fn();
 
 vi.mock("../../../../container", () => ({
   createProjectManagementService: vi.fn(() => ({
-    issues: { createIssue },
+    issues: { createIssueWithOutcome },
     projects: { updateProject, closeProject, reopenProject },
     sprints: { deleteSprint },
   })),
@@ -22,26 +22,28 @@ vi.mock("../../../../container", () => ({
 let keySeed = 0;
 const freshKey = () => `test-key-${process.pid}-${++keySeed}`;
 
+const createdIssue = { id: "I_1", number: 1, title: "T" };
+
 describe("compound executors", () => {
   beforeEach(() => {
-    createIssue.mockReset().mockResolvedValue({ id: "I_1", number: 1, title: "T" });
+    createIssueWithOutcome.mockReset().mockResolvedValue({ issue: createdIssue });
     updateProject.mockReset().mockResolvedValue({ id: "P_1" });
     closeProject.mockReset().mockResolvedValue({ id: "P_1", closed: true });
     reopenProject.mockReset().mockResolvedValue({ id: "P_1", closed: false });
-    deleteSprint.mockReset().mockResolvedValue({ success: true, message: "deleted" });
+    deleteSprint.mockReset();
   });
 
   describe("idempotencyKey", () => {
-    it("creates once and replays the first result for the same key and arguments", async () => {
+    it("creates once and replays the first outcome for the same key and arguments", async () => {
       const idempotencyKey = freshKey();
       const args = { action: "create", title: "T", idempotencyKey } as const;
 
       const first = await executeManageIssues(args);
       const second = await executeManageIssues(args);
 
-      expect(createIssue).toHaveBeenCalledTimes(1);
-      expect(first).toEqual({ id: "I_1", number: 1, title: "T" });
-      expect(second).toEqual({ id: "I_1", number: 1, title: "T", replayed: true });
+      expect(createIssueWithOutcome).toHaveBeenCalledTimes(1);
+      expect(first).toMatchObject({ ok: true, data: createdIssue });
+      expect(second).toMatchObject({ ok: true, data: createdIssue, replayed: true });
     });
 
     it("rejects a reused key with different arguments", async () => {
@@ -51,44 +53,29 @@ describe("compound executors", () => {
       await expect(
         executeManageIssues({ action: "create", title: "B", idempotencyKey })
       ).rejects.toThrow(/already used with different arguments/);
-      expect(createIssue).toHaveBeenCalledTimes(1);
-    });
-
-    it("ignores the key on actions that are not creates", async () => {
-      const idempotencyKey = freshKey();
-      await executeManageProject({
-        action: "update",
-        projectId: "P_1",
-        title: "x",
-        idempotencyKey,
-      });
-      await executeManageProject({
-        action: "update",
-        projectId: "P_1",
-        title: "x",
-        idempotencyKey,
-      });
-
-      expect(updateProject).toHaveBeenCalledTimes(2);
+      expect(createIssueWithOutcome).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe("project update", () => {
-    it("routes closed:true to closeProject and closed:false to reopenProject", async () => {
-      await executeManageProject({ action: "update", projectId: "P_1", closed: true });
-      await executeManageProject({ action: "update", projectId: "P_1", status: "active" });
+  describe("project state changes", () => {
+    it("close and reopen are explicit actions; update never changes the state", async () => {
+      await executeManageProject({ action: "close", projectId: "P_1" });
+      await executeManageProject({ action: "reopen", projectId: "P_1" });
 
       expect(closeProject).toHaveBeenCalledWith("P_1");
       expect(reopenProject).toHaveBeenCalledWith("P_1");
       expect(updateProject).not.toHaveBeenCalled();
     });
 
-    it("maps shortDescription to description", async () => {
-      await executeManageProject({
-        action: "update",
-        projectId: "P_1",
-        shortDescription: "short",
-      });
+    it("update with nothing to change is refused without calling GitHub", async () => {
+      const result = await executeManageProject({ action: "update", projectId: "P_1" });
+
+      expect(result).toMatchObject({ ok: false, code: "NOTHING_TO_UPDATE" });
+      expect(updateProject).not.toHaveBeenCalled();
+    });
+
+    it("update sends only what the caller gave", async () => {
+      await executeManageProject({ action: "update", projectId: "P_1", description: "short" });
 
       expect(updateProject).toHaveBeenCalledWith({
         projectId: "P_1",
@@ -100,21 +87,52 @@ describe("compound executors", () => {
   });
 
   describe("sprint delete", () => {
-    it("requires projectId for every sprint action", async () => {
-      await expect(
-        executeManageSprints({ action: "delete", sprintId: "S_1", confirm: true })
-      ).rejects.toThrow(/projectId/);
+    const deletion = {
+      deleted: true,
+      dryRun: false,
+      sprintId: "S_1",
+      title: "Sprint 1",
+      assignedItems: 3,
+      openItems: 1,
+      message: "deleted",
+    };
+
+    it("refuses without confirm: true and says how to proceed", async () => {
+      const result = (await executeManageSprints({
+        action: "delete",
+        sprintId: "S_1",
+        projectId: "PVT_1",
+      })) as { ok: boolean; code: string; nextActions: Array<{ args: Record<string, unknown> }> };
+
+      expect(result).toMatchObject({ ok: false, code: "CONFIRMATION_REQUIRED" });
+      expect(result.nextActions.map((n) => n.args)).toEqual([
+        { action: "delete", projectId: "PVT_1", sprintId: "S_1", dryRun: true },
+        { action: "delete", projectId: "PVT_1", sprintId: "S_1", confirm: true },
+      ]);
       expect(deleteSprint).not.toHaveBeenCalled();
     });
 
-    it("refuses without confirm: true", async () => {
-      await expect(
-        executeManageSprints({ action: "delete", sprintId: "S_1", projectId: "PVT_1" })
-      ).rejects.toThrow(/confirm: true/);
-      expect(deleteSprint).not.toHaveBeenCalled();
+    it("previews with dryRun and changes nothing", async () => {
+      deleteSprint.mockResolvedValue({ ...deletion, deleted: false, dryRun: true });
+
+      const result = await executeManageSprints({
+        action: "delete",
+        sprintId: "S_1",
+        projectId: "PVT_1",
+        dryRun: true,
+      });
+
+      expect(deleteSprint).toHaveBeenCalledWith({
+        sprintId: "S_1",
+        projectId: "PVT_1",
+        dryRun: true,
+      });
+      expect(result).toMatchObject({ ok: true, data: { deleted: false, assignedItems: 3 } });
     });
 
     it("deletes when confirmed", async () => {
+      deleteSprint.mockResolvedValue(deletion);
+
       const result = await executeManageSprints({
         action: "delete",
         sprintId: "S_1",
@@ -122,8 +140,12 @@ describe("compound executors", () => {
         confirm: true,
       });
 
-      expect(deleteSprint).toHaveBeenCalledWith({ sprintId: "S_1", projectId: "PVT_1" });
-      expect(result).toEqual({ success: true, message: "deleted" });
+      expect(deleteSprint).toHaveBeenCalledWith({
+        sprintId: "S_1",
+        projectId: "PVT_1",
+        dryRun: undefined,
+      });
+      expect(result).toMatchObject({ ok: true, data: { deleted: true } });
     });
   });
 });

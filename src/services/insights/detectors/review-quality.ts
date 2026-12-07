@@ -178,7 +178,7 @@ export const detectWorkProductFailing: Detector = (snapshot, policy, now) => {
       next.push(
         toolCall(
           "agent_work",
-          { action: "validate_work_product", agentId, taskId: String(item.number) },
+          { action: "validate_work_product", taskId: String(item.number) },
           "read",
           "Validate the submitted work product against the task"
         )

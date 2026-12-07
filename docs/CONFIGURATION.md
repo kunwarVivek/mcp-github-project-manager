@@ -339,7 +339,7 @@ overrides falls back to the global key and its model-prefix-detected provider.
 
 | Group | Tools included |
 |-------|---------------|
-| `core` | `manage_project`, `manage_issues`, `manage_prs`, `manage_milestones`, `manage_sprints`, `manage_labels`, `manage_automation`, `manage_iterations`, `manage_status_updates`, `manage_branches`, `manage_releases`, `manage_workflows`, `analytics` |
+| `core` | `manage_project`, `manage_issues`, `manage_prs`, `manage_milestones`, `manage_sprints`, `manage_labels`, `manage_automation`, `manage_status_updates`, `manage_branches`, `manage_releases`, `manage_workflows`, `analytics` |
 | `ai` | `ai_generate`, `ai_analyze`, `ai_plan` |
 | `agents` | `agent_work`, `agent_manage` |
 | `events` | `manage_events` |
@@ -1008,7 +1008,7 @@ MCP_TOOL_GROUPS=all
 ## See Also
 
 - [Troubleshooting Guide](TROUBLESHOOTING.md) - Common issues and solutions
-- [Tool Reference](TOOLS.md) - <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->175<!-- /count --> actions) documented
+- [Tool Reference](TOOLS.md) - <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions) documented
 - [API Reference](API.md) - Service and infrastructure APIs
 - [User Guide](user-guide.md) - Getting started guide
 - [Deployment Guide](deployment.md) - Docker and client installation

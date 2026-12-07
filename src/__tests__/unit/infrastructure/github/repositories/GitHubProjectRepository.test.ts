@@ -492,4 +492,68 @@ describe("GitHubProjectRepository", () => {
       );
     });
   });
+  describe("findPage", () => {
+    const edge = (n: number, closed: boolean) => ({
+      cursor: `cur-${n}`,
+      node: {
+        id: `PVT_${n}`,
+        title: `Project ${n}`,
+        shortDescription: null,
+        number: n,
+        url: `https://github.com/users/test-owner/projects/${n}`,
+        closed,
+        createdAt: "2023-01-01T00:00:00Z",
+        updatedAt: "2023-01-01T00:00:00Z",
+      },
+    });
+    const connection = (
+      edges: ReturnType<typeof edge>[],
+      hasNextPage: boolean,
+      endCursor: string | null
+    ) => ({
+      repository: {
+        projectsV2: { totalCount: 5, pageInfo: { hasNextPage, endCursor }, edges },
+      },
+    });
+
+    it("fills a page with projects of the requested state and resumes right after the last one it returned", async () => {
+      // GitHub page 1: closed, open, closed, open, open  (limit 2 open => stops at project 4)
+      mockOctokit.graphql.mockResolvedValueOnce(
+        connection(
+          [edge(1, true), edge(2, false), edge(3, true), edge(4, false), edge(5, false)],
+          true,
+          "cur-5"
+        )
+      );
+
+      const page = await repository.findPage({ state: "active", limit: 2 });
+
+      expect(page.nodes.map((p) => p.number)).toEqual([2, 4]);
+      // the cursor is after project 4, not after project 5: project 5 is on the next page
+      expect(page.pageInfo).toEqual({ hasNextPage: true, endCursor: "cur-4" });
+    });
+
+    it("keeps scanning GitHub pages until the page is full or the projects run out", async () => {
+      mockOctokit.graphql
+        .mockResolvedValueOnce(connection([edge(1, true), edge(2, true)], true, "cur-2"))
+        .mockResolvedValueOnce(connection([edge(3, false)], false, "cur-3"));
+
+      const page = await repository.findPage({ state: "active", limit: 5 });
+
+      expect(page.nodes.map((p) => p.number)).toEqual([3]);
+      expect(page.pageInfo.hasNextPage).toBe(false);
+      expect(mockOctokit.graphql.mock.calls[1][1]).toMatchObject({ after: "cur-2" });
+    });
+
+    it("returns closed projects when asked for them", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce(
+        connection([edge(1, true), edge(2, false)], false, "cur-2")
+      );
+
+      const page = await repository.findPage({ state: "closed", limit: 10 });
+
+      expect(page.nodes.map((p) => p.number)).toEqual([1]);
+      expect(page.nodes[0].status).toBe(ResourceStatus.CLOSED);
+    });
+  });
 });

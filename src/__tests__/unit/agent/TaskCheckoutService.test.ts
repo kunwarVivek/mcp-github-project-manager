@@ -1659,7 +1659,11 @@ describe("TaskCheckoutService", () => {
         timestamp: "2026-10-28T10:00:00.000Z",
       });
 
-      expect(result).toEqual({ success: false, message: "Agent not found: ghost" });
+      expect(result).toEqual({
+        success: false,
+        code: "AGENT_NOT_FOUND",
+        message: "Agent not found: ghost",
+      });
     });
   });
 

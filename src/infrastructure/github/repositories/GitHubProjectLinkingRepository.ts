@@ -60,10 +60,15 @@ const UNARCHIVE_ITEM_MUTATION = `
 `;
 
 const LIST_ITEMS_QUERY = `
-  query($projectId: ID!, $limit: Int!) {
+  query($projectId: ID!, $limit: Int!, $after: String) {
     node(id: $projectId) {
       ... on ProjectV2 {
-        items(first: $limit) {
+        items(first: $limit, after: $after) {
+          totalCount
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
             id
             createdAt
@@ -245,9 +250,13 @@ interface ConnectionResponse<T> {
   totalCount: number;
 }
 
+type ListItemsNode = NonNullable<NonNullable<ListItemsResponse["node"]>["items"]>["nodes"][number];
+
 interface ListItemsResponse {
   node: {
     items: {
+      totalCount?: number;
+      pageInfo?: { hasNextPage: boolean; endCursor: string | null };
       nodes: Array<{
         id: string;
         createdAt: string;
@@ -327,7 +336,39 @@ export class GitHubProjectLinkingRepository
       return [];
     }
 
-    return response.node.items.nodes.map((item) => {
+    return this.mapItems(projectId, response.node.items.nodes);
+  }
+
+  /**
+   * ONE page of a project's items as a connection page. `after` is the
+   * `endCursor` of the previous page. An unknown project is an empty, complete page.
+   */
+  async listItemsPage(
+    projectId: string,
+    options: { limit: number; after?: string }
+  ): Promise<{
+    nodes: ProjectItem[];
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    totalCount: number;
+  }> {
+    const response = await this.graphql<ListItemsResponse>(LIST_ITEMS_QUERY, {
+      projectId,
+      limit: options.limit,
+      after: options.after ?? null,
+    });
+    const items = response.node?.items;
+    if (!items?.nodes) {
+      return { nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, totalCount: 0 };
+    }
+    return {
+      nodes: this.mapItems(projectId, items.nodes),
+      pageInfo: items.pageInfo ?? { hasNextPage: false, endCursor: null },
+      totalCount: items.totalCount ?? items.nodes.length,
+    };
+  }
+
+  private mapItems(projectId: string, nodes: ListItemsNode[]): ProjectItem[] {
+    return nodes.map((item) => {
       const fieldValues: Record<string, unknown> = {};
       const fieldValuesByName: Record<string, unknown> = {};
       for (const fieldValue of item.fieldValues?.nodes ?? []) {

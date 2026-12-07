@@ -38,15 +38,21 @@ describe("GitHubProjectWorkflowRepository", () => {
     repository = new GitHubProjectWorkflowRepository(mockOctokit, config);
   });
 
-  describe("findByProject", () => {
-    it("returns the workflows of a project with their name, number and enabled state", async () => {
+  describe("findPageByProject", () => {
+    it("returns a page of workflows with their name, number and enabled state", async () => {
       mockOctokit.graphql.mockResolvedValueOnce({
-        node: { workflows: { totalCount: 1, nodes: [workflowNode] } },
+        node: {
+          workflows: {
+            totalCount: 1,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [workflowNode],
+          },
+        },
       });
 
-      const workflows = await repository.findByProject(PROJECT_ID);
+      const page = await repository.findPageByProject(PROJECT_ID, { limit: 50 });
 
-      expect(workflows).toEqual([
+      expect(page.nodes).toEqual([
         {
           id: WORKFLOW_ID,
           name: "Auto-add issues",
@@ -57,33 +63,50 @@ describe("GitHubProjectWorkflowRepository", () => {
           updatedAt: new Date("2025-02-01T00:00:00Z"),
         },
       ]);
+      expect(page.totalCount).toBe(1);
+      expect(page.pageInfo.hasNextPage).toBe(false);
     });
 
-    it("queries the project workflow connection", async () => {
+    it("asks for the requested page size after the given cursor", async () => {
       mockOctokit.graphql.mockResolvedValueOnce({
-        node: { workflows: { totalCount: 0, nodes: [] } },
+        node: {
+          workflows: {
+            totalCount: 0,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [],
+          },
+        },
       });
 
-      await repository.findByProject(PROJECT_ID);
+      await repository.findPageByProject(PROJECT_ID, { limit: 7, after: "cur" });
 
       const [query, variables] = mockOctokit.graphql.mock.calls[0];
       expect(query).toContain("... on ProjectV2");
-      expect(query).toContain("workflows(first: $first)");
-      expect(variables).toMatchObject({ projectId: PROJECT_ID, first: 100 });
+      expect(query).toContain("workflows(first: $first, after: $after)");
+      expect(variables).toMatchObject({ projectId: PROJECT_ID, first: 7, after: "cur" });
     });
 
-    it("returns an empty list when the project has no workflows", async () => {
+    it("reports more pages instead of silently stopping at the first", async () => {
       mockOctokit.graphql.mockResolvedValueOnce({
-        node: { workflows: { totalCount: 0, nodes: [] } },
+        node: {
+          workflows: {
+            totalCount: 150,
+            pageInfo: { hasNextPage: true, endCursor: "next" },
+            nodes: [workflowNode],
+          },
+        },
       });
 
-      await expect(repository.findByProject(PROJECT_ID)).resolves.toEqual([]);
+      const page = await repository.findPageByProject(PROJECT_ID, { limit: 100 });
+
+      expect(page.pageInfo).toEqual({ hasNextPage: true, endCursor: "next" });
+      expect(page.totalCount).toBe(150);
     });
 
     it("surfaces API errors", async () => {
       mockOctokit.graphql.mockRejectedValueOnce(new Error("Could not resolve to a ProjectV2"));
 
-      await expect(repository.findByProject(PROJECT_ID)).rejects.toThrow(
+      await expect(repository.findPageByProject(PROJECT_ID, { limit: 10 })).rejects.toThrow(
         "Could not resolve to a ProjectV2"
       );
     });

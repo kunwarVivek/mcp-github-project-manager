@@ -851,7 +851,7 @@ Replays the first result of a create action for a repeated `idempotencyKey` (sam
 
 ### MutationAuditLog
 
-Builds redacted records of state-changing tool calls and hands them to a sink (JSONL file at `AUDIT_LOG_PATH`, default `.mcp-audit/mutations.jsonl`, when `AUDIT_LOG_ENABLED=true`). Created with `createMutationAuditLog(config, sink?)`; the container registers it and `ToolDispatcher` writes to it.
+Builds redacted records of state-changing tool calls and hands them to a sink (JSONL file at `AUDIT_LOG_PATH`, default `.mcp-audit/mutations.jsonl`; on by default, `AUDIT_LOG_ENABLED=false` disables it). Created with `createMutationAuditLog(config, sink?)`; the container registers it and `ToolDispatcher` writes to it.
 
 **Location:** `src/infrastructure/observability/MutationAuditLog.ts`
 

@@ -16,7 +16,7 @@ Agents retry. A create call whose response was lost (timeout, crash, model retry
 - same key + different fingerprint → `IdempotencyConflictError` (a client bug);
 - a result that has aged out of memory but is found in the audit log is returned as its summary.
 
-**Audit log.** `MutationAuditLog` appends a redacted JSONL record of every state-changing call (`.mcp-audit/mutations.jsonl`, `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH`). `ToolDispatcher` wraps mutating calls in `trackMutation`; the actor is the agent id or `token`. A call counts as mutating by annotation and action (`isMutatingCall`): read-only actions on a mixed tool are not audited. The log is flushed during graceful shutdown.
+**Audit log.** `MutationAuditLog` appends a redacted JSONL record of every state-changing call (`.mcp-audit/mutations.jsonl`, `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH`). The log is **on by default**; `AUDIT_LOG_ENABLED=false` turns it off. `ToolDispatcher` wraps mutating calls in `trackMutation`; the actor is the agent id or `token`. A call counts as mutating by the effect each action declares in its spec (`classifyActionEffect`, ADR-015): `read` actions are not audited; an undeclared action counts as a write. The log is flushed during graceful shutdown.
 
 **Pagination.** Paged list actions accept `cursor` (the `after` cursor of the underlying GitHub page) and return `nextCursor` beside the existing `pageInfo` (`routePaged`); the change is additive — no existing field moves.
 
@@ -27,7 +27,7 @@ Agents retry. A create call whose response was lost (timeout, crash, model retry
 - Pagination reaches every paged action without breaking existing clients.
 
 ### Negative
-- The in-memory store does not survive a restart; only the audit log (when enabled) provides replay after one, and only as a summary.
+- The in-memory store does not survive a restart; only the audit log (unless disabled) provides replay after one, and only as a summary.
 - Only the listed creates are idempotent.
 
 ### Trade-offs

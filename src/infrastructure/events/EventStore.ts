@@ -24,7 +24,7 @@ export interface EventQuery {
   offset?: number;
 }
 
-export interface EventPageQuery extends Omit<EventQuery, "offset" | "limit" | "fromTimestamp"> {
+export interface EventPageQuery extends Omit<EventQuery, "offset" | "limit"> {
   /** Opaque cursor from a previous page's `nextCursor`; omit for the first page. */
   cursor?: string;
   /** Page size, 1..{@link MAX_EVENT_PAGE_SIZE}; default {@link DEFAULT_EVENT_PAGE_SIZE}. */
@@ -231,6 +231,7 @@ export class EventStore {
       eventType: query.eventType,
       kind: query.kind,
       source: query.source,
+      fromTimestamp: query.fromTimestamp,
       toTimestamp:
         position && (!query.toTimestamp || position.t < query.toTimestamp)
           ? position.t

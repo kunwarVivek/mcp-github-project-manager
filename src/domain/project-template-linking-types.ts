@@ -108,6 +108,11 @@ export interface ProjectLinkingRepository {
   archiveItem(projectId: string, itemId: string): Promise<void>;
   unarchiveItem(projectId: string, itemId: string): Promise<void>;
   listItems(projectId: string, limit: number): Promise<ProjectItem[]>;
+  /** ONE page of items; `after` is the previous page's `endCursor`. */
+  listItemsPage(
+    projectId: string,
+    options: { limit: number; after?: string }
+  ): Promise<{ nodes: ProjectItem[]; pageInfo: PageInfo; totalCount: number }>;
 
   linkRepository(projectId: string, owner: string, repo: string): Promise<LinkedRepository>;
   unlinkRepository(projectId: string, owner: string, repo: string): Promise<void>;

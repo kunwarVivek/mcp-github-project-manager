@@ -7,11 +7,11 @@ import {
   executeAiPlan,
   executeAnalytics,
   executeDiscoverTools,
+  executeInsights,
   executeManageAutomation,
   executeManageBranches,
   executeManageEvents,
   executeManageIssues,
-  executeManageIterations,
   executeManageLabels,
   executeManageMilestones,
   executeManageProject,
@@ -48,7 +48,6 @@ export function registerCompoundExecutors(r: ToolRegistry): void {
   r.registerExecutor("manage_sprints", executeManageSprints);
   r.registerExecutor("manage_labels", executeManageLabels);
   r.registerExecutor("manage_automation", executeManageAutomation);
-  r.registerExecutor("manage_iterations", executeManageIterations);
   r.registerExecutor("manage_events", executeManageEvents);
   r.registerExecutor("manage_status_updates", executeManageStatusUpdates);
   r.registerExecutor("ai_generate", executeAiGenerate);
@@ -62,4 +61,5 @@ export function registerCompoundExecutors(r: ToolRegistry): void {
   r.registerExecutor("manage_releases", executeManageReleases);
   r.registerExecutor("manage_workflows", executeManageWorkflows);
   r.registerExecutor("analytics", executeAnalytics);
+  r.registerExecutor("insights", executeInsights);
 }

@@ -1,6 +1,5 @@
 import type { components } from "@octokit/openapi-types";
 import type { RestEndpointMethodTypes } from "@octokit/rest";
-import { ResourceStatus } from "../../../domain/resource-types";
 import type {
   CreateMilestone,
   Issue,
@@ -48,6 +47,16 @@ interface GetMilestoneResponse {
 interface ListMilestonesResponse {
   repository: {
     milestones: {
+      nodes: GitHubMilestone[];
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    };
+  } | null;
+}
+
+interface ListMilestonesPageResponse {
+  repository: {
+    milestones: {
+      totalCount: number;
       nodes: GitHubMilestone[];
       pageInfo: { hasNextPage: boolean; endCursor: string | null };
     };
@@ -134,7 +143,10 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
         title: data.title,
         description: data.description,
         due_on: data.dueDate,
-        state: toStatusString(data.status || ResourceStatus.ACTIVE, "githubMilestone"),
+        // Only touch the state when the caller asked for one: editing a closed
+        // milestone's title must not re-open it.
+        state:
+          data.status === undefined ? undefined : toStatusString(data.status, "githubMilestone"),
       }
     );
 
@@ -264,6 +276,72 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
     );
 
     return milestones.map((milestone) => this.mapGitHubMilestoneToMilestone(milestone));
+  }
+
+  /**
+   * ONE page of milestones as a GraphQL connection page, filtered and ordered on
+   * GitHub: the building block of the cursor-paged `list` action. `after` is the
+   * `endCursor` of the previous page.
+   */
+  async findPage(options: {
+    state?: "open" | "closed" | "all";
+    sort?: "due_date" | "created_at" | "updated_at";
+    direction?: "asc" | "desc";
+    limit: number;
+    after?: string;
+  }): Promise<{
+    nodes: Milestone[];
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    totalCount: number;
+  }> {
+    const query = `
+      query($owner: String!, $repo: String!, $first: Int!, $after: String, $states: [MilestoneState!], $orderBy: MilestoneOrder) {
+        repository(owner: $owner, name: $repo) {
+          milestones(first: $first, after: $after, states: $states, orderBy: $orderBy) {
+            totalCount
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              id
+              number
+              title
+              description
+              dueOn
+              state
+              createdAt
+              updatedAt
+            }
+          }
+        }
+      }
+    `;
+
+    const state = options.state ?? "open";
+    const sortField = {
+      due_date: "DUE_DATE",
+      created_at: "CREATED_AT",
+      updated_at: "UPDATED_AT",
+    }[options.sort ?? "due_date"];
+    const response = await this.graphql<ListMilestonesPageResponse>(query, {
+      owner: this.owner,
+      repo: this.repo,
+      first: Math.min(Math.max(1, options.limit), 100),
+      after: options.after ?? null,
+      states: state === "all" ? null : [state.toUpperCase()],
+      orderBy: { field: sortField, direction: options.direction === "desc" ? "DESC" : "ASC" },
+    });
+
+    const connection = response.repository?.milestones;
+    if (!connection) {
+      return { nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, totalCount: 0 };
+    }
+    return {
+      nodes: connection.nodes.map((milestone) => this.mapGitHubMilestoneToMilestone(milestone)),
+      pageInfo: connection.pageInfo,
+      totalCount: connection.totalCount,
+    };
   }
 
   /** Milestones (any state) due on or before `before`. */

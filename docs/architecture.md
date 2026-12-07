@@ -9,7 +9,7 @@ MCP GitHub Project Manager follows Clean Architecture principles with clear sepa
 │                         MCP Layer                                │
 │  ┌──────────────┐ ┌────────────┐ ┌──────────────┐ ┌───────────┐ │
 │  │ 21 Compound  │ │ Resources  │ │ Req Handling  │ │ Graceful  │ │
-│  │ Tools (175   │ │            │ │              │ │ Shutdown  │ │
+│  │ Tools (191   │ │            │ │              │ │ Shutdown  │ │
 │  │ actions)     │ │            │ │              │ │           │ │
 │  └──────────────┘ └────────────┘ └──────────────┘ └───────────┘ │
 ├──────────────────────────────────────────────────────────────────┤
@@ -149,7 +149,7 @@ External integrations and technical concerns. 15 subdirectories:
 | Directory | Purpose |
 |-----------|---------|
 | `github/` | GitHub REST/GraphQL API integration — repositories, `GitHubRepositoryFactory` (`fromAuth`), `auth/` (`GitHubAuth`, `resolveGitHubAuth`: six-tier chain, App outranks tokens; OAuth device flow), `GitHubRequestExecutor` (the one retry + rate-limit path), `RateLimitManager` (proactive budgeting against `RATE_LIMIT_FLOOR`), error handling |
-| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->175<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
+| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
 | `cache/` | In-memory caching with TTL and LRU eviction (`ResourceCache`), persistence adapter |
 | `resilience/` | `CircuitBreakerService` and `AIResiliencePolicy` (circuit breaker, timeout and retry around AI provider calls) — GitHub calls are retried by `GitHubRequestExecutor`, not here |
 | `events/` | Webhook handling (`GitHubWebhookHandler`), `EventStore` with persistence, `EventSubscriptionManager` |
@@ -280,7 +280,7 @@ console.log(issue.labels);       // string[]
 Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 (2026-07-28 spec):
 
-- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->175<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
+- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
 - **Progressive disclosure** — `discover_tools` meta-tool lets agents explore available actions and schemas at runtime
 - **Capability profiles** — the `MCP_TOOL_GROUPS` env var selects which compound tool **groups** are exposed (default: `all`); only `discover_tools` is always exposed
 - **Resources** — 6 registered resources (github://config, github://projects, github://sprints/current, github://milestones, github://agents, github://tools)
@@ -508,7 +508,7 @@ authorization-shaped keys and token-shaped substrings.
 
 - **Mutation audit log** — `MutationAuditLog` appends a redacted JSONL record of every
   state-changing tool call (actor = agent id or `token`) to `AUDIT_LOG_PATH`
-  (default `.mcp-audit/mutations.jsonl`) when `AUDIT_LOG_ENABLED=true`. The idempotency
+  (default `.mcp-audit/mutations.jsonl`). On by default; `AUDIT_LOG_ENABLED=false` turns it off. The idempotency
   store uses it to recover a replayed result that has aged out of memory.
 - **OpenTelemetry** — opt-in: set `OTEL_EXPORTER_OTLP_ENDPOINT` (and optionally
   `OTEL_SERVICE_NAME`) and each dispatched call runs inside a `tool.<name>` span.
@@ -690,7 +690,7 @@ Each role also accepts `AI_<ROLE>_PROVIDER`, `AI_<ROLE>_API_KEY` and
 |----------|---------|---------|
 | `LOG_FORMAT` | `text` | `text` or `json` — structured JSON logs to stderr |
 | `LOG_LEVEL` | `info` | Minimum log level: `debug`, `info`, `warn`, `error` |
-| `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH` | `false` / `.mcp-audit/mutations.jsonl` | Append-only JSONL audit of state-changing tool calls |
+| `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH` | `true` / `.mcp-audit/mutations.jsonl` | Append-only JSONL audit of state-changing tool calls |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | — / `mcp-github-project-manager` | Opt-in OpenTelemetry tracing |
 
 **Enhanced Features**
@@ -716,7 +716,7 @@ See [CONFIGURATION.md](CONFIGURATION.md) for full details.
 ## Compound Tool Architecture
 
 The MCP server uses progressive disclosure to reduce tool-selection overhead
-for AI agents: <!-- count:actions -->175<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
+for AI agents: <!-- count:actions -->191<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
 an `action` parameter.
 
 ```
@@ -732,6 +732,47 @@ executeManageIssues / executeAnalytics / … (compound/tools/<tool>/executor.ts)
 Services → repositories → GitHubRequestExecutor
 ```
 
+### Response contract and calling conventions
+
+The one home for how every compound tool is called and what it answers
+([ADR-013](adr/013-response-contract-v2.md), [ADR-015](adr/015-per-action-tool-specs.md)).
+`docs/TOOLS.md` links here and lists only the per-action parameters.
+
+**Calling conventions**
+
+- **Strict inputs.** Each action declares its own parameters (`z.strictObject`). An unknown
+  parameter, a missing required one or a mistyped one is refused before any handler runs, with
+  an `isError` result that names the field and lists the action's valid parameters. An unknown
+  `action` lists the tool's valid actions.
+- **Canonical ids.** A task id is the GitHub issue number as a digit string (`"42"`); `issue-42`
+  is rejected with the expected format, not normalised.
+- **Repository scope.** Repository-scoped actions take optional `owner` and `repo` (default: the
+  configured `GITHUB_OWNER`/`GITHUB_REPO`). A repository outside `GITHUB_REPO_ALLOWLIST` is
+  refused with `REPO_NOT_ALLOWED` before any request.
+- **Safe writes.** Destructive and bulk mutations take `dryRun: true` and answer with what would
+  change without changing it. AI actions that write to GitHub preview by default and write only
+  with `apply: true`. Creates accept an `idempotencyKey`. Nothing deletes or resets state that holds
+  a claim or an exhausted budget.
+- **Effects.** Every action declares `read`, `write` or `destructive`; read-only mode
+  (`MCP_READ_ONLY`), `MCP_DENY_ACTIONS` and the audit log use it. An action without a declared
+  effect counts as a write.
+
+**Response contract**
+
+- **`ListResult`** — every list action returns `{items, total?, pageInfo {hasMore, nextCursor?},
+  truncated, view}`. Paging is `limit` + opaque `cursor` (pass `pageInfo.nextCursor` back; a cursor
+  is valid only for the action that produced it). `truncated` means a cap cut the result; `hasMore`
+  means more pages exist. `view` is `summary` (default, curated fields) or `detail` (full entities).
+- **`ActionOutcome`** — mutating and stateful actions return `{ok, code?, state?, data?, failures?,
+  nextActions}`. `ok: false` always carries a stable `code` and the result is marked `isError`. A
+  batch with any failed target is `ok: false` with one `{target, reason}` per failure, never a silent
+  partial success. `get` actions return the entity itself and a missing entity is an error.
+- **`nextActions`** — recommended follow-up calls `{tool, args, effect, reason}`; `args` validate
+  against the target tool's schema, so an agent can issue them as given.
+- **Errors** — a tool that ran and failed returns `isError: true` with the stable code in
+  `_meta.error` (ADR-007); a JSON-RPC error is reserved for protocol faults. Every result carries
+  `_meta.schemaVersion`, the semver of the tool's input contract (`schema-version.ts`).
+
 ### Tool Groups
 
 | Compound Tool | Actions | Group | Domain |
@@ -740,10 +781,9 @@ Services → repositories → GitHubRequestExecutor
 | `manage_issues` | 22 | `core` | Issue CRUD, comments, drafts, search, sub-issues, blockers, issue types |
 | `manage_prs` | 7 | `core` | PR CRUD, merge, reviews |
 | `manage_milestones` | 7 | `core` | Milestone CRUD, metrics, deadlines |
-| `manage_sprints` | 9 | `core` | Sprint planning, metrics, velocity, delete (needs `confirm: true`) |
+| `manage_sprints` | 13 | `core` | Sprints and project iterations: planning, metrics, items, config, delete (`dryRun` or `confirm: true`) |
 | `manage_labels` | 2 | `core` | Label CRUD |
 | `manage_automation` | 3 | `core` | Project workflows (list, get, delete) |
-| `manage_iterations` | 5 | `core` | Iteration field management |
 | `manage_status_updates` | 3 | `core` | Project status updates |
 | `manage_branches` | 4 | `core` | Branch protection rules, branch listing |
 | `manage_releases` | 6 | `core` | Release CRUD, latest release |
@@ -756,7 +796,7 @@ Services → repositories → GitHubRequestExecutor
 | `agent_manage` | 18 | `agents` | Agent admin, budgets, work products, reclaim, metrics, PM coordination |
 | `system` | 2 | `system` | Health check, agent field provisioning |
 | `discover_tools` | — | `system` | Runtime tool/action/schema discovery (meta-tool) |
-| `analytics` | 5 | `core` | Read-only sprint velocity, burndown, cycle time, throughput, project summary |
+| `analytics` | 10 | `core` | Read-only velocity, burndown, cycle time, throughput, project summary and role briefs (milestone / sprint health, release readiness, status draft, sprint plan preview) |
 
 ### Capability Profiles
 

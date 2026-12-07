@@ -1,3 +1,9 @@
+import {
+  connectionAfterFromCursor,
+  type ListResult,
+  listFromConnection,
+  makeListResult,
+} from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
 import type { CreateMilestone, Issue, Milestone } from "../domain/types";
@@ -141,6 +147,32 @@ export class MilestoneService {
     );
   }
 
+  /** Open milestones past their due date, oldest due date first. */
+  private async overdueSorted(): Promise<Milestone[]> {
+    // The repository returns open milestones whose due date has passed.
+    const overdue = (await this.milestoneRepo.getOverdue()).filter(
+      (milestone) =>
+        milestone.status !== ResourceStatus.COMPLETED && milestone.status !== ResourceStatus.CLOSED
+    );
+    return overdue.sort(byDueDate);
+  }
+
+  /** Open milestones due within `daysAhead` days from now, soonest first. */
+  private async upcomingSorted(daysAhead: number): Promise<Milestone[]> {
+    const now = new Date();
+    const futureDate = new Date(now);
+    futureDate.setDate(now.getDate() + daysAhead);
+
+    const upcoming = (await this.milestoneRepo.findByDueDate(futureDate)).filter(
+      (milestone) =>
+        milestone.dueDate !== undefined &&
+        new Date(milestone.dueDate) > now &&
+        milestone.status !== ResourceStatus.COMPLETED &&
+        milestone.status !== ResourceStatus.CLOSED
+    );
+    return upcoming.sort(byDueDate);
+  }
+
   /**
    * Gets all overdue milestones (past due date and not completed/closed).
    *
@@ -152,16 +184,27 @@ export class MilestoneService {
     limit: number = 10,
     includeIssues: boolean = false
   ): Promise<MilestoneMetrics[]> {
-    return safeCall(async () => {
-      // The repository returns open milestones whose due date has passed.
-      const overdue = (await this.milestoneRepo.getOverdue()).filter(
-        (milestone) =>
-          milestone.status !== ResourceStatus.COMPLETED &&
-          milestone.status !== ResourceStatus.CLOSED
-      );
-      overdue.sort(byDueDate);
+    return safeCall(async () =>
+      this.buildMetricsForMany((await this.overdueSorted()).slice(0, limit), includeIssues)
+    );
+  }
 
-      return this.buildMetricsForMany(overdue.slice(0, limit), includeIssues);
+  /**
+   * Overdue milestones as a `ListResult`, oldest due date first. `total` is the
+   * number of overdue milestones: when it exceeds `limit` the result is
+   * `truncated` (the rest is not reachable by cursor; raise `limit`).
+   */
+  async getOverdueMilestonesPage(options: {
+    limit: number;
+    includeIssues?: boolean;
+  }): Promise<ListResult<MilestoneMetrics>> {
+    return safeCall(async () => {
+      const all = await this.overdueSorted();
+      const items = await this.buildMetricsForMany(
+        all.slice(0, options.limit),
+        options.includeIssues ?? false
+      );
+      return makeListResult(items, { total: all.length });
     });
   }
 
@@ -178,21 +221,27 @@ export class MilestoneService {
     limit: number = 10,
     includeIssues: boolean = false
   ): Promise<MilestoneMetrics[]> {
+    return safeCall(async () =>
+      this.buildMetricsForMany(
+        (await this.upcomingSorted(daysAhead)).slice(0, limit),
+        includeIssues
+      )
+    );
+  }
+
+  /** Upcoming milestones as a `ListResult`; truncation works as in {@link getOverdueMilestonesPage}. */
+  async getUpcomingMilestonesPage(options: {
+    daysAhead: number;
+    limit: number;
+    includeIssues?: boolean;
+  }): Promise<ListResult<MilestoneMetrics>> {
     return safeCall(async () => {
-      const now = new Date();
-      const futureDate = new Date(now);
-      futureDate.setDate(now.getDate() + daysAhead);
-
-      const upcoming = (await this.milestoneRepo.findByDueDate(futureDate)).filter(
-        (milestone) =>
-          milestone.dueDate !== undefined &&
-          new Date(milestone.dueDate) > now &&
-          milestone.status !== ResourceStatus.COMPLETED &&
-          milestone.status !== ResourceStatus.CLOSED
+      const all = await this.upcomingSorted(options.daysAhead);
+      const items = await this.buildMetricsForMany(
+        all.slice(0, options.limit),
+        options.includeIssues ?? false
       );
-      upcoming.sort(byDueDate);
-
-      return this.buildMetricsForMany(upcoming.slice(0, limit), includeIssues);
+      return makeListResult(items, { total: all.length });
     });
   }
 
@@ -313,20 +362,61 @@ export class MilestoneService {
   }
 
   /**
-   * Deletes a milestone.
-   *
-   * @param data - Object containing the milestone ID to delete
-   * @returns Success confirmation with message
-   * @throws ResourceNotFoundError if the milestone doesn't exist
+   * One page of milestones, filtered and ordered by GitHub. `cursor` is the
+   * `pageInfo.nextCursor` of the previous page (a foreign or malformed one is a
+   * `ValidationError`); `total` is the number of milestones matching `status`,
+   * reported on the first page.
    */
-  async deleteMilestone(data: {
-    milestoneId: string;
-  }): Promise<{ success: boolean; message: string }> {
+  async listMilestonesPage(options: {
+    status?: "open" | "closed" | "all";
+    sort?: "due_date" | "created_at" | "updated_at";
+    direction?: "asc" | "desc";
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<Milestone>> {
     return safeCall(async () => {
+      const page = await this.milestoneRepo.findPage({
+        state: options.status,
+        sort: options.sort,
+        direction: options.direction,
+        limit: options.limit,
+        after: connectionAfterFromCursor(options.cursor),
+      });
+      return listFromConnection(page, (milestone) => milestone, { cursor: options.cursor });
+    });
+  }
+
+  /**
+   * Deletes a milestone (GitHub unassigns its issues; they are not deleted).
+   *
+   * With `dryRun` nothing is deleted: the answer says which milestone would go
+   * and how many issues would lose it.
+   *
+   * @throws ResourceNotFoundError if the milestone doesn't exist (dry run) or GitHub reports 404
+   */
+  async deleteMilestone(data: { milestoneId: string; dryRun?: boolean }): Promise<{
+    success: boolean;
+    message: string;
+    dryRun: boolean;
+    unassignedIssues?: number;
+  }> {
+    return safeCall(async () => {
+      if (data.dryRun) {
+        const milestone = await this.milestoneRepo.findById(data.milestoneId);
+        if (!milestone) throw new ResourceNotFoundError(ResourceType.MILESTONE, data.milestoneId);
+        const issues = await this.issueRepo.findByMilestone(milestone.id);
+        return {
+          success: true,
+          dryRun: true,
+          unassignedIssues: issues.length,
+          message: `Would delete milestone "${milestone.title}"; ${issues.length} issue(s) would lose it.`,
+        };
+      }
       await this.milestoneRepo.delete(data.milestoneId);
 
       return {
         success: true,
+        dryRun: false,
         message: `Milestone ${data.milestoneId} has been deleted`,
       };
     });

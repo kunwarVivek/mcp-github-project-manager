@@ -4,6 +4,7 @@ import type {
   AgentTaskContext,
   CheckoutStrategy,
   TaskCheckoutResult,
+  TaskRefusalCode,
 } from "../../domain/agent-orchestration-types";
 import {
   AGENT_FIELDS,
@@ -54,9 +55,14 @@ function parseTaskId(taskId: string | undefined): number | undefined {
   return taskId !== undefined && /^[1-9]\d{0,14}$/.test(taskId) ? Number(taskId) : undefined;
 }
 
-function invalidTaskId(taskId: string): { success: false; message: string } {
+function invalidTaskId(taskId: string): {
+  success: false;
+  code: TaskRefusalCode;
+  message: string;
+} {
   return {
     success: false,
+    code: "INVALID_TASK_ID",
     message: `Invalid task id "${taskId}": a task id is the GitHub issue number as a digit string, e.g. "42".`,
   };
 }
@@ -89,6 +95,12 @@ export interface ReclaimResult {
   reclaimed: number;
   dryRun: boolean;
   details: StaleTaskDetail[];
+  /**
+   * Claims whose registry record was released but whose board claim could not be
+   * cleared: they still count as reclaimed, and the board keeps a ghost claim until
+   * the item is released or reclaimed again.
+   */
+  failures: Array<{ agentId: string; taskId: string; reason: string }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -493,11 +505,12 @@ export class TaskCheckoutService {
     try {
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
-        return { success: false, message: `Agent not found: ${agentId}` };
+        return { success: false, code: "AGENT_NOT_FOUND", message: `Agent not found: ${agentId}` };
       }
       if (agent.parentAgentId) {
         return {
           success: false,
+          code: "SUBAGENT_CANNOT_CHECKOUT",
           message: "Subagents inherit parent's task — use get_task_context with parent's task",
         };
       }
@@ -506,6 +519,7 @@ export class TaskCheckoutService {
         const heldNumber = parseTaskId(agent.currentTaskId);
         return {
           success: false,
+          code: "TASK_ALREADY_HELD",
           issueNumber: heldNumber,
           issueTitle: agent.currentTaskTitle,
           message:
@@ -523,6 +537,7 @@ export class TaskCheckoutService {
         const owed = settlement.outstanding.reduce((sum, debit) => sum + debit.tokens, 0);
         return {
           success: false,
+          code: "DEBITS_UNSETTLED",
           message:
             `Cannot check out: ${settlement.outstanding.length} metered token debit(s) totalling ${owed} tokens ` +
             `could not be written to the agent registry (last error: ${settlement.outstanding[0]?.error}). ` +
@@ -539,6 +554,7 @@ export class TaskCheckoutService {
       if (budgetStatus.isExhausted) {
         return {
           success: false,
+          code: "BUDGET_EXHAUSTED",
           message:
             `Budget exhausted for ${budgetStatus.agentName}: ` +
             `${budgetStatus.usedTokens}/${budgetStatus.totalTokens} tokens used. ` +
@@ -552,7 +568,7 @@ export class TaskCheckoutService {
       let viewOrder: ViewOrder | undefined;
       if (!options?.issueNumber) {
         const view = await this.resolveViewOrder(options);
-        if (view.error) return { success: false, message: view.error };
+        if (view.error) return { success: false, code: "VIEW_UNUSABLE", message: view.error };
         viewOrder = view.order;
       }
 
@@ -568,6 +584,7 @@ export class TaskCheckoutService {
           // the issue is not an open item of that project.
           return {
             success: false,
+            code: "ISSUE_NOT_IN_PROJECT",
             message: options.projectId
               ? `Issue #${options.issueNumber} is not in project ${options.projectId} (or is not an open issue there)`
               : `Issue #${options.issueNumber} not found or not in a project`,
@@ -576,6 +593,7 @@ export class TaskCheckoutService {
         if (!this.selectProjectItem(target, options.projectId)) {
           return {
             success: false,
+            code: "ISSUE_NOT_IN_PROJECT",
             message: options.projectId
               ? `Issue #${options.issueNumber} is not in project ${options.projectId}`
               : `Issue #${options.issueNumber} is not in a project`,
@@ -609,6 +627,7 @@ export class TaskCheckoutService {
       if (!candidate) {
         return {
           success: false,
+          code: "NO_TASK_AVAILABLE",
           message: options?.milestone
             ? `No unclaimed tasks available in milestone "${options.milestone}"`
             : "No unclaimed tasks available",
@@ -622,6 +641,7 @@ export class TaskCheckoutService {
       if (!projectItem) {
         return {
           success: false,
+          code: "TASK_NOT_CLAIMABLE",
           message: `Task #${candidate.issue.number} is not claimable in the requested project`,
         };
       }
@@ -641,13 +661,14 @@ export class TaskCheckoutService {
           error instanceof MissingAgentFieldError ||
           error instanceof AgentFieldProvisioningError
         ) {
-          return { success: false, message: error.message };
+          return { success: false, code: "PROJECT_FIELDS_MISSING", message: error.message };
         }
         throw error;
       }
       if (!claimed) {
         return {
           success: false,
+          code: "CLAIM_CONFLICT",
           message: `Task #${candidate.issue.number} was claimed by another agent concurrently — try again`,
         };
       }
@@ -726,18 +747,22 @@ export class TaskCheckoutService {
     agentId: string,
     taskId: string,
     reason?: string
-  ): Promise<{ success: boolean; message: string; warnings?: string[] }> {
+  ): Promise<{ success: boolean; code?: TaskRefusalCode; message: string; warnings?: string[] }> {
     try {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
 
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
-        return { success: false, message: `Agent not found: ${agentId}` };
+        return { success: false, code: "AGENT_NOT_FOUND", message: `Agent not found: ${agentId}` };
       }
 
       if (agent.currentTaskId !== taskId) {
-        return { success: false, message: `Agent ${agentId} does not own task ${taskId}` };
+        return {
+          success: false,
+          code: "NOT_TASK_OWNER",
+          message: `Agent ${agentId} does not own task ${taskId}`,
+        };
       }
 
       // Clear project fields before releasing the registry claim. If the
@@ -748,6 +773,7 @@ export class TaskCheckoutService {
       } catch (error) {
         return {
           success: false,
+          code: "RELEASE_FAILED",
           message: `Failed to release task ${taskId}: ${reasonOf(error)}`,
         };
       }
@@ -810,6 +836,7 @@ export class TaskCheckoutService {
     options?: { closeIssue?: boolean; prNumber?: number; autoCheckoutNext?: boolean }
   ): Promise<{
     success: boolean;
+    code?: TaskRefusalCode;
     message: string;
     nextTask?: TaskCheckoutResult;
     /** Why no next task was checked out, when auto-checkout was asked for and produced none. */
@@ -822,11 +849,15 @@ export class TaskCheckoutService {
 
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
-        return { success: false, message: `Agent not found: ${agentId}` };
+        return { success: false, code: "AGENT_NOT_FOUND", message: `Agent not found: ${agentId}` };
       }
 
       if (agent.currentTaskId !== taskId) {
-        return { success: false, message: `Agent ${agentId} does not own task ${taskId}` };
+        return {
+          success: false,
+          code: "NOT_TASK_OWNER",
+          message: `Agent ${agentId} does not own task ${taskId}`,
+        };
       }
 
       const config = this.factory.getConfig();
@@ -846,6 +877,7 @@ export class TaskCheckoutService {
         } catch (error) {
           return {
             success: false,
+            code: "CLOSE_FAILED",
             message:
               `Task ${taskId} NOT completed: issue #${issueNumber} could not be closed (${reasonOf(error)}). ` +
               `The agent still holds the task; retry complete_task.`,
@@ -858,6 +890,7 @@ export class TaskCheckoutService {
       } catch (error) {
         return {
           success: false,
+          code: "CLAIM_CLEAR_FAILED",
           message:
             `Task ${taskId} NOT completed: its board claim could not be cleared (${reasonOf(error)}). ` +
             `The agent still holds the task; retry complete_task.`,
@@ -950,12 +983,16 @@ export class TaskCheckoutService {
    */
   async processHeartbeat(
     heartbeat: AgentHeartbeat
-  ): Promise<{ success: boolean; message: string; notice?: string }> {
+  ): Promise<{ success: boolean; code?: TaskRefusalCode; message: string; notice?: string }> {
     try {
       const registry = await this.agentStore.listAgents();
       const agent = registry.find((a) => a.id === heartbeat.agentId);
       if (!agent) {
-        return { success: false, message: `Agent not found: ${heartbeat.agentId}` };
+        return {
+          success: false,
+          code: "AGENT_NOT_FOUND",
+          message: `Agent not found: ${heartbeat.agentId}`,
+        };
       }
 
       // A heartbeat names the task its agent (or an ancestor) holds. Any other
@@ -969,6 +1006,7 @@ export class TaskCheckoutService {
         if (!holdsIt) {
           return {
             success: false,
+            code: "NOT_HOLDING_TASK",
             message:
               `Agent ${heartbeat.agentId} does not hold task ${heartbeat.taskId}` +
               `${agent.currentTaskId ? ` (it holds ${agent.currentTaskId})` : " (it holds no task)"}. ` +
@@ -1016,7 +1054,11 @@ export class TaskCheckoutService {
             error instanceof ClaimNotHeldError ||
             error instanceof AgentFieldProvisioningError
           ) {
-            return { success: false, message: error.message };
+            return {
+              success: false,
+              code: error instanceof ClaimNotHeldError ? "CLAIM_LOST" : "PROJECT_FIELDS_MISSING",
+              message: error.message,
+            };
           }
           throw error;
         }
@@ -1116,13 +1158,14 @@ export class TaskCheckoutService {
       // issue exists, there is nothing to reclaim (and we must not create
       // issues in a repo that never opted into the agent layer).
       if (!(await this.agentStore.registryExists())) {
-        return { reclaimed: 0, dryRun, details: [] };
+        return { reclaimed: 0, dryRun, details: [], failures: [] };
       }
 
       const agents = await this.agentStore.listAgents();
       const now = Date.now();
       const timeoutMs = timeoutMinutes * 60_000;
       const details: StaleTaskDetail[] = [];
+      const failures: ReclaimResult["failures"] = [];
       let reclaimedCount = 0;
 
       // Skip agents that never heartbeated. This intentionally includes
@@ -1138,7 +1181,7 @@ export class TaskCheckoutService {
           ageMs(a.lastHeartbeat, now) >= timeoutMs
       );
       if (candidates.length === 0) {
-        return { reclaimed: 0, dryRun, details: [] };
+        return { reclaimed: 0, dryRun, details: [], failures: [] };
       }
 
       const resolved = await this.heartbeatResolver.resolve(agents, candidates);
@@ -1193,6 +1236,11 @@ export class TaskCheckoutService {
               `Reclaimed task #${issueNumber} from ${agent.id} but could not clear its board claim`,
               error
             );
+            failures.push({
+              agentId: agent.id,
+              taskId,
+              reason: `board claim not cleared: ${reasonOf(error)}`,
+            });
           });
 
           // Audit trail: humans and other agents see why the task was released.
@@ -1228,7 +1276,7 @@ export class TaskCheckoutService {
         reclaimedCount++;
       }
 
-      return { reclaimed: reclaimedCount, dryRun, details };
+      return { reclaimed: reclaimedCount, dryRun, details, failures };
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
@@ -1246,17 +1294,21 @@ export class TaskCheckoutService {
     agentId: string,
     taskId: string,
     summary?: string
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; code?: TaskRefusalCode; message: string }> {
     try {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
 
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
-        return { success: false, message: `Agent not found: ${agentId}` };
+        return { success: false, code: "AGENT_NOT_FOUND", message: `Agent not found: ${agentId}` };
       }
       if (agent.currentTaskId !== taskId) {
-        return { success: false, message: `Agent ${agentId} does not own task ${taskId}` };
+        return {
+          success: false,
+          code: "NOT_TASK_OWNER",
+          message: `Agent ${agentId} does not own task ${taskId}`,
+        };
       }
 
       await this.clearClaimFields(issueNumber, "review");
@@ -1296,18 +1348,29 @@ export class TaskCheckoutService {
     reviewerId: string,
     taskId: string,
     summary?: string
-  ): Promise<{ success: boolean; message: string; warnings?: string[] }> {
+  ): Promise<{
+    success: boolean;
+    code?: TaskRefusalCode;
+    message: string;
+    /** Agents that held the task and were released by the verdict (the submitter). */
+    releasedAgentIds?: string[];
+    warnings?: string[];
+  }> {
     try {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
 
       const reviewer = await this.agentStore.getAgent(reviewerId);
       if (!reviewer) {
-        return { success: false, message: `Agent not found: ${reviewerId}` };
+        return {
+          success: false,
+          code: "AGENT_NOT_FOUND",
+          message: `Agent not found: ${reviewerId}`,
+        };
       }
 
       const notReviewable = await this.checkReviewable(reviewer, taskId, issueNumber);
-      if (notReviewable) return { success: false, message: notReviewable };
+      if (notReviewable) return { success: false, ...notReviewable };
 
       const config = this.factory.getConfig();
       const octokit = this.factory.getOctokit();
@@ -1322,6 +1385,7 @@ export class TaskCheckoutService {
       } catch (error) {
         return {
           success: false,
+          code: "CLOSE_FAILED",
           message:
             `Task ${taskId} NOT approved: issue #${issueNumber} could not be closed (${reasonOf(error)}). ` +
             `Nothing was changed; retry approve_task.`,
@@ -1332,6 +1396,7 @@ export class TaskCheckoutService {
       } catch (error) {
         return {
           success: false,
+          code: "CLAIM_CLEAR_FAILED",
           message:
             `Task ${taskId} NOT fully approved: issue #${issueNumber} is closed but its board claim could not be cleared (${reasonOf(error)}). ` +
             `Retry approve_task.`,
@@ -1339,7 +1404,7 @@ export class TaskCheckoutService {
       }
 
       // Release the original submitting agent (the one still holding the task)
-      await this.releaseTaskOwner(taskId, reviewerId, reviewer);
+      const releasedAgentIds = await this.releaseTaskOwner(taskId, reviewerId, reviewer);
 
       const warnings: string[] = [];
       await this.commentBestEffort(
@@ -1360,6 +1425,7 @@ export class TaskCheckoutService {
       return {
         success: true,
         message: `Task ${taskId} approved by ${reviewerId}`,
+        releasedAgentIds,
         ...(warnings.length > 0 ? { warnings } : {}),
       };
     } catch (error) {
@@ -1377,18 +1443,28 @@ export class TaskCheckoutService {
     reviewerId: string,
     taskId: string,
     feedback?: string
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{
+    success: boolean;
+    code?: TaskRefusalCode;
+    message: string;
+    /** Agents that held the task and were released by the verdict (the submitter). */
+    releasedAgentIds?: string[];
+  }> {
     try {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
 
       const reviewer = await this.agentStore.getAgent(reviewerId);
       if (!reviewer) {
-        return { success: false, message: `Agent not found: ${reviewerId}` };
+        return {
+          success: false,
+          code: "AGENT_NOT_FOUND",
+          message: `Agent not found: ${reviewerId}`,
+        };
       }
 
       const notReviewable = await this.checkReviewable(reviewer, taskId, issueNumber);
-      if (notReviewable) return { success: false, message: notReviewable };
+      if (notReviewable) return { success: false, ...notReviewable };
 
       const config = this.factory.getConfig();
       const octokit = this.factory.getOctokit();
@@ -1403,6 +1479,7 @@ export class TaskCheckoutService {
       } catch (error) {
         return {
           success: false,
+          code: "FEEDBACK_NOT_RECORDED",
           message:
             `Task ${taskId} NOT rejected: the feedback could not be recorded on issue #${issueNumber} (${reasonOf(error)}). ` +
             `Nothing was changed; retry reject_task.`,
@@ -1413,6 +1490,7 @@ export class TaskCheckoutService {
       } catch (error) {
         return {
           success: false,
+          code: "CLAIM_CLEAR_FAILED",
           message:
             `Task ${taskId} NOT returned to the pool: its board claim could not be cleared (${reasonOf(error)}). ` +
             `Retry reject_task.`,
@@ -1420,7 +1498,7 @@ export class TaskCheckoutService {
       }
 
       // Release the original submitting agent so it can pick up new work
-      await this.releaseTaskOwner(taskId, reviewerId, reviewer);
+      const releasedAgentIds = await this.releaseTaskOwner(taskId, reviewerId, reviewer);
 
       // Publish domain event
       domainEventBus.publish(
@@ -1434,6 +1512,7 @@ export class TaskCheckoutService {
       return {
         success: true,
         message: `Task ${taskId} rejected by ${reviewerId} and returned to pool`,
+        releasedAgentIds,
       };
     } catch (error) {
       throw mapErrorToMCPError(error);
@@ -1483,7 +1562,7 @@ export class TaskCheckoutService {
     taskId: string,
     _reviewerId: string,
     reviewer: Agent
-  ): Promise<void> {
+  ): Promise<string[]> {
     const agents = await this.agentStore.listAgents();
     const ownerIds = new Set<string>();
 
@@ -1509,6 +1588,7 @@ export class TaskCheckoutService {
         if (!(error instanceof AgentNotFoundError)) throw error;
       }
     }
+    return [...ownerIds];
   }
 
   /**
@@ -1521,7 +1601,7 @@ export class TaskCheckoutService {
     reviewer: Agent,
     taskId: string,
     issueNumber: number
-  ): Promise<string | undefined> {
+  ): Promise<{ code: TaskRefusalCode; message: string } | undefined> {
     const agents = await this.agentStore.listAgents();
     const submitters = agents.filter(
       (a) => a.currentTaskId === taskId && a.status === "needs_review"
@@ -1530,16 +1610,21 @@ export class TaskCheckoutService {
       submitters.some((a) => a.id === reviewer.id) ||
       (reviewer.currentTaskId === taskId && reviewer.status === "needs_review")
     ) {
-      return `Agent ${reviewer.id} submitted task ${taskId} and cannot review its own work; a different agent must approve or reject it.`;
+      return {
+        code: "SELF_REVIEW",
+        message: `Agent ${reviewer.id} submitted task ${taskId} and cannot review its own work; a different agent must approve or reject it.`,
+      };
     }
     if (submitters.length > 0) return undefined;
 
     const board = await this.readBoardStatus(issueNumber);
     if (board === "review") return undefined;
-    return (
-      `Task ${taskId} is not awaiting review (board status: ${board ?? "none"}). ` +
-      `It was never submitted with submit_for_review, or a verdict has already been recorded.`
-    );
+    return {
+      code: "NOT_IN_REVIEW",
+      message:
+        `Task ${taskId} is not awaiting review (board status: ${board ?? "none"}). ` +
+        `It was never submitted with submit_for_review, or a verdict has already been recorded.`,
+    };
   }
 
   /** The `agent_status` value on the issue's first project item, if it has one. */

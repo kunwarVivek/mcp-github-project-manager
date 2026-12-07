@@ -8,7 +8,7 @@ The test runner is **Vitest 5** — there is no Jest config in this project. See
 ## Overview
 
 The E2E test suite provides comprehensive testing for:
-- **The public compound tool surface** — all <!-- count:tools -->21<!-- /count --> tools / <!-- count:actions -->175<!-- /count --> actions (see [TOOLS.md](TOOLS.md))
+- **The public compound tool surface** — all <!-- count:tools -->21<!-- /count --> tools / <!-- count:actions -->191<!-- /count --> actions (see [TOOLS.md](TOOLS.md))
 - **Complex Workflow Integration** — Multi-tool workflows and real-world scenarios
 - **Platform Validation** — Full platform capability testing
 - **Real API Testing** - Optional testing with actual GitHub and AI APIs
@@ -27,7 +27,7 @@ npm run test:e2e:coverage  # the coverage matrix + the gate
 It drives the same registry and the same compound executors the server uses,
 with the GitHub API stubbed at the HTTP boundary, and asserts per action that
 it is routed and that it fails gracefully rather than crashing. The catalog
-is derived from the registry at runtime - <!-- count:tools -->21<!-- /count --> tools, <!-- count:actions -->175<!-- /count --> actions - so the
+is derived from the registry at runtime - <!-- count:tools -->21<!-- /count --> tools, <!-- count:actions -->191<!-- /count --> actions - so the
 numbers the README publishes are checked, not assumed.
 
 ## Test Structure

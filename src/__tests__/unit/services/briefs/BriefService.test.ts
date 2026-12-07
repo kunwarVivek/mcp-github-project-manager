@@ -6,7 +6,6 @@ import {
   compoundSchemas,
   manageStatusUpdatesSchema,
 } from "../../../../infrastructure/tools/compound/tools";
-import { manageReleasesSchema } from "../../../../infrastructure/tools/schemas/release-schemas";
 import { BriefService } from "../../../../services/briefs/BriefService";
 import type { BriefServiceOptions, SwarmAttentionBrief } from "../../../../services/briefs/types";
 
@@ -68,10 +67,7 @@ function service(snapshot: ProjectSnapshot, extra: Partial<BriefServiceOptions> 
 function expectValidActions(actions: unknown[]) {
   for (const raw of actions) {
     const a = NextActionSchema.parse(raw);
-    const schema =
-      a.tool === "manage_releases"
-        ? manageReleasesSchema
-        : compoundSchemas[a.tool as keyof typeof compoundSchemas];
+    const schema = compoundSchemas[a.tool as keyof typeof compoundSchemas];
     expect(schema, `unknown tool ${a.tool}`).toBeDefined();
     const parsed = schema.safeParse(a.args);
     expect(parsed.success, `${a.tool} ${JSON.stringify(a.args)}`).toBe(true);
@@ -359,7 +355,7 @@ describe("BriefService.statusUpdateDraft", () => {
     const [create] = brief.nextActions;
     expect(create).toMatchObject({ tool: "manage_status_updates", effect: "write" });
     const parsed = manageStatusUpdatesSchema.parse(create.args);
-    expect(parsed.action).toBe("create");
+    if (parsed.action !== "create") throw new Error(`expected create, got ${parsed.action}`);
     expect(parsed.status).toBe("OFF_TRACK");
     expect(parsed.body).toBe(brief.draft.body);
     expect(parsed.projectId).toBe("PVT_1");
@@ -554,7 +550,7 @@ describe("BriefService.swarmAttention", () => {
       "stuck:blocked",
       "near:budget_warning",
     ]);
-    expect(brief.swarm.attention[1].next[0].args).toEqual({ action: "get", issueNumber: 12 });
+    expect(brief.swarm.attention[1].next[0].args).toEqual({ action: "get", issueId: "12" });
     expect(brief.swarm.healthy).toBe(1);
     expectValidActions(brief.nextActions);
   });

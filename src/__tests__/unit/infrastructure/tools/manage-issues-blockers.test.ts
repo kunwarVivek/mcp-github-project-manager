@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { executeManageIssues } from "../../../../infrastructure/tools/compound/tools";
+import {
+  executeManageIssues,
+  manageIssuesTool,
+} from "../../../../infrastructure/tools/compound/tools";
 
 /**
  * `manage_issues remove_blocker` must answer with a payload.
@@ -30,24 +33,21 @@ describe("manage_issues blocker actions", () => {
       action: "remove_blocker",
       issueId: "I_blocked",
       blockingIssueId: "I_blocker",
-    } as Parameters<typeof executeManageIssues>[0]);
+    });
 
     expect(removeIssueBlocker).toHaveBeenCalledWith("I_blocked", "I_blocker");
-    expect(result).toEqual({
-      success: true,
-      issueId: "I_blocked",
-      blockingIssueId: "I_blocker",
-      message: "Blocker removed",
+    expect(result).toMatchObject({
+      ok: true,
+      data: { issueId: "I_blocked", blockingIssueId: "I_blocker", message: "Blocker removed" },
     });
   });
 
-  it("remove_blocker still requires both issues", async () => {
-    await expect(
-      executeManageIssues({
-        action: "remove_blocker",
-        issueId: "I_blocked",
-      } as Parameters<typeof executeManageIssues>[0])
-    ).rejects.toThrow("blockingIssueId is required for manage_issues remove_blocker");
-    expect(removeIssueBlocker).not.toHaveBeenCalled();
+  it("remove_blocker is only callable with both issues", () => {
+    const parsed = manageIssuesTool.schema.safeParse({
+      action: "remove_blocker",
+      issueId: "I_blocked",
+    });
+
+    expect(parsed.success).toBe(false);
   });
 });

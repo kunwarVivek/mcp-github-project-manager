@@ -1,287 +1,441 @@
-import type { Project } from "../../../../../domain/types";
-import { ProjectFieldSetup } from "../../../../agent/ProjectFieldSetup";
+import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { ResourceNotFoundError } from "../../../../../domain/errors";
+import type {
+  LinkedRepository,
+  LinkedTeam,
+  OrganizationTemplate,
+} from "../../../../../domain/project-template-linking-types";
+import { ResourceType } from "../../../../../domain/resource-types";
+import type { CustomField, Project, ProjectItem, ProjectView } from "../../../../../domain/types";
+import { ProjectItemService } from "../../../../../services/ProjectItemService";
 import {
-  executeFilterProjectItems,
-  executeUpdateItemPosition,
-} from "../../../project-advanced-tools";
-import { executeCloseProject, executeReopenProject } from "../../../project-lifecycle-tools";
-import {
-  executeLinkProjectToRepository,
-  executeLinkProjectToTeam,
-  executeListLinkedRepositories,
-  executeListLinkedTeams,
-  executeUnlinkProjectFromRepository,
-  executeUnlinkProjectFromTeam,
-} from "../../../project-linking-tools";
-import {
-  executeCopyProjectFromTemplate,
-  executeListOrganizationTemplates,
-  executeMarkProjectAsTemplate,
-  executeUnmarkProjectAsTemplate,
-} from "../../../project-template-tools";
+  type FilteredProjectItem,
+  ProjectSearchService,
+} from "../../../../../services/ProjectSearchService";
 import { createGitHubFactory } from "../../../tool-factory";
-import { need, unknownAction } from "../../shared/errors";
+import { nextAction, projectList } from "../../shared/contract";
+import { unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
-import { route, routePaged } from "../../shared/routing";
 import { toPlain } from "../../shared/serialization";
-import { getPMS } from "../../shared/services";
-import type { ManageProjectArgs } from "./schema";
+import { getPMS, getRepoFactory } from "../../shared/services";
+import { getProjectNextAction, type ManageProjectArgs, manageProjectTool } from "./schema";
+
+type Args<A extends ManageProjectArgs["action"]> = Extract<ManageProjectArgs, { action: A }>;
+
+const toProjectSummary = ({ id, number, title, status, url }: Project) => ({
+  id,
+  number,
+  title,
+  ...(status !== undefined ? { status } : {}),
+  url,
+});
+
+const toFieldSummary = ({ id, name, type }: CustomField) => ({ id, name, type });
+
+const toViewSummary = ({ id, name, layout }: ProjectView) => ({ id, name, layout });
+
+const toItemSummary = ({ id, contentId, contentType, title, fieldValuesByName }: ProjectItem) => ({
+  id,
+  contentId,
+  contentType,
+  ...(title !== undefined ? { title } : {}),
+  ...(fieldValuesByName !== undefined ? { fields: fieldValuesByName } : {}),
+});
+
+const toFilteredItemSummary = ({ id, type, contentId, title, state }: FilteredProjectItem) => ({
+  id,
+  type,
+  contentId,
+  title,
+  state,
+});
+
+const toTemplateSummary = ({ id, number, title, url }: OrganizationTemplate) => ({
+  id,
+  number,
+  title,
+  url,
+});
+
+const toLinkedRepoSummary = ({ nameWithOwner, url }: LinkedRepository) => ({ nameWithOwner, url });
+
+const toLinkedTeamSummary = ({ slug, name }: LinkedTeam) => ({ slug, name });
+
+/** The organization an action targets: the one given, else the configured owner. */
+const orgOf = (org: string | undefined): string => org ?? createGitHubFactory().getConfig().owner;
 
 export function executeManageProject(args: ManageProjectArgs): Promise<unknown> {
-  return withIdempotency("manage_project", args, dispatchManageProject);
+  if (args.action === "create_field") {
+    return withIdempotency("manage_project", args, (rest) =>
+      createField(rest as Args<"create_field">)
+    );
+  }
+  return dispatchManageProject(args);
 }
 
-/** `closed`/`status` of a `project.update`: true closes, false reopens, undefined leaves it. */
-function requestedProjectClosedState(rest: {
-  closed?: boolean;
-  status?: string;
-}): boolean | undefined {
-  if (rest.closed !== undefined) return rest.closed;
-  if (rest.status === undefined) return undefined;
-  if (rest.status === "closed") return true;
-  if (rest.status === "active" || rest.status === "open") return false;
-  throw new Error('status for manage_project update must be "active" or "closed"');
+async function createField(args: Args<"create_field">): Promise<ActionOutcome<CustomField>> {
+  const field = await getPMS().templates.createProjectField({
+    projectId: args.projectId,
+    name: args.name,
+    type: args.type,
+    options: args.options,
+  });
+  return okOutcome(toPlain(field), {
+    nextActions: [
+      nextAction(
+        manageProjectTool,
+        { action: "list_fields", projectId: args.projectId },
+        "See the project's fields, including the new one"
+      ),
+    ],
+  });
 }
 
-async function dispatchManageProject(
-  args: Omit<ManageProjectArgs, "idempotencyKey">
-): Promise<unknown> {
-  const { action, ...rest } = args;
+async function updateProject(args: Args<"update">): Promise<ActionOutcome<Project>> {
+  const { projectId, title, description, visibility } = args;
+  if ([title, description, visibility].every((field) => field === undefined)) {
+    return failedOutcome("NOTHING_TO_UPDATE", {
+      state: { message: "Give at least one of title, description or visibility." },
+    });
+  }
+  const project = await getPMS().projects.updateProject({
+    projectId,
+    title,
+    description,
+    visibility,
+  });
+  return okOutcome(toPlain(project), {
+    nextActions: [getProjectNextAction(projectId, "Read the project back after the change")],
+  });
+}
+
+async function deleteProject(args: Args<"delete">): Promise<ActionOutcome> {
+  const result = await getPMS().projects.deleteProject({
+    projectId: args.projectId,
+    dryRun: args.dryRun,
+  });
+  return okOutcome(result, {
+    nextActions: result.dryRun
+      ? [
+          nextAction(
+            manageProjectTool,
+            { action: "delete", projectId: args.projectId, dryRun: false },
+            "Delete the project now that the preview is acceptable"
+          ),
+        ]
+      : [nextAction(manageProjectTool, { action: "list" }, "See the remaining projects")],
+  });
+}
+
+async function addItem(args: Args<"add_item">): Promise<ActionOutcome<ProjectItem>> {
+  const item = await getPMS().linking.addProjectItem({
+    projectId: args.projectId,
+    contentId: args.contentId,
+    contentType: args.contentType,
+  });
+  return okOutcome(toPlain(item), {
+    nextActions: [
+      nextAction(
+        manageProjectTool,
+        { action: "list_fields", projectId: args.projectId },
+        "Find the field ids to set on the new item (set_field_value)"
+      ),
+    ],
+  });
+}
+
+async function setFieldValue(args: Args<"set_field_value">): Promise<ActionOutcome> {
+  const { projectId, itemId, fieldId, value } = args;
+  const result = await getPMS().fieldValues.setFieldValue({ projectId, itemId, fieldId, value });
+  return okOutcome(result, {
+    nextActions: [
+      nextAction(
+        manageProjectTool,
+        { action: "get_field_value", projectId, itemId, fieldId },
+        "Read the value back"
+      ),
+    ],
+  });
+}
+
+async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> {
   const svc = getPMS();
-  const req = <T>(value: T | undefined | null, field: string): T =>
-    need(value, field, "manage_project", action);
 
-  switch (action) {
+  switch (args.action) {
     // ── Projects ─────────────────────────────────────────────────
-    case "create":
-      return toPlain(
-        await svc.projects.createProject({
-          title: req(rest.title, "title"),
-          shortDescription: rest.shortDescription ?? rest.description,
-          owner: rest.owner,
-          visibility: rest.visibility,
-        })
-      );
-    case "update": {
-      const projectId = req(rest.projectId, "projectId");
-      const closed = requestedProjectClosedState(rest);
-      const fields = {
-        title: rest.title,
-        description: rest.description ?? rest.shortDescription,
-        visibility: rest.visibility,
-      };
-      const hasFields = Object.values(fields).some((value) => value !== undefined);
-      if (!hasFields && closed === undefined) {
-        throw new Error(
-          "manage_project update needs at least one of title, description (or shortDescription), visibility, closed or status"
-        );
-      }
-      let project: Project | undefined;
-      if (hasFields) project = await svc.projects.updateProject({ projectId, ...fields });
-      if (closed === true) project = await svc.projects.closeProject(projectId);
-      else if (closed === false) project = await svc.projects.reopenProject(projectId);
+    case "create": {
+      const project = await svc.projects.createProject({
+        title: args.title,
+        shortDescription: args.description,
+        owner: args.owner,
+        visibility: args.visibility,
+      });
+      return okOutcome(toPlain(project), {
+        nextActions: [
+          nextAction(
+            manageProjectTool,
+            { action: "list_fields", projectId: project.id },
+            "See the project's default fields before adding custom ones"
+          ),
+        ],
+      });
+    }
+    case "list": {
+      const page = await svc.projects.listProjectsPage({
+        status: args.status,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(toPlain(page), args.view, toProjectSummary);
+    }
+    case "get": {
+      const project = await svc.projects.getProject(args.projectId);
+      if (!project) throw new ResourceNotFoundError(ResourceType.PROJECT, args.projectId);
       return toPlain(project);
     }
+    case "update":
+      return updateProject(args);
     case "delete":
-      return toPlain(
-        await svc.projects.deleteProject({ projectId: req(rest.projectId, "projectId") })
-      );
-    case "list":
-      return toPlain(await svc.projects.listProjects(rest.status ?? "active", rest.limit ?? 10));
-    case "get":
-      return toPlain(await svc.projects.getProject(req(rest.projectId, "projectId")));
+      return deleteProject(args);
+    case "close":
+      return okOutcome(toPlain(await svc.projects.closeProject(args.projectId)));
+    case "reopen":
+      return okOutcome(toPlain(await svc.projects.reopenProject(args.projectId)));
 
     // ── Readme / fields / views ──────────────────────────────────
     case "get_readme":
-      return toPlain(
-        await svc.templates.getProjectReadme({ projectId: req(rest.projectId, "projectId") })
-      );
+      return svc.templates.getProjectReadme({ projectId: args.projectId });
     case "update_readme":
-      return toPlain(
+      return okOutcome(
         await svc.templates.updateProjectReadme({
-          projectId: req(rest.projectId, "projectId"),
-          readme: req(rest.readme, "readme"),
+          projectId: args.projectId,
+          readme: args.readme,
         })
       );
     case "create_field":
-      return toPlain(
-        await svc.templates.createProjectField({
-          projectId: req(rest.projectId, "projectId"),
-          name: req(rest.name, "name"),
-          type: req(rest.type, "type"),
-          options: rest.options,
-        })
-      );
-    case "list_fields":
-      return toPlain(
-        await svc.templates.listProjectFields({ projectId: req(rest.projectId, "projectId") })
-      );
+      return createField(args);
+    case "list_fields": {
+      const page = await svc.templates.listProjectFieldsPage({ projectId: args.projectId });
+      return projectList(toPlain(page), args.view, toFieldSummary);
+    }
     case "update_field":
-      return toPlain(
-        await svc.templates.updateProjectField({
-          projectId: req(rest.projectId, "projectId"),
-          fieldId: req(rest.fieldId, "fieldId"),
-          name: rest.name,
-          options: rest.options,
-        })
+      return okOutcome(
+        toPlain(
+          await svc.templates.updateProjectField({
+            projectId: args.projectId,
+            fieldId: args.fieldId,
+            name: args.name,
+            options: args.options,
+          })
+        )
       );
-    case "create_view":
-      return toPlain(
-        await svc.templates.createProjectView({
-          projectId: req(rest.projectId, "projectId"),
-          name: req(rest.name, "name"),
-          layout: rest.layout ?? "table",
-        })
-      );
-    case "list_views":
-      return toPlain(
-        await svc.templates.listProjectViews({
-          projectId: req(rest.projectId, "projectId"),
-          name: rest.name,
-          viewId: rest.viewId,
-        })
-      );
+    case "create_view": {
+      const view = await svc.templates.createProjectView({
+        projectId: args.projectId,
+        name: args.name,
+        layout: args.layout ?? "table",
+      });
+      return okOutcome(toPlain(view), {
+        nextActions: [
+          nextAction(
+            manageProjectTool,
+            { action: "list_views", projectId: args.projectId },
+            "See the project's views, including the new one"
+          ),
+        ],
+      });
+    }
+    case "list_views": {
+      const page = await svc.templates.listProjectViewsPage({
+        projectId: args.projectId,
+        name: args.name,
+        viewId: args.viewId,
+      });
+      return projectList(toPlain(page), args.view, toViewSummary);
+    }
     case "update_view":
-      return toPlain(
-        await svc.templates.updateProjectView({
-          projectId: req(rest.projectId, "projectId"),
-          viewId: req(rest.viewId, "viewId"),
-          name: rest.name,
-          layout: rest.layout,
-        })
+      return okOutcome(
+        toPlain(
+          await svc.templates.updateProjectView({
+            projectId: args.projectId,
+            viewId: args.viewId,
+            name: args.name,
+            layout: args.layout,
+          })
+        )
       );
     case "delete_view":
-      return toPlain(
-        await svc.templates.deleteProjectView({
-          projectId: req(rest.projectId, "projectId"),
-          viewId: req(rest.viewId, "viewId"),
-        })
+      return okOutcome(
+        await svc.templates.deleteProjectView({ projectId: args.projectId, viewId: args.viewId })
       );
 
     // ── Items ────────────────────────────────────────────────────
     case "add_item":
-      return toPlain(
-        await svc.linking.addProjectItem({
-          projectId: req(rest.projectId, "projectId"),
-          contentId: req(rest.contentId, "contentId"),
-          contentType: req(rest.contentType, "contentType"),
-        })
-      );
+      return addItem(args);
     case "remove_item":
-      return toPlain(
-        await svc.linking.removeProjectItem({
-          projectId: req(rest.projectId, "projectId"),
-          itemId: req(rest.itemId, "itemId"),
-        })
+      return okOutcome(
+        await svc.linking.removeProjectItem({ projectId: args.projectId, itemId: args.itemId })
       );
-    case "list_items":
-      return toPlain(
-        await svc.linking.listProjectItems({
-          projectId: req(rest.projectId, "projectId"),
-          limit: rest.limit,
-        })
-      );
+    case "list_items": {
+      const page = await svc.linking.listProjectItemsPage({
+        projectId: args.projectId,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(toPlain(page), args.view, toItemSummary);
+    }
+    case "filter_items": {
+      const page = await new ProjectSearchService(createGitHubFactory()).filterProjectItemsPage({
+        projectId: args.projectId,
+        filter: args.filter,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(page, args.view, toFilteredItemSummary);
+    }
     case "archive_item":
-      return toPlain(
-        await svc.linking.archiveProjectItem({
-          projectId: req(rest.projectId, "projectId"),
-          itemId: req(rest.itemId, "itemId"),
-        })
+      return okOutcome(
+        await svc.linking.archiveProjectItem({ projectId: args.projectId, itemId: args.itemId })
       );
     case "unarchive_item":
-      return toPlain(
-        await svc.linking.unarchiveProjectItem({
-          projectId: req(rest.projectId, "projectId"),
-          itemId: req(rest.itemId, "itemId"),
+      return okOutcome(
+        await svc.linking.unarchiveProjectItem({ projectId: args.projectId, itemId: args.itemId })
+      );
+    case "update_item_position":
+      return okOutcome(
+        await new ProjectItemService(createGitHubFactory()).updateItemPosition({
+          projectId: args.projectId,
+          itemId: args.itemId,
+          afterId: args.afterId,
         })
       );
 
     // ── Field values ─────────────────────────────────────────────
     case "set_field_value":
-      return toPlain(
-        await svc.fieldValues.setFieldValue({
-          projectId: req(rest.projectId, "projectId"),
-          itemId: req(rest.itemId, "itemId"),
-          fieldId: req(rest.fieldId, "fieldId"),
-          value: rest.value,
-        })
-      );
+      return setFieldValue(args);
     case "get_field_value":
-      return toPlain(
-        await svc.fieldValues.getFieldValue({
-          projectId: req(rest.projectId, "projectId"),
-          itemId: req(rest.itemId, "itemId"),
-          fieldId: req(rest.fieldId, "fieldId"),
-        })
-      );
+      return svc.fieldValues.getFieldValue({
+        projectId: args.projectId,
+        itemId: args.itemId,
+        fieldId: args.fieldId,
+      });
     case "clear_field_value":
-      return toPlain(
+      return okOutcome(
         await svc.fieldValues.clearFieldValue({
-          projectId: req(rest.projectId, "projectId"),
-          itemId: req(rest.itemId, "itemId"),
-          fieldId: req(rest.fieldId, "fieldId"),
+          projectId: args.projectId,
+          itemId: args.itemId,
+          fieldId: args.fieldId,
         })
       );
 
-    // ── Standalone executors — lifecycle ──────────────────────────
-    case "close":
-      return route(executeCloseProject, rest);
-    case "reopen":
-      return route(executeReopenProject, rest);
+    // ── Templates ────────────────────────────────────────────────
+    case "mark_as_template": {
+      const { id, title, url } = await svc.templates.markProjectAsTemplate({
+        projectId: args.projectId,
+      });
+      return okOutcome({ id, title, isTemplate: true, url });
+    }
+    case "unmark_as_template": {
+      const { id, title, url } = await svc.templates.unmarkProjectAsTemplate({
+        projectId: args.projectId,
+      });
+      return okOutcome({ id, title, isTemplate: false, url });
+    }
+    case "copy_from_template": {
+      const copy = await svc.templates.copyProjectFromTemplate({
+        projectId: args.projectId,
+        targetOwner: args.targetOwner,
+        title: args.title,
+        includeDraftIssues: args.includeDraftIssues,
+      });
+      return okOutcome(copy, {
+        nextActions: [getProjectNextAction(copy.id, "Read the new project")],
+      });
+    }
+    case "list_templates": {
+      const page = await svc.templates.listOrganizationTemplatesPage({
+        org: orgOf(args.org),
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(page, args.view, toTemplateSummary);
+    }
 
-    // ── Standalone executors — templates ──────────────────────────
-    case "mark_as_template":
-      return route(executeMarkProjectAsTemplate, rest);
-    case "unmark_as_template":
-      return route(executeUnmarkProjectAsTemplate, rest);
-    case "copy_from_template":
-      return route(executeCopyProjectFromTemplate, rest);
-    case "list_templates":
-      return routePaged(executeListOrganizationTemplates, rest);
-
-    // ── Standalone executors — linking ────────────────────────────
-    case "link_to_repo":
-      return route(executeLinkProjectToRepository, rest);
-    case "unlink_from_repo":
-      return route(executeUnlinkProjectFromRepository, rest);
-    case "link_to_team":
-      return route(executeLinkProjectToTeam, rest);
+    // ── Linking ──────────────────────────────────────────────────
+    case "link_to_repo": {
+      const { owner, repo } = getRepoFactory(args).getConfig();
+      const linked = await svc.linking.linkProjectToRepository({
+        projectId: args.projectId,
+        owner,
+        repo,
+      });
+      return okOutcome(linked, {
+        nextActions: [
+          nextAction(
+            manageProjectTool,
+            { action: "list_linked_repos", projectId: args.projectId },
+            "See every repository the project is linked to"
+          ),
+        ],
+      });
+    }
+    case "unlink_from_repo": {
+      const { owner, repo } = getRepoFactory(args).getConfig();
+      return okOutcome(
+        await svc.linking.unlinkProjectFromRepository({ projectId: args.projectId, owner, repo })
+      );
+    }
+    case "link_to_team": {
+      const linked = await svc.linking.linkProjectToTeam({
+        projectId: args.projectId,
+        org: orgOf(args.org),
+        teamSlug: args.teamSlug,
+      });
+      return okOutcome(linked, {
+        nextActions: [
+          nextAction(
+            manageProjectTool,
+            { action: "list_linked_teams", projectId: args.projectId },
+            "See every team the project is linked to"
+          ),
+        ],
+      });
+    }
     case "unlink_from_team":
-      return route(executeUnlinkProjectFromTeam, rest);
-    case "list_linked_repos":
-      return routePaged(executeListLinkedRepositories, rest);
-    case "list_linked_teams":
-      return routePaged(executeListLinkedTeams, rest);
-
-    // ── Standalone executors — advanced ──────────────────────────
-    case "update_item_position":
-      return route(executeUpdateItemPosition, rest);
-    case "filter_items":
-      return routePaged(executeFilterProjectItems, rest);
-
-    // ── Agent field setup ────────────────────────────────────────
-    case "setup_agent_fields": {
-      const factory = createGitHubFactory();
-      const setup = new ProjectFieldSetup(factory);
-      return setup.ensureFields(req(rest.projectId, "projectId"));
-    }
-
-    // ── Project access (roles / collaborators) ───────────────────
-    case "set_collaborators": {
-      const collaborators = req(rest.collaborators, "collaborators");
-      if (collaborators.length === 0) {
-        throw new Error("collaborators is required for set_collaborators");
-      }
-      return toPlain(
-        await svc.projects.setProjectCollaborators({
-          projectId: req(rest.projectId, "projectId"),
-          org: rest.org,
-          collaborators,
+      return okOutcome(
+        await svc.linking.unlinkProjectFromTeam({
+          projectId: args.projectId,
+          org: orgOf(args.org),
+          teamSlug: args.teamSlug,
         })
       );
+    case "list_linked_repos": {
+      const page = await svc.linking.listLinkedRepositoriesPage({
+        projectId: args.projectId,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(page, args.view, toLinkedRepoSummary);
+    }
+    case "list_linked_teams": {
+      const page = await svc.linking.listLinkedTeamsPage({
+        projectId: args.projectId,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(page, args.view, toLinkedTeamSummary);
     }
 
+    // ── Project access ───────────────────────────────────────────
+    case "set_collaborators": {
+      const collaborators = await svc.projects.setProjectCollaborators({
+        projectId: args.projectId,
+        org: args.org,
+        collaborators: args.collaborators,
+      });
+      return okOutcome({ collaborators: toPlain(collaborators) });
+    }
     default:
-      unknownAction("manage_project", action);
+      return unknownAction("manage_project", (args as { action: string }).action);
   }
 }

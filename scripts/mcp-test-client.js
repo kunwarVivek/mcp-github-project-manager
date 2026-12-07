@@ -189,7 +189,7 @@ class MCPTestClient {
   }
 
   async callTool(name, args = {}) {
-    return await this.sendRequest({
+    const result = await this.sendRequest({
       jsonrpc: "2.0",
       id: this.getNextId(),
       method: "tools/call",
@@ -198,248 +198,121 @@ class MCPTestClient {
         arguments: args,
       },
     });
+    // A tool that ran and failed answers { isError: true } with the reason in the text content.
+    if (result?.isError) {
+      const text = (result.content ?? []).map((part) => part.text ?? "").join(" ");
+      throw new Error(text || `${name} failed`);
+    }
+    return result;
   }
 }
 
-// Function to get sample data with dynamic values
+// Sample calls, one per `tool.action`, in the server's call contract: every tool takes an
+// `action` plus that action's own strict parameters (an unknown parameter is rejected).
+// `discover_tools` has no actions and is keyed by its tool name alone.
 function getSampleData() {
   const githubOwner = CONFIG.githubOwner;
+  const inDays = (days) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+  const projectId = process.env.MCP_TEST_PROJECT_ID; // a PVT_… node id; enables the sprint samples
 
-  return {
-    // Project tools
-    create_project: {
+  const samples = {
+    "system.health_check": {},
+    discover_tools: {},
+
+    "manage_project.list": { status: "active", limit: 10 },
+    "manage_project.create": {
       title: "Test Project",
-      shortDescription: "A test project created by MCP test client",
-      owner: githubOwner, // Use dynamic owner
+      description: "A test project created by the MCP test client",
+      owner: githubOwner,
       visibility: "private",
     },
-    // Milestone tools
-    create_milestone: {
+
+    "manage_milestones.create": {
       title: "Test Milestone",
       description: "A test milestone for validation",
-      dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(), // 30 days from now
+      dueDate: inDays(30),
     },
+    "manage_milestones.list": { status: "open", sort: "due_date", direction: "asc", limit: 10 },
+    "manage_milestones.get_upcoming": { daysAhead: 30, limit: 5 },
+    "manage_milestones.get_overdue": { limit: 5 },
 
-    // Issue tools
-    create_issue: {
+    "manage_issues.create": {
       title: "Test Issue",
       description: "This is a test issue created by the MCP test client",
       labels: ["test", "mcp-client"],
     },
+    "manage_issues.list": { status: "open", sort: "updated", direction: "desc", limit: 10 },
 
-    // Sprint tools
-    create_sprint: {
-      title: "Test Sprint",
-      description: "A test sprint for validation",
-      startDate: new Date().toISOString(),
-      endDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(), // 14 days from now
-      issueIds: ["1", "2"], // Array of issue IDs
-    },
-
-    // Label tools
-    create_label: {
+    "manage_labels.create": {
       name: "test-label",
       color: "0052cc",
       description: "A test label created by MCP test client",
     },
-    // Parse PRD tool
-    parse_prd: {
-      prdContent: `# Task Management App PRD
+    "manage_labels.list": { limit: 20 },
 
-## Overview
-Build a modern task management application for small teams.
-
-## Features
-- User authentication and authorization
-- Task creation and management
-- Real-time collaboration
-- Mobile-responsive design
-- Team workspace management
-
-## Technical Requirements
-- Web-based application
-- Real-time updates using WebSockets
-- RESTful API design
-- Mobile-first responsive design`,
-      maxTasks: 15,
-      includeSubtasks: true,
-      autoEstimate: true,
-      autoPrioritize: true,
-      autoDetectDependencies: true,
-      createLifecycle: true,
-      createTraceabilityMatrix: true,
-      includeUseCases: true,
-      enhancedGeneration: true,
-      contextLevel: "standard",
-      includeBusinessContext: true,
-      includeTechnicalContext: true,
-      includeImplementationGuidance: true,
-    },
-
-    // Analytics and metrics tools
-    list_projects: {
-      limit: 10,
-      status: "active",
-    },
-
-    list_milestones: {
-      status: "open",
-      sort: "due_date",
-      direction: "asc",
-    },
-
-    list_issues: {
-      status: "open",
-      sort: "updated",
-      direction: "desc",
-      limit: 10,
-    },
-
-    list_sprints: {
-      status: "active",
-    },
-
-    get_upcoming_milestones: {
-      daysAhead: 30,
-      limit: 5,
-      includeIssues: true,
-    },
-
-    get_overdue_milestones: {
-      limit: 5,
-      includeIssues: true,
-    },
-
-    // AI task tools with more examples
-    get_next_task: {
-      teamSkills: ["typescript", "react", "node.js", "postgresql"],
-      sprintCapacity: 40,
-      maxComplexity: 8,
-      excludeBlocked: true,
-      includeAnalysis: true,
-      limit: 3,
-    },
-
-    analyze_task_complexity: {
-      taskTitle: "Implement real-time notifications",
-      taskDescription:
-        "Build a WebSocket-based notification system with push notifications, email fallback, and user preference management",
-      currentEstimate: 16,
-      teamExperience: "mixed", // Fix enum value
-      includeBreakdown: true,
-      includeRisks: true,
-      includeRecommendations: true,
-    },
-
-    expand_task: {
-      taskTitle: "User authentication system",
-      taskDescription:
-        "Implement complete user authentication with login, registration, password reset, and session management",
-      currentComplexity: 8,
-      maxSubtasks: 8,
-      maxDepth: 3,
-      targetComplexity: 5,
-      includeEstimates: true,
-      includeDependencies: true,
-      includeAcceptanceCriteria: true,
-    },
-
-    add_feature: {
-      featureIdea: "Real-time Chat System",
-      description:
-        "Add real-time messaging capabilities to the application with support for text messages, file sharing, and user presence indicators",
-      requestedBy: "test-user",
-      autoApprove: false,
-      expandToTasks: true,
-      createLifecycle: true,
-    },
-
-    enhance_prd: {
-      prdContent: `# Basic Task App PRD
-
-## Overview
-Simple task management app.
-
-## Features
-- Create tasks
-- Mark as complete`,
-      enhancementType: "comprehensive",
-      includeResearch: true,
-      targetAudience: "technical",
-      addMissingElements: true,
-      improveExisting: true,
-      validateQuality: true,
-    },
-
-    create_traceability_matrix: {
-      projectId: "test-project",
-      prdContent: `# Task Management System PRD
-
-## Business Requirements
-- BR001: Users must be able to create and manage tasks
-- BR002: System must support team collaboration
-- BR003: Real-time updates are required
-
-## Features
-- User authentication
-- Task CRUD operations
-- Team workspaces
-- Real-time notifications`,
-      features: [],
-      tasks: [],
-      includeUseCases: true,
-      includeTraceabilityLinks: true,
-      includeCoverageAnalysis: true,
-      validateCompleteness: true,
-    },
-
-    // Generate PRD tool
-    generate_prd: {
+    // Without apply the PRD tools only preview; nothing is written to GitHub.
+    "ai_generate.draft_prd": {
       projectIdea:
         "A simple task management application with user authentication and real-time updates",
       projectName: "TaskMaster Pro",
       complexity: "medium",
       author: "test-user",
-      includeResearch: true,
     },
-
-    // Create roadmap tool
-    create_roadmap: {
-      project: {
-        title: "Test Roadmap Project",
-        shortDescription: "A test project for roadmap validation",
-        owner: githubOwner, // Add required owner field
-        visibility: "private",
-      },
-      milestones: [
-        {
-          milestone: {
-            title: "Phase 1: Foundation",
-            description: "Basic setup and core features",
-            dueDate: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(),
-          },
-          issues: [
-            {
-              title: "Setup project structure",
-              description: "Initialize project with proper folder structure and configuration",
-              priority: "high",
-              type: "feature",
-              assignees: [],
-              labels: ["setup", "foundation"],
-            },
-            {
-              title: "Implement authentication",
-              description: "Add user authentication and authorization system",
-              priority: "high",
-              type: "feature",
-              assignees: [],
-              labels: ["auth", "security"],
-            },
-          ],
-        },
+    "ai_generate.add_feature": {
+      featureIdea: "Real-time Chat System",
+      description:
+        "Add real-time messaging capabilities with text messages, file sharing and user presence indicators",
+      requestedBy: "test-user",
+      autoApprove: false,
+      expandToTasks: true,
+    },
+    "ai_generate.analyze_complexity": {
+      taskTitle: "Implement real-time notifications",
+      taskDescription:
+        "Build a WebSocket-based notification system with push notifications, email fallback and user preference management",
+      currentEstimate: 16,
+      teamExperience: "mixed",
+      includeBreakdown: true,
+      includeRisks: true,
+      includeRecommendations: true,
+    },
+    "ai_generate.expand_task": {
+      taskTitle: "User authentication system",
+      taskDescription: "Implement login, registration, password reset and session management",
+      currentComplexity: 8,
+      maxSubtasks: 8,
+      includeEstimates: true,
+    },
+    "ai_generate.get_next_task": {
+      teamSkills: ["typescript", "react", "node.js"],
+      maxComplexity: 8,
+      excludeBlocked: true,
+      limit: 3,
+    },
+    "ai_plan.generate_roadmap": {
+      requirements: [
+        { title: "Setup project structure", priority: "high", category: "foundation" },
+        { title: "Implement authentication", priority: "high", category: "security" },
       ],
     },
   };
+
+  if (projectId) {
+    samples["manage_sprints.list"] = { projectId, status: "active" };
+    samples["manage_sprints.create"] = {
+      projectId,
+      title: "Test Sprint",
+      description: "A test sprint for validation",
+      startDate: new Date().toISOString().slice(0, 10),
+      endDate: inDays(14).slice(0, 10),
+    };
+  }
+
+  // { "tool.action": args } -> [{ key, tool, args }] with `action` merged into the arguments.
+  return Object.entries(samples).map(([key, args]) => {
+    const [tool, action] = key.split(".");
+    return { key, tool, args: action ? { action, ...args } : args };
+  });
 }
 
 // Command handlers
@@ -454,38 +327,23 @@ async function listToolsCommand(client) {
     return;
   }
 
-  // Group tools by category
+  // Group tools by what they are for
   const categories = {
-    "Project Management": [],
-    "Planning & Analytics": [],
-    "AI Task Management": [],
-    Other: [],
+    "GitHub Project Management": [],
+    "Agent Orchestration": [],
+    "AI Planning & Analysis": [],
+    "Analytics & Server": [],
   };
 
   tools.forEach((tool) => {
-    if (
-      tool.name.includes("project") ||
-      tool.name.includes("milestone") ||
-      tool.name.includes("issue") ||
-      tool.name.includes("sprint")
-    ) {
-      categories["Project Management"].push(tool);
-    } else if (
-      tool.name.includes("roadmap") ||
-      tool.name.includes("metrics") ||
-      tool.name.includes("overdue") ||
-      tool.name.includes("upcoming")
-    ) {
-      categories["Planning & Analytics"].push(tool);
-    } else if (
-      tool.name.includes("prd") ||
-      tool.name.includes("task") ||
-      tool.name.includes("feature") ||
-      tool.name.includes("traceability")
-    ) {
-      categories["AI Task Management"].push(tool);
+    if (tool.name.startsWith("agent_")) {
+      categories["Agent Orchestration"].push(tool);
+    } else if (tool.name.startsWith("ai_")) {
+      categories["AI Planning & Analysis"].push(tool);
+    } else if (tool.name.startsWith("manage_")) {
+      categories["GitHub Project Management"].push(tool);
     } else {
-      categories.Other.push(tool);
+      categories["Analytics & Server"].push(tool);
     }
   });
 
@@ -515,26 +373,31 @@ async function testToolCommand(client, toolName) {
 
   console.log(colorize(`Description: ${tool.description}`, "blue"));
 
-  // Check if we have sample data for this tool
-  const sampleData = getSampleData();
-  const sampleArgs = sampleData[toolName];
+  // Samples are keyed "tool.action"; "test manage_issues" runs every sample of the tool and
+  // "test manage_issues.list" just that action.
+  const samples = getSampleData().filter(
+    (sample) => sample.key === toolName || sample.tool === toolName
+  );
 
-  if (sampleArgs) {
-    console.log(colorize("\n📝 Using sample data:", "yellow"));
-    console.log(JSON.stringify(sampleArgs, null, 2));
-
-    try {
-      const result = await client.callTool(toolName, sampleArgs);
-      console.log(colorize("\n✅ Tool executed successfully:", "green"));
-      console.log(JSON.stringify(result, null, 2));
-    } catch (error) {
-      console.log(colorize(`\n❌ Tool execution failed: ${error.message}`, "red"));
-    }
-  } else {
+  if (samples.length === 0) {
     console.log(colorize("\n⚠️  No sample data available for this tool", "yellow"));
     console.log(colorize("Tool schema:", "blue"));
     if (tool.inputSchema) {
       console.log(JSON.stringify(tool.inputSchema, null, 2));
+    }
+    return;
+  }
+
+  for (const sample of samples) {
+    console.log(colorize(`\n📝 ${sample.key} with sample data:`, "yellow"));
+    console.log(JSON.stringify(sample.args, null, 2));
+
+    try {
+      const result = await client.callTool(sample.tool, sample.args);
+      console.log(colorize("\n✅ Executed successfully:", "green"));
+      console.log(JSON.stringify(result, null, 2));
+    } catch (error) {
+      console.log(colorize(`\n❌ Execution failed: ${error.message}`, "red"));
     }
   }
 }
@@ -550,26 +413,32 @@ async function testAllCommand(client) {
     skipped: [],
   };
 
-  const sampleData = getSampleData();
+  const samples = getSampleData();
+  const served = new Set(tools.map((tool) => tool.name));
 
   for (const tool of tools) {
-    const sampleArgs = sampleData[tool.name];
-
-    if (!sampleArgs) {
+    if (!samples.some((sample) => sample.tool === tool.name)) {
       console.log(colorize(`⏭️  Skipping ${tool.name} (no sample data)`, "yellow"));
       results.skipped.push(tool.name);
+    }
+  }
+
+  for (const sample of samples) {
+    if (!served.has(sample.tool)) {
+      console.log(colorize(`⏭️  Skipping ${sample.key} (tool not served)`, "yellow"));
+      results.skipped.push(sample.key);
       continue;
     }
 
-    console.log(colorize(`\n🔧 Testing ${tool.name}...`, "blue"));
+    console.log(colorize(`\n🔧 Testing ${sample.key}...`, "blue"));
 
     try {
-      await client.callTool(tool.name, sampleArgs);
-      console.log(colorize(`✅ ${tool.name} - PASSED`, "green"));
-      results.passed.push(tool.name);
+      await client.callTool(sample.tool, sample.args);
+      console.log(colorize(`✅ ${sample.key} - PASSED`, "green"));
+      results.passed.push(sample.key);
     } catch (error) {
-      console.log(colorize(`❌ ${tool.name} - FAILED: ${error.message}`, "red"));
-      results.failed.push({ name: tool.name, error: error.message });
+      console.log(colorize(`❌ ${sample.key} - FAILED: ${error.message}`, "red"));
+      results.failed.push({ name: sample.key, error: error.message });
     }
 
     // Small delay between tests
@@ -622,7 +491,7 @@ async function interactiveMode(client) {
         console.log(colorize("\nAvailable commands:", "blue"));
         console.log("  help                 - Show this help message");
         console.log("  list                 - List all available tools");
-        console.log("  test <tool-name>     - Test a specific tool");
+        console.log("  test <tool[.action]> - Run the sample call(s) of a tool or action");
         console.log("  call <tool-name>     - Call a tool with custom arguments");
         console.log("  schema <tool-name>   - Show tool schema");
         console.log("  exit                 - Exit interactive mode");
@@ -687,7 +556,9 @@ async function callToolInteractive(client, toolName, rl) {
   }
 
   console.log(colorize(`\nCalling tool: ${toolName}`, "blue"));
-  console.log("Enter arguments as JSON (or press Enter for empty object):");
+  console.log(
+    'Enter arguments as JSON, including "action" (e.g. {"action":"list"}); Enter alone sends {}:'
+  );
 
   const argsInput = await new Promise((resolve) => {
     rl.question("Arguments: ", resolve);

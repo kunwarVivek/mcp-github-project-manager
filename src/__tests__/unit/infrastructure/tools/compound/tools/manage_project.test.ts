@@ -1,0 +1,426 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
+import { ResourceStatus, ResourceType } from "../../../../../../domain/resource-types";
+import type { CustomField, Project, ProjectItem } from "../../../../../../domain/types";
+import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
+import { executeManageProject } from "../../../../../../infrastructure/tools/compound/tools/manage_project/executor";
+import { manageProjectTool } from "../../../../../../infrastructure/tools/compound/tools/manage_project/schema";
+import { FieldValueService } from "../../../../../../services/FieldValueService";
+import { ProjectLinkingService } from "../../../../../../services/ProjectLinkingService";
+import { ProjectStatusService } from "../../../../../../services/ProjectStatusService";
+import { ProjectTemplateService } from "../../../../../../services/ProjectTemplateService";
+import { asFactory } from "../../../../../helpers/mockTypes";
+
+const pms = vi.hoisted(() => ({
+  projects: undefined as unknown,
+  templates: undefined as unknown,
+  linking: undefined as unknown,
+  fieldValues: undefined as unknown,
+}));
+vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () => ({
+  getPMS: () => pms,
+  getRepoFactory: () => factoryHolder.factory,
+}));
+
+const factoryHolder = vi.hoisted(() => ({ factory: undefined as unknown }));
+vi.mock("../../../../../../infrastructure/tools/tool-factory", () => ({
+  createGitHubFactory: () => factoryHolder.factory,
+}));
+
+const project = (number: number, extra: Partial<Project> = {}): Project => ({
+  id: `PVT_${number}`,
+  type: ResourceType.PROJECT,
+  title: `Project ${number}`,
+  description: "",
+  owner: "acme",
+  number,
+  url: `https://github.com/orgs/acme/projects/${number}`,
+  fields: [],
+  closed: false,
+  status: ResourceStatus.ACTIVE,
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+  ...extra,
+});
+
+const projects = [1, 2, 3, 4, 5].map((n) => project(n));
+
+const item = (n: number): ProjectItem => ({
+  id: `PVTI_${n}`,
+  contentId: `I_${n}`,
+  title: `Task ${n}`,
+  contentType: ResourceType.ISSUE,
+  projectId: "PVT_1",
+  fieldValues: { PVTSSF_1: "Todo" },
+  fieldValuesByName: { Status: "Todo" },
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+});
+const items = [1, 2, 3].map(item);
+
+const fields: CustomField[] = [
+  { id: "PVTF_1", name: "Estimate", type: "number" },
+  {
+    id: "PVTSSF_1",
+    name: "Status",
+    type: "single_select",
+    options: [{ id: "o1", name: "Todo" }],
+  },
+];
+
+/** Cursor = index of the last node returned; the fake serves `all` in pages. */
+const connection = <T>(all: T[], limit: number, after?: string) => {
+  const start = after === undefined ? 0 : Number(after) + 1;
+  const nodes = all.slice(start, start + limit);
+  const last = start + nodes.length - 1;
+  return {
+    nodes,
+    pageInfo: {
+      hasNextPage: last < all.length - 1,
+      endCursor: nodes.length > 0 ? String(last) : null,
+    },
+    totalCount: all.length,
+  };
+};
+
+describe("manage_project", () => {
+  const projectRepo = {
+    findPage: vi.fn(),
+    findById: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+    createView: vi.fn(),
+    listFields: vi.fn(),
+  };
+  const linkingRepo = { listItemsPage: vi.fn(), linkRepository: vi.fn() };
+  const templateRepo = { listOrganizationTemplates: vi.fn() };
+  const fieldValueRepo = { setValue: vi.fn() };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    projectRepo.findPage.mockImplementation(async (o: { limit: number; after?: string }) =>
+      connection(projects, o.limit, o.after)
+    );
+    projectRepo.findById.mockImplementation(
+      async (id: string) => projects.find((p) => p.id === id) ?? null
+    );
+    projectRepo.update.mockImplementation(async (id: string, patch: Partial<Project>) => ({
+      ...project(Number(id.replace("PVT_", ""))),
+      ...patch,
+    }));
+    projectRepo.createView.mockImplementation(async (_p: string, name: string, layout: string) => ({
+      id: "PVTV_1",
+      name,
+      layout,
+    }));
+    projectRepo.listFields.mockResolvedValue(fields);
+    linkingRepo.listItemsPage.mockImplementation(
+      async (_id: string, o: { limit: number; after?: string }) =>
+        connection(items, o.limit, o.after)
+    );
+    linkingRepo.linkRepository.mockImplementation(
+      async (_p: string, owner: string, repo: string) => ({
+        id: "R_1",
+        name: repo,
+        nameWithOwner: `${owner}/${repo}`,
+        url: "https://github.com/acme/app",
+        description: null,
+      })
+    );
+    templateRepo.listOrganizationTemplates.mockResolvedValue({
+      templates: [],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    });
+    fieldValueRepo.setValue.mockResolvedValue("Status");
+
+    const factory = asFactory({
+      createProjectRepository: () => projectRepo,
+      createProjectLinkingRepository: () => linkingRepo,
+      createProjectTemplateRepository: () => templateRepo,
+      createFieldValueRepository: () => fieldValueRepo,
+      getConfig: () => ({ owner: "acme", repo: "app" }),
+    });
+    pms.projects = new ProjectStatusService(factory);
+    pms.templates = new ProjectTemplateService(factory);
+    pms.linking = new ProjectLinkingService(factory);
+    pms.fieldValues = new FieldValueService(factory);
+    factoryHolder.factory = factory;
+  });
+
+  describe("lists", () => {
+    it("list pages through every project once and reports the total only when the state does not filter", async () => {
+      const seen: number[] = [];
+      let cursor: string | undefined;
+      let firstTotal: number | undefined;
+      do {
+        const page = (await executeManageProject({
+          action: "list",
+          status: "all",
+          limit: 2,
+          view: "summary",
+          cursor,
+        })) as ListResult<Record<string, unknown>>;
+        expect(listResultViolations(page)).toEqual([]);
+        if (cursor === undefined) firstTotal = page.total;
+        for (const entry of page.items) {
+          expect(Object.keys(entry).sort()).toEqual(["id", "number", "status", "title", "url"]);
+          seen.push(entry.number as number);
+        }
+        cursor = page.pageInfo.nextCursor;
+      } while (cursor);
+
+      expect(seen).toEqual([1, 2, 3, 4, 5]);
+      expect(firstTotal).toBe(5);
+    });
+
+    it("list with a state filter does not claim a total that is not the number of matches", async () => {
+      const page = (await executeManageProject({
+        action: "list",
+        status: "active",
+        limit: 2,
+        view: "summary",
+      })) as ListResult<unknown>;
+
+      expect(page.total).toBeUndefined();
+      expect(listResultViolations(page)).toEqual([]);
+    });
+
+    it("list_items pages through every item once; the summary names the fields, the detail view carries everything", async () => {
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = (await executeManageProject({
+          action: "list_items",
+          projectId: "PVT_1",
+          limit: 2,
+          view: "summary",
+          cursor,
+        })) as ListResult<{ id: string; fields?: Record<string, unknown> }>;
+        expect(listResultViolations(page)).toEqual([]);
+        for (const entry of page.items) {
+          expect(entry.fields).toEqual({ Status: "Todo" });
+          seen.push(entry.id);
+        }
+        cursor = page.pageInfo.nextCursor;
+      } while (cursor);
+      expect(seen).toEqual(["PVTI_1", "PVTI_2", "PVTI_3"]);
+
+      const detail = (await executeManageProject({
+        action: "list_items",
+        projectId: "PVT_1",
+        limit: 100,
+        view: "detail",
+      })) as ListResult<ProjectItem>;
+      expect(detail.items[0].fieldValues).toEqual({ PVTSSF_1: "Todo" });
+    });
+
+    it("list_fields returns the complete list, with options only in the detail view", async () => {
+      const summary = (await executeManageProject({
+        action: "list_fields",
+        projectId: "PVT_1",
+        view: "summary",
+      })) as ListResult<Record<string, unknown>>;
+      const detail = (await executeManageProject({
+        action: "list_fields",
+        projectId: "PVT_1",
+        view: "detail",
+      })) as ListResult<CustomField>;
+
+      expect(summary.truncated).toBe(false);
+      expect(summary.total).toBe(2);
+      expect(summary.items[1]).toEqual({ id: "PVTSSF_1", name: "Status", type: "single_select" });
+      expect(detail.items[1].options).toEqual([{ id: "o1", name: "Todo" }]);
+    });
+
+    it("list_templates defaults to the configured owner", async () => {
+      await executeManageProject({
+        action: "list_templates",
+        limit: 20,
+        view: "summary",
+      });
+
+      expect(templateRepo.listOrganizationTemplates).toHaveBeenCalledWith({
+        org: "acme",
+        first: 20,
+        after: undefined,
+      });
+    });
+
+    it("filter_items says honestly that a filtered page can be empty while more pages exist", async () => {
+      const node = (n: number, status: string) => ({
+        id: `PVTI_${n}`,
+        content: {
+          __typename: "Issue",
+          id: `I_${n}`,
+          title: `Task ${n}`,
+          state: "OPEN",
+          labels: { nodes: [] },
+          assignees: { nodes: [] },
+        },
+        fieldValues: { nodes: [{ name: status, field: { name: "Status" } }] },
+      });
+      const searchRepo = {
+        listProjectItems: vi.fn(async (_id: string, _first: number, after?: string) =>
+          after === undefined
+            ? {
+                totalCount: 3,
+                items: [node(1, "Todo"), node(2, "Todo")],
+                pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+              }
+            : {
+                totalCount: 3,
+                items: [node(3, "Done")],
+                pageInfo: { hasNextPage: false, endCursor: "cursor-2" },
+              }
+        ),
+      };
+      factoryHolder.factory = { createProjectSearchRepository: () => searchRepo };
+
+      const first = (await executeManageProject({
+        action: "filter_items",
+        projectId: "PVT_1",
+        filter: { status: "Done" },
+        limit: 2,
+        view: "summary",
+      })) as ListResult<{ id: string }>;
+
+      expect(first.items).toEqual([]);
+      expect(first.pageInfo.hasMore).toBe(true);
+      expect(first.total).toBeUndefined();
+      const cursor = first.pageInfo.nextCursor;
+      expect(cursor).toBeDefined();
+
+      const second = (await executeManageProject({
+        action: "filter_items",
+        projectId: "PVT_1",
+        filter: { status: "Done" },
+        limit: 2,
+        view: "summary",
+        cursor,
+      })) as ListResult<{ id: string }>;
+
+      expect(second.items.map((i) => i.id)).toEqual(["PVTI_3"]);
+      expect(second.pageInfo.hasMore).toBe(false);
+      expect(searchRepo.listProjectItems).toHaveBeenLastCalledWith("PVT_1", 2, "cursor-1");
+    });
+  });
+
+  describe("mutations", () => {
+    it("delete with dryRun reports the item count, deletes nothing and recommends the real delete", async () => {
+      const outcome = (await executeManageProject({
+        action: "delete",
+        projectId: "PVT_1",
+        dryRun: true,
+      })) as {
+        ok: boolean;
+        data: { dryRun: boolean; itemCount: number };
+        nextActions: Array<{ args: unknown; effect: string }>;
+      };
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.data).toMatchObject({ dryRun: true, itemCount: 3 });
+      expect(projectRepo.delete).not.toHaveBeenCalled();
+      expect(outcome.nextActions[0].effect).toBe("destructive");
+      expect(manageProjectTool.schema.safeParse(outcome.nextActions[0].args).success).toBe(true);
+    });
+
+    it("delete of a project that does not exist is refused by the dry run too", async () => {
+      await expect(
+        executeManageProject({ action: "delete", projectId: "PVT_404", dryRun: true })
+      ).rejects.toThrow(/PVT_404/);
+      expect(projectRepo.delete).not.toHaveBeenCalled();
+    });
+
+    it("update with nothing to change is a refusal and writes nothing; update never changes the state", async () => {
+      expect(await executeManageProject({ action: "update", projectId: "PVT_1" })).toMatchObject({
+        ok: false,
+        code: "NOTHING_TO_UPDATE",
+      });
+      expect(projectRepo.update).not.toHaveBeenCalled();
+
+      await executeManageProject({ action: "update", projectId: "PVT_1", title: "Renamed" });
+      expect(projectRepo.update.mock.calls[0][1]).not.toHaveProperty("status");
+    });
+
+    it("close and reopen are explicit state changes", async () => {
+      await executeManageProject({ action: "close", projectId: "PVT_1" });
+      await executeManageProject({ action: "reopen", projectId: "PVT_1" });
+
+      expect(projectRepo.update.mock.calls.map((c) => c[1].status)).toEqual([
+        ResourceStatus.CLOSED,
+        ResourceStatus.ACTIVE,
+      ]);
+    });
+
+    it("create_view defaults to the table layout", async () => {
+      const outcome = (await executeManageProject({
+        action: "create_view",
+        projectId: "PVT_1",
+        name: "Pool",
+      })) as { data: { layout: string } };
+
+      expect(projectRepo.createView).toHaveBeenCalledWith("PVT_1", "Pool", "table");
+      expect(outcome.data.layout).toBe("table");
+    });
+
+    it("set_field_value recommends reading the value back, and the call is valid", async () => {
+      const outcome = (await executeManageProject({
+        action: "set_field_value",
+        projectId: "PVT_1",
+        itemId: "PVTI_1",
+        fieldId: "PVTSSF_1",
+        value: "Done",
+      })) as { ok: boolean; nextActions: Array<{ args: unknown; effect: string }> };
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.nextActions[0].effect).toBe("read");
+      expect(manageProjectTool.schema.safeParse(outcome.nextActions[0].args).success).toBe(true);
+    });
+
+    it("link_to_repo defaults to the configured repository", async () => {
+      const outcome = (await executeManageProject({
+        action: "link_to_repo",
+        projectId: "PVT_1",
+      })) as { data: { nameWithOwner: string } };
+
+      expect(linkingRepo.linkRepository).toHaveBeenCalledWith("PVT_1", "acme", "app");
+      expect(outcome.data.nameWithOwner).toBe("acme/app");
+    });
+  });
+
+  describe("input contract", () => {
+    it("agent field setup lives in agent_manage only: manage_project no longer has it", () => {
+      expect(
+        manageProjectTool.schema.safeParse({ action: "setup_agent_fields", projectId: "PVT_1" })
+          .success
+      ).toBe(false);
+    });
+
+    it("update no longer accepts the closed/status/shortDescription spellings; the message names the valid ones", () => {
+      const message = explainInvalidCall(manageProjectTool, {
+        action: "update",
+        projectId: "PVT_1",
+        closed: true,
+      });
+
+      expect(message).toContain("Unknown parameter 'closed'");
+      expect(message).toContain("visibility");
+    });
+
+    it("requires the per-action parameters", () => {
+      expect(
+        explainInvalidCall(manageProjectTool, { action: "add_item", projectId: "PVT_1" })
+      ).toContain("Missing required parameter 'contentId'");
+    });
+
+    it("set_collaborators needs at least one collaborator", () => {
+      expect(
+        manageProjectTool.schema.safeParse({
+          action: "set_collaborators",
+          projectId: "PVT_1",
+          collaborators: [],
+        }).success
+      ).toBe(false);
+    });
+  });
+});

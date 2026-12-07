@@ -1,78 +1,109 @@
-import type { ManageWorkflowsArgs } from "../../../schemas/workflow-schemas";
-import { createGitHubFactory } from "../../../tool-factory";
+import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { WorkflowService } from "../../../../../services/WorkflowService";
+import {
+  GitHubWorkflowRepository,
+  type Workflow,
+  type WorkflowRun,
+} from "../../../../github/repositories/GitHubWorkflowRepository";
+import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
+import { getRepoFactory } from "../../shared/services";
+import { type ManageWorkflowsArgs, manageWorkflowsTool } from "./schema";
 
-/**
- * Routes `manage_workflows` compound-tool actions to the GitHub Actions REST
- * endpoints directly via Octokit — workflow orchestration has no
- * ProjectManagementService facade counterpart, unlike the core PM tools.
- */
+const workflowSummary = ({ id, name, path, state }: Workflow) => ({ id, name, path, state });
+
+const runSummary = ({
+  id,
+  name,
+  status,
+  conclusion,
+  branch,
+  event,
+  runNumber,
+  createdAt,
+  url,
+}: WorkflowRun) => ({ id, name, status, conclusion, branch, event, runNumber, createdAt, url });
+
+/** Self-constructed per call (ADR-006): the target repository can differ per call. */
+function workflowService(args: { owner?: string; repo?: string }): WorkflowService {
+  const factory = getRepoFactory(args);
+  return new WorkflowService(
+    new GitHubWorkflowRepository(factory.getOctokit(), factory.getConfig())
+  );
+}
+
+const refused = (result: { code: string; message: string }): ActionOutcome<never> =>
+  failedOutcome(result.code, { state: { message: result.message } });
+
 export async function executeManageWorkflows(args: ManageWorkflowsArgs): Promise<unknown> {
-  const { action, owner, repo, workflowId, runId, ref, inputs, status, branch, limit, page } = args;
-  const factory = createGitHubFactory(owner, repo);
-  const octokit = factory.getOctokit();
-  const { owner: repoOwner, repo: repoName } = factory.getConfig();
-  const repoParams = { owner: repoOwner, repo: repoName };
+  const svc = workflowService(args);
+  const scope = {
+    ...(args.owner ? { owner: args.owner } : {}),
+    ...(args.repo ? { repo: args.repo } : {}),
+  };
 
-  switch (action) {
+  switch (args.action) {
     case "list_workflows": {
-      const { data } = await octokit.rest.actions.listRepoWorkflows({
-        ...repoParams,
-        per_page: limit,
-        page,
-      });
-      return data;
+      const page = await svc.listWorkflowsPage({ limit: args.limit, cursor: args.cursor });
+      return projectList(page, args.view, workflowSummary);
     }
-
     case "trigger_dispatch": {
-      if (!workflowId) throw new Error("workflowId is required for trigger_dispatch");
-      if (!ref) throw new Error("ref is required for trigger_dispatch");
-      await octokit.rest.actions.createWorkflowDispatch({
-        ...repoParams,
-        workflow_id: workflowId,
-        ref,
-        inputs,
+      const result = await svc.triggerDispatch({
+        workflowId: args.workflowId,
+        ref: args.ref,
+        inputs: args.inputs,
       });
-      return { success: true, workflowId, ref };
+      if (!result.ok) return refused(result);
+      return okOutcome(result.value, {
+        nextActions: [
+          nextAction(
+            manageWorkflowsTool,
+            { action: "list_runs", workflowId: args.workflowId, branch: args.ref, ...scope },
+            "Find the run that was just requested (it may take a few seconds to appear)"
+          ),
+        ],
+      });
     }
-
-    case "get_run": {
-      if (!runId) throw new Error("runId is required for get_run");
-      const { data } = await octokit.rest.actions.getWorkflowRun({ ...repoParams, run_id: runId });
-      return data;
-    }
-
+    case "get_run":
+      return svc.getRun(args.runId);
     case "list_runs": {
-      if (!workflowId) throw new Error("workflowId is required for list_runs");
-      const { data } = await octokit.rest.actions.listWorkflowRuns({
-        ...repoParams,
-        workflow_id: workflowId,
-        status,
-        branch,
-        per_page: limit,
-        page,
+      const page = await svc.listRunsPage({
+        workflowId: args.workflowId,
+        status: args.status,
+        branch: args.branch,
+        limit: args.limit,
+        cursor: args.cursor,
       });
-      return data;
+      return projectList(page, args.view, runSummary);
     }
-
     case "get_run_logs": {
-      if (!runId) throw new Error("runId is required for get_run_logs");
-      const response = await octokit.rest.actions.downloadWorkflowRunLogs({
-        ...repoParams,
-        run_id: runId,
-      });
-      // GitHub responds with a redirect to a time-limited archive URL;
-      // Octokit follows it and exposes the resolved location as `response.url`.
-      return { url: response.url };
+      const result = await svc.getRunLogsUrl(args.runId);
+      return result.ok ? okOutcome(result.value) : refused(result);
     }
-
     case "cancel_run": {
-      if (!runId) throw new Error("runId is required for cancel_run");
-      await octokit.rest.actions.cancelWorkflowRun({ ...repoParams, run_id: runId });
-      return { success: true, runId };
+      const result = await svc.cancelRun(args.runId, { dryRun: args.dryRun });
+      if (!result.ok) return refused(result);
+      const { value } = result;
+      return okOutcome(value, {
+        nextActions:
+          value.dryRun && value.wouldCancel
+            ? [
+                nextAction(
+                  manageWorkflowsTool,
+                  { action: "cancel_run", runId: args.runId, dryRun: false, ...scope },
+                  `Cancel run ${args.runId} (${value.run.status})`
+                ),
+              ]
+            : [
+                nextAction(
+                  manageWorkflowsTool,
+                  { action: "get_run", runId: args.runId, ...scope },
+                  "Check the run's status"
+                ),
+              ],
+      });
     }
-
     default:
-      unknownAction("manage_workflows", action);
+      return unknownAction("manage_workflows", (args as { action: string }).action);
   }
 }

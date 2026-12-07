@@ -25,6 +25,20 @@ const compound: Partial<ToolDefinition<unknown>> = {
   description: "t",
   schema: z.object({ action: z.string(), agentId: z.string().optional() }),
   annotations: { readOnlyHint: false, destructiveHint: true },
+  // Every real compound tool declares the effect of each action (defineAction).
+  actionEffects: {
+    get: "read",
+    list: "read",
+    search: "read",
+    get_budget: "read",
+    validate_work_product: "read",
+    create: "write",
+    update_issue: "write",
+    add_comment: "write",
+    delete: "destructive",
+    remove_sub_issue: "destructive",
+    merge: "destructive",
+  },
 };
 
 function setup(options: {
@@ -83,6 +97,13 @@ describe("read-only mode", () => {
       expect(execute).toHaveBeenCalledOnce();
     }
   );
+
+  it("refuses an action the tool never declared an effect for, instead of guessing it is a read", async () => {
+    const { dispatcher, execute } = setup({ policy: readOnly });
+    const result = await dispatcher.dispatch("manage_issues", { action: "get_everything" });
+    expect(result.isError).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it("audits the refused write attempt as an error with its actor", async () => {
     const { dispatcher, records } = setup({ policy: readOnly });

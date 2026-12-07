@@ -1,3 +1,4 @@
+import { connectionAfterFromCursor, type ListResult, listFromConnection } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { type ResourceStatus, ResourceType } from "../domain/resource-types";
 import type { Issue } from "../domain/types";
@@ -10,6 +11,7 @@ import type {
 } from "../infrastructure/github/repositories/GitHubSubIssueRepository";
 import type {
   ParentIssueResult,
+  SubIssueListItem,
   SubIssueListResult,
   SubIssueResult,
 } from "../infrastructure/github/repositories/types";
@@ -93,6 +95,29 @@ export class SubIssueService {
       const repo = this.subIssueRepo;
       const issueId = await repo.getIssueNodeId(issueNumber);
       return repo.listSubIssues(issueId, first, after);
+    });
+  }
+
+  /**
+   * One page of a parent issue's sub-issues as a `ListResult`. `cursor` is the
+   * `pageInfo.nextCursor` of the previous page (foreign or malformed:
+   * `ValidationError`); `total` is the number of sub-issues, reported on the
+   * first page. `position` is the index within the page.
+   */
+  async listSubIssuesPage(
+    issueNumber: number,
+    options: { limit: number; cursor?: string }
+  ): Promise<ListResult<SubIssueListItem>> {
+    return safeCall(async () => {
+      const after = connectionAfterFromCursor(options.cursor);
+      const repo = this.subIssueRepo;
+      const issueId = await repo.getIssueNodeId(issueNumber);
+      const page = await repo.listSubIssues(issueId, options.limit, after);
+      return listFromConnection(
+        { nodes: page.subIssues, pageInfo: page.pageInfo, totalCount: page.totalCount },
+        (subIssue) => subIssue,
+        { cursor: options.cursor }
+      );
     });
   }
 

@@ -1,16 +1,22 @@
 # MCP Tools Reference
 
-This document provides comprehensive documentation for the <!-- count:tools -->21<!-- /count --> compound MCP tools exposed by the MCP GitHub Project Manager. Each compound tool groups related actions behind a single `action` parameter, reducing tool-selection overhead for AI agents while preserving full access to all <!-- count:actions -->175<!-- /count --> underlying operations.
+This document provides comprehensive documentation for the <!-- count:tools -->21<!-- /count --> compound MCP tools exposed by the MCP GitHub Project Manager. Each compound tool groups related actions behind a single `action` parameter, reducing tool-selection overhead for AI agents while preserving full access to all <!-- count:actions -->191<!-- /count --> underlying operations.
 
 > This file is the **reference** for the tool surface. The README links here rather
 > than duplicating it.
+>
+> How tools are called (strict per-action inputs, `owner`/`repo` scoping, `dryRun` / `apply`,
+> `idempotencyKey`) and what they answer (`ListResult`, `ActionOutcome`, `nextActions`, error
+> codes) is defined once in
+> [architecture.md, Response contract and calling conventions](architecture.md#response-contract-and-calling-conventions).
+> The tables below list only each action's parameters.
 
 ## Overview
 
 | Metric | Value |
 |--------|-------|
 | Compound Tools | <!-- count:tools -->21<!-- /count --> |
-| Total Actions | <!-- count:actions -->175<!-- /count --> |
+| Total Actions | <!-- count:actions -->191<!-- /count --> |
 | MCP SDK | `@modelcontextprotocol/server` v2 (2026-07-28 spec) |
 | All tools have | Behavior annotations, an `action` parameter, and a JSON Schema input |
 
@@ -26,7 +32,7 @@ and writes is annotated for the strongest behaviour it allows.
 | Annotation | Meaning | Tools |
 |------------|---------|-------|
 | `readOnlyHint: true` | The tool only reads | `discover_tools`, `analytics` |
-| `destructiveHint: true` | The tool can permanently delete data | `manage_project`, `manage_issues`, `manage_milestones`, `manage_automation`, `manage_branches`, `manage_releases`, `manage_workflows`, `agent_manage` |
+| `destructiveHint: true` | The tool can permanently delete data | `manage_project`, `manage_issues`, `manage_prs`, `manage_milestones`, `manage_automation`, `manage_branches`, `manage_releases`, `manage_workflows`, `agent_manage` |
 | `idempotentHint: true` | Safe to retry | `discover_tools`, `system`, `analytics` |
 | `openWorldHint: true` | Makes external calls | every tool that talks to GitHub or an AI provider |
 
@@ -47,9 +53,10 @@ business logic.
 | Parameter | Where | Behaviour |
 |-----------|-------|-----------|
 | `idempotencyKey` | create actions: `manage_issues` (`create`, `add_sub_issue`, `create_draft`, `create_comment`), `manage_milestones` (`create`), `manage_project` (`create_field`), `manage_sprints` (`create`) | A repeat with the same key and the same arguments within 24 h returns the original result flagged `replayed: true` instead of creating a duplicate. The same key with different arguments is rejected. A result that has aged out of memory is recovered from the mutation audit log as a summary. Ignored by every other action. |
-| `cursor` / `nextCursor` | list actions that page: `manage_project` (`list_templates`, `list_linked_repos`, `list_linked_teams`, `filter_items`), `manage_issues` (`search_advanced`, `list_sub_issues`), `manage_status_updates` (`list`) | Pagination is additive: the response keeps `pageInfo` and gains `nextCursor` (`null` on the last page). Pass it back as `cursor` to fetch the next page. |
+| `limit` / `cursor` / `view` | every list action | One paging vocabulary: `pageInfo.nextCursor` of a `ListResult` goes back as `cursor`; see the response contract. |
+| `owner` / `repo` | repository-scoped actions of `manage_issues`, `manage_prs`, `manage_milestones`, `manage_labels`, `manage_branches`, `manage_releases`, `manage_workflows`, `manage_sprints` (`create`, `add_issues`, `remove_issues`, `plan`), `ai_analyze` (`enrich_issue`, `enrich_bulk`, `triage_issue`, `triage_all`), `manage_project` (`link_to_repo`, `unlink_from_repo`) | Target a repository other than the configured `GITHUB_OWNER`/`GITHUB_REPO`. A missing `owner` defaults to `GITHUB_OWNER`, a missing `repo` to `GITHUB_REPO`. The repository must be the configured one or match `GITHUB_REPO_ALLOWLIST` (`owner/repo`, `owner/*`); otherwise the call is refused before any request with `isError` and `_meta.error.code` `REPO_NOT_ALLOWED` (plus `repo` and the `allowed` list). One client per repository keeps its own rate-limit budget. `agent_work` / `agent_manage` and `ai_generate` / `ai_plan` stay single-repository (registry, claims, budgets and stored PRDs live on the configured repository) and reject `owner`/`repo`. |
 | `confirm` | `manage_sprints` `delete` | Required to be `true`; without it the delete is refused with an explanatory error. |
-| `_meta.schemaVersion` | every tool in `tools/list` | Semver of the tool's input contract (all `1.0.0`). Pinned by a snapshot test, so a schema change must bump the version. |
+| `_meta.schemaVersion` | every tool in `tools/list` | Semver of the tool's input contract (per tool, `schema-version.ts`). Pinned by a snapshot test, so a schema change must bump the version. |
 
 ### Tool Selection via `MCP_TOOL_GROUPS`
 
@@ -73,7 +80,7 @@ tool — including the `system` tool — is subject to the filter.
 
 | Group | Tools in the group |
 |-------|--------------------|
-| `core` | `manage_project`, `manage_issues`, `manage_prs`, `manage_milestones`, `manage_sprints`, `manage_labels`, `manage_automation`, `manage_iterations`, `manage_status_updates`, `manage_branches`, `manage_releases`, `manage_workflows`, `analytics` |
+| `core` | `manage_project`, `manage_issues`, `manage_prs`, `manage_milestones`, `manage_sprints`, `manage_labels`, `manage_automation`, `manage_status_updates`, `manage_branches`, `manage_releases`, `manage_workflows`, `analytics` |
 | `ai` | `ai_generate`, `ai_analyze`, `ai_plan` |
 | `agents` | `agent_work`, `agent_manage` |
 | `events` | `manage_events` |
@@ -83,85 +90,79 @@ tool — including the `system` tool — is subject to the filter.
 
 ## Compound Tools
 
-1. [manage_project](#manage_project) (38 actions)
+1. [manage_project](#manage_project) (37 actions)
 2. [manage_issues](#manage_issues) (22 actions)
 3. [manage_prs](#manage_prs) (7 actions)
 4. [manage_milestones](#manage_milestones) (7 actions)
-5. [manage_sprints](#manage_sprints) (9 actions)
+5. [manage_sprints](#manage_sprints) (13 actions)
 6. [manage_labels](#manage_labels) (2 actions)
 7. [manage_automation](#manage_automation) (3 actions)
-8. [manage_iterations](#manage_iterations) (5 actions)
-9. [manage_events](#manage_events) (3 actions)
-10. [manage_status_updates](#manage_status_updates) (3 actions)
-11. [ai_generate](#ai_generate) (9 actions)
-12. [ai_analyze](#ai_analyze) (8 actions)
-13. [ai_plan](#ai_plan) (6 actions)
-14. [agent_work](#agent_work) (12 actions)
-15. [agent_manage](#agent_manage) (18 actions)
-16. [system](#system) (2 actions)
-17. [discover_tools](#discover_tools) (meta-tool)
-18. [manage_workflows](#manage_workflows) (6 actions)
-19. [manage_releases](#manage_releases) (6 actions)
-20. [manage_branches](#manage_branches) (4 actions)
-21. [analytics](#analytics) (5 actions)
+8. [manage_events](#manage_events) (3 actions)
+9. [manage_status_updates](#manage_status_updates) (3 actions)
+10. [ai_generate](#ai_generate) (10 actions)
+11. [ai_analyze](#ai_analyze) (8 actions)
+12. [ai_plan](#ai_plan) (7 actions)
+13. [agent_work](#agent_work) (13 actions)
+14. [agent_manage](#agent_manage) (21 actions)
+15. [system](#system) (4 actions)
+16. [discover_tools](#discover_tools) (meta-tool)
+17. [manage_workflows](#manage_workflows) (6 actions)
+18. [manage_releases](#manage_releases) (6 actions)
+19. [manage_branches](#manage_branches) (4 actions)
+20. [analytics](#analytics) (10 actions)
+21. [insights](#insights) (5 actions)
 
 ---
 
 ## manage_project
 
-Manage GitHub Projects v2: create, configure, and organize projects with fields, views, items, templates, and linking.
+Manage GitHub Projects v2: projects, fields, views, items, templates and linking. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones. Lists take `limit`, `cursor` and `view` (`summary` default | `detail`) and return a `ListResult` `{items, total?, pageInfo {hasMore, nextCursor?}, truncated, view}`; pass `pageInfo.nextCursor` back as `cursor` for the next page (a cursor is opaque and only valid for the action that produced it). Mutations return an `ActionOutcome` `{ok, code?, state?, data, failures?, nextActions}`; `get` actions return the entity itself and a missing entity is an error.
 
-**Action enum:** `create` | `list` | `get` | `update` | `delete` | `get_readme` | `update_readme` | `create_field` | `list_fields` | `update_field` | `create_view` | `list_views` | `update_view` | `delete_view` | `add_item` | `remove_item` | `list_items` | `archive_item` | `unarchive_item` | `set_field_value` | `get_field_value` | `clear_field_value` | `close` | `reopen` | `mark_as_template` | `unmark_as_template` | `copy_from_template` | `list_templates` | `link_to_repo` | `unlink_from_repo` | `link_to_team` | `unlink_from_team` | `list_linked_repos` | `list_linked_teams` | `update_item_position` | `filter_items` | `setup_agent_fields` | `set_collaborators`
-
-### Common Parameters
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| action | string | Yes | The operation to perform |
-| projectId | string | Most actions | Project ID (not required for `create`, `list`, `list_templates`) |
+**Action enum:** `create` | `list` | `get` | `update` | `delete` | `close` | `reopen` | `get_readme` | `update_readme` | `create_field` | `list_fields` | `update_field` | `create_view` | `list_views` | `update_view` | `delete_view` | `add_item` | `remove_item` | `list_items` | `filter_items` | `archive_item` | `unarchive_item` | `update_item_position` | `set_field_value` | `get_field_value` | `clear_field_value` | `mark_as_template` | `unmark_as_template` | `copy_from_template` | `list_templates` | `link_to_repo` | `unlink_from_repo` | `link_to_team` | `unlink_from_team` | `list_linked_repos` | `list_linked_teams` | `set_collaborators`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `title` (req), `owner` (req; user or organization login that owns the project), `shortDescription`, `visibility` | Create a new project |
-| `list` | `status`, `limit` | List projects |
-| `get` | `projectId` (req) | Get project details |
-| `update` | `projectId` (req), `title`, `shortDescription`, `visibility`, `closed` (`true` closes, `false` reopens) or `status` (`"closed"` closes; `"active"`/`"open"` reopens; anything else is an error) | Update project |
-| `delete` | `projectId` (req) | Delete project (destructive) |
-| `get_readme` | `projectId` (req) | Get project README |
-| `update_readme` | `projectId` (req), `readme` (req) | Update project README |
-| `create_field` | `projectId` (req), `name` (req), `type` (req), `description`, `options` | Create custom field — `type` is one of `text`, `number`, `date`, `single_select`, `multi_select`, `iteration` |
-| `list_fields` | `projectId` (req) | List project fields |
-| `update_field` | `projectId` (req), `fieldId` (req), `name`, `options` | Update field |
-| `create_view` | `projectId` (req), `name` (req), `layout` (req), `groupByField`, `sortByField`, `filterQuery` | Create view — `layout` is one of `board`, `table`, `roadmap` |
-| `list_views` | `projectId` (req), `name`, `viewId` | List views, with the configuration GitHub stores for each view — `name` / `viewId` narrow the result to a single view |
-| `update_view` | `projectId` (req), `viewId` (req), `layout` | Update view — `layout` is one of `board`, `table`, `roadmap` |
-| `delete_view` | `projectId` (req), `viewId` (req) | Delete view |
-| `add_item` | `projectId` (req), `contentId` (req) | Add issue/PR to project |
-| `remove_item` | `projectId` (req), `itemId` (req) | Remove item |
-| `list_items` | `projectId` (req), `limit` | List project items |
-| `archive_item` | `projectId` (req), `itemId` (req) | Archive item |
-| `unarchive_item` | `projectId` (req), `itemId` (req) | Unarchive item |
-| `set_field_value` | `projectId` (req), `itemId` (req), `fieldId` (req), `value` (req) | Set field value |
-| `get_field_value` | `projectId` (req), `itemId` (req), `fieldId` (req) | Get field value |
-| `clear_field_value` | `projectId` (req), `itemId` (req), `fieldId` (req) | Clear field value |
-| `close` | `projectId` (req) | Close project |
-| `reopen` | `projectId` (req) | Reopen project |
-| `mark_as_template` | `projectId` (req) | Mark as template |
-| `unmark_as_template` | `projectId` (req) | Unmark as template |
-| `copy_from_template` | `templateProjectId` (req), `title` (req), `owner` (req) | Copy from template |
-| `list_templates` | `cursor` | List available templates |
-| `link_to_repo` | `projectId` (req), `repoId` (req) | Link project to repo |
-| `unlink_from_repo` | `projectId` (req), `repoId` (req) | Unlink from repo |
-| `link_to_team` | `projectId` (req), `teamId` (req) | Link to team |
-| `unlink_from_team` | `projectId` (req), `teamId` (req) | Unlink from team |
-| `list_linked_repos` | `projectId` (req), `cursor` | List linked repos |
-| `list_linked_teams` | `projectId` (req), `cursor` | List linked teams |
-| `update_item_position` | `projectId` (req), `itemId` (req), `position` (req) | Reorder item |
-| `filter_items` | `projectId` (req), `filterQuery` (req), `cursor` | Filter items |
-| `setup_agent_fields` | `projectId` (req) | Provision agent orchestration fields |
-| `set_collaborators` | `projectId` (req), `collaborators` (req), `org` | Set the roles of a project's collaborators — one entry per user or team |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `create` | write | `title` (req), `description`, `owner`, `visibility` | Create a project (private by default) for the owner, linked to the configured repository when it belongs to the same owner, and return it |
+| `list` | read | `status`, `limit`, `cursor`, `view` | List the repository's projects, newest first, one page at a time (id, number, title, status, url); status is applied while the page is filled |
+| `get` | read | `projectId` (req) | Get one project: title, description, status, url, dates |
+| `update` | write | `projectId` (req), `title`, `description`, `visibility` | Change a project's title, description or visibility and return it (close / reopen change its state); no field given is ok:false NOTHING_TO_UPDATE |
+| `delete` | destructive | `projectId` (req), `dryRun` | Delete a project and all its items irreversibly; with dryRun:true nothing is deleted and the answer says how many items it holds |
+| `close` | write | `projectId` (req) | Close a project (hidden from the active list, kept for reference) and return it |
+| `reopen` | write | `projectId` (req) | Reopen a closed project and return it |
+| `get_readme` | read | `projectId` (req) | Get a project's README (markdown) |
+| `update_readme` | write | `projectId` (req), `readme` (req) | Replace a project's README |
+| `create_field` | write | `projectId` (req), `name` (req), `type` (req), `options`, `idempotencyKey` | Add a custom field to a project and return it (single_select / multi_select need options); a name already in use is refused by GitHub — list_fields first |
+| `list_fields` | read | `projectId` (req), `view` | List every field of a project (id, name, type; options with view detail); the list is complete |
+| `update_field` | write | `projectId` (req), `fieldId` (req), `name`, `options` | Rename a field and/or replace the options of a single_select field (options REPLACE the current list) and return it |
+| `create_view` | write | `projectId` (req), `name` (req), `layout` | Create a view in a project (layout board, table or roadmap; table when omitted) and return it; GitHub's API cannot set the view's filter or sorting |
+| `list_views` | read | `projectId` (req), `name`, `viewId`, `view` | List a project's views (id, name, layout; filter and grouping with view detail), optionally narrowed by name or id; the list is complete |
+| `update_view` | write | `projectId` (req), `viewId` (req), `name`, `layout` | Rename a view and/or change its layout and return it |
+| `delete_view` | destructive | `projectId` (req), `viewId` (req) | Delete a view from a project (items are not affected) |
+| `add_item` | write | `projectId` (req), `contentId` (req), `contentType` (req) | Add an existing issue or pull request to a project and return the item (it can take a few seconds to show up in list_items) |
+| `remove_item` | destructive | `projectId` (req), `itemId` (req) | Remove an item from a project (the issue or pull request itself stays) |
+| `list_items` | read | `projectId` (req), `limit`, `cursor`, `view` | List a project's items with their field values, one page at a time (id, title, content type, fields by name) |
+| `filter_items` | read | `projectId` (req), `filter` (req), `limit`, `cursor`, `view` | List a project's items that match status / labels / assignee / type, one page at a time; GitHub cannot filter server-side, so the filter runs on each fetched page and a page may hold fewer than `limit` items while hasMore is true |
+| `archive_item` | write | `projectId` (req), `itemId` (req) | Archive a project item (hidden, recoverable with unarchive_item) |
+| `unarchive_item` | write | `projectId` (req), `itemId` (req) | Restore an archived project item |
+| `update_item_position` | write | `projectId` (req), `itemId` (req), `afterId` | Move an item within a project: after afterId, or to the first position when omitted |
+| `set_field_value` | write | `projectId` (req), `itemId` (req), `fieldId` (req), `value` (req) | Set one field of an item: text/date as a string, number as a number, single_select as the option name or id, multi_select as an array of names or ids, iteration as {iterationId} |
+| `get_field_value` | read | `projectId` (req), `itemId` (req), `fieldId` (req) | Get one field's value of an item (value is null when unset) |
+| `clear_field_value` | write | `projectId` (req), `itemId` (req), `fieldId` (req) | Clear one field's value of an item |
+| `mark_as_template` | write | `projectId` (req) | Flag an organization project as a template (user-owned projects cannot be templates) |
+| `unmark_as_template` | write | `projectId` (req) | Remove the template flag of an organization project |
+| `copy_from_template` | write | `projectId` (req), `targetOwner` (req), `title` (req), `includeDraftIssues` | Create a new project for an organization as a copy of a template project and return it |
+| `list_templates` | read | `org`, `limit`, `cursor`, `view` | List an organization's template projects, one page at a time; GitHub lists all projects and templates are picked out of each page, so a page may hold fewer than `limit` while hasMore is true |
+| `link_to_repo` | write | `projectId` (req), `owner`, `repo` | Link a project to a repository (the configured one unless owner/repo are given) and return the repository |
+| `unlink_from_repo` | destructive | `projectId` (req), `owner`, `repo` | Unlink a project from a repository; sprints, issue listing and task checkout find projects through this link |
+| `link_to_team` | write | `projectId` (req), `teamSlug` (req), `org` | Link a project to an organization team and return the team |
+| `unlink_from_team` | destructive | `projectId` (req), `teamSlug` (req), `org` | Unlink a project from an organization team |
+| `list_linked_repos` | read | `projectId` (req), `limit`, `cursor`, `view` | List the repositories a project is linked to, one page at a time |
+| `list_linked_teams` | read | `projectId` (req), `limit`, `cursor`, `view` | List the teams a project is linked to, one page at a time (organization projects only) |
+| `set_collaborators` | write | `projectId` (req), `collaborators` (req), `org` | Grant project roles (ADMIN, WRITER, READER or NONE to revoke) to users and teams; GitHub has no read path for roles, so the answer lists what was granted |
+
+`org` defaults to the configured owner; `owner`/`repo` on `link_to_repo` / `unlink_from_repo` default to the configured repository. Agent field setup (`setup_agent_fields`) is not part of this tool: use `agent_manage` `setup_fields`.
 
 ### Field Types and View Layouts
 
@@ -238,8 +239,12 @@ one view.
 // Create a project
 {"tool": "manage_project", "arguments": {"action": "create", "title": "Backend API", "owner": "myorg", "visibility": "public"}}
 
-// List projects
+// List active projects, then the next page
 {"tool": "manage_project", "arguments": {"action": "list", "status": "active", "limit": 20}}
+{"tool": "manage_project", "arguments": {"action": "list", "status": "active", "limit": 20, "cursor": "<pageInfo.nextCursor>"}}
+
+// Preview a delete, then delete
+{"tool": "manage_project", "arguments": {"action": "delete", "projectId": "PVT_kwDOAB...", "dryRun": true}}
 
 // Create a custom field
 {"tool": "manage_project", "arguments": {"action": "create_field", "projectId": "PVT_kwDOAB...", "name": "Priority", "type": "single_select", "options": [{"name": "P0", "color": "red"}, {"name": "P1", "color": "yellow"}, {"name": "P2", "color": "green"}]}}
@@ -249,77 +254,78 @@ one view.
 
 ## manage_issues
 
-Manage GitHub issues: CRUD, comments, draft issues, advanced search, and sub-issue hierarchy.
+Manage GitHub issues: CRUD, comments, draft issues, search, sub-issues and blockers. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones. Lists take `limit`, `cursor` and `view` (`summary` default | `detail`) and return a `ListResult` `{items, total?, pageInfo {hasMore, nextCursor?}, truncated, view}`; pass `pageInfo.nextCursor` back as `cursor` for the next page (a cursor is opaque and only valid for the action that produced it). Mutations return an `ActionOutcome` `{ok, code?, state?, data, failures?, nextActions}`; `get` actions return the entity itself and a missing entity is an error.
 
-**Action enum:** `create` | `list` | `get` | `update` | `create_comment` | `update_comment` | `delete_comment` | `list_comments` | `create_draft` | `update_draft` | `delete_draft` | `convert_draft` | `search_advanced` | `add_sub_issue` | `list_sub_issues` | `get_parent_issue` | `reprioritize_sub_issue` | `remove_sub_issue` | `list_dependencies` | `add_blocker` | `remove_blocker` | `list_issue_types`
+`issueId` is the issue number as a string (e.g. `"42"`); `issueNumber` actions take a number.
 
-### Common Parameters
+Every issue, comment, sub-issue, dependency and issue-type action takes optional `owner` and `repo` to target another repository (default: the configured one); a repository outside `GITHUB_REPO_ALLOWLIST` is refused with `REPO_NOT_ALLOWED`. `search_advanced` names repositories in its query (`repo:o/r`), and the project-board draft actions are scoped by `projectId`.
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| action | string | Yes | The operation to perform |
-| owner | string | Most | Repository owner |
-| repo | string | Most | Repository name |
+**Action enum:** `create` | `list` | `get` | `update` | `search_advanced` | `create_comment` | `update_comment` | `delete_comment` | `list_comments` | `create_draft` | `update_draft` | `delete_draft` | `convert_draft` | `add_sub_issue` | `list_sub_issues` | `get_parent_issue` | `reprioritize_sub_issue` | `remove_sub_issue` | `list_dependencies` | `add_blocker` | `remove_blocker` | `list_issue_types`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `title` (req), `body`, `labels`, `assignees`, `milestone`, `idempotencyKey` | Create issue |
-| `list` | `state`, `labels`, `milestone`, `assignee`, `limit` | List issues. Returns `{items, totalCount, truncated}`; `totalCount` is for the same filters and `truncated` is true when more issues exist than `limit` returned |
-| `get` | `issueNumber` (req) | Get issue details |
-| `update` | `issueNumber` (req), `title`, `body`, `state`, `labels`, `assignees`, `milestone` | Update issue |
-| `create_comment` | `issueNumber` (req), `body` (req) | Add comment |
-| `update_comment` | `commentId` (req), `body` (req) | Update comment |
-| `delete_comment` | `commentId` (req) | Delete comment (destructive) |
-| `list_comments` | `issueNumber` (req) | List comments |
-| `create_draft` | `projectId` (req), `title` (req), `body`, `assigneeIds` | Create draft issue; returns `itemId` (PVTI_…) and `draftIssueId` (DI_…) |
-| `update_draft` | `draftIssueId` (req, DI_…), `title`, `body`, `assigneeIds` | Update draft |
-| `delete_draft` | `projectId` (req), `itemId` (req, PVTI_…) | Delete draft (deletes its project item) |
-| `convert_draft` | `itemId` (req, PVTI_…), `owner` (req), `repo` (req) | Convert draft to issue |
-| `search_advanced` | `query` (req), `limit`, `cursor` | Advanced search |
-| `add_sub_issue` | `issueNumber` (req), `subIssueNumber` (req), `idempotencyKey` | Add sub-issue |
-| `list_sub_issues` | `issueNumber` (req), `cursor` | List sub-issues |
-| `get_parent_issue` | `issueNumber` (req) | Get parent issue |
-| `reprioritize_sub_issue` | `issueNumber` (req), `subIssueNumber` (req), `position` (req) | Reorder sub-issue |
-| `remove_sub_issue` | `issueNumber` (req), `subIssueNumber` (req) | Remove sub-issue |
-| `list_dependencies` | `issueId` (req), `dependencyDirection` | The native "blocked by" edges — `blocked_by` (default) lists the issues that block this one, `blocking` the ones it blocks |
-| `add_blocker` | `issueId` (req), `blockingIssueId` (req) | Make an issue blocked by another one (native edge) |
-| `remove_blocker` | `issueId` (req), `blockingIssueId` (req) | Remove a native "blocked by" edge |
-| `list_issue_types` | — | The issue types the organization defines (native issue types) |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `create` | write | `title` (req), `description`, `milestoneId`, `assignees`, `labels`, `priority`, `type`, `owner`, `repo`, `idempotencyKey` | Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create) |
+| `list` | read | `status`, `milestone`, `labels`, `assignee`, `owner`, `repo`, `sort`, `direction`, `limit`, `cursor`, `view` | List issues, one page at a time, filtered and ordered by GitHub (number, title, status, labels, assignees, milestone); milestone and assignee accept 'none' (has none) and '*' (has any) |
+| `get` | read | `issueId` (req), `owner`, `repo` | Get one issue with its body, labels, assignees, milestone and native type/dependencies |
+| `update` | write | `issueId` (req), `title`, `description`, `status`, `milestoneId`, `assignees`, `labels`, `type`, `owner`, `repo` | Change an issue and return it; only the fields given change (labels and assignees REPLACE the current set, status closed closes it, milestoneId null removes the milestone); no field given is ok:false NOTHING_TO_UPDATE |
+| `search_advanced` | read | `query` (req), `limit`, `cursor`, `view` | Search issues with GitHub's query syntax (AND/OR, qualifiers such as is:open label:bug), one page at a time; the index lags writes by seconds to minutes and returns at most 1000 matches |
+| `create_comment` | write | `issueNumber` (req), `body` (req), `owner`, `repo`, `idempotencyKey` | Add a comment to an issue and return it |
+| `update_comment` | write | `commentId` (req), `body` (req), `owner`, `repo` | Replace the body of a comment and return it |
+| `delete_comment` | destructive | `commentId` (req), `owner`, `repo` | Delete a comment permanently |
+| `list_comments` | read | `issueNumber` (req), `owner`, `repo`, `limit`, `cursor`, `view` | List an issue's comments oldest first, one page at a time (id, author, date, excerpt) |
+| `create_draft` | write | `projectId` (req), `title` (req), `body`, `assigneeIds`, `idempotencyKey` | Create a draft issue on a project board; data carries itemId (PVTI_…, for convert_draft / delete_draft) and draftIssueId (DI_…, for update_draft) |
+| `update_draft` | write | `draftIssueId` (req), `title`, `body`, `assigneeIds` | Change a draft issue's title, body or assignees and return it |
+| `delete_draft` | destructive | `projectId` (req), `itemId` (req) | Delete a draft issue by removing its project item |
+| `convert_draft` | write | `itemId` (req), `owner`, `repo` | Turn a draft issue into a real issue of the repository (title and body are kept) and return the new issue |
+| `add_sub_issue` | write | `parentIssueNumber` (req), `subIssueNumber` (req), `replaceParent`, `owner`, `repo`, `idempotencyKey` | Make an existing issue a sub-issue of a parent (both by number); replaceParent moves one that already has a parent |
+| `list_sub_issues` | read | `issueNumber` (req), `owner`, `repo`, `limit`, `cursor`, `view` | List a parent issue's sub-issues in order, one page at a time (number, title, state) |
+| `get_parent_issue` | read | `issueNumber` (req), `owner`, `repo` | Get the parent of an issue; parent is null when it has none |
+| `reprioritize_sub_issue` | write | `parentIssueNumber` (req), `subIssueNumber` (req), `afterIssueNumber`, `owner`, `repo` | Move a sub-issue within its parent's list: after afterIssueNumber, or to the top when omitted |
+| `remove_sub_issue` | destructive | `parentIssueNumber` (req), `subIssueNumber` (req), `owner`, `repo` | Unlink a sub-issue from its parent (the issue itself stays) |
+| `list_dependencies` | read | `issueId` (req), `dependencyDirection`, `owner`, `repo`, `view` | List every blocking edge of an issue: blocked_by = the issues that block it, blocking = the issues it blocks (complete list, native edges plus blocked-by:#N labels) |
+| `add_blocker` | write | `issueId` (req), `blockingIssueId` (req), `owner`, `repo` | Record that an issue is blocked by another (native 'blocked by' edge) and return the edge; an edge that already exists is refused by GitHub |
+| `remove_blocker` | destructive | `issueId` (req), `blockingIssueId` (req), `owner`, `repo` | Remove a 'blocked by' edge between two issues |
+| `list_issue_types` | read | `owner`, `repo`, `view` | List the issue types the organization defines (use a name as `type` in create / update) |
 
 ### Examples
 
 ```json
 // Create an issue
-{"tool": "manage_issues", "arguments": {"action": "create", "title": "Fix auth bug", "body": "Users cannot log in", "labels": ["bug"], "assignees": ["dev1"]}}
+{"tool": "manage_issues", "arguments": {"action": "create", "title": "Fix auth bug", "description": "Users cannot log in", "labels": ["bug"], "assignees": ["dev1"]}}
 
-// List open issues
-{"tool": "manage_issues", "arguments": {"action": "list", "state": "open", "limit": 50}}
+// List open issues, then the next page
+{"tool": "manage_issues", "arguments": {"action": "list", "status": "open", "limit": 50}}
+{"tool": "manage_issues", "arguments": {"action": "list", "status": "open", "limit": 50, "cursor": "<pageInfo.nextCursor>"}}
 
 // Add a sub-issue
-{"tool": "manage_issues", "arguments": {"action": "add_sub_issue", "issueNumber": 10, "subIssueNumber": 15}}
+{"tool": "manage_issues", "arguments": {"action": "add_sub_issue", "parentIssueNumber": 10, "subIssueNumber": 15}}
 ```
 
 ---
 
 ## manage_prs
 
-Manage pull requests: create, list, update, merge, and review.
+Manage pull requests: create, list, update, merge, and review. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones.
 
 **Action enum:** `create` | `get` | `list` | `update` | `merge` | `list_reviews` | `create_review`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `title` (req), `head` (req), `base` (req), `body`, `draft` | Create PR |
-| `get` | `pullNumber` (req) | Get PR details |
-| `list` | `state`, `head`, `base`, `limit` | List PRs |
-| `update` | `pullNumber` (req), `title`, `body`, `state` | Update PR |
-| `merge` | `pullNumber` (req), `mergeMethod`, `commitTitle` | Merge PR |
-| `list_reviews` | `pullNumber` (req) | List reviews |
-| `create_review` | `pullNumber` (req), `event` (req), `body`, `comments` | Create review |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `create` | write | `title` (req), `head` (req), `base` (req), `body`, `draft`, `owner`, `repo` | `ActionOutcome`: `{ok, data: {number, id, title, state, url}, nextActions}` (next: `get`); `ok:false`: `VALIDATION_FAILED` (e.g. no commits between the branches) |
+| `get` | read | `pullNumber` (req), `owner`, `repo` | The pull request in full: `{number, title, state, draft, user, url, body, head, base, merged, updatedAt}` |
+| `list` | read | `state` (`open` default \| `closed` \| `all`), `owner`, `repo`, `limit` (1-100, default 30), `cursor`, `view` (`summary` default \| `detail`) | `ListResult`: `items` (`summary`: `{number, title, state, draft, user, url}`; `detail` adds `body, head, base, merged, updatedAt`), `pageInfo {hasMore, nextCursor?}`, `truncated`, `view` |
+| `update` | write | `pullNumber` (req), `title`, `body`, `state` (`open` \| `closed`), `owner`, `repo` | `ActionOutcome` with `{number, title, state, url}` (next: `get`) |
+| `merge` | destructive | `pullNumber` (req), `mergeMethod` (`merge` default \| `squash` \| `rebase`), `commitTitle`, `commitMessage`, `sha`, `dryRun`, `owner`, `repo` | `ActionOutcome`. Merged: `{dryRun:false, merged:true, sha, message}`. `dryRun:true`: nothing is merged; `{dryRun:true, merged:false, wouldMerge, reasons[], headSha}` and, when `wouldMerge`, a `nextActions` merge call pinned to `headSha`. `ok:false`: `NOT_MERGEABLE` (GitHub refuses: conflicts, draft, required checks or reviews), `HEAD_CHANGED` (the head no longer matches `sha`) |
+| `list_reviews` | read | `pullNumber` (req), `owner`, `repo`, `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of reviews (`summary`: `{id, user, state}`; `detail` adds `body`) |
+| `create_review` | write | `pullNumber` (req), `event` (req: `APPROVE` \| `REQUEST_CHANGES` \| `COMMENT`), `body`, `comments`, `owner`, `repo` | `ActionOutcome` with the review (next: `list_reviews`); `ok:false`: `BODY_REQUIRED` (`REQUEST_CHANGES`/`COMMENT` with neither body nor comments), `REVIEW_REJECTED` (GitHub refuses, e.g. approving your own pull request) |
+
+Every action takes optional `owner` and `repo` (default: the configured repository; outside `GITHUB_REPO_ALLOWLIST` is refused with `REPO_NOT_ALLOWED`).
+
+Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is opaque and only valid for the action that produced it. An `ok:false` result carries GitHub's explanation in `state.message`.
 
 ### Examples
 
@@ -327,32 +333,36 @@ Manage pull requests: create, list, update, merge, and review.
 // Create a PR
 {"tool": "manage_prs", "arguments": {"action": "create", "title": "Add login form", "head": "feat/login", "base": "main", "body": "Implements #42"}}
 
-// List open PRs
-{"tool": "manage_prs", "arguments": {"action": "list", "state": "open"}}
+// List open PRs, then the next page
+{"tool": "manage_prs", "arguments": {"action": "list", "state": "open", "limit": 20}}
+{"tool": "manage_prs", "arguments": {"action": "list", "state": "open", "limit": 20, "cursor": "<pageInfo.nextCursor>"}}
 
-// Merge a PR
-{"tool": "manage_prs", "arguments": {"action": "merge", "pullNumber": 99, "mergeMethod": "squash"}}
+// Preview a merge, then merge the reviewed head
+{"tool": "manage_prs", "arguments": {"action": "merge", "pullNumber": 99, "mergeMethod": "squash", "dryRun": true}}
+{"tool": "manage_prs", "arguments": {"action": "merge", "pullNumber": 99, "mergeMethod": "squash", "sha": "<headSha>"}}
 ```
 
 ---
 
 ## manage_milestones
 
-Manage milestones: CRUD, metrics, and deadline tracking.
+Manage milestones: CRUD, metrics and deadline tracking. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones. Lists take `limit`, `cursor` and `view` (`summary` default | `detail`) and return a `ListResult` `{items, total?, pageInfo {hasMore, nextCursor?}, truncated, view}`; pass `pageInfo.nextCursor` back as `cursor` for the next page (a cursor is opaque and only valid for the action that produced it). Mutations return an `ActionOutcome` `{ok, code?, state?, data, failures?, nextActions}`; `get` actions return the entity itself and a missing entity is an error.
 
-**Action enum:** `create` | `list` | `update` | `delete` | `get_metrics` | `get_overdue` | `get_upcoming`
+**Action enum:** `list` | `get_metrics` | `get_overdue` | `get_upcoming` | `create` | `update` | `delete`
+
+Every action takes optional `owner` and `repo` (default: the configured repository; outside `GITHUB_REPO_ALLOWLIST` is refused with `REPO_NOT_ALLOWED`).
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `title` (req), `description`, `dueDate`, `state`, `idempotencyKey` | Create milestone |
-| `list` | `state`, `limit` | List milestones |
-| `update` | `milestoneNumber` (req), `title`, `description`, `dueDate`, `state` | Update milestone |
-| `delete` | `milestoneNumber` (req) | Delete milestone (destructive) |
-| `get_metrics` | `milestoneNumber` (req) | Get milestone metrics |
-| `get_overdue` | — | List overdue milestones |
-| `get_upcoming` | `days` | List upcoming milestones |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `list` | read | `status`, `sort`, `direction`, `owner`, `repo`, `limit`, `cursor`, `view` | List the repository's milestones, one page at a time, filtered and ordered by GitHub (id, number, title, status, due date) |
+| `get_metrics` | read | `milestoneId` (req), `includeIssues`, `owner`, `repo` | Get one milestone's progress: open/closed issue counts, completion percentage, overdue and at-risk flags |
+| `get_overdue` | read | `limit`, `owner`, `repo`, `view` | List open milestones past their due date, oldest first, with progress metrics; more than `limit` is truncated:true with the full count in total |
+| `get_upcoming` | read | `daysAhead`, `limit`, `owner`, `repo`, `view` | List open milestones due within the next N days, soonest first, with progress metrics; more than `limit` is truncated:true with the full count in total |
+| `create` | write | `title` (req), `description`, `dueDate`, `owner`, `repo`, `idempotencyKey` | Create a milestone and return it; a duplicate title is refused by GitHub (422) — list first to check |
+| `update` | write | `milestoneId` (req), `title`, `description`, `dueDate`, `state`, `owner`, `repo` | Change a milestone's title, description, due date or state (open/closed) and return it; no field given is ok:false NOTHING_TO_UPDATE; fields not given are left as they are |
+| `delete` | destructive | `milestoneId` (req), `dryRun`, `owner`, `repo` | Delete a milestone (its issues stay but lose it); with dryRun:true nothing is deleted and the answer says how many issues would lose it |
 
 ### Examples
 
@@ -360,36 +370,42 @@ Manage milestones: CRUD, metrics, and deadline tracking.
 // Create a milestone
 {"tool": "manage_milestones", "arguments": {"action": "create", "title": "v2.0 Release", "dueDate": "2026-09-01"}}
 
-// List milestones
-{"tool": "manage_milestones", "arguments": {"action": "list", "state": "open"}}
+// List open milestones, soonest due first
+{"tool": "manage_milestones", "arguments": {"action": "list", "status": "open"}}
 
-// Get metrics
-{"tool": "manage_milestones", "arguments": {"action": "get_metrics", "milestoneNumber": 3}}
+// Preview a delete
+{"tool": "manage_milestones", "arguments": {"action": "delete", "milestoneId": "MI_kwDO...", "dryRun": true}}
 ```
 
 ---
 
 ## manage_sprints
 
-Manage sprints: create, plan, track progress, and analyze velocity.
+Manage sprints, which are the iterations of a project's iteration field. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones. This tool also carries the iteration actions that used to live in `manage_iterations` (`get_config`, `find_by_date`, `assign_items`, and `list_items`, which replaces `get_items`).
 
-**Action enum:** `create` | `list` | `get_current` | `update` | `add_issues` | `remove_issues` | `get_metrics` | `plan` | `delete`
+**Action enum:** `create` | `list` | `get_current` | `update` | `add_issues` | `remove_issues` | `get_metrics` | `plan` | `delete` | `list_items` | `get_config` | `find_by_date` | `assign_items`
 
-Every sprint action requires `projectId`: a sprint is an iteration of that project's iteration field, and there is no "newest project" fallback.
+Every action requires `projectId`: a sprint is an iteration of that project's iteration field, and there is no "newest project" fallback. Issues are named by number as a digit string (`"42"`); anything else is rejected.
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `projectId` (req), `title` (req), `startDate` (req), `endDate` (req), `description`, `issueIds`, `idempotencyKey` | Create sprint; with `issueIds` the result carries `failedIssues` |
-| `list` | `projectId` (req), `status` | List the project's sprints |
-| `get_current` | `projectId` (req), `includeIssues` | Get the current active sprint |
-| `update` | `projectId` (req), `sprintId` (req), `title`, `startDate`, `endDate`, `status`, `issueIds` | Update sprint; persists title/startDate/endDate on the stable iteration id. Rejects overlapping dates, a `description` (iterations have none) and a `status` that contradicts the dates |
-| `add_issues` | `projectId` (req), `sprintId` (req), `issueIds` (req; issue numbers such as `"42"` or issue node ids) | Add issues to sprint |
-| `remove_issues` | `projectId` (req), `sprintId` (req), `issueIds` (req; issue numbers or node ids) | Remove issues from sprint |
-| `get_metrics` | `projectId` (req), `sprintId` (req), `includeIssues` | Get sprint metrics (velocity, burndown) |
-| `plan` | `projectId` (req), `sprint` (req: {title, startDate, endDate, goals}), `issueIds` (issue numbers) | Plan a sprint: creates the iteration and assigns the iteration field value to the issues (never milestones); result carries `failedIssues` |
-| `delete` | `projectId` (req), `sprintId` (req), `confirm` (req, must be `true`) | Delete a sprint from its project and clear it from every assigned item (destructive, irreversible) |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `create` | write | `projectId`, `title`, `startDate`, `endDate` (all req), `description`, `issueIds` (1-200 issue numbers), `owner`, `repo`, `idempotencyKey` | `ActionOutcome` with the sprint; issues that could not be assigned make it `ok:false` `PARTIAL_FAILURE`, one failure per issue (the sprint exists) |
+| `list` | read | `projectId`, `status` (`planned` \| `active` \| `completed` \| `all`, default `all`), `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of sprints (`{id, title, startDate, endDate, status, issueCount}`; `detail` = full sprint) |
+| `get_current` | read | `projectId`, `includeIssues` (default `false`) | `ActionOutcome`; no running sprint is `ok:false` `NO_ACTIVE_SPRINT` with a `list` next action |
+| `update` | write | `projectId`, `sprintId` (req), `title`, `description`, `startDate`, `endDate`, `status` (`planned` \| `active` \| `completed`) | `ActionOutcome` with the sprint; no field given is `ok:false` `NO_CHANGES`. Rejects overlapping dates and a `status` that contradicts the dates |
+| `add_issues` | write | `projectId`, `sprintId`, `issueIds` (req, 1-200 issue numbers), `owner`, `repo` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per issue |
+| `remove_issues` | write | as `add_issues` | as `add_issues` |
+| `get_metrics` | read | `projectId`, `sprintId` (req), `includeIssues` (default `false`) | Totals, completed, remaining, completion percentage, days remaining |
+| `plan` | write | `projectId`, `sprint {title, startDate, endDate, goals}` (req), `description`, `issueIds`, `owner`, `repo` | Creates the iteration and assigns the issues (never milestones); result as `create` |
+| `delete` | destructive | `projectId`, `sprintId` (req), `dryRun`, `confirm` | `dryRun: true` previews `{assignedItems, openItems}`; otherwise `confirm: true` is required, else `ok:false` `CONFIRMATION_REQUIRED` with both calls as next actions. Irreversible: assigned items lose the sprint |
+| `list_items` | read | `projectId`, `sprintId` (req), `limit` (1-100, default 50), `cursor`, `view` | `ListResult` of `{issueNumber, state}` (`detail` adds `itemId`, `issueId`) |
+| `get_config` | read | `projectId` (req), `fieldName` | Iteration field: `fieldId`, `duration`, `startDay`, `iterations` |
+| `find_by_date` | read | `projectId`, `date` (req), `fieldName` | `ActionOutcome` with the iteration containing the date; none is `ok:false` `NO_ITERATION_FOR_DATE` |
+| `assign_items` | write | `projectId`, `sprintId`, `itemIds` (req, 1-200 project item IDs `PVTI_…`), `fieldName` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per item |
+
+Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is opaque and only valid for the action that produced it.
 
 ### Examples
 
@@ -397,11 +413,15 @@ Every sprint action requires `projectId`: a sprint is an iteration of that proje
 // Create a sprint
 {"tool": "manage_sprints", "arguments": {"action": "create", "projectId": "PVT_...", "title": "Sprint 5", "startDate": "2026-08-04", "endDate": "2026-08-18"}}
 
-// List sprints
+// List active sprints
 {"tool": "manage_sprints", "arguments": {"action": "list", "projectId": "PVT_...", "status": "active"}}
 
 // Plan a sprint from issues 42 and 43
 {"tool": "manage_sprints", "arguments": {"action": "plan", "projectId": "PVT_...", "sprint": {"title": "Sprint 5", "startDate": "2026-08-04", "endDate": "2026-08-18", "goals": ["Ship login"]}, "issueIds": ["42", "43"]}}
+
+// Preview, then delete a sprint
+{"tool": "manage_sprints", "arguments": {"action": "delete", "projectId": "PVT_...", "sprintId": "abc123", "dryRun": true}}
+{"tool": "manage_sprints", "arguments": {"action": "delete", "projectId": "PVT_...", "sprintId": "abc123", "confirm": true}}
 ```
 
 ---
@@ -412,12 +432,14 @@ Manage repository labels. Built from per-action specs ([ADR-015](adr/015-per-act
 
 **Action enum:** `list` | `create`
 
+Every action takes optional `owner` and `repo` (default: the configured repository; outside `GITHUB_REPO_ALLOWLIST` is refused with `REPO_NOT_ALLOWED`).
+
 ### Per-Action Parameters
 
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
-| `list` | read | `limit` (1-100, default 100), `cursor`, `view` (`summary` default \| `detail`) | `ListResult`: `items` (`{name, color, description}`; `detail` adds `id`), `pageInfo {hasMore, nextCursor?}`, `truncated`, `view` |
-| `create` | write | `name` (req, max 50), `color` (6-digit hex, default `ededed`), `description` (max 100) | `ActionOutcome`: `{ok, data: {id, name, color, description}, nextActions}` |
+| `list` | read | `owner`, `repo`, `limit` (1-100, default 100), `cursor`, `view` (`summary` default \| `detail`) | `ListResult`: `items` (`{name, color, description}`; `detail` adds `id`), `pageInfo {hasMore, nextCursor?}`, `truncated`, `view` |
+| `create` | write | `name` (req, max 50), `color` (6-digit hex, default `ededed`), `description` (max 100), `owner`, `repo` | `ActionOutcome`: `{ok, data: {id, name, color, description}, nextActions}` |
 
 Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is opaque and only valid for the action that produced it.
 
@@ -436,7 +458,7 @@ Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is op
 
 ## manage_automation
 
-Manage project automations: list, read and delete the automation workflows of a GitHub project.
+Manage project automations: list, read and delete the automation workflows of a GitHub project. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict.
 
 Workflows are GitHub `ProjectV2Workflow` objects. The Projects API exposes them read-only apart from
 deletion - they are authored in the GitHub UI - so there is no create, update, enable or disable action.
@@ -445,11 +467,11 @@ deletion - they are authored in the GitHub UI - so there is no create, update, e
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `list_workflows` | `projectId` (req) | List the workflows of a project |
-| `get_workflow` | `workflowId` (req) | Get workflow details |
-| `delete_workflow` | `workflowId` (req) | Delete workflow (destructive) |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `list_workflows` | read | `projectId` (req), `limit` (1-100, default 50), `cursor`, `view` (`summary` default \| `detail`) | `ListResult` of automations (`summary`: `{id, name, number, enabled}`; `detail` adds `projectId, createdAt, updatedAt`) with `total` on the first page |
+| `get_workflow` | read | `workflowId` (req) | `{id, name, number, enabled, projectId, createdAt, updatedAt}` |
+| `delete_workflow` | destructive | `workflowId` (req), `dryRun` | `ActionOutcome`: `{deleted, dryRun, workflow}`; `dryRun` deletes nothing and recommends the real call. Irreversible: the API cannot recreate it. `ok:false`: `NOT_FOUND` |
 
 ### Examples
 
@@ -457,88 +479,58 @@ deletion - they are authored in the GitHub UI - so there is no create, update, e
 // List the workflows of a project
 {"tool": "manage_automation", "arguments": {"action": "list_workflows", "projectId": "PVT_kwDOAB..."}}
 
-// Get one workflow
-{"tool": "manage_automation", "arguments": {"action": "get_workflow", "workflowId": "PVW_kwDOAB..."}}
-
-// Delete a workflow
+// Preview, then delete a workflow
+{"tool": "manage_automation", "arguments": {"action": "delete_workflow", "workflowId": "PVW_kwDOAB...", "dryRun": true}}
 {"tool": "manage_automation", "arguments": {"action": "delete_workflow", "workflowId": "PVW_kwDOAB..."}}
-```
-
----
-
-## manage_iterations
-
-Manage project iteration fields: configuration, current iteration, and item assignment.
-
-**Action enum:** `get_config` | `get_current` | `get_items` | `get_by_date` | `assign_items`
-
-### Per-Action Parameters
-
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `get_config` | `projectId` (req), `fieldId` (req) | Get iteration field configuration |
-| `get_current` | `projectId` (req), `fieldId` (req) | Get current active iteration |
-| `get_items` | `projectId` (req), `fieldId` (req), `iterationId` (req) | Get items in an iteration |
-| `get_by_date` | `projectId` (req), `fieldId` (req), `date` (req) | Find iteration by date |
-| `assign_items` | `projectId` (req), `fieldId` (req), `iterationId` (req), `itemIds` (req) | Assign items to iteration |
-
-### Examples
-
-```json
-// Get current iteration
-{"tool": "manage_iterations", "arguments": {"action": "get_current", "projectId": "PVT_kwDOAB...", "fieldId": "PVTF_..."}}
-
-// Get items in an iteration
-{"tool": "manage_iterations", "arguments": {"action": "get_items", "projectId": "PVT_kwDOAB...", "fieldId": "PVTF_...", "iterationId": "iter-1"}}
-
-// Assign items
-{"tool": "manage_iterations", "arguments": {"action": "assign_items", "projectId": "PVT_kwDOAB...", "fieldId": "PVTF_...", "iterationId": "iter-1", "itemIds": ["PVTI_1", "PVTI_2"]}}
 ```
 
 ---
 
 ## manage_events
 
-Manage project events: subscribe to event types, query recent events, and replay event history.
+Subscribe to events and read the event stream: GitHub webhook events, the server's own `mutation.completed` events and pushed insights. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. Events are CloudEvents 1.0.
 
 **Action enum:** `subscribe` | `get_recent` | `replay`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `subscribe` | `eventTypes` (req), `callback` | Subscribe to events |
-| `get_recent` | `limit`, `eventType` | Get recent events |
-| `replay` | `fromTimestamp`, `toTimestamp`, `eventType` | Replay event history |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `subscribe` | write | `clientId` (req), `filters[]` (`resourceType`, `eventType`, `kind`, `resourceId`, `source`, `tags`), `transport` (`internal` default \| `sse` \| `webhook`), `endpoint` (http(s) URL, req for `webhook`), `expiresAt` | `ActionOutcome`: `{ok, data: {subscriptionId, clientId, transport}, nextActions}`; `webhook` without `endpoint` is `ok:false`, `ENDPOINT_REQUIRED` |
+| `get_recent` | read | `resourceType`, `resourceId`, `eventType`, `kind`, `limit` (1-1000, default 50), `cursor`, `view` | `ListResult` of events, newest first. `summary`: `{id, type, time, subject, resourceType, resourceId, action}`; `detail`: the CloudEvent |
+| `replay` | read | `fromTimestamp` (req, ISO-8601), `toTimestamp`, `resourceType`, `resourceId`, `kind`, `limit` (1-1000, default 100), `cursor`, `view` | `ListResult` of the events in the range, newest first: page to the end and reverse to replay in order |
+
+`resourceType` takes the values events carry: `issue`, `pull_request`, `milestone`, `sprint`, `project`, ... (lower case). A cursor is opaque and only valid for the action that produced it.
 
 ### Examples
 
 ```json
-// Get recent events
-{"tool": "manage_events", "arguments": {"action": "get_recent", "limit": 20, "eventType": "issue_created"}}
+// The latest server-side mutations
+{"tool": "manage_events", "arguments": {"action": "get_recent", "kind": "mutation.completed", "limit": 20}}
 
-// Subscribe to events
-{"tool": "manage_events", "arguments": {"action": "subscribe", "eventTypes": ["issue_created", "pr_merged"]}}
+// Subscribe to issue events
+{"tool": "manage_events", "arguments": {"action": "subscribe", "clientId": "orchestrator-1", "filters": [{"resourceType": "issue"}]}}
 
-// Replay events
-{"tool": "manage_events", "arguments": {"action": "replay", "fromTimestamp": "2026-08-01T00:00:00Z", "eventType": "issue_created"}}
+// Replay a day of events, then the next page
+{"tool": "manage_events", "arguments": {"action": "replay", "fromTimestamp": "2026-08-01T00:00:00Z", "toTimestamp": "2026-08-02T00:00:00Z"}}
+{"tool": "manage_events", "arguments": {"action": "replay", "fromTimestamp": "2026-08-01T00:00:00Z", "toTimestamp": "2026-08-02T00:00:00Z", "cursor": "<pageInfo.nextCursor>"}}
 ```
 
 ---
 
 ## manage_status_updates
 
-Create and manage project status updates.
+Create and read project status updates. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict.
 
 **Action enum:** `create` | `list` | `get`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `projectId` (req), `status` (req), `body` (req), `startDate`, `targetDate` | Create status update |
-| `list` | `projectId` (req), `limit`, `cursor` | List status updates |
-| `get` | `statusUpdateId` (req) | Get status update |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `create` | write | `projectId`, `body` (req), `status` (`ON_TRACK` \| `AT_RISK` \| `OFF_TRACK` \| `COMPLETE` \| `INACTIVE`), `startDate`, `targetDate` (`YYYY-MM-DD`) | `ActionOutcome` with the update and a `list` next action |
+| `list` | read | `projectId` (req), `limit` (1-100, default 10), `cursor`, `view` | `ListResult`, newest first (`{id, status, createdAt, creator, startDate, targetDate, excerpt}`; `detail` = full body, `bodyHTML`) |
+| `get` | read | `statusUpdateId` (req) | `ActionOutcome`; an unknown ID is `ok:false` `STATUS_UPDATE_NOT_FOUND` |
 
 ### Examples
 
@@ -546,117 +538,106 @@ Create and manage project status updates.
 // Create a status update
 {"tool": "manage_status_updates", "arguments": {"action": "create", "projectId": "PVT_kwDOAB...", "status": "ON_TRACK", "body": "Sprint 5 progressing well, 80% of stories complete"}}
 
-// List status updates
+// List status updates, then the next page
 {"tool": "manage_status_updates", "arguments": {"action": "list", "projectId": "PVT_kwDOAB...", "limit": 10}}
-
-// Get a status update
-{"tool": "manage_status_updates", "arguments": {"action": "get", "statusUpdateId": "PSU_123"}}
+{"tool": "manage_status_updates", "arguments": {"action": "list", "projectId": "PVT_kwDOAB...", "limit": 10, "cursor": "<pageInfo.nextCursor>"}}
 ```
 
 ---
 
 ## ai_generate
 
-AI-powered generation: PRDs, task breakdowns, feature addition, and traceability matrices.
+AI-powered generation. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. A **PRD is a GitHub issue** labelled `prd`; its canonical id is the issue number as a digit string (`"42"`), anything else (`"issue-42"`, `42`) is rejected with the expected format. Model-backed results carry `meta` (`degraded`, `degradedReason?`, `model`, `provider`, `usage`, `groundedOn`, `groundingGaps?`); writers preview unless `apply: true`. Without an AI provider every model-backed action answers `ok:false` / `isError` with code `AI_UNAVAILABLE` and `meta.degraded: true`; a failed model call is `AI_CALL_FAILED`; PRD lookups fail with `INVALID_PRD_REFERENCE`, `PRD_NOT_FOUND`, `NOT_A_PRD` or `PRD_TOO_LARGE`.
 
-**Action enum:** `generate_prd` | `enhance_prd` | `parse_prd` | `add_feature` | `get_next_task` | `analyze_complexity` | `expand_task` | `create_traceability_matrix` | `materialize_tasks`
+**Action enum:** `draft_prd` | `get_prd` | `revise_prd` | `generate_tasks` | `add_feature` | `get_next_task` | `analyze_complexity` | `expand_task` | `create_traceability_matrix` | `materialize_tasks`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `generate_prd` | `projectIdea` (req), `projectName`, `author`, `complexity`, `timeline`, `includeResearch` | Generate PRD from idea |
-| `enhance_prd` | `prdContent` (req), `focusAreas` | Enhance existing PRD |
-| `parse_prd` | `prdContent` (req), `maxTasks`, `createTraceabilityMatrix`, `includeUseCases`, `projectId` | Parse PRD into tasks |
-| `add_feature` | `featureIdea` (req), `description`, `requestedBy`, `businessJustification`, `targetUsers`, `autoApprove`, `expandToTasks` | Add feature with impact analysis |
-| `get_next_task` | `sprintCapacity`, `teamSkills`, `maxComplexity`, `includeAnalysis` | AI-powered next task recommendation |
-| `analyze_complexity` | `taskTitle` (req), `taskDescription`, `teamExperience`, `includeBreakdown`, `includeRisks` | Analyze task complexity |
-| `expand_task` | `taskTitle` (req), `taskDescription`, `currentComplexity`, `targetComplexity`, `includeEstimates`, `includeDependencies` | Break down complex task |
-| `create_traceability_matrix` | `projectId` (req), `prdContent`, `features`, `tasks`, `validateCompleteness` | Create requirements traceability matrix |
-| `materialize_tasks` | `projectId` (req), `labelPrefix`, `prdContent`, `dryRun`, `tasks` (req, non-empty; array of {id, title, description, complexity, estimatedHours, priority, dependencies, acceptanceCriteria, tags}) | Materialize AI-generated tasks into GitHub issues grouped into milestones/sprints with dependency-driven phase ordering. Missing `projectId` or empty `tasks` is an error. Re-running the same input reuses existing issues/milestones/sprints (`skipped[]`). `dryRun` returns the plan and writes nothing. Result adds `dependencies: {created, skipped, failed}` and `labels: {created, existing, failed}` |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `draft_prd` | write | `projectIdea` (req, min 20), `projectName` (req), `author` (req), `targetUsers`, `timeline`, `complexity`, `stakeholders`, `apply`, `agentId` | `ActionOutcome`: `data {mode, prd, markdown, changes, meta, issueNumber?, url?}`. Preview by default (a draft grounded on the real backlog and sprint); `apply: true` stores it as a `prd` issue and returns `issueNumber`. `nextActions`: `get_prd`, `generate_tasks` |
+| `get_prd` | read | `prd` (req, issue number as digit string) | `ActionOutcome`: `data {issueNumber, url, title, markdown, state, updatedAt}` |
+| `revise_prd` | write | `prd` (req), `enhancementType` (default `comprehensive`), `focusAreas`, `apply`, `agentId` | `ActionOutcome`: `data {source, prd, markdown, changes, meta}`; `apply: true` writes the revision back to the PRD issue |
+| `generate_tasks` | read | `prd` (req), `maxTasks` (1-50), `includeSubtasks`, `agentId` | `{source {issueNumber, url, title, state, updatedAt}, tasks[], meta}`; the `tasks` can be passed unchanged to `materialize_tasks` |
+| `add_feature` | read | `featureIdea` (req, min 10), `description` (req, min 20), `requestedBy` (req), `targetProject`, `businessJustification`, `targetUsers`, `autoApprove`, `expandToTasks`, `createLifecycle`, `agentId` | Analysis and in-memory task plan with `meta`; nothing is written to GitHub |
+| `get_next_task` | read | `projectId`, `featureId`, `assignee`, `teamSkills`, `currentPhase`, `excludeBlocked` (default true), `maxComplexity` (1-10), `limit` (1-20, default 5), `view` (`summary` default \| `detail`) | `ListResult` of ranked recommendations (`total` = eligible candidates, `truncated` when more exist) plus `candidateCount`, `blockedCount`, `source`; deterministic, no AI |
+| `analyze_complexity` | read | `taskTitle` (req), `taskDescription` (req), `currentEstimate`, `teamExperience`, `projectContext`, `includeBreakdown`, `includeRisks`, `includeRecommendations`, `agentId` | Analysis with `meta` |
+| `expand_task` | read | `taskTitle` (req), `taskDescription` (req), `currentComplexity` (req, 1-10), `maxSubtasks`, `maxDepth`, `targetComplexity`, `includeEstimates`, `includeDependencies`, `includeAcceptanceCriteria`, `projectType`, `teamSkills`, `agentId` | Subtasks with `meta` |
+| `create_traceability_matrix` | read | `projectId` (req), `prdContent` (req, min 100), `features` (req), `tasks` (req), `includeUseCases`, `includeTraceabilityLinks`, `includeCoverageAnalysis`, `validateCompleteness` | Matrix, coverage and validation with `meta` (no model involved); a failure is `ok:false` `ACTION_FAILED` |
+| `materialize_tasks` | write | `projectId` (req), `tasks` (req, non-empty `{id, title, description, complexity, estimatedHours, priority, dependencies, acceptanceCriteria, tags}`), `labelPrefix`, `addToProject`, `prd` (stored PRD whose sections go into the bodies), `prdContent`, `dryRun` | `ActionOutcome`: `data` is the materialization (`plan`, `issues`, `milestones`, `sprints`, `skipped`, `dependencies`, `labels`); every failed task, dependency edge or label is in `failures` (`ok:false` `PARTIAL_FAILURE`). Re-running the same input reuses existing issues, milestones and sprints; `dryRun` returns the plan and writes nothing |
+
+Removed: `generate_prd` (now `draft_prd`), `enhance_prd` (now `revise_prd`), `parse_prd` (now `generate_tasks` over a stored PRD). `get_next_task` no longer takes `sprintCapacity` / `includeAnalysis`.
 
 ### Examples
 
 ```json
-// Generate a PRD
-{"tool": "ai_generate", "arguments": {"action": "generate_prd", "projectIdea": "AI-powered task management with real-time collaboration", "projectName": "TaskAI Pro", "complexity": "high"}}
+// Draft a PRD and store it as issue #N
+{"tool": "ai_generate", "arguments": {"action": "draft_prd", "projectIdea": "AI-powered task management with real-time collaboration", "projectName": "TaskAI Pro", "author": "pm", "apply": true}}
 
-// Parse PRD into tasks
-{"tool": "ai_generate", "arguments": {"action": "parse_prd", "prdContent": "...", "maxTasks": 30, "createTraceabilityMatrix": true}}
-
-// Analyze task complexity
-{"tool": "ai_generate", "arguments": {"action": "analyze_complexity", "taskTitle": "Implement WebSocket collaboration", "includeRisks": true}}
-```
-
-```json
-// Materialize tasks into project hierarchy
+// Plan its tasks, then create the issues
+{"tool": "ai_generate", "arguments": {"action": "generate_tasks", "prd": "42", "maxTasks": 30}}
 {"tool": "ai_generate", "arguments": {"action": "materialize_tasks", "projectId": "PVT_...", "labelPrefix": "sprint-1", "dryRun": true, "tasks": [{"id": "t1", "title": "Setup project", "description": "Initialize", "priority": "high", "dependencies": []}]}}
+
+// Rank what to work on next
+{"tool": "ai_generate", "arguments": {"action": "get_next_task", "projectId": "PVT_...", "limit": 5}}
 ```
 
 ---
 
 ## ai_analyze
 
-AI-powered analysis: issue enrichment, triage, label suggestions, and duplicate detection.
+AI-powered analysis. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict and per-action required parameters are enforced. Every result carries `meta` (`degraded`, `model`, `provider`, `usage`, `groundedOn`); `degraded: true` means a heuristic stood in for the model. Writers (`enrich_issue`, `enrich_bulk`, `triage_issue`, `triage_all`) preview unless `apply: true` and answer with an `ActionOutcome`: `data` holds `changes {mode, proposed, applied, failures}` and every failed target is in `failures` (`ok:false`, code `PARTIAL_FAILURE` or `WRITE_FAILED`). Without an AI provider the model-backed writers answer `ok:false` / `isError` `AI_UNAVAILABLE` before reading anything from GitHub.
 
 **Action enum:** `enrich_issue` | `enrich_issue_sections` | `enrich_bulk` | `triage_issue` | `triage_all` | `suggest_labels` | `detect_duplicates` | `find_related`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `enrich_issue` | `projectId`, `issueId`, `issueTitle` (optional: falls back to the issue's own title), `issueDescription`, `projectContext`, `apply` | AI-enrich a single issue (labels, priority, type, complexity, effort). Preview by default: `enrichment.changes.proposed` lists the label write; with `apply: true` it is performed and a failed write appears in `enrichment.changes.failures` (`ok: false`) |
-| `enrich_issue_sections` | `issueTitle` (req), `issueDescription`, `projectContext`, `repositoryLabels` | Enrich an issue into structured sections (Problem / Solution / Context / Impact / AcceptanceCriteria) with per-section confidence |
-| `enrich_bulk` | `projectId`, `issueIds` (project item ids), `projectContext`, `apply` | Bulk enrich up to 25 issues per call; returns `enrichments`, per-item `failures[{target, reason}]` and `truncated` |
-| `triage_issue` | `issueTitle` (req), `issueDescription`, `projectContext`, `apply` | AI triage a single issue. Preview by default (`changes`); `apply: true` writes the update and audit comment |
-| `triage_all` | `projectId`, `onlyUntriaged`, `projectContext`, `apply` | Triage up to 25 issues per call; returns `results`, `failures[{target, reason}]` and `remaining`. Preview by default |
-| `suggest_labels` | `issueTitle` (req), `issueDescription`, `existingLabels` (req), `issueHistory`, `config` | Suggest labels for an issue |
-| `detect_duplicates` | `issueTitle` (req), `issueDescription`, `existingIssues` (req), `thresholds`, `maxResults` | Detect duplicate issues |
-| `find_related` | `issueId` (req), `issueTitle` (req), `issueDescription`, `repositoryIssues` (req), `issueLabels`, `relationConfig` | Find related issues |
-
-> A missing required parameter is reported as a tool error naming it, e.g.
-> `existingLabels is required for suggest_labels` — the compound schema is flat,
-> so per-action requirements are enforced by the action, not by the schema.
+| Action | Effect | Parameters | Description |
+|--------|--------|------------|-------------|
+| `enrich_issue` | write | `projectId` (req), `issueId` (req, number or node id), `issueTitle`, `issueDescription`, `projectContext`, `owner`, `repo`, `apply`, `agentId` | Propose (or write) labels and a priority for one issue; `nextActions` offers the `apply: true` call |
+| `enrich_issue_sections` | read | `issueTitle` (req), `issueDescription`, `projectContext`, `repositoryLabels` (names), `agentId` | Structured sections (Problem / Solution / Context / Impact / AcceptanceCriteria) with per-section confidence; a template stands in without an AI key (`meta.degraded`) |
+| `enrich_bulk` | write | `projectId` (req), `issueIds` (req, 1-25 project item ids), `projectContext`, `owner`, `repo`, `apply`, `agentId` | Enrich several items; each failed item is in `failures` |
+| `triage_issue` | write | `projectId` (req), `issueId` (req), `issueNumber` (req), `issueTitle` (req), `issueDescription`, `projectContext`, `owner`, `repo`, `apply`, `agentId` | Classify one issue; `apply: true` writes the update and audit comment |
+| `triage_all` | write | `projectId` (req), `onlyUntriaged`, `projectContext`, `owner`, `repo`, `apply`, `agentId` | Triage up to 25 open issues per call (`data.remaining` counts the rest) |
+| `suggest_labels` | read | `issueTitle` (req), `issueDescription`, `existingLabels` (req, non-empty), `issueHistory`, `config`, `agentId` | Labels in confidence tiers; a keyword match stands in without an AI key |
+| `detect_duplicates` | read | `issueTitle` (req), `issueDescription`, `existingIssues` (req), `thresholds`, `maxResults`, `agentId` | Duplicate candidates in confidence tiers |
+| `find_related` | read | `issueId` (req), `issueTitle` (req), `issueDescription`, `repositoryIssues` (req), `issueLabels`, `relationConfig`, `agentId` | Related issues by similarity, dependency and shared labels |
 
 ### Examples
 
 ```json
-// Enrich an issue with AI
-{"tool": "ai_analyze", "arguments": {"action": "enrich_issue", "projectId": "PVT_kwDOAB...", "issueId": "I_kwDOAB...", "apply": true}}
+// Preview, then apply, the enrichment of an issue
+{"tool": "ai_analyze", "arguments": {"action": "enrich_issue", "projectId": "PVT_kwDOAB...", "issueId": "42"}}
+{"tool": "ai_analyze", "arguments": {"action": "enrich_issue", "projectId": "PVT_kwDOAB...", "issueId": "42", "apply": true}}
 
 // Rewrite an issue into structured sections with confidence scores
 {"tool": "ai_analyze", "arguments": {"action": "enrich_issue_sections", "issueTitle": "Add OAuth login", "issueDescription": "Users need SSO"}}
 
-// Triage all untriaged issues
-{"tool": "ai_analyze", "arguments": {"action": "triage_all", "limit": 50}}
-
-// Detect duplicate issues
-{"tool": "ai_analyze", "arguments": {"action": "detect_duplicates", "issueNumber": 42}}
+// Triage the untriaged issues of a project (preview)
+{"tool": "ai_analyze", "arguments": {"action": "triage_all", "projectId": "PVT_kwDOAB...", "onlyUntriaged": true}}
 ```
 
 ---
 
 ## ai_plan
 
-AI-powered planning: capacity analysis, backlog prioritization, risk assessment, sprint composition, and roadmap generation.
+AI-powered planning. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict and per-action required parameters are enforced. Every result carries `meta` (`degraded`, `model`, `provider`, `usage`, `groundedOn`); `degraded: true` means a heuristic stood in for the model, `model: null` with `degraded: false` means no model was involved (pure computation).
 
-**Action enum:** `calculate_capacity` | `prioritize_backlog` | `assess_risk` | `suggest_composition` | `generate_roadmap` | `generate_visualization`
+**Action enum:** `calculate_capacity` | `prioritize_backlog` | `assess_risk` | `suggest_composition` | `generate_roadmap` | `plan_project_roadmap` | `generate_visualization`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `calculate_capacity` | `velocity`, `sprintDurationDays`, `teamMembers` (req), `historicalSprints` | Calculate sprint capacity |
-| `prioritize_backlog` | `backlogItems` (req), `sprintCapacity`, `businessGoals`, `riskTolerance` | AI-prioritize the backlog |
-| `assess_risk` | `sprintItems` (req), `capacity`, `dependencies` | Assess sprint risk |
-| `suggest_composition` | `backlogItems` (req), `velocity`, `sprintDurationDays`, `teamMembers`, `businessGoals`, `riskTolerance` | Suggest sprint composition |
-| `generate_roadmap` | `requirements` (req), `constraints`, `businessContext` — or `projectId` (+ `projectTitle`, `apply`) to plan from an existing project; milestones are created only with `apply: true`, otherwise `written.changes` previews them | Generate project roadmap |
-| `generate_visualization` | `roadmap` (req) | Generate visualization data |
+| Action | Effect | Parameters | Description |
+|--------|--------|------------|-------------|
+| `calculate_capacity` | read | `teamMembers` (req, `{name, id?, availabilityPercent 0-100 (default 100), skills?}`), `velocity` (number or `"auto"`, default `"auto"`), `sprintDurationDays` (default 14), `historicalSprints` (`{sprintId, name?, startDate, endDate, plannedPoints, completedPoints, durationDays?}`) | Sprint capacity in points with buffer and confidence (pure computation) |
+| `prioritize_backlog` | read | `backlogItems` (req), `sprintCapacity` (req), `businessGoals`, `riskTolerance`, `agentId` | Ranked backlog; priority labels stand in without an AI key |
+| `assess_risk` | read | `sprintItems` (req), `capacity` (the result of `calculate_capacity`; without it capacity risks are not evaluated), `dependencies`, `agentId` | Risks with mitigations; an algorithmic assessment stands in without an AI key |
+| `suggest_composition` | read | `backlogItems` (req), `velocity` (req), `sprintDurationDays` (default 14), `teamMembers`, `businessGoals`, `riskTolerance`, `agentId` | Items that fit the sprint, with reasoning, utilization and risks |
+| `generate_roadmap` | read | `requirements` (req, text or items), `constraints`, `businessContext`, `agentId` | Phased roadmap from requirements; nothing is written |
+| `plan_project_roadmap` | write | `projectId` (req), `projectTitle`, `projectDescription`, `sprintDurationWeeks`, `targetMilestones`, `apply`, `agentId` | `ActionOutcome`: plans milestones from the project's issues; `apply: true` creates them and assigns the issues, every failed target is in `failures`. Needs an AI provider (`AI_UNAVAILABLE` otherwise) |
+| `generate_visualization` | read | `roadmap` (req, the result of `generate_roadmap`) | Gantt-ready phases, milestones and dependency edges (pure computation) |
 
-`teamMembers[]` accepts `name`, `availabilityPercent` (0-100), `skills` and the
-optional `role`, `timezone`, `hoursPerDay`, `daysOff`; `historicalSprints[]`
-accepts `sprintId`, `name`, `startDate`, `endDate`, `plannedPoints`,
-`completedPoints`.
+Removed: `generate_roadmap` with `projectId` (now `plan_project_roadmap`).
 
 ### Examples
 
@@ -667,40 +648,49 @@ accepts `sprintId`, `name`, `startDate`, `endDate`, `plannedPoints`,
 // Prioritize backlog
 {"tool": "ai_plan", "arguments": {"action": "prioritize_backlog", "backlogItems": [{"id": "1", "title": "Fix login", "points": 3}], "sprintCapacity": 20, "businessGoals": ["ship v1"]}}
 
-// Plan a roadmap for an existing project and create its milestones
-{"tool": "ai_plan", "arguments": {"action": "generate_roadmap", "projectId": "PVT_kwDOAB...", "apply": true}}
+// Plan a roadmap for an existing project, then create its milestones
+{"tool": "ai_plan", "arguments": {"action": "plan_project_roadmap", "projectId": "PVT_kwDOAB..."}}
+{"tool": "ai_plan", "arguments": {"action": "plan_project_roadmap", "projectId": "PVT_kwDOAB...", "apply": true}}
 ```
 
 ---
 
 ## agent_work
 
-Agent task lifecycle: register, check out tasks, report progress, and complete work.
+Agent task lifecycle: register, see your own state, check out tasks, report progress, submit and review work. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict, so an unknown parameter is rejected with the list of valid ones.
 
-**Action enum:** `register` | `checkout_task` | `release_task` | `complete_task` | `heartbeat` | `check_work_status` | `get_task_context` | `submit_for_review` | `approve_task` | `reject_task` | `validate_work_product` | `get_handoff_context`
+**Action enum:** `register` | `get_my_state` | `checkout_task` | `release_task` | `complete_task` | `heartbeat` | `check_work_status` | `get_task_context` | `submit_for_review` | `approve_task` | `reject_task` | `validate_work_product` | `get_handoff_context`
+
+**`taskId`** is the GitHub issue number as a digit string (`"42"`). `"issue-42"`, `"#42"` and `"042"` are rejected with an error naming the expected format.
+
+**Result:** every action returns an `ActionOutcome` `{ok, code?, data, nextActions}`. A business refusal (no task available, not the owner, budget exhausted, lost claim, self-review, ...) is `ok: false` with a stable `code` and the explanation in `data.message`; the dispatcher marks it `isError`. `nextActions` are ready-to-send calls (`{tool, args, effect, reason}`) for the obvious next step.
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `register` | `name` (req), `role` (req), `runtime`, `capabilities`, `parentAgentId` | Register an AI agent |
-| `checkout_task` | `agentId` (req), `strategy`, `labels`, `projectId`, `view`, `skipBlocked`, `reviewQueue` | Claim next available task (strategies: `highest_priority` (default), `oldest_first`, `skills_match`, `milestone_deadline`, `ai`; `skipBlocked: true` skips tasks with open blockers; `reviewQueue: true` claims from the review queue for reviewers; `view` claims from a named project view — the view's own order decides which task is handed out first) |
-| `release_task` | `agentId` (req), `taskId` (req), `reason` | Return task to pool |
-| `complete_task` | `agentId` (req), `taskId` (req), `summary` (req) | Mark task completed |
-| `heartbeat` | `agentId` (req), `status`, `taskId`, `progress`, `progressSummary`, `currentBranch`, `blockers` | Report liveness and progress. Written to the claimed project item (`agent_heartbeat_at`, `agent_progress`, `agent_work_branch`), not committed to the registry. A project missing any `agent_*` field is provisioned additively on first use (same for `checkout_task`); if the token cannot create fields the call errors with a `setup_fields` / project-admin message. Errors too if the agent no longer holds the claim. No history is kept. |
-| `check_work_status` | `agentId` (req), `taskId` (req) | Check PR review/merge status |
-| `get_task_context` | `issueNumber` (req) | Get enriched task context (incl. AI suggestions when configured) |
-| `submit_for_review` | `agentId` (req), `taskId` (req), `summary` | Move a task into the review queue |
-| `approve_task` | `reviewerId` (req), `taskId` (req), `summary` | Approve a reviewed task (completes + closes) |
-| `reject_task` | `reviewerId` (req), `taskId` (req), `feedback` | Reject a reviewed task (returns to pool with feedback) |
-| `validate_work_product` | `agentId` (req), `taskId` (req) | Inspect work product against acceptance criteria — returns findings + recommendation (approve/reject/needs_work) |
-| `get_handoff_context` | `taskId` (req, issue number as a digit string, e.g. `"42"`) | Cross-agent context for subtasks: parent issue, prior work product, rejection feedback (newest `## Agent Work Rejected` comment across all pages, on the parent as `parentContext.rejectionFeedback` and on the task's own issue as top-level `reworkFeedback`), acceptance criteria |
+| Action | Effect | Parameters | Result `data` and `nextActions` |
+|--------|--------|------------|---------------------------------|
+| `register` | write | `name` (req), `role`, `runtime`, `capabilities`, `budgetTokens`, `metadata`, `parentAgentId` | The agent record. Refusals: `PARENT_NOT_FOUND`, `HIERARCHY_TOO_DEEP`, `TOO_MANY_SUBAGENTS`. Next: `checkout_task` |
+| `get_my_state` | read | `agentId` (req), `staleAfterMinutes` (default 30) | `{agent, task \| null (taskId, issueNumber, title, url, issueState, progress, branch), budget \| null, heartbeat {lastHeartbeat, source, ageMinutes, isStale}, reworkFeedback?, caveats}`. Next: claim when idle; heartbeat / submit / release when working; release when the budget is exhausted; check the verdict when in review. `AGENT_NOT_FOUND` for an unknown agent |
+| `checkout_task` | write | `agentId` (req), `strategy` (`highest_priority` default, `oldest_first`, `skills_match`, `milestone_deadline`, `ai`), `labels`, `milestone`, `projectId`, `view`, `skipBlocked`, `reviewQueue` | The claimed issue, suggested branch and `reworkFeedback`. Refusals: `NO_TASK_AVAILABLE`, `TASK_ALREADY_HELD`, `BUDGET_EXHAUSTED`, `CLAIM_CONFLICT`, `SUBAGENT_CANNOT_CHECKOUT`, `ISSUE_NOT_IN_PROJECT`, `PROJECT_FIELDS_MISSING`, `VIEW_UNUSABLE`, `DEBITS_UNSETTLED`, `AGENT_NOT_FOUND`. Next: `get_handoff_context` + `heartbeat` for the claimed task |
+| `release_task` | write | `agentId` (req), `taskId` (req), `reason` | `{message, warnings?}`. Refusals: `NOT_TASK_OWNER`, `RELEASE_FAILED`, `AGENT_NOT_FOUND`. Next: `checkout_task` |
+| `complete_task` | write | `agentId` (req), `taskId` (req), `summary` (req), `closeIssue` (default true), `prNumber`, `autoCheckoutNext` (default true) | `{message, nextTask?, nextTaskUnavailable?, warnings?}`. Refusals: `NOT_TASK_OWNER`, `CLOSE_FAILED`, `CLAIM_CLEAR_FAILED` (the agent still holds the task; retry). Next: start the auto-claimed task, else `checkout_task` |
+| `heartbeat` | write | `agentId` (req), `status` (req: `working` \| `blocked` \| `needs_review`), `taskId`, `progress`, `progressSummary`, `currentBranch`, `estimatedCompletionMinutes`, `blockerDescription` | `{message}`. Written to the claimed project item (`agent_heartbeat_at`, `agent_progress`, `agent_work_branch`), not committed to the registry; a project missing an `agent_*` field is provisioned additively on first use. Refusals: `CLAIM_LOST`, `NOT_HOLDING_TASK`, `PROJECT_FIELDS_MISSING`, `AGENT_NOT_FOUND`. Next: `submit_for_review` / `release_task` |
+| `check_work_status` | read | `taskId` (req), `prNumber` | `{taskId, prState, reviewStatus, reviewComments, actionRequired}`. Next: `get_handoff_context` when changes were requested |
+| `get_task_context` | read | `taskId` (req) | Enriched task context (issue, parent, milestone, related issues, acceptance criteria, suggested branch). Next: `get_handoff_context` |
+| `submit_for_review` | write | `agentId` (req), `taskId` (req), `summary` | `{message}`. Refusals: `NOT_TASK_OWNER`, `AGENT_NOT_FOUND`. Next: `check_work_status`, `get_my_state` |
+| `approve_task` | write | `reviewerId` (req), `taskId` (req), `summary` | `{message, releasedAgentIds, warnings?}`. Refusals: `SELF_REVIEW`, `NOT_IN_REVIEW`, `CLOSE_FAILED`, `CLAIM_CLEAR_FAILED`. Next: `checkout_task` from the review queue |
+| `reject_task` | write | `reviewerId` (req), `taskId` (req), `feedback` | `{message, releasedAgentIds}`. Refusals: `SELF_REVIEW`, `NOT_IN_REVIEW`, `FEEDBACK_NOT_RECORDED`, `CLAIM_CLEAR_FAILED`. Next: `checkout_task` for the submitter (the feedback returns as `reworkFeedback`) and for the reviewer from the queue |
+| `validate_work_product` | read | `taskId` (req) | `{valid, findings, recommendation (approve \| reject \| needs_work), workProduct {id, agentId, files, tests, branch, summary}, acceptanceCriteria}` |
+| `get_handoff_context` | read | `taskId` (req) | `{issue, acceptanceCriteria, isSubtask, parentContext, reworkFeedback}`: the parent's prior work product and rejection feedback (newest `## Agent Work Rejected` comment across all pages) and the task's own rework feedback |
 
 ### Examples
 
 ```json
 // Register an agent
 {"tool": "agent_work", "arguments": {"action": "register", "name": "claude-eng-1", "role": "engineer", "runtime": "claude-code", "capabilities": ["typescript", "react"]}}
+
+// Where am I and what next?
+{"tool": "agent_work", "arguments": {"action": "get_my_state", "agentId": "agent-abc123"}}
 
 // Check out a task
 {"tool": "agent_work", "arguments": {"action": "checkout_task", "agentId": "agent-abc123", "strategy": "highest_priority"}}
@@ -709,42 +699,44 @@ Agent task lifecycle: register, check out tasks, report progress, and complete w
 {"tool": "agent_work", "arguments": {"action": "heartbeat", "agentId": "agent-abc123", "status": "working", "taskId": "42", "progress": 60, "progressSummary": "Tests passing, working on edge cases"}}
 
 // Validate a work product against acceptance criteria
-{"tool": "agent_work", "arguments": {"action": "validate_work_product", "agentId": "reviewer-agent-1", "taskId": "42"}}
-
-// Get handoff context for a subtask
-{"tool": "agent_work", "arguments": {"action": "get_handoff_context", "taskId": "43"}}
+{"tool": "agent_work", "arguments": {"action": "validate_work_product", "taskId": "42"}}
 ```
 
 ---
 
 ## agent_manage
 
-Agent administration: list agents, manage budgets, view activity, submit work products, redistribute work, and drive PM convergence.
+Agent administration: list agents, budgets, activity and work products, attention and fleet budget briefs, redistribute work and drive PM convergence. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)).
 
-**Action enum:** `list` | `deregister` | `get_activity` | `submit_work_product` | `get_budget` | `set_budget` | `reclaim_stale` | `record_usage` | `get_metrics` | `setup_fields` | `assign_task` | `get_swarm_status` | `rebalance_workload` | `decompose_task` | `smart_assign` | `converge_project` | `converge_until_done` | `cleanup_registry`
+**Action enum:** `list` | `deregister` | `get_activity` | `list_work_products` | `submit_work_product` | `get_budget` | `set_budget` | `reclaim_stale` | `record_usage` | `get_metrics` | `setup_fields` | `assign_task` | `get_swarm_status` | `rebalance_workload` | `decompose_task` | `smart_assign` | `converge_project` | `converge_until_done` | `cleanup_registry` | `attention` | `fleet_budget`
+
+**Lists** (`list`, `get_activity`, `list_work_products`) take `limit` (1-100, default 30), `cursor` and `view` (`summary` default \| `detail`) and return a `ListResult` `{items, total?, pageInfo {hasMore, nextCursor?}, truncated, view}`; pass `pageInfo.nextCursor` back as `cursor` with the same `limit`. **Stateful actions** return an `ActionOutcome` `{ok, code?, data, failures?, nextActions}`: an expected refusal is `ok: false` with a stable `code`, and a batch that partly failed is `ok: false` (`RECLAIM_PARTIAL`, `REBALANCE_PARTIAL`, `ASSIGN_PARTIAL`, `DECOMPOSE_PARTIAL`, `CONVERGE_PARTIAL`, `CLEANUP_PARTIAL`) with one `failures[{target, reason}]` entry per failed target and `data` still reporting what was done. Destructive and bulk actions take `dryRun`; `taskId` is the issue number as a digit string.
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `list` | `role`, `status` | List registered agents |
-| `deregister` | `agentId` (req) | Remove agent (cascades to children) |
-| `get_activity` | `includeOffline`, `staleAfterMinutes` (default 30) | Get agent activity dashboard: `lastHeartbeat` (newer of the claimed item's `agent_heartbeat_at` and the registry beat), `heartbeatSource` (`project_item` \| `registry`), `currentTask.progress`/`branch`, `isStale` (same rule as `get_swarm_status`, blocked agents included) and `completedToday` (work products submitted since 00:00 UTC). `heartbeatHistory` is no longer returned. |
-| `submit_work_product` | `agentId` (req), `taskId` (req), `issueNumber` (req), `branch`, `prNumber`, `commitShas`, `filesChanged`, `testsPassed`, `testsFailed`, `testsTotal`, `summary` | Submit work product |
-| `get_budget` | `agentId` (req) | Check token budget status |
-| `set_budget` | `agentId` (req), `totalTokens` (req), `warningFraction` or `warningThreshold`, `hardStop`, `resetPeriod` | Configure token budget (`warningThreshold` is accepted as a compatibility alias for `warningFraction`) |
-| `reclaim_stale` | `staleAfterMinutes` (default 30), `dryRun` | Reclaim tasks from agents with stale heartbeats. `dryRun` lists the claims that would be reclaimed. Also run automatically by the server-side **auto-reclaim scheduler** (see below). |
-| `record_usage` | `agentId` (req), `tokensUsed` (req) | Report token usage against an agent's budget |
-| `get_metrics` | `staleAfterMinutes` | Aggregate + per-agent metrics (throughput, cycle time, budget burn, staleness) |
-| `setup_fields` | `projectId` (req) | Idempotently provision the agent orchestration fields (`agent_claimed_by`, `agent_claimed_at`, `agent_status`, `agent_work_branch`, `agent_pr_number`, `agent_heartbeat_at`, `agent_progress`) on a project |
-| `assign_task` | `agentId` (req), `projectId` (req), `issueNumber` (req) | PM assigns a specific issue to a specific agent, bypassing self-service checkout |
-| `get_swarm_status` | `staleAfterMinutes` | Dashboard of all agents: tasks, heartbeats, budgets, blocked/stale detection |
-| `rebalance_workload` | `projectId` (req), `staleAfterMinutes` (default 30), `agentIds`, `roleFilter`, `maxAssignments`, `dryRun` | Reclaim stale work, then redistribute available project tasks to eligible idle agents via smart assignment. `dryRun` previews both stages without writing. Result keeps `reclaimed`, `reclaimedTasks`, `assigned`, `assignments`, `totalIdleAgents`, `totalOpenIssues` and adds `dryRun`, `skippedAgents`, `stageErrors`; `success` is false when either stage failed |
-| `decompose_task` | `projectId` (req), `issueNumber` (req), `subtasks` (req: array of {title, description, acceptanceCriteria?}) | PM splits a rejected task into sub-issues linked to parent |
-| `smart_assign` | `projectId` (req), `agentIds`, `roleFilter`, `maxAssignments`, `staleAfterMinutes` (default 30), `dryRun` | Capability-matched, budget-aware task assignment over the whole project board. Already-claimed issues are never offered; agents that are stale, busy or budget-exhausted are reported in `skippedAgents[{agentId, agentName, reason, detail}]`. `dryRun` plans the assignments without claiming anything. Result includes `totalClaimedIssues` and `dryRun` |
-| `converge_project` | `projectId` (req), `reviewerId`, `dryRun` | Auto-approve passing work and auto-reject failing work through normal lifecycle cleanup when `reviewerId` is supplied; otherwise applies equivalent claim/status cleanup before fallback comments. Reads the whole board. `dryRun` reports what would be approved/rejected/decomposed and writes nothing. Report: `approved`, `rejected`, `decomposed`, `unchanged` (first 20) with `unchangedCount`, `dryRun`, and `errors[{issue, step, message}]` — a failed step is never counted as done |
-| `converge_until_done` | `projectId` (req), `iteration`, `maxIterations` | Multi-iteration convergence: progress report + next actions. `progress` has `total`, `closed`, `open`, `withWorkProduct`, `passing`, `failing`, `unclaimed`, `inProgress`, `unknown`; `nextActions` recommends `smart_assign` only for unclaimed issues; `errors[]` lists unreadable work products |
-| `cleanup_registry` | `staleAfterMinutes` (default 30), `dryRun` | Remove stale agents with no heartbeat. Agents holding a task or with an exhausted budget are never removed; removal cascades to descendants like `deregister`. Result: `{dryRun, staleAfterMinutes, cleaned, wouldRemove, remaining, removed[], skipped[], failed[], summary}` |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `list` | read | `role`, `status`, paging | `ListResult` of agents (`summary`: id, name, role, runtime, status, taskId; `detail`: full record) |
+| `deregister` | destructive | `agentId` (req), `dryRun` | `{dryRun, removed[], message}` (cascades to subagents). Refused (`ok: false`) with `AGENT_HOLDS_CLAIM` or `BUDGET_EXHAUSTED` while a root agent in the subtree holds a claim or has an exhausted budget; `failures` names the blockers. `AGENT_NOT_FOUND` for an unknown agent |
+| `get_activity` | read | `includeOffline`, `staleAfterMinutes` (default 30), paging | `ListResult` of activity rows: current task, `lastHeartbeat` (newer of the claimed item's `agent_heartbeat_at` and the registry beat), `heartbeatSource`, `isStale`, budget, `completedToday` (since 00:00 UTC). Heartbeats are resolved only for the agents on the page |
+| `list_work_products` | read | `taskId` (req), paging | `ListResult` of the task's work products, newest first |
+| `submit_work_product` | write | `agentId` (req), `taskId` (req), `branch`, `prNumber`, `commitShas`, `filesChanged`, `testsPassed`, `testsFailed`, `testsTotal`, `summary` (req) | The recorded work product. Next: `submit_for_review` |
+| `get_budget` | read | `agentId` (req) | Budget status (a subagent shows its root's). `AGENT_NOT_FOUND` for an unknown agent |
+| `set_budget` | write | `agentId` (req), `totalTokens` (req), `warningFraction`, `hardStop`, `resetPeriod` | New budget status. `warningFraction`, `hardStop` and `resetPeriod` keep their value unless given |
+| `reclaim_stale` | write | `staleAfterMinutes` (default 30), `dryRun` | `{reclaimed, dryRun, details[], failures[]}`. A claim whose board claim could not be cleared is a `failures` entry (`RECLAIM_PARTIAL`). Also run automatically by the **auto-reclaim scheduler** (see below). Next (after a preview): the real run |
+| `record_usage` | write | `agentId` (req), `tokensUsed` (req) | New budget status. Next: `release_task` when the budget is now exhausted |
+| `get_metrics` | read | `staleAfterMinutes` | Aggregate + per-agent metrics (throughput, cycle time, budget burn, staleness) |
+| `setup_fields` | write | `projectId` (req) | `{created[], existing[], optionsAdded[]}`: idempotently provisions the agent orchestration fields (`agent_claimed_by`, `agent_claimed_at`, `agent_status`, `agent_work_branch`, `agent_pr_number`, `agent_heartbeat_at`, `agent_progress`) |
+| `assign_task` | write | `agentId` (req), `projectId` (req), `taskId` (req) | The claim, or the refusal code (`TASK_ALREADY_HELD`, `BUDGET_EXHAUSTED`, `ISSUE_NOT_IN_PROJECT`, ...). A PM claim that bypasses self-service checkout |
+| `get_swarm_status` | read | `staleAfterMinutes`, paging | `{totalAgents, working, idle, blocked, stale, exhausted, agents: ListResult}`: totals over the whole registry, agent rows one page at a time |
+| `rebalance_workload` | write | `projectId` (req), `staleAfterMinutes`, `agentIds`, `roleFilter`, `maxAssignments`, `dryRun` | Reclaim stale work, then redistribute project tasks to eligible idle agents. Result keeps `reclaimed`, `reclaimedTasks`, `assigned`, `assignments`, `skippedAgents`, `stageErrors`; a failed stage or checkout is a `failures` entry |
+| `decompose_task` | write | `projectId` (req), `taskId` (req), `subtasks` (req: array of {title, description, acceptanceCriteria?}), `dryRun` | `{parentIssue, created[{number, title, linkedAsSubIssue, addedToProject}], failures[]}`: a subtask that could not be created, linked, added to the project, or the parent comment, is a `failures` entry; the other subtasks are still created |
+| `smart_assign` | write | `projectId` (req), `agentIds`, `roleFilter`, `maxAssignments`, `staleAfterMinutes`, `dryRun` | Capability-matched, budget-aware assignment over the whole board. Claimed issues are never offered; stale, busy or exhausted agents are in `skippedAgents[{agentId, agentName, reason, detail}]`. A failed checkout is a `failures` entry |
+| `converge_project` | write | `projectId` (req), `reviewerId`, `dryRun` | Auto-approve passing and auto-reject failing work through normal lifecycle cleanup (with `reviewerId`) or equivalent claim cleanup. Report: `approved`, `rejected`, `decomposed`, `unchanged` (first 20) with `unchangedCount`; every failed step is a `failures` entry (`CONVERGE_PARTIAL`) |
+| `converge_until_done` | read | `projectId` (req), `iteration`, `maxIterations` | One iteration's plan: `progress {total, closed, open, withWorkProduct, passing, failing, unclaimed, inProgress, unknown}`, `errors[]` for unreadable work products. Next: `smart_assign` (preview) for unclaimed work, `converge_project` (preview), the next iteration |
+| `cleanup_registry` | destructive | `staleAfterMinutes` (default 30), `dryRun` | `{dryRun, cleaned, wouldRemove, remaining, removed[], skipped[], failed[], summary}`. Agents holding a task or with an exhausted budget are never removed; removal cascades like `deregister`; a record that could not be removed is a `failures` entry (`CLEANUP_PARTIAL`) |
+| `attention` | read | `projectId` (req) | Brief of the agents that need attention now (`budget_exhausted`, `budget_warning`, `blocked`, `stale`, `idle_with_work_available`), the review queue depth and unclaimed ready work, with `snapshot` completeness, `caveats` and `nextActions` |
+| `fleet_budget` | read | `projectId` (req) | Brief of token burn per budget owner (root ancestor), most urgent first, with `caveats` and `nextActions` |
 
 > **Auto-reclaim scheduler:** the server runs a background sweep every
 > `AGENT_RECLAIM_INTERVAL_MS` (default 5 min, enabled by default) that reclaims
@@ -757,21 +749,25 @@ Agent administration: list agents, manage budgets, view activity, submit work pr
 ### Examples
 
 ```json
-// List all agents
-{"tool": "agent_manage", "arguments": {"action": "list"}}
+// List agents, first page
+{"tool": "agent_manage", "arguments": {"action": "list", "limit": 20}}
+
+// Who needs a human or orchestrator right now?
+{"tool": "agent_manage", "arguments": {"action": "attention", "projectId": "PVT_kwDOAB..."}}
+
+// Token burn per budget owner
+{"tool": "agent_manage", "arguments": {"action": "fleet_budget", "projectId": "PVT_kwDOAB..."}}
 
 // Submit work product
-{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "issueNumber": 42, "branch": "feat/42-login", "prNumber": 99, "summary": "Added login form"}}
+{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "branch": "feat/42-login", "prNumber": 99, "summary": "Added login form"}}
 
 // Set agent budget
 {"tool": "agent_manage", "arguments": {"action": "set_budget", "agentId": "agent-abc123", "totalTokens": 500000, "warningFraction": 0.8, "hardStop": true, "resetPeriod": "daily"}}
-// Compatibility alias for older clients
-{"tool": "agent_manage", "arguments": {"action": "set_budget", "agentId": "agent-abc123", "totalTokens": 500000, "warningThreshold": 0.8}}
 ```
 
 ```json
 // PM assigns issue #42 to an agent
-{"tool": "agent_manage", "arguments": {"action": "assign_task", "agentId": "agent-abc123", "projectId": "PVT_...", "issueNumber": 42}}
+{"tool": "agent_manage", "arguments": {"action": "assign_task", "agentId": "agent-abc123", "projectId": "PVT_...", "taskId": "42"}}
 
 // Check swarm status
 {"tool": "agent_manage", "arguments": {"action": "get_swarm_status"}}
@@ -792,47 +788,48 @@ Agent administration: list agents, manage budgets, view activity, submit work pr
 
 ## discover_tools
 
-Meta-tool for runtime tool discovery. Returns available compound tools, their actions, and parameter schemas. Always available regardless of `MCP_TOOL_GROUPS` setting.
+Meta-tool for runtime tool discovery. Returns the tool catalog by domain: for each tool its actions, and, for tools built from per-action specs, each action's effect (`read` / `write` / `destructive`), one-line summary and required and optional parameters. Always available regardless of `MCP_TOOL_GROUPS`. The server also sends a short usage brief (`instructions`) at `initialize`.
 
 ### Parameters
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| group | string | No | Filter by a specific compound tool name |
-| action | string | No | Get detailed schema for a specific action within a group |
-| includeSchemas | boolean | No | Include full parameter schemas in response (default: false) |
+| domain | enum | No | One domain: `projects`, `issues`, `pull_requests`, `milestones`, `sprints`, `labels`, `automation`, `events`, `status_updates`, `analytics`, `ai_generation`, `ai_analysis`, `ai_planning`, `agents`, `system`, `insights` |
+| query | string | No | Free-text search across tool descriptions, action names and action summaries |
 
 ### Examples
 
 ```json
-// List all available compound tools
+// Everything
 {"tool": "discover_tools", "arguments": {}}
 
-// List actions for a specific tool
-{"tool": "discover_tools", "arguments": {"group": "manage_issues"}}
+// One domain, with per-action effects and parameters
+{"tool": "discover_tools", "arguments": {"domain": "insights"}}
 
-// Get full schema for a specific action
-{"tool": "discover_tools", "arguments": {"group": "manage_issues", "action": "create", "includeSchemas": true}}
+// Which actions mention milestones?
+{"tool": "discover_tools", "arguments": {"query": "milestone"}}
 ```
 
 ---
 
 ## manage_workflows
 
-Manage GitHub Actions workflows: list, trigger, monitor runs, and download logs.
+Manage GitHub Actions workflows: list, trigger, monitor runs, and download logs. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. Every action takes optional `owner` and `repo` (default: the configured repository).
 
 **Action enum:** `list_workflows` | `trigger_dispatch` | `get_run` | `list_runs` | `get_run_logs` | `cancel_run`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `list_workflows` | `owner`, `repo` | List repository workflows |
-| `trigger_dispatch` | `workflowId` (req), `ref` (req), `inputs` | Trigger a workflow dispatch |
-| `get_run` | `runId` (req) | Get workflow run details |
-| `list_runs` | `workflowId` (req), `status`, `branch` | List workflow runs |
-| `get_run_logs` | `runId` (req) | Download workflow run logs URL |
-| `cancel_run` | `runId` (req) | Cancel a running workflow (destructive) |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `list_workflows` | read | `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of workflows (`summary`: `{id, name, path, state}`; `detail` adds `url`) with `total` on the first page |
+| `trigger_dispatch` | write | `workflowId` (req, ID or file name), `ref` (req), `inputs` | `ActionOutcome`: `{workflowId, ref}` (next: `list_runs` on that branch); `ok:false`: `NOT_DISPATCHABLE` (the workflow has no `workflow_dispatch` trigger or rejects the inputs) |
+| `get_run` | read | `runId` (req) | `{id, name, status, conclusion, branch, event, runNumber, createdAt, url, workflowId, headSha, attempt, actor, updatedAt}` |
+| `list_runs` | read | `workflowId` (omit for the whole repository), `status`, `branch`, `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of runs, newest first (`summary`: `{id, name, status, conclusion, branch, event, runNumber, createdAt, url}`; `detail` adds `workflowId, headSha, attempt, actor, updatedAt`) |
+| `get_run_logs` | read | `runId` (req) | `ActionOutcome`: `{url}` of the time-limited log archive; `ok:false`: `LOGS_UNAVAILABLE` (expired or none) |
+| `cancel_run` | destructive | `runId` (req), `dryRun` | `ActionOutcome`: `{cancelled, dryRun, wouldCancel, run}`; `dryRun` cancels nothing. `ok:false`: `RUN_NOT_CANCELLABLE` (already completed) |
+
+Pass `pageInfo.nextCursor` back as `cursor` to get the next page. An `ok:false` result carries GitHub's explanation in `state.message`.
 
 ### Examples
 
@@ -843,91 +840,99 @@ Manage GitHub Actions workflows: list, trigger, monitor runs, and download logs.
 // Trigger a workflow dispatch
 {"tool": "manage_workflows", "arguments": {"action": "trigger_dispatch", "workflowId": "ci.yml", "ref": "main", "inputs": {"environment": "staging"}}}
 
-// Get a workflow run's status
-{"tool": "manage_workflows", "arguments": {"action": "get_run", "runId": 123456789}}
-
-// List recent failed runs and cancel one
-{"tool": "manage_workflows", "arguments": {"action": "list_runs", "workflowId": "ci.yml", "status": "in_progress"}}
-{"tool": "manage_workflows", "arguments": {"action": "cancel_run", "runId": 123456789}}
+// Failed runs on main, then preview cancelling one in progress
+{"tool": "manage_workflows", "arguments": {"action": "list_runs", "status": "failure", "branch": "main"}}
+{"tool": "manage_workflows", "arguments": {"action": "cancel_run", "runId": 123456789, "dryRun": true}}
 ```
 
 ---
 
 ## analytics
 
-Read-only reporting over a project's items and iterations. Every action requires `projectId`; none writes to GitHub.
+Read-only reporting and role briefs over a project. Every action requires `projectId`; none writes to GitHub. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict.
 
-**Action enum:** `sprint_velocity` | `sprint_burndown` | `cycle_time` | `throughput` | `project_summary`
+**Action enum:** `sprint_velocity` | `sprint_burndown` | `cycle_time` | `throughput` | `project_summary` | `milestone_health` | `sprint_health` | `release_readiness` | `status_draft` | `sprint_plan_preview`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
+| Action | Parameters | Description |
+|--------|------------|-------------|
 | `sprint_velocity` | `projectId` (req), `lastN` (default 6) | Velocity of the most recent iterations |
-| `sprint_burndown` | `projectId` (req), `sprintId` (iteration ID; default: the current iteration) | Burndown of one iteration |
+| `sprint_burndown` | `projectId` (req), `sprintId` (default: the current iteration) | Burndown of one iteration |
 | `cycle_time` | `projectId` (req), `sinceDays` (default 30) | Cycle time of items completed in the look-back window |
 | `throughput` | `projectId` (req), `sinceDays` (default 30), `bucket` (`day` \| `week` \| `month`, default `week`) | Completed items per bucket |
-| `project_summary` | `projectId` (req) | Totals and status breakdown for the project |
+| `project_summary` | `projectId` (req) | Totals and breakdowns for the project |
+| `milestone_health` | `projectId` (req), `milestone` (number or title; default every open milestone) | Forecast per milestone against its due date, worst first |
+| `sprint_health` | `projectId` (req), `sprintId` (default: the running sprint) | Verdict, projected spill and the calls to recover |
+| `release_readiness` | `projectId`, `milestone` (req) | Open issues and PRs blocking a release, and the release call when clear |
+| `status_draft` | `projectId` (req) | Preview of a status update; nothing is posted. `nextActions[0]` is the `manage_status_updates` `create` call |
+| `sprint_plan_preview` | `projectId` (req), `capacity`, `sprintId` | What fits the next sprint (carry-over first), exclusions explained; nextActions commit it with `manage_sprints` `add_issues` |
+
+The five brief actions read one bounded project snapshot (shared across calls for 30 seconds). Every brief carries `generatedAt`, `snapshot {takenAt, complete, truncation, graphqlCost}`, `caveats` and `nextActions`; `snapshot.complete: false` means a cap cut a collection and the verdict is a lower bound.
 
 ### Examples
 
 ```json
 {"tool": "analytics", "arguments": {"action": "sprint_velocity", "projectId": "PVT_kwDOAB...", "lastN": 4}}
 {"tool": "analytics", "arguments": {"action": "throughput", "projectId": "PVT_kwDOAB...", "sinceDays": 60, "bucket": "week"}}
+{"tool": "analytics", "arguments": {"action": "status_draft", "projectId": "PVT_kwDOAB..."}}
 ```
-
 
 ---
 
 ## manage_releases
 
-Manage GitHub releases: create, update, delete, and query releases.
+Manage GitHub releases: create, update, delete, and query releases. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. Every action takes optional `owner` and `repo` (default: the configured repository). Releases are curated entities (camelCase fields), not raw GitHub payloads.
 
 **Action enum:** `create` | `list` | `get` | `update` | `delete` | `get_latest`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `create` | `tag_name` (req), `name`, `body`, `draft`, `prerelease`, `target_commitish`, `generate_release_notes` | Create release |
-| `list` | `owner`, `repo` | List releases |
-| `get` | `releaseId` (req) | Get release details |
-| `update` | `releaseId` (req), `tag_name`, `name`, `body`, `draft`, `prerelease` | Update release |
-| `delete` | `releaseId` (req) | Delete release (destructive) |
-| `get_latest` | — | Get the latest release |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `create` | write | `tagName` (req), `name`, `body`, `draft`, `prerelease`, `targetCommitish`, `generateReleaseNotes` | `ActionOutcome` with the release (next: `get`); `ok:false`: `VALIDATION_FAILED` (e.g. the tag already has a release) |
+| `list` | read | `limit` (1-100, default 30), `cursor`, `view` | `ListResult`, newest first (`summary`: `{id, tagName, name, draft, prerelease, publishedAt, url}`; `detail` adds `body, targetCommitish, createdAt, author, assetCount`) |
+| `get` | read | `releaseId` (req) | The release in full |
+| `update` | write | `releaseId` (req), `tagName`, `name`, `body`, `draft`, `prerelease`, `targetCommitish` | `ActionOutcome` with the release (next: `get`) |
+| `delete` | destructive | `releaseId` (req), `dryRun` | `ActionOutcome`: `{deleted, dryRun, release}`; the git tag is kept; `dryRun` deletes nothing. `ok:false`: `NOT_FOUND` |
+| `get_latest` | read | none | `ActionOutcome` with the latest published release; a repository without one is `ok:true`, `state: {hasRelease: false}` |
+
+Pass `pageInfo.nextCursor` back as `cursor` to get the next page. An `ok:false` result carries GitHub's explanation in `state.message`.
 
 ### Examples
 
 ```json
 // Create a release with auto-generated notes
-{"tool": "manage_releases", "arguments": {"action": "create", "tag_name": "v2.1.0", "name": "v2.1.0", "generate_release_notes": true}}
+{"tool": "manage_releases", "arguments": {"action": "create", "tagName": "v2.1.0", "name": "v2.1.0", "generateReleaseNotes": true}}
 
 // List releases
-{"tool": "manage_releases", "arguments": {"action": "list"}}
+{"tool": "manage_releases", "arguments": {"action": "list", "limit": 10}}
 
-// Update a release to remove draft status
+// Publish a draft
 {"tool": "manage_releases", "arguments": {"action": "update", "releaseId": 123456, "draft": false}}
 
-// Get the latest release
-{"tool": "manage_releases", "arguments": {"action": "get_latest"}}
+// Preview a delete
+{"tool": "manage_releases", "arguments": {"action": "delete", "releaseId": 123456, "dryRun": true}}
 ```
 
 ---
 
 ## manage_branches
 
-Manage branches and branch protection rules.
+Manage branches and branch protection rules. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. Every action takes optional `owner` and `repo` (default: the configured repository).
 
 **Action enum:** `get_protection` | `update_protection` | `delete_protection` | `list_branches`
 
 ### Per-Action Parameters
 
-| Action | Additional Parameters | Description |
-|--------|----------------------|-------------|
-| `get_protection` | `branch` (req) | Get branch protection rules |
-| `update_protection` | `branch` (req), `required_status_checks`, `enforce_admins`, `required_pull_request_reviews`, `restrictions`, `required_linear_history`, `allow_force_pushes`, `allow_deletions`, `block_creations`, `required_conversation_resolution`, `lock_branch`, `allow_fork_syncing` | Update protection. Omitted fields keep their current value (the current protection is read first and merged); pass `null` to a nullable field to clear it. Returns `{protection, changed}` where `changed` is a before/after diff of the top-level keys that differ |
-| `delete_protection` | `branch` (req) | Delete branch protection (destructive) |
-| `list_branches` | `owner`, `repo` | List repository branches |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `get_protection` | read | `branch` (req) | `ActionOutcome`: `{protected: true, rules}` with the rules in the shape `update_protection` takes, or `{protected: false}` (next: a `dryRun` update). `ok:false`: `PLAN_REQUIRED` (private repository on a free plan), `NOT_FOUND` (no such branch) |
+| `update_protection` | write | `branch` (req), `required_status_checks`, `enforce_admins`, `required_pull_request_reviews`, `restrictions`, `required_linear_history`, `allow_force_pushes`, `allow_deletions`, `block_creations`, `required_conversation_resolution`, `lock_branch`, `allow_fork_syncing`, `dryRun` | `ActionOutcome`: `{applied, dryRun, changes, rules}`. Rules you omit keep their current value (pull request review settings merge field by field); `null` disables a rule. `changes` is `{rule: {before, after}}`; with `dryRun` nothing is sent and the next action replays the call. `ok:false`: `PLAN_REQUIRED`, `NOT_FOUND`, `VALIDATION_FAILED` |
+| `delete_protection` | destructive | `branch` (req), `dryRun` | `ActionOutcome`: `{deleted, dryRun, rules}` with the rules that were (or would be) removed. `ok:false`: `NOT_PROTECTED`, `PLAN_REQUIRED`, `NOT_FOUND` |
+| `list_branches` | read | `protected`, `limit` (1-100, default 30), `cursor`, `view` | `ListResult` (`summary`: `{name, protected}`; `detail` adds `commitSha`) |
+
+An `ok:false` result carries GitHub's explanation in `state.message`; `PLAN_REQUIRED` is GitHub's "Upgrade to GitHub Pro or make this repository public" answer.
 
 ### Examples
 
@@ -935,29 +940,66 @@ Manage branches and branch protection rules.
 // Get branch protection rules
 {"tool": "manage_branches", "arguments": {"action": "get_protection", "branch": "main"}}
 
-// Require 2 approving reviews and admin enforcement
+// Preview, then require 2 approving reviews and admin enforcement
+{"tool": "manage_branches", "arguments": {"action": "update_protection", "branch": "main", "enforce_admins": true, "required_pull_request_reviews": {"required_approving_review_count": 2}, "dryRun": true}}
 {"tool": "manage_branches", "arguments": {"action": "update_protection", "branch": "main", "enforce_admins": true, "required_pull_request_reviews": {"required_approving_review_count": 2}}}
 
-// List repository branches
-{"tool": "manage_branches", "arguments": {"action": "list_branches"}}
+// List protected branches
+{"tool": "manage_branches", "arguments": {"action": "list_branches", "protected": true}}
 ```
 
 ---
 
 ## system
 
-Infrastructure operations exposed by the `system` group.
+Operations on the server itself. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict.
 
-**Action enum:** `health_check` | `setup_project_fields`
+**Action enum:** `health_check` | `doctor` | `audit_query` | `policy`
 
-| Action | Description |
-|--------|-------------|
-| `health_check` | Check server health, GitHub API status, and rate limits |
-| `setup_project_fields` | Provision custom project fields for agent orchestration |
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `health_check` | read | none | GitHub connectivity, AI providers, cache, rate limits |
+| `doctor` | read | `projectId` (agent-field check is skipped without it) | Report `{status: ok\|degraded\|broken, checks, findings[]}`; each finding carries severity, area and its fix (a ready tool call, an env variable or a command) |
+| `audit_query` | read | `actor`, `tool`, `toolAction`, `outcome` (`success` \| `error`), `since`, `until`, `limit` (1-500, default 50), `cursor`, `view` | `ListResult` of recorded mutations, newest first. `summary`: `{ts, actor, tool, action, target, outcome, durationMs, error?}`; `detail` adds the redacted args, correlation id and result summary. A refused call (`ok: false`) is recorded as `error` with its code. Errors when the audit log is disabled |
+| `policy` | read | none | `{actions: {readOnly, deny[]}, stale: {insightsAndBriefs, reclaim: {enabled, afterMinutes}}, audit}`: what the server refuses and the stale-agent thresholds in force |
 
 ```json
-// Health check
-{"tool": "system", "arguments": {"action": "health_check"}}
+// Diagnose the setup
+{"tool": "system", "arguments": {"action": "doctor", "projectId": "PVT_kwDO..."}}
+
+// Everything that failed in the last day
+{"tool": "system", "arguments": {"action": "audit_query", "outcome": "error", "since": "2026-08-01T00:00:00Z"}}
+```
+
+---
+
+## insights
+
+What needs attention, ranked for a role. Detectors read one snapshot of the project (items, PRs, milestones, agents) and raise insights; each carries evidence, a severity and score, and ranked ready-to-send `next` tool calls. Insights recommend only: the server never acts on them. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)).
+
+**Action enum:** `list` | `list_all` | `ack` | `snooze` | `unsnooze`
+
+`projectId` defaults to the server's `INSIGHT_PROJECT_ID`; one of the two is required. Roles: `exec`, `pm`, `em`, `orchestrator`, `worker`, `reviewer`. The same digest is readable as the resource `github://attention/{role}`; the prompts `pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage` and `review_queue` walk a role through its ritual.
+
+| Action | Effect | Parameters | Result |
+|--------|--------|------------|--------|
+| `list` | read | `role` (req), `projectId`, `minSeverity`, `types[]`, `limit` (1-50, default 10), `fresh` | Digest `{role, generatedAt, items[] (full insights), suppressed {count, byType}, projectId, snapshot {takenAt, truncated, truncationNotes}, warnings[]}`. What `limit`, ack/snooze or `minSeverity` hid is counted in `suppressed` |
+| `list_all` | read | `projectId`, `limit` (1-100, default 30), `cursor`, `view`, `fresh` | `ListResult` of every raised insight for any role, strongest first. `summary`: `{id, type, severity, score, headline, subject, roles}`; `detail`: the full insight |
+| `ack` | write | `insightId` (req), `projectId`, `note`, `agentId` | `ActionOutcome`; hides the insight until it worsens. `ok:false`: `INSIGHT_NOT_FOUND` |
+| `snooze` | write | `insightId` (req), `until` (req, future ISO-8601), `projectId`, `note`, `agentId` | `ActionOutcome` (next: `unsnooze`); `ok:false`: `INSIGHT_NOT_FOUND`, `INVALID_SNOOZE_UNTIL` |
+| `unsnooze` | write | `insightId` (req) | `ActionOutcome`; `{removed}`; succeeds when nothing was snoozed |
+
+`ack` and `snooze` record who acted: `agentId` when given, else the token's login.
+
+```json
+// What does the PM need to look at?
+{"tool": "insights", "arguments": {"action": "list", "role": "pm"}}
+
+// Only the worst items for an executive
+{"tool": "insights", "arguments": {"action": "list", "role": "exec", "minSeverity": "high"}}
+
+// Hide one until Monday
+{"tool": "insights", "arguments": {"action": "snooze", "insightId": "<item.id>", "until": "2026-08-10T09:00:00Z", "note": "waiting for the vendor"}}
 ```
 
 ---
@@ -965,7 +1007,7 @@ Infrastructure operations exposed by the `system` group.
 ## Granular Tools (Internal)
 
 The compound API is the recommended interface for MCP clients:
-- **Fewer tools** — <!-- count:tools -->21<!-- /count --> tools covering <!-- count:actions -->175<!-- /count --> actions, instead of one tool per operation
+- **Fewer tools** — <!-- count:tools -->21<!-- /count --> tools covering <!-- count:actions -->191<!-- /count --> actions, instead of one tool per operation
 - **Progressive disclosure** — `discover_tools` lets agents explore capabilities at runtime
 - **Same underlying operations** — compound tools delegate directly to the same internal executors
 - **Configurable exposure** — `MCP_TOOL_GROUPS` (group names: `core`, `ai`, `agents`, `events`, `system`) lets you limit which tool groups are visible

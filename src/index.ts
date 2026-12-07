@@ -67,6 +67,7 @@ import {
 } from "./infrastructure/observability/otel";
 import type { FilePersistenceAdapter } from "./infrastructure/persistence/FilePersistenceAdapter";
 import { registerCompoundExecutors } from "./infrastructure/tools/compound/register-executors";
+import { setTokenIdentity } from "./infrastructure/tools/compound/shared/runtime";
 import { specTools } from "./infrastructure/tools/compound/tools";
 import { ToolRegistry } from "./infrastructure/tools/ToolRegistry";
 import type { AgentBudgetService } from "./services/agent/AgentBudgetService";
@@ -200,7 +201,7 @@ class GitHubProjectManagerServer {
         }
 
         this.logger.info(
-          "🎯 AI-powered tools are ready: generate_prd, enhance_prd, parse_prd, add_feature, get_next_task, analyze_task_complexity, expand_task, create_traceability_matrix"
+          "🎯 AI-powered tools are ready: ai_generate, ai_analyze, ai_plan (see discover_tools for their actions)"
         );
       } else {
         this.logger.warn("⚠️  No AI providers configured - AI features will be unavailable");
@@ -308,6 +309,10 @@ class GitHubProjectManagerServer {
         aiFactory: this.aiFactory,
         logger: this.logger,
         serverVersion: PACKAGE_VERSION,
+        attention: {
+          insights: this.di.resolve<InsightService>("InsightService"),
+          projectId: INSIGHT_PROJECT_ID,
+        },
       },
     });
     return this.server;
@@ -391,6 +396,7 @@ class GitHubProjectManagerServer {
     try {
       const factory = this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
       this.tokenLogin = (await factory.getOctokit().rest.users.getAuthenticated()).data.login;
+      setTokenIdentity(this.tokenLogin);
     } catch (error) {
       this.logger.debug(
         `Token login not resolved; audit actor stays "token": ${error instanceof Error ? error.message : String(error)}`

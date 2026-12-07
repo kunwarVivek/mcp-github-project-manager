@@ -1,25 +1,35 @@
 import { AnalyticsService } from "../../../../../services/AnalyticsService";
 import { createGitHubFactory } from "../../../tool-factory";
-import { need, unknownAction } from "../../shared/errors";
+import { unknownAction } from "../../shared/errors";
+import { getBriefService } from "../../shared/services";
 import type { AnalyticsArgs } from "./schema";
 
 export async function executeAnalytics(args: AnalyticsArgs): Promise<unknown> {
-  const { action } = args;
-  const projectId = need(args.projectId, "projectId", "analytics", action);
-  const service = new AnalyticsService(createGitHubFactory());
-
-  switch (action) {
+  switch (args.action) {
     case "sprint_velocity":
-      return service.sprintVelocity({ projectId, lastN: args.lastN });
+      return new AnalyticsService(createGitHubFactory()).sprintVelocity(args);
     case "sprint_burndown":
-      return service.sprintBurndown({ projectId, sprintId: args.sprintId });
+      return new AnalyticsService(createGitHubFactory()).sprintBurndown(args);
     case "cycle_time":
-      return service.cycleTime({ projectId, sinceDays: args.sinceDays });
+      return new AnalyticsService(createGitHubFactory()).cycleTime(args);
     case "throughput":
-      return service.throughput({ projectId, sinceDays: args.sinceDays, bucket: args.bucket });
+      return new AnalyticsService(createGitHubFactory()).throughput(args);
     case "project_summary":
-      return service.projectSummary({ projectId });
+      return new AnalyticsService(createGitHubFactory()).projectSummary(args);
+    case "milestone_health":
+      return getBriefService().milestoneHealth(args.projectId, args.milestone);
+    case "sprint_health":
+      return getBriefService().sprintHealth(args.projectId, args.sprintId);
+    case "release_readiness":
+      return getBriefService().releaseReadiness(args.projectId, args.milestone);
+    case "status_draft":
+      return getBriefService().statusUpdateDraft(args.projectId);
+    case "sprint_plan_preview":
+      return getBriefService().sprintPlanPreview(args.projectId, {
+        capacity: args.capacity,
+        sprintId: args.sprintId,
+      });
     default:
-      unknownAction("analytics", action);
+      return unknownAction("analytics", (args as { action: string }).action);
   }
 }

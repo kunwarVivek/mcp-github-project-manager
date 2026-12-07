@@ -11,7 +11,6 @@ export const discoverToolsSchema = z
         "sprints",
         "labels",
         "automation",
-        "iterations",
         "events",
         "status_updates",
         "analytics",
@@ -20,6 +19,7 @@ export const discoverToolsSchema = z
         "ai_planning",
         "agents",
         "system",
+        "insights",
       ])
       .optional()
       .describe("Filter tools by domain"),

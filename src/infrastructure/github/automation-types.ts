@@ -27,6 +27,7 @@ export interface ListProjectWorkflowsResponse {
     workflows: {
       totalCount: number;
       nodes: GitHubProjectWorkflowNode[];
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
     } | null;
   } | null;
 }

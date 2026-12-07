@@ -1,5 +1,12 @@
 import { inject, injectable } from "tsyringe";
-import { ResourceStatus } from "../domain/resource-types";
+import {
+  connectionAfterFromCursor,
+  type ListResult,
+  type ListView,
+  listFromConnection,
+} from "../domain/contract";
+import { ResourceNotFoundError } from "../domain/errors";
+import { ResourceStatus, ResourceType } from "../domain/resource-types";
 import type {
   CreateProject,
   Project,
@@ -89,6 +96,33 @@ export class ProjectStatusService {
   }
 
   /**
+   * One page of the repository's projects (newest first) as a `ListResult`.
+   * `status` is applied on the edges while the page is filled, so a page holds
+   * up to `limit` projects of that status; `total` is the repository's project
+   * count of any state (first page) and is omitted when `status` filters.
+   * `cursor` is the previous page's `pageInfo.nextCursor`.
+   */
+  async listProjectsPage(options: {
+    status?: "active" | "closed" | "all";
+    limit: number;
+    cursor?: string;
+  }): Promise<ListResult<Project>> {
+    return safeCall(async () => {
+      const status = options.status ?? "active";
+      const page = await this.projectRepo.findPage({
+        state: status,
+        limit: options.limit,
+        after: connectionAfterFromCursor(options.cursor),
+      });
+      return listFromConnection(
+        { ...page, totalCount: status === "all" ? page.totalCount : undefined },
+        (project) => project,
+        { cursor: options.cursor }
+      );
+    });
+  }
+
+  /**
    * Get a single project by ID.
    *
    * @param projectId - The project ID
@@ -144,16 +178,39 @@ export class ProjectStatusService {
   }
 
   /**
-   * Delete a project.
+   * Delete a project (irreversible; its items go with it).
+   *
+   * With `dryRun` nothing is deleted: the answer names the project and how many
+   * items it holds, so the caller can decide.
    *
    * @param data - Project ID to delete
    * @returns Success result with message
+   * @throws ResourceNotFoundError if a dry run names a project that does not exist
    */
-  async deleteProject(data: { projectId: string }): Promise<{ success: boolean; message: string }> {
+  async deleteProject(data: { projectId: string; dryRun?: boolean }): Promise<{
+    success: boolean;
+    message: string;
+    dryRun: boolean;
+    itemCount?: number;
+  }> {
     return safeCall(async () => {
+      if (data.dryRun) {
+        const project = await this.projectRepo.findById(data.projectId);
+        if (!project) throw new ResourceNotFoundError(ResourceType.PROJECT, data.projectId);
+        const items = await this.factory
+          .createProjectLinkingRepository()
+          .listItemsPage(data.projectId, { limit: 1 });
+        return {
+          success: true,
+          dryRun: true,
+          itemCount: items.totalCount,
+          message: `Would delete project "${project.title}" (#${project.number}) with ${items.totalCount} item(s).`,
+        };
+      }
       await this.projectRepo.delete(data.projectId);
       return {
         success: true,
+        dryRun: false,
         message: `Project ${data.projectId} has been deleted`,
       };
     });
@@ -193,6 +250,30 @@ export class ProjectStatusService {
     after?: string
   ): Promise<StatusUpdateListResult> {
     return safeCall(() => this.statusUpdateRepo.listStatusUpdates(projectId, first, after));
+  }
+
+  /**
+   * One page of a project's status updates (newest first) as a `ListResult`.
+   * `cursor` is the `pageInfo.nextCursor` of the previous page; `total` is
+   * reported on the first page. A foreign or malformed cursor is a `ValidationError`.
+   */
+  async listStatusUpdatesPage(
+    projectId: string,
+    options: { limit: number; cursor?: string; view?: ListView }
+  ): Promise<ListResult<StatusUpdate>> {
+    return safeCall(async () => {
+      const after = connectionAfterFromCursor(options.cursor);
+      const page = await this.statusUpdateRepo.listStatusUpdates(projectId, options.limit, after);
+      return listFromConnection(
+        {
+          nodes: page.statusUpdates,
+          pageInfo: page.pageInfo,
+          totalCount: page.totalCount,
+        },
+        (statusUpdate) => statusUpdate,
+        { cursor: options.cursor, view: options.view ?? "detail" }
+      );
+    });
   }
 
   /**

@@ -49,18 +49,21 @@ describe("agent_work validate_work_product", () => {
       })
     );
 
-    const result = (await executeAgentWork({
+    const outcome = (await executeAgentWork({
       action: "validate_work_product",
-      agentId: "agent-worker",
       taskId: String(ISSUE_NUMBER),
-    } as Parameters<typeof executeAgentWork>[0])) as {
-      valid: boolean;
-      workProduct: { id: string; agentId: string; files: string[] };
+    })) as {
+      ok: boolean;
+      data: {
+        valid: boolean;
+        workProduct: { id: string; agentId: string; files: string[] };
+      };
     };
 
-    expect(result.valid).toBe(true);
-    expect(result.workProduct.id).toBe("wp-1");
-    expect(result.workProduct.agentId).toBe("agent-worker");
-    expect(result.workProduct.files).toEqual(["src/a.ts"]);
+    expect(outcome.ok).toBe(true);
+    expect(outcome.data.valid).toBe(true);
+    expect(outcome.data.workProduct.id).toBe("wp-1");
+    expect(outcome.data.workProduct.agentId).toBe("agent-worker");
+    expect(outcome.data.workProduct.files).toEqual(["src/a.ts"]);
   });
 });

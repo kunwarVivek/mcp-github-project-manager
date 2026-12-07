@@ -12,9 +12,9 @@ import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
 
 const publicTools = ToolRegistry.getInstance().getToolsForMCP();
 
-async function connectedClient() {
+async function connectedClient(guarded: typeof specTools = specTools) {
   const server = new McpServer({ name: "t", version: "0" }, { capabilities: {} });
-  guardUnknownTools(server.server, publicTools, specTools);
+  guardUnknownTools(server.server, publicTools, guarded);
   const handler = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }] }));
   for (const tool of publicTools) {
     server.registerTool(
@@ -81,15 +81,23 @@ describe("guard for tools built from action specs", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
-  it("leaves tools that are not spec tools to the existing validation", async () => {
-    const { client, handler } = await connectedClient();
+  it("hands a tool without a spec to its handler: the guard checks only the action name", async () => {
+    const withoutSpec = specTools.filter((tool) => tool.name !== "manage_milestones");
+    const { client, handler } = await connectedClient(withoutSpec);
 
-    const result = await client.callTool({
+    // Without a spec the guard validates nothing but the action name; a valid call reaches the handler.
+    const passed = await client.callTool({
       name: "manage_milestones",
       arguments: { action: "list" },
     });
+    const badAction = await client.callTool({
+      name: "manage_milestones",
+      arguments: { action: "nope" },
+    });
 
-    expect(result.isError).toBeFalsy();
+    expect(passed.isError).toBeFalsy();
     expect(handler).toHaveBeenCalledOnce();
+    expect(badAction.isError).toBe(true);
+    expect(textOf(badAction)).toContain("Valid actions:");
   });
 });

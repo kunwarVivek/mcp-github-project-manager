@@ -1,109 +1,207 @@
 import { z } from "zod";
+import { actionOutcomeSchema } from "../../../../../domain/contract";
+import { AIResponseMetaSchema } from "../../../../../services/ai/context/response-meta";
+import { MAX_BULK_ENRICH } from "../../../../../services/IssueEnrichmentService";
+import { agentIdInput, applyInput } from "../../shared/ai";
+import { repoScopeInput } from "../../shared/repo-scope";
+import { defineAction, defineSpecTool } from "../../shared/spec";
 
-export const aiAnalyzeSchema = z
-  .object({
-    /**
-     * Agent this call is made on behalf of. When present, the server debits
-     * the tokens it spends to that agent's budget. Optional: these tools are
-     * also called directly by humans, where there is nothing to debit.
-     */
-    agentId: z.string().optional(),
-    action: z
-      .enum([
-        "enrich_issue",
-        "enrich_issue_sections",
-        "enrich_bulk",
-        "triage_issue",
-        "triage_all",
-        "suggest_labels",
-        "detect_duplicates",
-        "find_related",
-      ])
-      .describe("The AI analysis operation to perform"),
-    // Common AI enrichment/triage (from ai-automation-tool-schemas)
-    projectId: z.string().optional(),
-    issueId: z.string().optional(),
-    issueNumber: z.number().optional(),
-    issueTitle: z.string().optional(),
+/** Every analysis result carries the grounded-AI `meta` (ADR-013); the rest of the shape is the analysis. */
+const analysisSchema = z.looseObject({ meta: AIResponseMetaSchema });
+
+const writeOutcomeSchema = actionOutcomeSchema(z.looseObject({}));
+
+const projectId = z.string().min(1).describe("GitHub Project (v2) node id");
+const issueRef = z
+  .string()
+  .min(1)
+  .describe("The issue to read and update: its number (e.g. '42') or node id");
+const projectContext = z
+  .string()
+  .optional()
+  .describe("Extra context about the project that the model should respect");
+
+const labelSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  color: z.string().optional(),
+});
+
+const enrichIssue = defineAction({
+  name: "enrich_issue",
+  effect: "write",
+  summary:
+    "Propose (or with apply: true write) labels and a priority for one issue, grounded on its real record, the label catalog, backlog and sprint",
+  input: z.strictObject({
+    projectId,
+    issueId: issueRef,
+    issueTitle: z.string().optional().describe("Used only when the issue itself cannot be read"),
+    issueDescription: z
+      .string()
+      .optional()
+      .describe("Used only when the issue itself cannot be read"),
+    projectContext,
+    ...repoScopeInput,
+    ...applyInput,
+    ...agentIdInput,
+  }),
+  output: writeOutcomeSchema,
+});
+
+const enrichIssueSections = defineAction({
+  name: "enrich_issue_sections",
+  effect: "read",
+  summary:
+    "Turn a rough issue title and description into structured sections (nothing is written; a template stands in without an AI key)",
+  input: z.strictObject({
+    issueTitle: z.string().min(1),
     issueDescription: z.string().optional(),
-    projectContext: z.string().optional(),
-    apply: z
+    projectContext,
+    repositoryLabels: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("Label names the suggestions may use"),
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const enrichBulk = defineAction({
+  name: "enrich_bulk",
+  effect: "write",
+  summary:
+    "Propose (or with apply: true write) labels for several project items; each item that fails is reported with its reason",
+  input: z.strictObject({
+    projectId,
+    issueIds: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(MAX_BULK_ENRICH)
+      .describe(`Project item ids to enrich (at most ${MAX_BULK_ENRICH} per call)`),
+    projectContext,
+    ...repoScopeInput,
+    ...applyInput,
+    ...agentIdInput,
+  }),
+  output: writeOutcomeSchema,
+});
+
+const triageIssue = defineAction({
+  name: "triage_issue",
+  effect: "write",
+  summary:
+    "Classify one issue and propose (or with apply: true write) its labels, assignees, status and an audit comment",
+  input: z.strictObject({
+    projectId,
+    issueId: issueRef,
+    issueNumber: z.number().int().positive().describe("The issue number"),
+    issueTitle: z.string().min(1),
+    issueDescription: z.string().optional(),
+    projectContext,
+    ...repoScopeInput,
+    ...applyInput,
+    ...agentIdInput,
+  }),
+  output: writeOutcomeSchema,
+});
+
+const triageAll = defineAction({
+  name: "triage_all",
+  effect: "write",
+  summary:
+    "Triage the open issues of a project (a bounded batch) and propose or, with apply: true, write the results",
+  input: z.strictObject({
+    projectId,
+    onlyUntriaged: z
       .boolean()
       .optional()
-      .describe(
-        "enrich_issue, enrich_bulk, triage_issue, triage_all: perform the proposed GitHub writes. Omitted = preview only (nothing is written)."
-      ),
-    // Enrich bulk
-    issueIds: z.array(z.string()).optional(),
-    // Triage all
-    onlyUntriaged: z.boolean().optional(),
-    // Suggest labels (from issue-intelligence-schemas)
-    existingLabels: z
-      .array(
-        z.object({
-          name: z.string(),
-          description: z.string().optional(),
-          color: z.string().optional(),
-        })
-      )
-      .optional(),
+      .describe("Only issues that do not yet carry the 'triaged' label"),
+    projectContext,
+    ...repoScopeInput,
+    ...applyInput,
+    ...agentIdInput,
+  }),
+  output: writeOutcomeSchema,
+});
+
+const suggestLabels = defineAction({
+  name: "suggest_labels",
+  effect: "read",
+  summary:
+    "Suggest labels for an issue from the repository's label list, grouped by confidence (a keyword match stands in without an AI key)",
+  input: z.strictObject({
+    issueTitle: z.string().min(1),
+    issueDescription: z.string().optional(),
+    existingLabels: z.array(labelSchema).min(1).describe("The repository's labels to choose from"),
     issueHistory: z
-      .array(
-        z.object({
-          labels: z.array(z.string()),
-          title: z.string(),
-        })
-      )
-      .optional(),
+      .array(z.object({ labels: z.array(z.string()), title: z.string() }))
+      .optional()
+      .describe("Previously labelled issues, as examples"),
     config: z
       .object({
         preferExisting: z.boolean().optional(),
-        maxSuggestions: z.number().optional(),
+        maxSuggestions: z.number().int().positive().optional(),
         includeNewProposals: z.boolean().optional(),
       })
       .optional(),
-    repositoryLabels: z
-      .array(
-        z.object({
-          name: z.string(),
-          description: z.string().optional(),
-          color: z.string().optional(),
-        })
-      )
-      .optional(),
-    // Detect duplicates
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const detectDuplicates = defineAction({
+  name: "detect_duplicates",
+  effect: "read",
+  summary:
+    "Find likely duplicates of an issue among the issues you pass, in confidence tiers (nothing is written)",
+  input: z.strictObject({
+    issueTitle: z.string().min(1),
+    issueDescription: z.string().optional(),
     existingIssues: z
       .array(
         z.object({
           id: z.string(),
-          number: z.number(),
+          number: z.number().int(),
           title: z.string(),
           body: z.string(),
           state: z.enum(["open", "closed"]),
         })
       )
-      .optional(),
+      .describe("Candidate issues to compare against"),
     thresholds: z
       .object({
-        high: z.number().optional(),
-        medium: z.number().optional(),
+        high: z.number().min(0).max(1).optional(),
+        medium: z.number().min(0).max(1).optional(),
       })
       .optional(),
-    maxResults: z.number().optional(),
-    // Find related
+    maxResults: z.number().int().positive().optional(),
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+const findRelated = defineAction({
+  name: "find_related",
+  effect: "read",
+  summary:
+    "Find issues related to one issue by similarity, dependency and shared labels among the issues you pass",
+  input: z.strictObject({
+    issueId: z.string().min(1),
+    issueTitle: z.string().min(1),
+    issueDescription: z.string().optional(),
     issueLabels: z.array(z.string()).optional(),
     repositoryIssues: z
       .array(
         z.object({
           id: z.string(),
-          number: z.number(),
+          number: z.number().int(),
           title: z.string(),
           body: z.string(),
           labels: z.array(z.string()),
           state: z.enum(["open", "closed"]),
         })
       )
-      .optional(),
+      .describe("Candidate issues to compare against"),
     relationConfig: z
       .object({
         includeSemanticSimilarity: z.boolean().optional(),
@@ -111,9 +209,22 @@ export const aiAnalyzeSchema = z
         includeComponentGrouping: z.boolean().optional(),
       })
       .optional(),
-  })
-  .describe(
-    "AI Analysis — issue enrichment, triage, label suggestion, duplicate detection, related issues"
-  );
+    ...agentIdInput,
+  }),
+  output: analysisSchema,
+});
+
+export const aiAnalyzeTool = defineSpecTool("ai_analyze", [
+  enrichIssue,
+  enrichIssueSections,
+  enrichBulk,
+  triageIssue,
+  triageAll,
+  suggestLabels,
+  detectDuplicates,
+  findRelated,
+] as const);
+
+export const aiAnalyzeSchema = aiAnalyzeTool.schema;
 
 export type AiAnalyzeArgs = z.infer<typeof aiAnalyzeSchema>;

@@ -11,6 +11,15 @@ async function callRecord(
   return asRecord(await utils.callTool(name, args), `${name} result`);
 }
 
+/** Call a mutating action and return the object inside its ActionOutcome. */
+async function callData(
+  utils: MCPToolTestUtils,
+  name: string,
+  args: Record<string, unknown>
+): Promise<JsonObject> {
+  return asRecord(await utils.callOutcomeData(name, args), `${name} outcome data`);
+}
+
 /** Narrow a payload field to a string or fail naming the field. */
 function str(value: unknown, what: string): string {
   if (typeof value !== "string") {
@@ -28,9 +37,9 @@ function str(value: unknown, what: string): string {
  * - manage_milestones: create, list, get_metrics, get_upcoming, get_overdue, ...
  * - manage_sprints: create, list, plan, get_metrics, ...
  * - manage_issues: create, list, get, update, ...
- * - ai_generate: generate_prd, enhance_prd, parse_prd, add_feature,
+ * - ai_generate: draft_prd, get_prd, revise_prd, generate_tasks, add_feature,
  *                get_next_task, analyze_complexity, expand_task,
- *                create_traceability_matrix
+ *                create_traceability_matrix, materialize_tasks
  */
 
 /**
@@ -48,6 +57,7 @@ describe("Tool Integration Workflows E2E", () => {
   const workflowIssueIds: string[] = [];
   let workflowSprintId: string;
   let workflowPRDContent: string;
+  let workflowPRDNumber: string;
 
   beforeAll(async () => {
     if (MCPToolTestUtils.shouldSkipTest("both")) {
@@ -76,7 +86,7 @@ describe("Tool Integration Workflows E2E", () => {
 
       // Step 1: Generate PRD
       const prdResponse = await utils.callTool("ai_generate", {
-        action: "generate_prd",
+        action: "draft_prd",
         projectIdea:
           "A comprehensive project management dashboard with real-time analytics and team collaboration",
         projectName: "ProjectHub Pro",
@@ -85,18 +95,20 @@ describe("Tool Integration Workflows E2E", () => {
         complexity: "high",
         author: "e2e-workflow-test",
         stakeholders: ["engineering", "design", "product", "sales"],
-        includeResearch: true,
-        industryContext: "enterprise software",
+        apply: true,
       });
 
-      workflowPRDContent = MCPToolTestUtils.extractContent(prdResponse);
+      const prdOutcome = asRecord(prdResponse, "draft_prd outcome");
+      const prdData = asRecord(prdOutcome.data, "draft_prd data");
+      workflowPRDContent = str(prdData.markdown, "PRD markdown");
+      workflowPRDNumber = str(prdData.issueNumber, "PRD issue number");
       expect(workflowPRDContent).toContain("ProjectHub Pro");
 
       // Step 2: Create GitHub Project
-      const projectResponse = await callRecord(utils, "manage_project", {
+      const projectResponse = await callData(utils, "manage_project", {
         action: "create",
         title: "ProjectHub Pro Development",
-        shortDescription: "Development project for ProjectHub Pro dashboard",
+        description: "Development project for ProjectHub Pro dashboard",
         owner: process.env.GITHUB_OWNER || "test-owner",
         visibility: "private",
       });
@@ -104,26 +116,18 @@ describe("Tool Integration Workflows E2E", () => {
       workflowProjectId = str(projectResponse.id, "project id");
       expect(workflowProjectId).toBeDefined();
 
-      // Step 3: Parse PRD to generate tasks
+      // Step 3: Plan the stored PRD's tasks
       const parseResponse = await utils.callTool("ai_generate", {
-        action: "parse_prd",
-        prdContent: workflowPRDContent,
+        action: "generate_tasks",
+        prd: workflowPRDNumber,
         maxTasks: 15,
         includeSubtasks: true,
-        autoEstimate: true,
-        autoPrioritize: true,
-        autoDetectDependencies: true,
-        projectType: "web-app",
-        createLifecycle: true,
-        projectId: workflowProjectId,
-        enhancedGeneration: true,
-        contextLevel: "comprehensive",
       });
 
       expect(parseResponse).toBeDefined();
 
       // Step 4: Create milestone for first phase
-      const milestoneResponse = await callRecord(utils, "manage_milestones", {
+      const milestoneResponse = await callData(utils, "manage_milestones", {
         action: "create",
         title: "Phase 1: Core Infrastructure",
         description: "Establish core infrastructure and basic functionality",
@@ -150,24 +154,24 @@ describe("Tool Integration Workflows E2E", () => {
       const owner = process.env.GITHUB_OWNER || "test-owner";
 
       // Create project
-      const project = await callRecord(utils, "manage_project", {
+      const project = await callData(utils, "manage_project", {
         action: "create",
         title: "ProjectHub Pro Roadmap",
-        shortDescription: "Complete development roadmap for ProjectHub Pro",
+        description: "Complete development roadmap for ProjectHub Pro",
         owner,
         visibility: "private",
       });
       expect(project.id).toBeDefined();
 
       // Phase 1 milestone + issues
-      const milestone1 = await callRecord(utils, "manage_milestones", {
+      const milestone1 = await callData(utils, "manage_milestones", {
         action: "create",
         title: "Phase 1: Foundation",
         description: "Core infrastructure and authentication",
         dueDate: new Date(Date.now() + 45 * 24 * 60 * 60 * 1000).toISOString(),
       });
 
-      const issue1 = await callRecord(utils, "manage_issues", {
+      const issue1 = await callData(utils, "manage_issues", {
         action: "create",
         title: "Set up project infrastructure",
         description: "Initialize project structure, CI/CD, and development environment",
@@ -177,25 +181,25 @@ describe("Tool Integration Workflows E2E", () => {
         labels: ["infrastructure", "setup"],
       });
 
-      const issue2 = await callRecord(utils, "manage_issues", {
+      const issue2 = await callData(utils, "manage_issues", {
         action: "create",
         title: "Implement user authentication",
         description: "Create secure authentication system with OAuth integration",
-        priority: "critical",
+        priority: "high",
         type: "feature",
         assignees: [],
         labels: ["auth", "security"],
       });
 
       // Phase 2 milestone + issues
-      const milestone2 = await callRecord(utils, "manage_milestones", {
+      const milestone2 = await callData(utils, "manage_milestones", {
         action: "create",
         title: "Phase 2: Core Features",
         description: "Dashboard and project management features",
         dueDate: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
       });
 
-      const issue3 = await callRecord(utils, "manage_issues", {
+      const issue3 = await callData(utils, "manage_issues", {
         action: "create",
         title: "Build main dashboard",
         description: "Create responsive dashboard with real-time analytics",
@@ -205,7 +209,7 @@ describe("Tool Integration Workflows E2E", () => {
         labels: ["dashboard", "analytics"],
       });
 
-      const issue4 = await callRecord(utils, "manage_issues", {
+      const issue4 = await callData(utils, "manage_issues", {
         action: "create",
         title: "Implement project management features",
         description: "Add project creation, task management, and team collaboration",
@@ -223,12 +227,12 @@ describe("Tool Integration Workflows E2E", () => {
       expect(issue3.id).toBeDefined();
       expect(issue4.id).toBeDefined();
 
-      // Store created issue IDs for later use
+      // Store created issue numbers (digit strings) for later use: sprints name issues by number
       workflowIssueIds.push(
-        str(issue1.id, "issue1 id"),
-        str(issue2.id, "issue2 id"),
-        str(issue3.id, "issue3 id"),
-        str(issue4.id, "issue4 id")
+        String(issue1.number),
+        String(issue2.number),
+        String(issue3.number),
+        String(issue4.number)
       );
 
       console.log("✅ Comprehensive roadmap created with multiple milestones");
@@ -244,11 +248,11 @@ describe("Tool Integration Workflows E2E", () => {
         return;
       }
 
-      const sprintResponse = await callRecord(utils, "manage_sprints", {
+      const sprintOutcome = await callRecord(utils, "manage_sprints", {
         action: "plan",
+        description: "First sprint focusing on infrastructure and authentication",
         sprint: {
           title: "Sprint 1: Foundation Setup",
-          description: "First sprint focusing on infrastructure and authentication",
           startDate: new Date().toISOString(),
           endDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
           goals: [
@@ -261,6 +265,8 @@ describe("Tool Integration Workflows E2E", () => {
         projectId: workflowProjectId,
       });
 
+      expect(sprintOutcome.ok).toBe(true);
+      const sprintResponse = asRecord(sprintOutcome.data, "planned sprint");
       expect(sprintResponse.id).toBeDefined();
       expect(sprintResponse.title).toBe("Sprint 1: Foundation Setup");
       expect(sprintResponse.issues).toHaveLength(2);
@@ -271,33 +277,29 @@ describe("Tool Integration Workflows E2E", () => {
   });
 
   describe("AI-Enhanced Project Management Workflow", () => {
-    it("should enhance PRD with technical details", async () => {
+    it("should revise the stored PRD with technical details", async () => {
       if (!utils) {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      if (!workflowPRDContent) {
-        console.log("Skipping: No PRD available for enhancement");
+      if (!workflowPRDNumber) {
+        console.log("Skipping: No PRD available for revision");
         return;
       }
 
       const enhanceResponse = await utils.callTool("ai_generate", {
-        action: "enhance_prd",
-        prdContent: workflowPRDContent,
+        action: "revise_prd",
+        prd: workflowPRDNumber,
         enhancementType: "technical",
         focusAreas: ["architecture", "security", "performance", "scalability"],
-        includeResearch: false,
-        targetAudience: "technical",
-        industryContext: "enterprise software",
-        includeUseCases: true,
-        includePersonas: true,
-        includeMetrics: true,
       });
 
-      const enhancedContent = MCPToolTestUtils.extractContent(enhanceResponse);
-      expect(enhancedContent).toContain("Technical");
-      expect(enhancedContent).toContain("Architecture");
-      expect(enhancedContent.length).toBeGreaterThan(workflowPRDContent.length);
+      const revision = asRecord(
+        asRecord(enhanceResponse, "revise_prd outcome").data,
+        "revise_prd data"
+      );
+      expect(str(revision.markdown, "revised markdown").length).toBeGreaterThan(0);
+      expect(revision.mode).toBe("preview");
 
       console.log("✅ PRD enhanced with technical details");
     });
@@ -440,11 +442,11 @@ describe("Tool Integration Workflows E2E", () => {
         return;
       }
 
-      const upcomingResponse = await utils.callTool("manage_milestones", {
+      const upcomingResponse = await utils.callListItems("manage_milestones", {
         action: "get_upcoming",
         daysAhead: 30,
         limit: 10,
-        includeIssues: true,
+        view: "detail",
       });
 
       expect(Array.isArray(upcomingResponse)).toBe(true);
@@ -457,10 +459,10 @@ describe("Tool Integration Workflows E2E", () => {
         return;
       }
 
-      const overdueResponse = await utils.callTool("manage_milestones", {
+      const overdueResponse = await utils.callListItems("manage_milestones", {
         action: "get_overdue",
         limit: 5,
-        includeIssues: true,
+        view: "detail",
       });
 
       expect(Array.isArray(overdueResponse)).toBe(true);
@@ -478,17 +480,13 @@ describe("Tool Integration Workflows E2E", () => {
       const nextTaskResponse = await utils.callTool("ai_generate", {
         action: "get_next_task",
         projectId: workflowProjectId || "workflow-test",
-        teamCapacity: 80,
-        sprintCapacity: 40,
-        priorityFilter: ["critical", "high"],
-        complexityFilter: [1, 2, 3, 4],
-        includeAnalysis: true,
-        maxRecommendations: 5,
+        maxComplexity: 4,
+        limit: 5,
       });
 
       expect(nextTaskResponse).toBeDefined();
       const content = MCPToolTestUtils.extractContent(nextTaskResponse);
-      expect(content).toContain("recommendations");
+      expect(content).toContain("items");
 
       console.log("✅ Next task recommendations generated");
     });
@@ -600,7 +598,7 @@ describe("Tool Integration Workflows E2E", () => {
 
       // Compound tools: manage_project, manage_issues, manage_milestones,
       // manage_sprints, manage_prs, manage_labels, manage_automation,
-      // manage_iterations, manage_events, manage_status_updates
+      // manage_events, manage_status_updates
       expect(coreTools.length).toBeGreaterThanOrEqual(8);
       // AI compound tools: ai_generate, ai_analyze, ai_plan
       expect(aiTools.length).toBeGreaterThanOrEqual(3);

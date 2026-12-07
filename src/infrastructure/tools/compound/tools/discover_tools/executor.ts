@@ -6,7 +6,26 @@ import {
   describeActions,
   type SpecTool,
 } from "../../shared/spec";
+import { agentManageTool } from "../agent_manage/schema";
+import { agentWorkTool } from "../agent_work/schema";
+import { aiAnalyzeTool } from "../ai_analyze/schema";
+import { aiGenerateTool } from "../ai_generate/schema";
+import { aiPlanTool } from "../ai_plan/schema";
+import { analyticsTool } from "../analytics/schema";
+import { insightsTool } from "../insights/schema";
+import { manageAutomationTool } from "../manage_automation/schema";
+import { manageBranchesTool } from "../manage_branches/schema";
+import { manageEventsTool } from "../manage_events/schema";
+import { manageIssuesTool } from "../manage_issues/schema";
 import { manageLabelsTool } from "../manage_labels/schema";
+import { manageMilestonesTool } from "../manage_milestones/schema";
+import { manageProjectTool } from "../manage_project/schema";
+import { managePrsTool } from "../manage_prs/schema";
+import { manageReleasesTool } from "../manage_releases/schema";
+import { manageSprintsTool } from "../manage_sprints/schema";
+import { manageStatusUpdatesTool } from "../manage_status_updates/schema";
+import { manageWorkflowsTool } from "../manage_workflows/schema";
+import { systemTool } from "../system/schema";
 import type { DiscoverToolsArgs } from "./schema";
 
 interface CatalogEntry {
@@ -25,244 +44,92 @@ const fromSpecs = (tool: SpecTool, description: string): CatalogEntry => ({
   actionDetails: describeActions(tool),
 });
 
+/**
+ * One catalog domain served by several spec tools (agents: agent_work + agent_manage).
+ * Action names are unique across the tools, so `actionDetails` stays unambiguous.
+ */
+const fromSpecsOf = (tools: readonly SpecTool[], description: string): CatalogEntry => ({
+  tool: tools.map((t) => t.name).join(" / "),
+  actions: tools.flatMap(actionsOf),
+  description,
+  actionDetails: tools.flatMap(describeActions),
+});
+
 /** Tool catalog keyed by domain. */
 const TOOL_CATALOG: Record<string, CatalogEntry> = {
-  projects: {
-    tool: "manage_project",
-    actions: [
-      "create",
-      "list",
-      "get",
-      "update",
-      "delete",
-      "get_readme",
-      "update_readme",
-      "create_field",
-      "list_fields",
-      "update_field",
-      "create_view",
-      "list_views",
-      "update_view",
-      "delete_view",
-      "add_item",
-      "remove_item",
-      "list_items",
-      "archive_item",
-      "unarchive_item",
-      "set_field_value",
-      "get_field_value",
-      "clear_field_value",
-      "close",
-      "reopen",
-      "mark_as_template",
-      "unmark_as_template",
-      "copy_from_template",
-      "list_templates",
-      "link_to_repo",
-      "unlink_from_repo",
-      "link_to_team",
-      "unlink_from_team",
-      "list_linked_repos",
-      "list_linked_teams",
-      "update_item_position",
-      "filter_items",
-      "setup_agent_fields",
-      "set_collaborators",
-    ],
-    description: "GitHub Projects v2 management — CRUD, fields, views, items, templates, linking",
-  },
-  issues: {
-    tool: "manage_issues",
-    actions: [
-      "create",
-      "list",
-      "get",
-      "update",
-      "create_comment",
-      "update_comment",
-      "delete_comment",
-      "list_comments",
-      "create_draft",
-      "update_draft",
-      "delete_draft",
-      "convert_draft",
-      "search_advanced",
-      "add_sub_issue",
-      "list_sub_issues",
-      "get_parent_issue",
-      "reprioritize_sub_issue",
-      "remove_sub_issue",
-      "list_dependencies",
-      "add_blocker",
-      "remove_blocker",
-      "list_issue_types",
-    ],
-    description:
-      "GitHub Issues — CRUD, comments, drafts, sub-issues, advanced search, native blockers and issue types",
-  },
-  pull_requests: {
-    tool: "manage_prs",
-    actions: ["create", "get", "list", "update", "merge", "list_reviews", "create_review"],
-    description: "Pull requests — create, review, merge",
-  },
-  milestones: {
-    tool: "manage_milestones",
-    actions: ["create", "list", "update", "delete", "get_metrics", "get_overdue", "get_upcoming"],
-    description: "Milestones — CRUD, metrics, overdue/upcoming tracking",
-  },
-  sprints: {
-    tool: "manage_sprints",
-    actions: [
-      "create",
-      "list",
-      "get_current",
-      "update",
-      "add_issues",
-      "remove_issues",
-      "get_metrics",
-      "plan",
-      "delete",
-    ],
-    description:
-      "Sprints — CRUD (delete needs confirm: true), issue assignment, metrics, AI-powered planning",
-  },
+  projects: fromSpecs(
+    manageProjectTool,
+    "GitHub Projects v2 — projects (delete previews with dryRun), readme, fields, views, items, field values, templates, repo/team links, collaborator roles; lists are paged"
+  ),
+  issues: fromSpecs(
+    manageIssuesTool,
+    "Issues — create, list (paged), update, search, comments, drafts, sub-issues, blocking dependencies, issue types"
+  ),
+  pull_requests: fromSpecs(
+    managePrsTool,
+    "Pull requests — create, list (paged), review, merge (dryRun previews)"
+  ),
+  milestones: fromSpecs(
+    manageMilestonesTool,
+    "Milestones — create, list (paged), update, delete (dryRun previews), progress metrics, overdue/upcoming tracking"
+  ),
+  sprints: fromSpecs(
+    manageSprintsTool,
+    "Sprints — project iterations: CRUD, planning, issue and item assignment, metrics, configuration, date lookup (delete previews with dryRun, else needs confirm: true)"
+  ),
   labels: fromSpecs(manageLabelsTool, "Labels — create and list repository labels"),
-  automation: {
-    tool: "manage_automation",
-    actions: ["list_workflows", "get_workflow", "delete_workflow"],
-    description: "Project automations — list, read and delete project workflows",
-  },
-  iterations: {
-    tool: "manage_iterations",
-    actions: ["get_config", "get_current", "get_items", "get_by_date", "assign_items"],
-    description: "Iterations — configuration, current iteration, item assignment",
-  },
-  events: {
-    tool: "manage_events",
-    actions: ["subscribe", "get_recent", "replay"],
-    description: "Event system — subscribe to webhooks, query recent events, replay history",
-  },
-  status_updates: {
-    tool: "manage_status_updates",
-    actions: ["create", "list", "get"],
-    description: "Project status updates — create, list, retrieve status reports",
-  },
-  ai_generation: {
-    tool: "ai_generate",
-    actions: [
-      "generate_prd",
-      "enhance_prd",
-      "parse_prd",
-      "add_feature",
-      "get_next_task",
-      "analyze_complexity",
-      "expand_task",
-      "create_traceability_matrix",
-      "materialize_tasks",
-    ],
-    description:
-      "AI-powered generation — PRDs, tasks, features, traceability, task materialization to GitHub issues",
-  },
-  ai_analysis: {
-    tool: "ai_analyze",
-    actions: [
-      "enrich_issue",
-      "enrich_issue_sections",
-      "enrich_bulk",
-      "triage_issue",
-      "triage_all",
-      "suggest_labels",
-      "detect_duplicates",
-      "find_related",
-    ],
-    description:
-      "AI-powered analysis — issue enrichment, triaging, labels, duplicates, relationships",
-  },
-  ai_planning: {
-    tool: "ai_plan",
-    actions: [
-      "calculate_capacity",
-      "prioritize_backlog",
-      "assess_risk",
-      "suggest_composition",
-      "generate_roadmap",
-      "generate_visualization",
-    ],
-    description: "AI-powered planning — capacity, backlog prioritization, risk, roadmaps",
-  },
-  agents: {
-    tool: "agent_work / agent_manage",
-    actions: [
-      "register",
-      "checkout_task",
-      "release_task",
-      "complete_task",
-      "heartbeat",
-      "check_work_status",
-      "get_task_context",
-      "submit_for_review",
-      "approve_task",
-      "reject_task",
-      "validate_work_product",
-      "get_handoff_context",
-      "list",
-      "deregister",
-      "get_activity",
-      "submit_work_product",
-      "get_budget",
-      "set_budget",
-      "reclaim_stale",
-      "record_usage",
-      "get_metrics",
-      "setup_fields",
-      "assign_task",
-      "get_swarm_status",
-      "rebalance_workload",
-      "decompose_task",
-      "smart_assign",
-      "converge_project",
-      "converge_until_done",
-      "cleanup_registry",
-    ],
-    description:
-      "Agent orchestration — task lifecycle (agent_work), administration (agent_manage), PM coordination (assign_task, get_swarm_status, rebalance_workload with stale reclaim plus smart assignment)",
-  },
-  system: {
-    tool: "system",
-    actions: ["health_check", "setup_project_fields"],
-    description: "System operations — health check, project field setup",
-  },
-  analytics: {
-    tool: "analytics",
-    actions: ["sprint_velocity", "sprint_burndown", "cycle_time", "throughput", "project_summary"],
-    description:
-      "Analytics — read-only sprint velocity and burndown, cycle time, throughput, project summary",
-  },
-  branches: {
-    tool: "manage_branches",
-    actions: ["get_protection", "update_protection", "delete_protection", "list_branches"],
-    description:
-      "GitHub branch protection — inspect, update, or remove protection rules; list branches",
-  },
-  releases: {
-    tool: "manage_releases",
-    actions: ["create", "list", "get", "update", "delete", "get_latest"],
-    description:
-      "GitHub Releases — create, list, read, update, delete releases; fetch the latest one",
-  },
-  workflows: {
-    tool: "manage_workflows",
-    actions: [
-      "list_workflows",
-      "trigger_dispatch",
-      "get_run",
-      "list_runs",
-      "get_run_logs",
-      "cancel_run",
-    ],
-    description:
-      "GitHub Actions — list workflows, trigger a dispatch, inspect runs and logs, cancel a run",
-  },
+  automation: fromSpecs(
+    manageAutomationTool,
+    "Project automations — list (paged), read and delete (dryRun previews) project workflows"
+  ),
+  events: fromSpecs(
+    manageEventsTool,
+    "Event system — subscribe to webhooks, query recent events, replay history"
+  ),
+  status_updates: fromSpecs(
+    manageStatusUpdatesTool,
+    "Project status updates — create, list (paged), retrieve status reports"
+  ),
+  ai_generation: fromSpecs(
+    aiGenerateTool,
+    "AI-powered generation — PRDs as issues (draft/get/revise), task plans, features, traceability, next-task ranking, task materialization to GitHub issues"
+  ),
+  ai_analysis: fromSpecs(
+    aiAnalyzeTool,
+    "AI-powered analysis — issue enrichment and triage (preview unless apply: true), labels, duplicates, relationships"
+  ),
+  ai_planning: fromSpecs(
+    aiPlanTool,
+    "AI-powered planning — capacity, backlog prioritization, risk, sprint composition, roadmaps"
+  ),
+  agents: fromSpecsOf(
+    [agentWorkTool, agentManageTool],
+    "Agent orchestration — task lifecycle and own state (agent_work), fleet administration, attention, budgets and PM coordination (agent_manage)"
+  ),
+  system: fromSpecs(
+    systemTool,
+    "System operations — health check, doctor, audit query, policy, project field setup"
+  ),
+  insights: fromSpecs(
+    insightsTool,
+    "Insights — what needs attention for your role (list), the full feed (list_all), acknowledge or snooze an insight"
+  ),
+  analytics: fromSpecs(
+    analyticsTool,
+    "Analytics and role briefs — read-only velocity, burndown, cycle time, throughput, project summary; milestone / sprint health, release readiness, status draft, sprint plan preview"
+  ),
+  branches: fromSpecs(
+    manageBranchesTool,
+    "GitHub branch protection — inspect, update (merged onto current rules, dryRun previews), remove (dryRun previews) protection rules; list branches"
+  ),
+  releases: fromSpecs(
+    manageReleasesTool,
+    "GitHub Releases — create, list (paged), read, update, delete (dryRun previews) releases; fetch the latest one"
+  ),
+  workflows: fromSpecs(
+    manageWorkflowsTool,
+    "GitHub Actions — list workflows, trigger a dispatch, inspect runs (paged) and logs, cancel a run (dryRun previews)"
+  ),
 };
 
 /** Domains whose tools are AI-powered. */

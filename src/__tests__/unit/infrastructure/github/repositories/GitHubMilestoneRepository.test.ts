@@ -364,4 +364,101 @@ describe("GitHubMilestoneRepository", () => {
       expect(milestones[129].id).toBe("M_130");
     });
   });
+  describe("update", () => {
+    const restMilestone = (state: "open" | "closed") => ({
+      data: {
+        id: 1,
+        number: 7,
+        title: "Renamed",
+        description: "d",
+        due_on: null,
+        state,
+        created_at: "2023-01-01T00:00:00Z",
+        updated_at: "2023-01-02T00:00:00Z",
+        open_issues: 0,
+        closed_issues: 2,
+        node_id: "MI_7",
+      },
+      status: 200,
+      headers: {},
+    });
+
+    it("does not send a state when the caller did not ask for one: renaming a closed milestone must not reopen it", async () => {
+      mockOctokit.rest.issues.updateMilestone.mockResolvedValueOnce(restMilestone("closed"));
+
+      const updated = await repository.update("7", { title: "Renamed" });
+
+      const sent = mockOctokit.rest.issues.updateMilestone.mock.calls[0][0];
+      expect(sent).toMatchObject({ milestone_number: 7, title: "Renamed" });
+      expect(sent.state).toBeUndefined();
+      expect(updated.status).toBe(ResourceStatus.CLOSED);
+    });
+
+    it("sends the state when the caller asks for one", async () => {
+      mockOctokit.rest.issues.updateMilestone.mockResolvedValueOnce(restMilestone("closed"));
+
+      await repository.update("7", { status: ResourceStatus.CLOSED });
+
+      expect(mockOctokit.rest.issues.updateMilestone.mock.calls[0][0].state).toBe("closed");
+    });
+  });
+
+  describe("findPage", () => {
+    const node = (n: number) => ({
+      id: `M_${n}`,
+      number: n,
+      title: `Milestone ${n}`,
+      description: null,
+      dueOn: null,
+      state: "open",
+      createdAt: "2023-01-01T00:00:00Z",
+      updatedAt: "2023-01-01T00:00:00Z",
+    });
+
+    it("asks GitHub for one page filtered and ordered, and resumes from the cursor it is given", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce({
+        repository: {
+          milestones: {
+            totalCount: 3,
+            pageInfo: { hasNextPage: true, endCursor: "c2" },
+            nodes: [node(1), node(2)],
+          },
+        },
+      });
+
+      const page = await repository.findPage({
+        state: "closed",
+        sort: "due_date",
+        direction: "desc",
+        limit: 2,
+        after: "c0",
+      });
+
+      expect(mockOctokit.graphql.mock.calls[0][1]).toMatchObject({
+        first: 2,
+        after: "c0",
+        states: ["CLOSED"],
+        orderBy: { field: "DUE_DATE", direction: "DESC" },
+      });
+      expect(page.nodes.map((m) => m.number)).toEqual([1, 2]);
+      expect(page.pageInfo).toEqual({ hasNextPage: true, endCursor: "c2" });
+      expect(page.totalCount).toBe(3);
+    });
+
+    it("does not filter by state when asked for all", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce({
+        repository: {
+          milestones: {
+            totalCount: 0,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [],
+          },
+        },
+      });
+
+      await repository.findPage({ state: "all", limit: 10 });
+
+      expect(mockOctokit.graphql.mock.calls[0][1]).toMatchObject({ states: null });
+    });
+  });
 });

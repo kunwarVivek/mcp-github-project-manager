@@ -9,9 +9,9 @@ import { MCPToolTestUtils } from "../utils/MCPToolTestUtils";
  * by the server — only `ai_generate` (and `ai_analyze`, `ai_plan`) appear.
  *
  * Tool mapping (v1 granular → v2 compound + action):
- *   generate_prd             → ai_generate  action:'generate_prd'
- *   enhance_prd              → ai_generate  action:'enhance_prd'
- *   parse_prd                → ai_generate  action:'parse_prd'
+ *   generate_prd             → ai_generate  action:'draft_prd'
+ *   enhance_prd              → ai_generate  action:'revise_prd'   (PRD referenced by issue number)
+ *   parse_prd                → ai_generate  action:'generate_tasks' (PRD referenced by issue number)
  *   add_feature              → ai_generate  action:'add_feature'
  *   get_next_task            → ai_generate  action:'get_next_task'
  *   analyze_task_complexity   → ai_generate  action:'analyze_complexity'
@@ -28,12 +28,13 @@ vi.setConfig({ testTimeout: 30000 });
 
 const AI_COMPOUND_TOOL = "ai_generate";
 
+/** Actions with required parameters: an empty call must be rejected. */
 const AI_GENERATE_ACTIONS = [
-  "generate_prd",
-  "enhance_prd",
-  "parse_prd",
+  "draft_prd",
+  "get_prd",
+  "revise_prd",
+  "generate_tasks",
   "add_feature",
-  "get_next_task",
   "analyze_complexity",
   "expand_task",
   "create_traceability_matrix",
@@ -44,11 +45,18 @@ interface ParsedTask {
   description?: string;
 }
 
+/** The `data` of an ActionOutcome carried in a tool result's text content. */
+function outcomeData(content: string): Record<string, unknown> {
+  const outcome: { data?: Record<string, unknown> } = JSON.parse(content);
+  return outcome.data ?? {};
+}
+
 MCPToolTestUtils.createTestSuite(
   "AI Task Management Tools E2E",
   "both"
 )((utils: MCPToolTestUtils | undefined) => {
   let generatedPRDContent: string;
+  let prdNumber: string;
   let parsedTasks: ParsedTask[];
   let projectId: string;
 
@@ -99,13 +107,13 @@ MCPToolTestUtils.createTestSuite(
   });
 
   describe("PRD Generation Tools", () => {
-    it("should generate a PRD from project idea", async () => {
+    it("should draft a PRD from a project idea and store it as an issue", async () => {
       if (!utils) {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
       const response = await utils.callTool(AI_COMPOUND_TOOL, {
-        action: "generate_prd",
+        action: "draft_prd",
         projectIdea:
           "A modern task management application with AI-powered task prioritization and team collaboration features",
         projectName: "TaskFlow AI",
@@ -114,28 +122,29 @@ MCPToolTestUtils.createTestSuite(
         complexity: "medium" as const,
         author: "e2e-test-team",
         stakeholders: ["engineering", "design", "product"],
-        includeResearch: false,
-        industryContext: "productivity software",
+        apply: true,
       });
 
       expect(response).toBeDefined();
       const content = MCPToolTestUtils.extractContent(response);
       expect(content).toContain("TaskFlow AI");
-      expect(content).toContain("Key Objectives");
-      expect(content).toContain("Target Users");
-      expect(content).toContain("Key Features");
+      expect(content).toContain("Objectives");
+      expect(content).toContain("Features");
 
-      generatedPRDContent = content;
+      const data = outcomeData(content);
+      expect(data.issueNumber).toMatch(/^[1-9]\d*$/);
+      prdNumber = String(data.issueNumber);
+      generatedPRDContent = String(data.markdown);
     });
 
-    it("should validate generate_prd arguments", async () => {
+    it("should validate draft_prd arguments", async () => {
       if (!utils) {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
       // Missing required 'action' or bad projectIdea should trigger validation
       const validation = await utils.testToolValidation(AI_COMPOUND_TOOL, {
-        action: "generate_prd",
+        action: "draft_prd",
         projectIdea: "",
         complexity: "invalid",
       });
@@ -143,57 +152,46 @@ MCPToolTestUtils.createTestSuite(
       expect(validation.hasValidation).toBe(true);
     });
 
-    it("should enhance an existing PRD", async () => {
+    it("should revise a stored PRD", async () => {
       if (!utils) {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      if (!generatedPRDContent) {
-        console.log("Skipping: No PRD generated to enhance");
+      if (!prdNumber) {
+        console.log("Skipping: No PRD stored to revise");
         return;
       }
 
       const response = await utils.callTool(AI_COMPOUND_TOOL, {
-        action: "enhance_prd",
-        prdContent: generatedPRDContent,
+        action: "revise_prd",
+        prd: prdNumber,
         enhancementType: "technical" as const,
         focusAreas: ["architecture", "security", "performance"],
-        targetAudience: "technical" as const,
       });
 
       expect(response).toBeDefined();
-      const content = MCPToolTestUtils.extractContent(response);
-      expect(content).toContain("Technical");
-      expect(content.length).toBeGreaterThan(generatedPRDContent.length);
+      const data = outcomeData(MCPToolTestUtils.extractContent(response));
+      expect(String(data.markdown).length).toBeGreaterThan(0);
+      expect(data.mode).toBe("preview");
     });
   });
 
   describe("Task Generation and Parsing Tools", () => {
-    it("should parse PRD and generate tasks", async () => {
+    it("should generate tasks from the stored PRD", async () => {
       if (!utils) {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      if (!generatedPRDContent) {
-        console.log("Skipping: No PRD generated to parse");
+      if (!prdNumber) {
+        console.log("Skipping: No PRD stored to generate tasks from");
         return;
       }
 
       const response = await utils.callTool(AI_COMPOUND_TOOL, {
-        action: "parse_prd",
-        prdContent: generatedPRDContent,
+        action: "generate_tasks",
+        prd: prdNumber,
         maxTasks: 10,
         includeSubtasks: true,
-        autoEstimate: true,
-        autoPrioritize: true,
-        autoDetectDependencies: true,
-        projectType: "web-app",
-        createLifecycle: true,
-        createTraceabilityMatrix: true,
-        includeUseCases: true,
-        projectId: `test-project-${Date.now()}`,
-        enhancedGeneration: true,
-        contextLevel: "full" as const,
       });
 
       expect(response).toBeDefined();
@@ -230,16 +228,14 @@ MCPToolTestUtils.createTestSuite(
       const response = await utils.callTool(AI_COMPOUND_TOOL, {
         action: "get_next_task",
         projectId: projectId || "test-project",
-        sprintCapacity: 40,
-        includeAnalysis: true,
         limit: 5,
       });
 
       expect(response).toBeDefined();
       const content = MCPToolTestUtils.extractContent(response);
 
-      // Should contain recommendations
-      expect(content).toContain("recommendations");
+      // A ListResult of ranked tasks
+      expect(content).toContain("items");
     });
 
     it("should analyze task complexity", async () => {
@@ -286,10 +282,10 @@ MCPToolTestUtils.createTestSuite(
         action: "expand_task",
         taskTitle: firstTask.title || "Sample Task",
         taskDescription: firstTask.description || "Sample task description",
+        currentComplexity: 6,
         maxSubtasks: 5,
         includeEstimates: true,
         includeDependencies: true,
-        projectContext: "Web application development",
       });
 
       expect(response).toBeDefined();
@@ -354,6 +350,27 @@ MCPToolTestUtils.createTestSuite(
         action: "create_traceability_matrix",
         prdContent: generatedPRDContent,
         projectId: projectId || "test-project",
+        features: [
+          {
+            id: "f1",
+            title: "Notifications",
+            description: "Real-time notifications",
+            priority: "high",
+            userStories: ["As a user I get notified"],
+            acceptanceCriteria: ["A notification arrives within 5 seconds"],
+            estimatedComplexity: 5,
+          },
+        ],
+        tasks: [
+          {
+            id: "t1",
+            title: "Build notification service",
+            description: "Push notifications",
+            complexity: 5,
+            estimatedHours: 16,
+            priority: "high",
+          },
+        ],
         includeUseCases: true,
         includeTraceabilityLinks: true,
         includeCoverageAnalysis: true,
@@ -382,8 +399,8 @@ MCPToolTestUtils.createTestSuite(
 
       try {
         const response = await utils.callTool(AI_COMPOUND_TOOL, {
-          action: "generate_prd",
-          projectIdea: "Simple test project",
+          action: "draft_prd",
+          projectIdea: "Simple test project for the missing credentials case",
           projectName: "Test",
           targetUsers: ["users"],
           timeline: "1 month",
@@ -431,28 +448,25 @@ MCPToolTestUtils.createTestSuite(
 
       // Step 1: Generate PRD
       const prdResponse = await utils.callTool(AI_COMPOUND_TOOL, {
-        action: "generate_prd",
+        action: "draft_prd",
         projectIdea,
         projectName: "NoteMD",
         targetUsers: ["students", "writers"],
         timeline: "3 months",
         complexity: "low",
         author: "e2e-test",
+        apply: true,
       });
 
       const prdContent = MCPToolTestUtils.extractContent(prdResponse);
       expect(prdContent).toContain("NoteMD");
 
-      // Step 2: Parse PRD to tasks
+      // Step 2: Plan tasks from the stored PRD
       const parseResponse = await utils.callTool(AI_COMPOUND_TOOL, {
-        action: "parse_prd",
-        prdContent,
+        action: "generate_tasks",
+        prd: String(outcomeData(prdContent).issueNumber),
         maxTasks: 5,
         includeSubtasks: false,
-        autoEstimate: true,
-        autoPrioritize: true,
-        projectType: "web-app",
-        projectId: "notemd-test",
       });
 
       expect(parseResponse).toBeDefined();
@@ -461,7 +475,6 @@ MCPToolTestUtils.createTestSuite(
       const recommendationsResponse = await utils.callTool(AI_COMPOUND_TOOL, {
         action: "get_next_task",
         projectId: "notemd-test",
-        sprintCapacity: 20,
         limit: 3,
       });
 

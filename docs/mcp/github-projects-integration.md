@@ -280,7 +280,7 @@ Sending the same call again with the same key returns the first result flagged `
 
 ## References
 
-- [Tool Reference](../TOOLS.md) — the <!-- count:tools -->21<!-- /count --> compound tools and their <!-- count:actions -->175<!-- /count --> actions
+- [Tool Reference](../TOOLS.md) — the <!-- count:tools -->21<!-- /count --> compound tools and their <!-- count:actions -->191<!-- /count --> actions
 - [GitHub Projects API Documentation](https://docs.github.com/en/rest/projects)
 - [MCP Specification](https://modelcontextprotocol.io)
 - [Architecture Documentation](../architecture.md)

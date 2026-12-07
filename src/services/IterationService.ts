@@ -5,6 +5,14 @@ import type { ProjectLinkingService } from "./ProjectLinkingService";
 import type { ProjectTemplateService } from "./ProjectTemplateService";
 import { safeCall } from "./utils/safeCall";
 
+/** Outcome of assigning project items to an iteration; `success` is true only when every item was assigned. */
+export interface IterationAssignment {
+  success: boolean;
+  assignedCount: number;
+  assignedItemIds: string[];
+  failed: Array<{ itemId: string; reason: string }>;
+}
+
 /**
  * Service for managing GitHub Projects v2 iterations (sprints/cycles).
  *
@@ -169,7 +177,7 @@ export class IterationService {
     itemIds: string[];
     iterationId: string;
     fieldName?: string;
-  }): Promise<{ success: boolean; assignedCount: number }> {
+  }): Promise<IterationAssignment> {
     return safeCall(async () => {
       const fields = await this.templateService.listProjectFields({ projectId: data.projectId });
       const iterationField = fields.find(
@@ -180,7 +188,8 @@ export class IterationService {
         throw new ResourceNotFoundError(ResourceType.FIELD, data.fieldName || "iteration field");
       }
 
-      let assignedCount = 0;
+      const assignedItemIds: string[] = [];
+      const failed: Array<{ itemId: string; reason: string }> = [];
 
       for (const itemId of data.itemIds) {
         try {
@@ -190,13 +199,18 @@ export class IterationService {
             fieldId: iterationField.id,
             value: { iterationId: data.iterationId },
           });
-          assignedCount++;
-        } catch {
-          // Continue with other items on failure
+          assignedItemIds.push(itemId);
+        } catch (error) {
+          failed.push({ itemId, reason: error instanceof Error ? error.message : String(error) });
         }
       }
 
-      return { success: assignedCount > 0, assignedCount };
+      return {
+        success: failed.length === 0,
+        assignedCount: assignedItemIds.length,
+        assignedItemIds,
+        failed,
+      };
     });
   }
 }

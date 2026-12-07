@@ -182,7 +182,7 @@ async function createIssueInProject(
   description: string
 ): Promise<{ id: string; number: number }> {
   const issue = data<IssueRef>(
-    await client.callTool("manage_issues", {
+    await client.callOutcomeData("manage_issues", {
       action: "create",
       title,
       description,
@@ -191,7 +191,7 @@ async function createIssueInProject(
     })
   );
 
-  await client.callTool("manage_project", {
+  await client.callOutcomeData("manage_project", {
     action: "add_item",
     projectId,
     contentId: issue.id,
@@ -250,10 +250,10 @@ async function registerAgent(
  */
 async function createScenarioProject(client: MCPToolTestUtils, title: string): Promise<string> {
   const project = data<ProjectRef>(
-    await client.callTool("manage_project", {
+    await client.callOutcomeData("manage_project", {
       action: "create",
       title,
-      shortDescription: "E2E dedicated scenario project",
+      description: "E2E dedicated scenario project",
       owner: process.env.GITHUB_OWNER || "test-owner",
       visibility: "private",
     })
@@ -272,7 +272,7 @@ async function createScenarioProject(client: MCPToolTestUtils, title: string): P
 
 /** Close an issue through the MCP surface (scenario cleanup). */
 async function closeIssue(client: MCPToolTestUtils, issueId: string): Promise<void> {
-  await client.callTool("manage_issues", { action: "update", issueId, status: "closed" });
+  await client.callOutcomeData("manage_issues", { action: "update", issueId, status: "closed" });
 }
 
 /** Checkout through the MCP surface; returns the structured result. */
@@ -517,10 +517,10 @@ describe("Agent Orchestration Tools E2E", () => {
       return;
     }
 
-    const response = await utils.callTool("manage_project", {
+    const response = await utils.callOutcomeData("manage_project", {
       action: "create",
       title: `E2E Agent Project ${runId}`,
-      shortDescription: "E2E test project for agent orchestration",
+      description: "E2E test project for agent orchestration",
       owner: process.env.GITHUB_OWNER || "test-owner",
       visibility: "private",
     });
@@ -633,7 +633,7 @@ describe("Agent Orchestration Tools E2E", () => {
     }
 
     const issue = data<IssueRef>(
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "create",
         title: `E2E Agent Task ${runId}`,
         description: "Task for the agent lifecycle E2E test",
@@ -648,7 +648,7 @@ describe("Agent Orchestration Tools E2E", () => {
     happyIssueId = issue.id;
 
     const added = data(
-      await utils.callTool("manage_project", {
+      await utils.callOutcomeData("manage_project", {
         action: "add_item",
         projectId,
         contentId: issue.id,
@@ -962,7 +962,7 @@ describe("Agent Orchestration Tools E2E", () => {
     }
 
     const issue = data(
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "create",
         title: `E2E Budget Refusal Task ${runId}`,
         description: "Task that must not be checked out by an exhausted agent",
@@ -970,7 +970,7 @@ describe("Agent Orchestration Tools E2E", () => {
         assignees: [],
       })
     );
-    await utils.callTool("manage_project", {
+    await utils.callOutcomeData("manage_project", {
       action: "add_item",
       projectId,
       contentId: issue.id,
@@ -1051,7 +1051,7 @@ describe("Agent Orchestration Tools E2E", () => {
     registeredAgentIds.push(reclaimAgentId);
 
     const issue = data(
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "create",
         title: `E2E Reclaim Task ${runId}`,
         description: "Task that the agent will crash on (no more heartbeats)",
@@ -1059,7 +1059,7 @@ describe("Agent Orchestration Tools E2E", () => {
         assignees: [],
       })
     );
-    await utils.callTool("manage_project", {
+    await utils.callOutcomeData("manage_project", {
       action: "add_item",
       projectId,
       contentId: issue.id,
@@ -1168,10 +1168,10 @@ describe("Agent Orchestration Tools E2E", () => {
       }
 
       const result = data<ProjectRef>(
-        await utils.callTool("manage_project", {
+        await utils.callOutcomeData("manage_project", {
           action: "create",
           title: `E2E Product Project ${runId}`,
-          shortDescription: "E2E product-level agent lifecycle scenarios",
+          description: "E2E product-level agent lifecycle scenarios",
           owner: process.env.GITHUB_OWNER || "test-owner",
           visibility: "private",
         })
@@ -1397,7 +1397,7 @@ describe("Agent Orchestration Tools E2E", () => {
       // A comment that carries the work-product marker but is not valid JSON.
       // It is posted AFTER the real work product, so a parser that does not
       // skip it would return it as the latest product.
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "create_comment",
         issueNumber: productWorkerTaskNumber,
         body: "<!-- agent-work-product: {this is not valid json -->",
@@ -1874,7 +1874,7 @@ describe("Agent Orchestration Tools E2E", () => {
           taskId: String(task.number),
         });
       }
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "update",
         issueId: task.id,
         status: "closed",
@@ -1946,7 +1946,7 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(fields?.agent_status).not.toBe("in_progress");
 
       // Close the task so the repository is left tidy.
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "update",
         issueId: task.id,
         status: "closed",
@@ -2459,7 +2459,7 @@ describe("Agent Orchestration Tools E2E", () => {
       );
 
       const edge = data(
-        await utils.callTool("manage_issues", {
+        await utils.callOutcomeData("manage_issues", {
           action: "add_blocker",
           issueId: blocked.id,
           blockingIssueId: blocker.id,
@@ -2468,9 +2468,10 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(edge.blockingIssueNumber).toBe(blocker.number);
 
       const blockedBy = data<Dependency[]>(
-        await utils.callTool("manage_issues", {
+        await utils.callListItems("manage_issues", {
           action: "list_dependencies",
           issueId: blocked.id,
+          view: "detail",
         })
       );
       expect(blockedBy).toHaveLength(1);
@@ -2551,15 +2552,16 @@ describe("Agent Orchestration Tools E2E", () => {
         `E2E Blocker Round Trip Task D ${runId}`,
         "Blocks C until the edge is removed."
       );
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "add_blocker",
         issueId: unblocked.id,
         blockingIssueId: roundTripBlocker.id,
       });
       const listed = data<Dependency[]>(
-        await utils.callTool("manage_issues", {
+        await utils.callListItems("manage_issues", {
           action: "list_dependencies",
           issueId: unblocked.id,
+          view: "detail",
         })
       );
       expect(listed.map((d: { blockingIssueNumber: number }) => d.blockingIssueNumber)).toEqual([
@@ -2574,15 +2576,16 @@ describe("Agent Orchestration Tools E2E", () => {
       });
       expect(viaEdge.issueNumber).toBe(roundTripBlocker.number);
 
-      await utils.callTool("manage_issues", {
+      await utils.callOutcomeData("manage_issues", {
         action: "remove_blocker",
         issueId: unblocked.id,
         blockingIssueId: roundTripBlocker.id,
       });
       const afterRemoval = data(
-        await utils.callTool("manage_issues", {
+        await utils.callListItems("manage_issues", {
           action: "list_dependencies",
           issueId: unblocked.id,
+          view: "detail",
         })
       );
       expect(afterRemoval).toHaveLength(0);
@@ -2638,7 +2641,7 @@ describe("Agent Orchestration Tools E2E", () => {
 
       const viewName = `E2E Pool View ${runId}`;
       const created = data(
-        await utils.callTool("manage_project", {
+        await utils.callOutcomeData("manage_project", {
           action: "create_view",
           projectId: viewProjectId,
           name: viewName,
@@ -2649,10 +2652,11 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(created.name).toBe(viewName);
 
       const views = data<ViewSummary[]>(
-        await utils.callTool("manage_project", {
+        await utils.callListItems("manage_project", {
           action: "list_views",
           projectId: viewProjectId,
           name: viewName,
+          view: "detail",
         })
       );
       expect(views).toHaveLength(1);
@@ -2708,7 +2712,7 @@ describe("Agent Orchestration Tools E2E", () => {
         expect(done.success).toBe(true);
       }
 
-      await utils.callTool("manage_project", {
+      await utils.callOutcomeData("manage_project", {
         action: "delete_view",
         projectId: viewProjectId,
         viewId: created.id,

@@ -18,6 +18,7 @@
 
 import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
+import { type ListResult, makeListResult } from "../../domain/contract/list-result";
 import { AUDIT_LOG_ENABLED, AUDIT_LOG_PATH, DEFAULT_AUDIT_LOG_PATH } from "../../env";
 import { Logger, redactSecretPatterns, redactSecrets } from "../logger/index";
 import {
@@ -244,6 +245,15 @@ export class MutationAuditLog {
     return queryAuditFiles(this.files, query);
   }
 
+  /** {@link query} as a contract-v2 list: `pageInfo.nextCursor` pages to the older records. */
+  async queryPage(query: AuditQuery = {}): Promise<ListResult<MutationAuditRecord>> {
+    const { records, nextCursor } = await this.query(query);
+    return makeListResult(records, {
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+      view: "detail",
+    });
+  }
+
   /**
    * Record a finished mutation. Fire-and-forget; never throws.
    */
@@ -285,16 +295,25 @@ export class MutationAuditLog {
 
   /**
    * Run `fn`, then record its outcome and duration. The result or error of
-   * `fn` is passed through unchanged.
+   * `fn` is passed through unchanged. A call that returns instead of throwing
+   * can still have failed (an `ActionOutcome` with `ok: false`): `failureOf`
+   * reads the result and returns the failure message, which records an `error`.
    */
   async trackMutation<T>(
     meta: Omit<MutationAuditInput, "outcome" | "durationMs" | "error">,
-    fn: () => Promise<T>
+    fn: () => Promise<T>,
+    failureOf?: (result: T) => string | undefined
   ): Promise<T> {
     const start = Date.now();
     try {
       const result = await fn();
-      this.recordMutation({ ...meta, outcome: "success", durationMs: Date.now() - start });
+      const failure = failureOf?.(result);
+      this.recordMutation({
+        ...meta,
+        outcome: failure === undefined ? "success" : "error",
+        durationMs: Date.now() - start,
+        ...(failure === undefined ? {} : { error: failure }),
+      });
       return result;
     } catch (error) {
       this.recordMutation({ ...meta, outcome: "error", durationMs: Date.now() - start, error });

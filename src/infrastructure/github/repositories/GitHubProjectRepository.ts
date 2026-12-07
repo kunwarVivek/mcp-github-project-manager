@@ -30,7 +30,7 @@ import {
   toGraphQLDate,
   type UpdateProjectV2FieldResponse,
 } from "../util/graphql-helpers";
-import { type ConnectionPage, collectConnection } from "../util/paginate";
+import { type ConnectionPage, collectConnection, MAX_CONNECTION_PAGES } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
 
 /** The `CreateProjectV2FieldInput` payload the API accepts. */
@@ -99,6 +99,16 @@ interface ListProjectsResponse {
       nodes: GitHubProject[];
     };
   };
+}
+
+interface ListProjectEdgesResponse {
+  repository: {
+    projectsV2: {
+      totalCount: number;
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      edges: Array<{ cursor: string; node: GitHubProject }>;
+    };
+  } | null;
 }
 
 /** ProjectV2.fields is a ProjectV2FieldConfiguration UNION — use fragments. */
@@ -548,6 +558,110 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       updatedAt: project.updatedAt,
       closed: project.closed,
     }));
+  }
+
+  /**
+   * One page of the repository's projects, newest first, as a connection page.
+   *
+   * GitHub cannot filter projects by state, so `state` is applied here on the
+   * edges: the page is filled with matching projects (scanning at most
+   * {@link MAX_CONNECTION_PAGES} GitHub pages) and `endCursor` is the cursor of
+   * the last project returned, so the next page resumes exactly after it.
+   * `hasNextPage` may be a false positive when every remaining project is
+   * filtered out; the following page is then simply empty and complete.
+   * `totalCount` is the repository's number of projects of any state.
+   */
+  async findPage(options: {
+    state: "active" | "closed" | "all";
+    limit: number;
+    after?: string;
+  }): Promise<{
+    nodes: Project[];
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    totalCount: number;
+  }> {
+    const query = `
+      query($owner: String!, $repo: String!, $first: Int!, $after: String) {
+        repository(owner: $owner, name: $repo) {
+          projectsV2(first: $first, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
+            totalCount
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            edges {
+              cursor
+              node {
+                id
+                title
+                shortDescription
+                number
+                url
+                closed
+                createdAt
+                updatedAt
+              }
+            }
+          }
+        }
+      }
+    `;
+    const nodes: Project[] = [];
+    let after: string | null = options.after ?? null;
+    let totalCount = 0;
+    let hasNextPage = false;
+    let endCursor: string | null = after;
+
+    for (let page = 0; page < MAX_CONNECTION_PAGES && nodes.length < options.limit; page++) {
+      const response: ListProjectEdgesResponse = await this.graphql<ListProjectEdgesResponse>(
+        query,
+        {
+          owner: this.owner,
+          repo: this.repo,
+          first: Math.min(100, Math.max(1, options.limit)),
+          after,
+        }
+      );
+      const connection = response.repository?.projectsV2;
+      if (!connection) break;
+      totalCount = connection.totalCount;
+      hasNextPage = connection.pageInfo.hasNextPage;
+      endCursor = connection.pageInfo.endCursor;
+
+      for (const [index, edge] of connection.edges.entries()) {
+        if (options.state !== "all" && (options.state === "closed") !== edge.node.closed) continue;
+        nodes.push(this.mapListedProject(edge.node));
+        if (nodes.length === options.limit) {
+          // Resume right after this project, even in the middle of a GitHub page.
+          endCursor = edge.cursor;
+          hasNextPage = hasNextPage || index < connection.edges.length - 1;
+          break;
+        }
+      }
+      if (!hasNextPage || !endCursor) break;
+      after = endCursor;
+    }
+
+    return { nodes, pageInfo: { hasNextPage, endCursor }, totalCount };
+  }
+
+  private mapListedProject(project: GitHubProject): Project {
+    return {
+      id: project.id,
+      type: ResourceType.PROJECT,
+      title: project.title,
+      description: project.shortDescription || "",
+      owner: this.owner,
+      number: project.number,
+      url: project.url,
+      status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
+      visibility: "private",
+      views: [],
+      fields: [],
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt,
+      closed: project.closed,
+    };
   }
 
   async findByOwner(owner: string): Promise<Project[]> {

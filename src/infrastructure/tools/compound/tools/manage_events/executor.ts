@@ -1,58 +1,88 @@
+import { failedOutcome, makeListResult, okOutcome } from "../../../../../domain/contract";
+import {
+  type CloudEvent,
+  type CloudEventData,
+  toCloudEvent,
+} from "../../../../events/EventEnvelope";
+import type { EventPage } from "../../../../events/EventStore";
+import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
-import { getEventStore, getEventSubscriptionManager } from "../../shared/events";
-import type { ManageEventsArgs } from "./schema";
+import { getEventStore, getSubscriptionManager } from "../../shared/runtime";
+import { type ManageEventsArgs, manageEventsTool } from "./schema";
+
+const toSummary = (event: CloudEvent<CloudEventData>) => ({
+  id: event.id,
+  type: event.type,
+  time: event.time,
+  subject: event.subject,
+  resourceType: event.data.resourceType,
+  resourceId: event.data.resourceId,
+  action: event.data.action,
+});
+
+/** One page of the store as a contract-v2 list of CloudEvents. */
+function listOf(page: EventPage) {
+  return makeListResult(page.events.map(toCloudEvent), {
+    ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    view: "detail",
+  });
+}
 
 export async function executeManageEvents(args: ManageEventsArgs): Promise<unknown> {
-  const { action, ...rest } = args;
-
-  switch (action) {
+  switch (args.action) {
     case "subscribe": {
-      const mgr = getEventSubscriptionManager();
-      const subscriptionId = mgr.subscribe({
-        clientId: rest.clientId as string,
-        filters: (rest.filters as Array<Record<string, unknown>>) || [],
-        transport: (rest.transport as "sse" | "webhook" | "internal") || "internal",
-        endpoint: rest.endpoint,
-        expiresAt: rest.expiresAt,
+      if (args.transport === "webhook" && args.endpoint === undefined) {
+        return failedOutcome("ENDPOINT_REQUIRED", {
+          state: { transport: args.transport },
+        });
+      }
+      const subscriptionId = getSubscriptionManager().subscribe({
+        clientId: args.clientId,
+        filters: args.filters,
+        transport: args.transport,
+        endpoint: args.endpoint,
+        expiresAt: args.expiresAt,
       });
-      return {
-        success: true,
-        subscriptionId,
-        message: `Subscription created successfully for client ${rest.clientId}`,
-      };
+      return okOutcome(
+        { subscriptionId, clientId: args.clientId, transport: args.transport },
+        {
+          nextActions: [
+            nextAction(
+              manageEventsTool,
+              { action: "get_recent" },
+              "See the events this subscription will receive"
+            ),
+          ],
+        }
+      );
     }
 
     case "get_recent": {
-      const store = getEventStore();
-      const query: Record<string, unknown> = {};
-      if (rest.resourceType) query.resourceType = rest.resourceType;
-      if (rest.resourceId) query.resourceId = rest.resourceId;
-      if (rest.eventType) query.eventType = rest.eventType;
-      if (rest.limit) query.limit = rest.limit;
-      const events = await store.getEvents(query as Parameters<typeof store.getEvents>[0]);
-      return { success: true, events, count: events.length };
+      const page = await getEventStore().getEventsPage({
+        resourceType: args.resourceType,
+        resourceId: args.resourceId,
+        eventType: args.eventType,
+        kind: args.kind,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(listOf(page), args.view, toSummary);
     }
 
     case "replay": {
-      const store = getEventStore();
-      const query: Record<string, unknown> = {
-        fromTimestamp: rest.fromTimestamp,
-        limit: rest.limit ?? 1000,
-      };
-      if (rest.toTimestamp) query.toTimestamp = rest.toTimestamp;
-      if (rest.resourceType) query.resourceType = rest.resourceType;
-      if (rest.resourceId) query.resourceId = rest.resourceId;
-      const events = await store.getEvents(query as Parameters<typeof store.getEvents>[0]);
-      return {
-        success: true,
-        events,
-        count: events.length,
-        fromTimestamp: rest.fromTimestamp,
-        toTimestamp: rest.toTimestamp,
-      };
+      const page = await getEventStore().getEventsPage({
+        fromTimestamp: args.fromTimestamp,
+        toTimestamp: args.toTimestamp,
+        resourceType: args.resourceType,
+        resourceId: args.resourceId,
+        kind: args.kind,
+        limit: args.limit,
+        cursor: args.cursor,
+      });
+      return projectList(listOf(page), args.view, toSummary);
     }
 
     default:
-      unknownAction("manage_events", action);
+      return unknownAction("manage_events", (args as { action: string }).action);
   }
 }

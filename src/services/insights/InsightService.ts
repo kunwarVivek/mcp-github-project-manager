@@ -1,4 +1,6 @@
 import { type ActionOutcome, failedOutcome, okOutcome } from "../../domain/contract/actions";
+import type { ListResult } from "../../domain/contract/list-result";
+import { listFromRestPage, restPageFromCursor } from "../../domain/contract/paging";
 import { buildAttentionDigest } from "../../domain/insights/digest";
 import { collapseByRootCause } from "../../domain/insights/grouping";
 import type { ProjectSnapshot } from "../../domain/insights/snapshot";
@@ -227,6 +229,31 @@ export class InsightService {
       return insights;
     }
     return insights.filter((insight) => !isInsightSuppressed(insight, state, now));
+  }
+
+  /**
+   * One page of {@link listAll}, strongest first (score, then id, so the order is stable
+   * while the snapshot is). The cursor is a page number: paging to the end returns every
+   * insight of one snapshot exactly once; an insight raised or resolved between two page
+   * reads can shift the boundary by one, so a caller that needs a closed set reads one
+   * large page.
+   */
+  async listAllPage(
+    projectId: string,
+    options: { limit: number; cursor?: string; fresh?: boolean }
+  ): Promise<ListResult<Insight>> {
+    const page = restPageFromCursor(options.cursor);
+    const all = (await this.listAll(projectId, { fresh: options.fresh })).sort(
+      (a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    );
+    const start = (page - 1) * options.limit;
+    return listFromRestPage(all.slice(start, start + options.limit), {
+      page,
+      perPage: options.limit,
+      hasNext: start + options.limit < all.length,
+      total: all.length,
+      view: "detail",
+    });
   }
 
   private async locate(input: AckInput): Promise<{ insight: Insight; now: Date } | undefined> {

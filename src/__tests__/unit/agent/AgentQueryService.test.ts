@@ -1,0 +1,255 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Agent, WorkProduct } from "../../../domain/agent-orchestration-types";
+import { type ListResult, listResultViolations } from "../../../domain/contract";
+import { type AgentQueryDeps, AgentQueryService } from "../../../services/agent/AgentQueryService";
+import { InMemoryAgentStore } from "../../helpers/InMemoryAgentStore";
+
+const NOW = new Date("2026-12-07T12:00:00Z");
+const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
+
+const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+  id,
+  name: id,
+  role: "engineer",
+  runtime: "claude-code",
+  capabilities: [],
+  status: "idle",
+  registeredAt: minutesAgo(600),
+  ...over,
+});
+
+const budgetOf = (agentId: string, over = {}) => ({
+  agentId,
+  agentName: agentId,
+  totalTokens: 1000,
+  meteredTokens: 0,
+  reportedTokens: 100,
+  usedTokens: 100,
+  remainingTokens: 900,
+  usagePercent: 10,
+  isWarning: false,
+  isExhausted: false,
+  ...over,
+});
+
+function service(agents: Agent[], over: Partial<AgentQueryDeps> = {}) {
+  const store = new InMemoryAgentStore(agents);
+  const issuesGet = vi.fn(async () => ({
+    data: { title: "Add login", html_url: "https://github.com/o/r/issues/42", state: "open" },
+  }));
+  const deps: AgentQueryDeps = {
+    factory: {
+      getConfig: () => ({ owner: "o", repo: "r" }),
+      getOctokit: () => ({ rest: { issues: { get: issuesGet } } }),
+    } as unknown as AgentQueryDeps["factory"],
+    store,
+    budgets: { getBudgetStatus: vi.fn(async (id: string) => budgetOf(id)) },
+    heartbeats: { resolve: vi.fn(async () => new Map()) },
+    workProducts: { listForIssue: vi.fn(async () => [] as WorkProduct[]) },
+    completedToday: async () => new Map([["a2", 3]]),
+    reworkFeedback: vi.fn(async () => undefined),
+    now: () => NOW,
+    ...over,
+  };
+  return { svc: new AgentQueryService(deps), deps, issuesGet };
+}
+
+/** Walks every page by following nextCursor, as an agent would. */
+async function walk<T>(fetchPage: (cursor?: string) => Promise<ListResult<T>>): Promise<T[]> {
+  const all: T[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await fetchPage(cursor);
+    expect(listResultViolations(page)).toEqual([]);
+    all.push(...page.items);
+    cursor = page.pageInfo.nextCursor;
+  } while (cursor);
+  return all;
+}
+
+const fleet = Array.from({ length: 7 }, (_, i) =>
+  agent(`a${i + 1}`, { role: i % 2 === 0 ? "engineer" : "reviewer" })
+);
+
+describe("AgentQueryService lists", () => {
+  it("lists every agent exactly once by following nextCursor, and reports the total on the first page", async () => {
+    const { svc } = service(fleet);
+    const first = await svc.listAgentsPage({ limit: 3 });
+    expect(first.total).toBe(7);
+    expect(first.pageInfo.hasMore).toBe(true);
+
+    const ids = (await walk((cursor) => svc.listAgentsPage({ limit: 3, cursor }))).map((a) => a.id);
+    expect(ids).toEqual(["a1", "a2", "a3", "a4", "a5", "a6", "a7"]);
+  });
+
+  it("filters by role before paging, so a page is never short because of the filter", async () => {
+    const { svc } = service(fleet);
+    const reviewers = await walk((cursor) =>
+      svc.listAgentsPage({ role: "reviewer", limit: 2, cursor })
+    );
+    expect(reviewers.map((a) => a.id)).toEqual(["a2", "a4", "a6"]);
+  });
+
+  it("rejects a cursor that is not ours instead of silently restarting", async () => {
+    const { svc } = service(fleet);
+    await expect(svc.listAgentsPage({ limit: 3, cursor: "bogus" })).rejects.toThrow(
+      /Invalid cursor/
+    );
+  });
+
+  it("activity resolves heartbeats only for the agents on the page and hides offline agents by default", async () => {
+    const resolve = vi.fn(async (_registry: Agent[], _subjects?: Agent[]) => new Map());
+    const agents = [...fleet.slice(0, 4), agent("gone", { status: "offline" })];
+    const { svc } = service(agents, { heartbeats: { resolve } });
+
+    const page = await svc.activityPage({ includeOffline: false, staleAfterMinutes: 30, limit: 2 });
+
+    expect(page.items.map((e) => e.agent.id)).toEqual(["a1", "a2"]);
+    expect(page.total).toBe(4);
+    expect((resolve.mock.calls[0][1] ?? []).map((a) => a.id)).toEqual(["a1", "a2"]);
+    expect(page.items[1].completedToday).toBe(3);
+
+    const withOffline = await svc.activityPage({
+      includeOffline: true,
+      staleAfterMinutes: 30,
+      limit: 10,
+    });
+    expect(withOffline.items.map((e) => e.agent.id)).toContain("gone");
+  });
+
+  it("lists a task's work products newest first, across pages", async () => {
+    const wp = (n: number): WorkProduct => ({
+      id: `wp-${n}`,
+      agentId: "a1",
+      taskId: "42",
+      commitShas: [],
+      filesChanged: [],
+      summary: `s${n}`,
+      submittedAt: minutesAgo(100 - n),
+    });
+    const { svc } = service([], {
+      workProducts: { listForIssue: vi.fn(async () => [wp(1), wp(2), wp(3)]) },
+    });
+
+    const ids = (
+      await walk((cursor) => svc.listWorkProductsPage({ issueNumber: 42, limit: 2, cursor }))
+    ).map((p) => p.id);
+    expect(ids).toEqual(["wp-3", "wp-2", "wp-1"]);
+  });
+});
+
+describe("AgentQueryService.getAgentState", () => {
+  const holder = agent("w1", {
+    status: "working",
+    currentTaskId: "42",
+    currentTaskTitle: "stale title",
+    lastHeartbeat: minutesAgo(50),
+  });
+
+  it("shows the held task with the issue's current title, url and state, the budget and staleness", async () => {
+    const { svc } = service([holder], {
+      heartbeats: {
+        resolve: vi.fn(
+          async () =>
+            new Map([
+              [
+                "w1",
+                {
+                  lastHeartbeat: minutesAgo(45),
+                  source: "project_item" as const,
+                  progress: 60,
+                  workBranch: "feat/login",
+                },
+              ],
+            ])
+        ),
+      },
+    });
+
+    const state = await svc.getAgentState("w1", { staleAfterMinutes: 30 });
+
+    expect(state?.task).toMatchObject({
+      taskId: "42",
+      issueNumber: 42,
+      title: "Add login",
+      url: "https://github.com/o/r/issues/42",
+      issueState: "open",
+      progress: 60,
+      branch: "feat/login",
+    });
+    expect(state?.budget?.usagePercent).toBe(10);
+    expect(state?.heartbeat).toMatchObject({
+      ageMinutes: 45,
+      isStale: true,
+      staleAfterMinutes: 30,
+    });
+  });
+
+  it("carries the newest rejection feedback while the agent is reworking the task", async () => {
+    const feedback = { body: "## Agent Work Rejected\nTests red", rejectedAt: minutesAgo(20) };
+    const { svc } = service([holder], { reworkFeedback: vi.fn(async () => feedback) });
+    expect((await svc.getAgentState("w1"))?.reworkFeedback).toEqual(feedback);
+
+    // Awaiting review: the old rejection is history, not a to-do.
+    const submitted = agent("w1", { ...holder, status: "needs_review" });
+    const { svc: reviewing } = service([submitted], {
+      reworkFeedback: vi.fn(async () => feedback),
+    });
+    expect((await reviewing.getAgentState("w1"))?.reworkFeedback).toBeUndefined();
+  });
+
+  it("reports an unreadable issue or budget as a caveat instead of failing or pretending", async () => {
+    const { svc, issuesGet } = service([holder], {
+      budgets: {
+        getBudgetStatus: vi.fn(async () => {
+          throw new Error("registry down");
+        }),
+      },
+    });
+    issuesGet.mockRejectedValueOnce(new Error("404"));
+
+    const state = await svc.getAgentState("w1");
+
+    expect(state?.budget).toBeNull();
+    expect(state?.task?.title).toBe("stale title");
+    expect(state?.caveats.join(" ")).toMatch(/Issue #42 could not be read: 404/);
+    expect(state?.caveats.join(" ")).toMatch(/Budget could not be read: registry down/);
+  });
+
+  it("returns undefined for an unregistered agent and no task for an idle one", async () => {
+    const { svc } = service([agent("idle1")]);
+    expect(await svc.getAgentState("ghost")).toBeUndefined();
+    expect((await svc.getAgentState("idle1"))?.task).toBeNull();
+  });
+});
+
+describe("AgentQueryService.swarmStatus", () => {
+  it("counts the whole fleet while paging only the agent rows", async () => {
+    const agents = [
+      agent("a1", { status: "working", currentTaskId: "1", lastHeartbeat: minutesAgo(5) }),
+      agent("a2", { status: "blocked", lastHeartbeat: minutesAgo(5) }),
+      agent("a3", { status: "idle", lastHeartbeat: minutesAgo(500) }),
+      agent("a4", { status: "idle", lastHeartbeat: minutesAgo(5) }),
+    ];
+    const { svc } = service(agents, {
+      budgets: {
+        getBudgetStatus: vi.fn(async (id: string) =>
+          budgetOf(id, id === "a2" ? { isExhausted: true, usagePercent: 100 } : {})
+        ),
+      },
+    });
+
+    const status = await svc.swarmStatus({ staleAfterMinutes: 30, limit: 2 });
+
+    expect(status).toMatchObject({
+      totalAgents: 4,
+      working: 1,
+      idle: 2,
+      blocked: 1,
+      stale: 1,
+      exhausted: 1,
+    });
+    expect(status.agents.items).toHaveLength(2);
+    expect(status.agents.pageInfo.hasMore).toBe(true);
+  });
+});
