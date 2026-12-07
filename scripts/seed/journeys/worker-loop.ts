@@ -11,6 +11,7 @@ import {
   int,
   listOf,
   ok,
+  okRaw,
   rec,
   registerAgent,
   type TaskFixture,
@@ -90,12 +91,12 @@ export const journey = defineJourney({
         const [blocked, ready] = await addToProject(ctx, JOURNEY, [blockedIssue, readyIssue]);
         j.expect(blocked && ready, "fixtures were not added to the project");
 
-        const deps = await ok(ctx, "manage_issues", {
+        const deps = await okRaw(ctx, "manage_issues", {
           action: "list_dependencies",
           issueId: String(blockedIssue.number),
           dependencyDirection: "blocked_by",
         });
-        const blockers = listOf(deps, "dependencies").map((d, i) =>
+        const blockers = listOf(deps, "dependencies", "items").map((d, i) =>
           int(rec(d, `dependency[${i}]`).blockingIssueNumber, "blockingIssueNumber")
         );
         j.expect(

@@ -360,8 +360,16 @@ function buildBranchName(issueNumber: number, title: string): string {
   return `agent/${issueNumber}-${slug}`;
 }
 
-/** Extract acceptance criteria from markdown issue body. */
-function extractAcceptanceCriteria(body: string): string[] {
+/**
+ * Extract acceptance criteria from markdown issue body.
+ *
+ * Under an "Acceptance Criteria" heading the criteria are the list items
+ * (bullets, numbered or checkbox). Prose around the list (a trailing note, a
+ * footer, a "Notes:" line) is not a criterion and must not become a task for
+ * the worker to tick off. A section with no list items at all falls back to
+ * its non-blank lines.
+ */
+export function extractAcceptanceCriteria(body: string): string[] {
   const criteria: string[] = [];
 
   // Strategy 1: Look for an "Acceptance Criteria" heading and collect items beneath it
@@ -371,9 +379,14 @@ function extractAcceptanceCriteria(body: string): string[] {
     const afterHeading = body.slice(headingMatch.index + headingMatch[0].length);
     // Stop at the next heading or end of string
     const section = afterHeading.split(/^#{1,3}\s/m)[0] ?? afterHeading;
-    const lines = section.split("\n");
-    for (const line of lines) {
-      const item = line.replace(/^[\s]*[-*]\s*(\[[ x]\]\s*)?/, "").trim();
+    const listItem = /^[\s]*(?:[-*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
+    const lines = section
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const items = lines.filter((line) => listItem.test(line));
+    for (const line of items.length > 0 ? items : lines) {
+      const item = line.replace(listItem, "").trim();
       if (item.length > 0) {
         criteria.push(item);
       }

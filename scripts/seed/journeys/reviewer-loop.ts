@@ -9,6 +9,7 @@ import {
   ensureLabel,
   listOf,
   ok,
+  okRaw,
   rec,
   registerAgent,
   type TaskFixture,
@@ -183,11 +184,12 @@ export const journey = defineJourney({
           held.length = 0;
 
           const comments = listOf(
-            await ok(ctx, "manage_issues", {
+            await okRaw(ctx, "manage_issues", {
               action: "list_comments",
               issueNumber: fx.reject.number,
             }),
-            "comments"
+            "comments",
+            "items"
           ).map((c, i) => rec(c, `comment[${i}]`));
           j.expect(
             comments.some((c) => typeof c.body === "string" && c.body.includes(FEEDBACK)),

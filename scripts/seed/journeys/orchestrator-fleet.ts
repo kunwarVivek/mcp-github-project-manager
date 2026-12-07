@@ -158,6 +158,18 @@ export const journey = defineJourney({
       );
       j.expect(staged, "setup failed; the fleet cannot be inspected");
 
+      // The live agent keeps beating while the journey inspects the fleet: the
+      // steps below take longer than the 12 s stale window, so a single
+      // heartbeat at setup would make a genuinely live agent look silent.
+      const keepLive = () =>
+        ok(ctx, "agent_work", {
+          action: "heartbeat",
+          agentId: staged.fresh.agentId,
+          status: "working",
+          taskId: String(staged.freshTask.number),
+          progress: 60,
+        });
+
       const swarmNow = async () =>
         rec(
           await ok(ctx, "agent_manage", {
@@ -206,6 +218,7 @@ export const journey = defineJourney({
       await j.step(
         "the stuck agent is identifiable with its task; the live agent is not flagged",
         async () => {
+          await keepLive();
           const entries = swarmEntries(await swarmNow());
           const stale = entries.get(staged.stale.agentId);
           const fresh = entries.get(staged.fresh.agentId);
@@ -261,6 +274,7 @@ export const journey = defineJourney({
       await j.step(
         "reclaim dry run lists exactly the stale claims, and changes nothing",
         async () => {
+          await keepLive();
           const entries = swarmEntries(await swarmNow());
           const preview = rec(
             await ok(ctx, "agent_manage", {
@@ -346,10 +360,10 @@ export const journey = defineJourney({
             "cleanup preview"
           );
           j.equal(preview.dryRun, true, "the answer says it was a dry run");
-          const candidates = listOf(
-            preview.wouldRemove ?? preview.removed ?? preview.candidates,
-            "wouldRemove"
-          ).map((c, i) => rec(c, `candidate[${i}]`));
+          // `wouldRemove` is a count; the agents a real sweep would remove are in `removed`.
+          const candidates = listOf(preview.removed, "removed").map((c, i) =>
+            rec(c, `candidate[${i}]`)
+          );
           const listedIds = new Set(candidates.map((c) => String(c.id)));
 
           const protectedAgents = before.filter(

@@ -20,6 +20,7 @@ import {
 
 const USAGE = `usage: tsx scripts/seed/cli.ts <run|journey|cleanup|report> [options]
   --tier smoke|full      run: tier to execute (default smoke)
+  --journeys a,b         journey: only these journeys (others keep their recorded result)
   --run-id <id>|latest   journey/cleanup/report: run to act on (default latest)
   --domains a,b          run: only these domains (dependencies must be included)
   --server-cmd "<cmd>"   command that starts the MCP server (default: node build/bin.js)
@@ -79,6 +80,7 @@ interface Options {
   tier?: string;
   runId?: string;
   domains?: string;
+  journeys?: string;
   serverCmd?: string;
 }
 
@@ -247,7 +249,13 @@ async function cmdJourney(options: Options): Promise<number> {
   try {
     const ctx = makeContext(client, manifest, artifactsDir, new RateBudget(client));
     const results: JourneyResult[] = [];
+    const only = options.journeys?.split(",").map((n) => n.trim());
     for (const journey of allJourneys) {
+      if (only && !only.includes(journey.name)) {
+        const recorded = summary.journeys.find((r) => r.name === journey.name);
+        if (recorded) results.push(recorded);
+        continue;
+      }
       log(`journey ${journey.name}`);
       results.push(
         await runJourney({ ...ctx, client: client.scoped(`journey:${journey.name}`) }, journey, {
@@ -371,6 +379,7 @@ async function main(): Promise<number> {
       tier: { type: "string" },
       "run-id": { type: "string" },
       domains: { type: "string" },
+      journeys: { type: "string" },
       "server-cmd": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -383,6 +392,7 @@ async function main(): Promise<number> {
     tier: values.tier,
     runId: values["run-id"],
     domains: values.domains,
+    journeys: values.journeys,
     serverCmd: values["server-cmd"],
   };
   mkdirSync(join(SEED_ROOT, "runs"), { recursive: true });

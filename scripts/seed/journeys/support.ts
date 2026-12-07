@@ -95,6 +95,24 @@ export async function ok(
   return v.data;
 }
 
+/**
+ * A call that must succeed; its payload untouched. Use for list reads: `ok`
+ * coerces the payload to an object, which turns a bare array into `{}`.
+ */
+export async function okRaw(
+  ctx: SeedContext,
+  tool: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const { data } = await ctx.client.call(tool, args);
+  if (isRecord(data) && data.success === false) {
+    throw new Error(
+      `${tool}/${String(args.action)} was refused: ${typeof data.message === "string" ? data.message : ""}`
+    );
+  }
+  return data;
+}
+
 export interface AgentHandle {
   agentId: string;
   name: string;

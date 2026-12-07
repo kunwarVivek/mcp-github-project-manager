@@ -44,22 +44,39 @@ export const journey = defineJourney({
             `#${chain[i]} should list #${chain[i - 1]} as its blocker, got [${blockers.join(", ")}]`
           );
         }
-        const { data: rootDeps } = await ctx.client.call("manage_issues", {
+        // The agents domain may already have finished the chain's root (a
+        // closed blocker is a resolved one). The issue to unblock first is the
+        // earliest chain link still open; none of its blockers may be open.
+        let frontier: number | undefined;
+        for (const [i, number] of chain.entries()) {
+          const { data: issue } = await ctx.client.call("manage_issues", {
+            action: "get",
+            issueId: String(number),
+          });
+          if (!isClosedStatus(rec(issue, `chain issue #${number}`).status)) {
+            frontier = i;
+            break;
+          }
+        }
+        j.expect(
+          frontier !== undefined,
+          `every issue in the blocked chain [${chain.join(", ")}] is closed, so there is nothing to unblock`
+        );
+        const { data: frontierDeps } = await ctx.client.call("manage_issues", {
           action: "list_dependencies",
-          issueId: String(chain[0]),
+          issueId: String(chain[frontier as number]),
           dependencyDirection: "blocked_by",
         });
-        const rootBlockers = arr(rootDeps, "blocked_by of root", "dependencies", "items").filter(
-          (d) => d.state !== "CLOSED" && d.state !== "closed"
-        );
-        j.equal(rootBlockers.length, 0, `root blocker #${chain[0]} must itself be unblocked`);
-        const { data: root } = await ctx.client.call("manage_issues", {
-          action: "get",
-          issueId: String(chain[0]),
-        });
-        j.expect(
-          !isClosedStatus(rec(root, "root issue").status),
-          `root blocker #${chain[0]} is closed, so nothing in the chain is actually blocked`
+        const open = arr(
+          frontierDeps,
+          "blocked_by of the chain frontier",
+          "dependencies",
+          "items"
+        ).filter((d) => d.state !== "CLOSED" && d.state !== "closed");
+        j.equal(
+          open.length,
+          0,
+          `#${chain[frontier as number]} is the first open issue in the chain, so it must have no open blocker`
         );
       }
     );
