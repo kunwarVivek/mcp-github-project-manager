@@ -1,4 +1,6 @@
 import { Octokit } from "@octokit/rest";
+import type { RepoAllowList, RepoRef } from "../../domain/repo-ref";
+import { formatRepoRef, isRepoAllowed, sameRepo } from "../../domain/repo-ref";
 import type { GitHubAuth } from "./auth/GitHubAuth";
 import { GitHubConfig } from "./GitHubConfig";
 import { GitHubErrorHandler } from "./GitHubErrorHandler";
@@ -34,6 +36,25 @@ export const GITHUB_REST_API_VERSION = "2026-03-10";
 
 export interface RepositoryFactoryOptions {
   baseUrl?: string;
+  /**
+   * Repositories (besides the configured default, always allowed) that
+   * `forRepo()` may hand out: `owner/repo` or `owner/*` entries.
+   */
+  repoAllowList?: RepoAllowList;
+}
+
+/** Name of the setting that governs which repositories a call may target. */
+export const REPO_ALLOWLIST_SETTING = "GITHUB_REPO_ALLOWLIST";
+
+/** A call targeted a repository outside the configured allow-list. */
+export class RepoNotAllowedError extends Error {
+  readonly code = "REPO_NOT_ALLOWED";
+  constructor(readonly repo: RepoRef) {
+    super(
+      `Repository ${formatRepoRef(repo)} is not allowed. Add it ('owner/repo' or 'owner/*') to ${REPO_ALLOWLIST_SETTING} to target it.`
+    );
+    this.name = "RepoNotAllowedError";
+  }
 }
 
 export class GitHubRepositoryFactory {
@@ -43,13 +64,32 @@ export class GitHubRepositoryFactory {
   private readonly executor: GitHubRequestExecutor;
   private readonly authInfo: Pick<GitHubAuth, "mode" | "source">;
 
+  private readonly auth: GitHubAuth;
+  private readonly repoAllowList: RepoAllowList;
+  private readonly scoped = new Map<string, GitHubRepositoryFactory>();
+
   private constructor(
     auth: GitHubAuth,
     owner: string,
     repo: string,
-    options: RepositoryFactoryOptions
+    options: RepositoryFactoryOptions,
+    shared?: {
+      octokit: OctokitInstance;
+      executor: GitHubRequestExecutor;
+      errorHandler: GitHubErrorHandler;
+    }
   ) {
+    this.auth = auth;
     this.config = GitHubConfig.create(owner, repo);
+    this.repoAllowList = [...(options.repoAllowList ?? []), `${owner}/${repo}`];
+    if (shared) {
+      // A repo-scoped sibling: same client, so the rate-limit budget is shared.
+      this.authInfo = { mode: auth.mode, source: auth.source };
+      this.errorHandler = shared.errorHandler;
+      this.octokit = shared.octokit;
+      this.executor = shared.executor;
+      return;
+    }
     this.authInfo = { mode: auth.mode, source: auth.source };
     this.errorHandler = new GitHubErrorHandler();
 
@@ -81,6 +121,30 @@ export class GitHubRepositoryFactory {
   /** How the factory authenticates and where the credential came from. Never secret material. */
   getAuthInfo(): Pick<GitHubAuth, "mode" | "source"> {
     return this.authInfo;
+  }
+
+  /**
+   * The factory for `repo`; absent or the configured default returns this
+   * factory. A repository outside the allow-list throws `RepoNotAllowedError`
+   * before any request is made. Siblings share this factory's Octokit (and so
+   * its rate-limit budget) and are memoized per repository.
+   */
+  forRepo(repo?: RepoRef): GitHubRepositoryFactory {
+    if (!repo || sameRepo(repo, this.config)) return this;
+    if (!isRepoAllowed(this.repoAllowList, repo)) throw new RepoNotAllowedError(repo);
+    const key = `${repo.owner}/${repo.repo}`.toLowerCase();
+    let sibling = this.scoped.get(key);
+    if (!sibling) {
+      sibling = new GitHubRepositoryFactory(
+        this.auth,
+        repo.owner,
+        repo.repo,
+        { repoAllowList: this.repoAllowList },
+        { octokit: this.octokit, executor: this.executor, errorHandler: this.errorHandler }
+      );
+      this.scoped.set(key, sibling);
+    }
+    return sibling;
   }
 
   /**

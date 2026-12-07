@@ -1,11 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { type CallToolResult, METHOD_NOT_FOUND, ProtocolError } from "@modelcontextprotocol/server";
 import { MCPContentType } from "../../domain/mcp-types";
+import { type ActionPolicy, actionDenialReason, DEFAULT_ACTION_POLICY } from "../../domain/policy";
+import { ResourceType } from "../../domain/resource-types";
+import { MCP_DENY_ACTIONS, MCP_READ_ONLY } from "../../env";
 import {
   type AgentBudgetService,
   type BudgetDebitFailure,
   BudgetExhaustedError,
 } from "../../services/agent/AgentBudgetService";
+import { PRDStoreError } from "../../services/ai/context/PRDStore";
+import { AIServiceError } from "../../services/ai/context/response-meta";
+import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
+import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
+import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
 import type { ILogger } from "../logger/index";
 import { traceContext } from "../observability/CorrelationContext";
 import type { MutationAuditLog } from "../observability/MutationAuditLog";
@@ -21,12 +29,8 @@ import type { TraceParent } from "./traceparent";
 /** Error code reported when a hard-stop agent budget refuses an AI tool call. */
 export const BUDGET_EXHAUSTED_CODE = "BudgetExhausted";
 
-/**
- * Actions that only read. Anything else on a tool not annotated read-only is
- * treated as state-changing, so an unrecognised action is audited rather than
- * silently skipped.
- */
-const READ_ACTION = /^(get|list|search|find|check|describe|health|replay|validate|calculate)(_|$)/;
+/** Error code reported when the permission policy refuses a call. */
+export const POLICY_DENIED_CODE = "PolicyDenied";
 
 /** Argument keys that identify the target of a mutation, most specific first. */
 const TARGET_KEYS = [
@@ -66,11 +70,30 @@ export function isMutatingCall(
   tool: Pick<ToolDefinition<unknown>, "annotations">,
   args: unknown
 ): boolean {
-  if (tool.annotations?.readOnlyHint === true) {
-    return false;
-  }
   const action = asArgs(args).action;
-  return !(typeof action === "string" && READ_ACTION.test(action));
+  return classifyActionEffect(tool, typeof action === "string" ? action : undefined) !== "read";
+}
+
+/** `_meta.rateLimit` of a response: the latest reading plus what this call cost, when known. */
+function rateLimitMeta(
+  before: RateLimitReading | undefined,
+  after: RateLimitReading | undefined
+): Record<string, unknown> | undefined {
+  if (!after) return undefined;
+  const cost =
+    before &&
+    before.resource === after.resource &&
+    before.resetAt === after.resetAt &&
+    before.remaining > after.remaining
+      ? before.remaining - after.remaining
+      : undefined;
+  return {
+    resource: after.resource,
+    remaining: after.remaining,
+    ...(after.limit !== undefined ? { limit: after.limit } : {}),
+    resetAt: after.resetAt,
+    ...(cost !== undefined ? { cost } : {}),
+  };
 }
 
 /** `key:value` of the first identifying argument, or the tool name as fallback. */
@@ -87,6 +110,14 @@ function targetOf(toolName: string, args: unknown): string {
   return repo ? `repo:${repo}` : toolName;
 }
 
+/** Resource family a tool's mutation belongs to; drives cache invalidation of the event. */
+function resourceTypeOfTool(toolName: string): ResourceType {
+  if (toolName.includes("milestone")) return ResourceType.MILESTONE;
+  if (toolName.includes("sprint")) return ResourceType.SPRINT;
+  if (toolName.includes("project")) return ResourceType.PROJECT;
+  return ResourceType.ISSUE;
+}
+
 function agentIdOf(args: unknown): string | undefined {
   const agentId = asArgs(args).agentId;
   return typeof agentId === "string" ? agentId : undefined;
@@ -101,6 +132,12 @@ export interface ToolDispatcherDeps {
   budget: () => Pick<AgentBudgetService, "assertCanSpend" | "debitMeteredWithRetry">;
   audit: MutationAuditLog;
   logger: ILogger;
+  /** Permission policy; defaults to `MCP_READ_ONLY` / `MCP_DENY_ACTIONS`. Read on every call. */
+  policy?: () => ActionPolicy;
+  /** Latest GitHub quota reading; defaults to the one RateLimitManager records. */
+  rateLimit?: () => RateLimitReading | undefined;
+  /** Login of the authenticated token, recorded as audit actor when no agent id is given. */
+  tokenIdentity?: () => string | undefined;
 }
 
 /**
@@ -114,7 +151,13 @@ export interface ToolDispatcherDeps {
  * model can read it and recover.
  */
 export class ToolDispatcher {
-  constructor(private readonly deps: ToolDispatcherDeps) {}
+  private readonly policy: () => ActionPolicy;
+
+  constructor(private readonly deps: ToolDispatcherDeps) {
+    // Resolved once: a malformed MCP_DENY_ACTIONS fails at startup, not on first call.
+    const fromEnv = deps.policy ? undefined : parseActionPolicy(MCP_READ_ONLY, MCP_DENY_ACTIONS);
+    this.policy = deps.policy ?? (() => fromEnv ?? DEFAULT_ACTION_POLICY);
+  }
 
   async dispatch(
     toolName: string,
@@ -131,9 +174,22 @@ export class ToolDispatcher {
     const schemaVersion = Object.hasOwn(TOOL_SCHEMA_VERSIONS, toolName)
       ? TOOL_SCHEMA_VERSIONS[toolName]
       : undefined;
-    // Every result, success or error, carries the tool's contract version.
-    const stamp = (result: CallToolResult): CallToolResult =>
-      schemaVersion ? { ...result, _meta: { ...result._meta, schemaVersion } } : result;
+    const rateLimit = this.deps.rateLimit ?? getLastRateLimitReading;
+    const rateBefore = rateLimit();
+    // Every result, success or error, carries the tool's contract version and
+    // the GitHub quota as of the last GitHub call.
+    const stamp = (result: CallToolResult): CallToolResult => {
+      const meta = rateLimitMeta(rateBefore, rateLimit());
+      if (!schemaVersion && !meta) return result;
+      return {
+        ...result,
+        _meta: {
+          ...result._meta,
+          ...(schemaVersion ? { schemaVersion } : {}),
+          ...(meta ? { rateLimit: meta } : {}),
+        },
+      };
+    };
     return withSpan(
       `tool.${toolName}`,
       {
@@ -153,7 +209,8 @@ export class ToolDispatcher {
           ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
           this.deps.logger.error(`Tool execution error (${toolName}):`, error);
           return stamp(
-            ToolResultFormatter.formatError(ToolValidator.handleToolError(error, toolName))
+            this.typedErrorResult(error) ??
+              ToolResultFormatter.formatError(ToolValidator.handleToolError(error, toolName))
           );
         }
       }
@@ -171,6 +228,12 @@ export class ToolDispatcher {
     // Trace context lets AI middleware attribute server-side token spend to
     // the acting agent; `agentId` is present only on tools that declare one.
     const agentId = agentIdOf(validatedArgs);
+
+    const denied = this.policyGate(toolName, tool, validatedArgs, agentId);
+    if (denied) {
+      ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
+      return denied;
+    }
 
     if (agentId && isAiSpendingTool(toolName)) {
       const refused = await this.budgetGate(agentId);
@@ -200,11 +263,23 @@ export class ToolDispatcher {
             action: actionOf(validatedArgs),
             target: targetOf(toolName, validatedArgs),
             args: validatedArgs,
-            actor: agentId ?? "token",
+            actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
           },
           execute
         )
       : await execute();
+    if (isMutatingCall(tool, validatedArgs) && asArgs(validatedArgs).dryRun !== true) {
+      // Recommend-only stream: a publish failure never fails the tool call
+      // (publishDomainEvent never rejects). Args and result stay out: secrets, size.
+      void publishDomainEvent({
+        kind: DOMAIN_EVENT_KINDS.mutationCompleted,
+        resourceType: resourceTypeOfTool(toolName),
+        resourceId: targetOf(toolName, validatedArgs),
+        subject: targetOf(toolName, validatedArgs),
+        data: { tool: toolName, action: actionOf(validatedArgs) },
+        metadata: { actor: agentId ?? this.deps.tokenIdentity?.() ?? "token" },
+      });
+    }
     ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, false);
 
     // Debit once per tool call, not per AI call: AgentStore is GitHub-backed,
@@ -251,6 +326,83 @@ export class ToolDispatcher {
       ...(structuredContent ? { structuredContent } : {}),
     };
     return debitFailure ? withBudgetDebitFailure(response, debitFailure) : response;
+  }
+
+  /**
+   * Typed failures of the grounded AI and PRD-store services keep their string
+   * code (`AI_UNAVAILABLE`, `AI_CALL_FAILED`, `PRD_NOT_FOUND`, ...) in
+   * `_meta.error.code`, plus the AI response `meta` (always `degraded: true`),
+   * so a caller branches on the code instead of parsing the message.
+   */
+  private typedErrorResult(error: unknown): CallToolResult | undefined {
+    if (error instanceof AIServiceError) {
+      return {
+        content: [{ type: "text", text: error.message }],
+        isError: true,
+        _meta: { error: { code: error.code, meta: error.meta } },
+      };
+    }
+    if (error instanceof PRDStoreError) {
+      return {
+        content: [{ type: "text", text: error.message }],
+        isError: true,
+        _meta: { error: { code: error.code } },
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * Refuse a call the permission policy forbids (read-only mode or the action
+   * deny-list). Returns the typed error result, or undefined to proceed. A
+   * refused write is audited as an error so attempts stay visible.
+   */
+  private policyGate(
+    toolName: string,
+    tool: ToolDefinition<unknown>,
+    args: unknown,
+    agentId: string | undefined
+  ): CallToolResult | undefined {
+    const policy = this.policy();
+    const action = actionOf(args);
+    const effect = classifyActionEffect(tool, action === "call" ? undefined : action);
+    const reason = actionDenialReason(policy, toolName, action, effect);
+    if (reason === undefined) return undefined;
+
+    const readOnly = policy.readOnly && effect !== "read";
+    const rule = readOnly
+      ? undefined
+      : policy.deny.find((entry) => entry === `${toolName}.${action}` || entry === `${toolName}.*`);
+    const howToChange = readOnly
+      ? "Set MCP_READ_ONLY=false (or unset it) in the server environment and restart the server."
+      : `Remove "${rule}" from MCP_DENY_ACTIONS in the server environment and restart the server.`;
+    if (effect !== "read") {
+      this.deps.audit.recordMutation({
+        tool: toolName,
+        action,
+        target: targetOf(toolName, args),
+        outcome: "error",
+        durationMs: 0,
+        args,
+        actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
+        error: `PolicyDenied: ${reason}`,
+      });
+    }
+    return {
+      content: [{ type: "text", text: `${reason}. ${howToChange}` }],
+      isError: true,
+      _meta: {
+        error: {
+          code: POLICY_DENIED_CODE,
+          policy: readOnly ? "read-only" : "deny-list",
+          ...(rule ? { rule } : {}),
+          tool: toolName,
+          action,
+          effect,
+          howToChange,
+        },
+      },
+    };
   }
 
   /**

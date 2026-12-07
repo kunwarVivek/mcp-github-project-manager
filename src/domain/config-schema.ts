@@ -86,7 +86,7 @@ export const LoggingConfigSchema = z.object({
 
 /** Mutation audit log, OpenTelemetry export and GraphQL rate-limit floor. */
 export const ObservabilityConfigSchema = z.object({
-  AUDIT_LOG_ENABLED: booleanFlag(false),
+  AUDIT_LOG_ENABLED: booleanFlag(true),
   AUDIT_LOG_PATH: z.string().min(1).default(".mcp-audit/mutations.jsonl"),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(""),
   OTEL_SERVICE_NAME: z.string().min(1).default("mcp-github-project-manager"),

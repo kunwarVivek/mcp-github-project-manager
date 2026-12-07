@@ -19,6 +19,8 @@ import {
   GITHUB_REPO,
   getGhCliTokenSource,
   getSecret,
+  INSIGHT_PROJECT_ID,
+  INSIGHT_PUSH_INTERVAL_MS,
   OAUTH_AUDIENCE,
   OAUTH_ISSUER,
   OAUTH_JWKS_URI,
@@ -31,6 +33,11 @@ import {
   WEBHOOK_SECRET,
 } from "./env";
 import type { ResourceCache } from "./infrastructure/cache/ResourceCache";
+import {
+  DomainEventPublisher,
+  insightPushToDomainEvent,
+  setDomainEventPublisher,
+} from "./infrastructure/events/DomainEventPublisher";
 import type { EventStore } from "./infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "./infrastructure/events/EventSubscriptionManager";
 import type {
@@ -66,6 +73,8 @@ import type { AgentReclaimScheduler } from "./services/agent/AgentReclaimSchedul
 import type { AIServiceFactory } from "./services/ai/AIServiceFactory";
 import { createClientSamplingFn } from "./services/ai/SamplingLanguageModel";
 import { GitHubStateSyncService } from "./services/GitHubStateSyncService";
+import { InsightScheduler } from "./services/insights/InsightScheduler";
+import type { InsightService } from "./services/insights/InsightService";
 import type { ProjectManagementService } from "./services/ProjectManagementService";
 import { PACKAGE_VERSION } from "./version";
 
@@ -103,6 +112,11 @@ class GitHubProjectManagerServer {
 
   // Agent orchestration
   private reclaimScheduler: AgentReclaimScheduler;
+
+  // Preventive push of insights onto the event stream (off unless configured)
+  private insightScheduler?: InsightScheduler;
+  /** Login of the token, resolved once in the background; audit actor when no agent id is given. */
+  private tokenLogin?: string;
 
   constructor() {
     this.logger = logger;
@@ -149,6 +163,7 @@ class GitHubProjectManagerServer {
       budget: () => this.di.resolve<AgentBudgetService>("AgentBudgetService"),
       audit: this.audit,
       logger: this.logger,
+      tokenIdentity: () => this.tokenLogin,
     });
     this.registerToolExecutors();
     this.setupEventHandlers();
@@ -333,14 +348,52 @@ class GitHubProjectManagerServer {
       this.handleInternalEvent(event);
     });
 
-    // Store events when they're processed
-    this.subscriptionManager.on("sseEvent", async ({ event }) => {
-      try {
-        await this.eventStore.storeEvent(event);
-      } catch (error) {
-        this.logger.error("Failed to store SSE event:", error);
-      }
+    // Server-originated events (tool mutations, pushed insights) join the same
+    // stored, subscribable stream as webhook events. The publisher and the
+    // webhook path both persist before notifying, so nothing re-stores here.
+    const publisher = new DomainEventPublisher(this.eventStore, this.subscriptionManager);
+    setDomainEventPublisher(publisher);
+    this.startInsightScheduler(publisher);
+  }
+
+  /**
+   * Start the preventive insight push when INSIGHT_PUSH_INTERVAL_MS > 0 and
+   * INSIGHT_PROJECT_ID names the project to watch; otherwise stay off and say why.
+   */
+  private startInsightScheduler(publisher: DomainEventPublisher): void {
+    if (INSIGHT_PUSH_INTERVAL_MS <= 0) {
+      return;
+    }
+    if (!INSIGHT_PROJECT_ID) {
+      this.logger.warn(
+        "Insight push is off: INSIGHT_PUSH_INTERVAL_MS is set but INSIGHT_PROJECT_ID (the GitHub Project node id to watch) is not."
+      );
+      return;
+    }
+    const insights = this.di.resolve<InsightService>("InsightService");
+    this.insightScheduler = new InsightScheduler({
+      intervalMs: INSIGHT_PUSH_INTERVAL_MS,
+      run: () => insights.listAll(INSIGHT_PROJECT_ID),
+      publish: (push) => publisher.publish(insightPushToDomainEvent(push)),
+      logger: this.logger,
     });
+    this.insightScheduler.start();
+  }
+
+  /**
+   * Resolve the token's login once so audit records name the human or bot behind
+   * a call that carries no agent id. Best effort: an App installation token has
+   * no user, and a failure only leaves the actor as "token".
+   */
+  private async resolveTokenLogin(): Promise<void> {
+    try {
+      const factory = this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
+      this.tokenLogin = (await factory.getOctokit().rest.users.getAuthenticated()).data.login;
+    } catch (error) {
+      this.logger.debug(
+        `Token login not resolved; audit actor stays "token": ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   /**
@@ -469,6 +522,8 @@ class GitHubProjectManagerServer {
     try {
       // Stop the agent auto-reclaim scheduler
       this.reclaimScheduler.stop();
+      this.insightScheduler?.stop();
+      setDomainEventPublisher(undefined);
 
       // Stop webhook server
       if (this.webhookServer) {
@@ -507,6 +562,7 @@ class GitHubProjectManagerServer {
     try {
       await initTelemetry(this.telemetryConfig);
       await this.hydrateIdempotency();
+      void this.resolveTokenLogin();
 
       // Initialize sync service first
       await this.initializeSync();

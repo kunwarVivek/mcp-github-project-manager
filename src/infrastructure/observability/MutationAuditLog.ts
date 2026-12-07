@@ -7,7 +7,7 @@
  * "who changed this project and when" after the process is gone.
  *
  * Properties:
- * - Disabled unless configured (`AUDIT_LOG_ENABLED`); disabled = zero I/O.
+ * - On by default; `AUDIT_LOG_ENABLED=false` disables it (zero I/O).
  * - Writes are queued, batched and serialized; callers never await disk.
  * - Never throws into the caller: a failing sink degrades to a single warning.
  * - Size-based rotation: `path` -> `path.1` -> ... -> `path.<keep>`.
@@ -20,6 +20,12 @@ import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { AUDIT_LOG_ENABLED, AUDIT_LOG_PATH, DEFAULT_AUDIT_LOG_PATH } from "../../env";
 import { Logger, redactSecretPatterns, redactSecrets } from "../logger/index";
+import {
+  type AuditFileSet,
+  type AuditQuery,
+  type AuditQueryResult,
+  queryAuditFiles,
+} from "./AuditLogQuery";
 import { getCorrelationId } from "./CorrelationContext";
 
 export interface MutationAuditRecord {
@@ -27,7 +33,7 @@ export interface MutationAuditRecord {
   ts: string;
   /** Correlation id of the surrounding trace, or "none" outside a trace. */
   correlationId: string;
-  /** Agent id when the caller is a registered agent, otherwise "token". */
+  /** Agent id when the caller is a registered agent, else the token identity (login) when known, else "token". */
   actor: string;
   /** MCP tool name. */
   tool: string;
@@ -222,8 +228,21 @@ function ignoreMissing(error: NodeJS.ErrnoException): void {
 export class MutationAuditLog {
   constructor(
     private readonly sink: AuditSink,
-    readonly enabled: boolean
+    readonly enabled: boolean,
+    /** On-disk location, when the sink is the file sink; enables {@link query}. */
+    private readonly files?: AuditFileSet
   ) {}
+
+  /**
+   * Query recorded mutations (newest first) by actor, tool, action, outcome
+   * and time, with a cursor. Flushes queued records first so a call just made
+   * is visible. Without a file-backed log this is empty.
+   */
+  async query(query: AuditQuery = {}): Promise<AuditQueryResult> {
+    if (!this.enabled || !this.files) return { records: [] };
+    await this.flush();
+    return queryAuditFiles(this.files, query);
+  }
 
   /**
    * Record a finished mutation. Fire-and-forget; never throws.
@@ -305,14 +324,14 @@ export function createMutationAuditLog(
   if (!config.enabled) {
     return new MutationAuditLog(new NoopAuditSink(), false);
   }
-  const resolved =
-    sink ??
-    new FileAuditSink(
-      config.path || DEFAULT_AUDIT_LOG_PATH,
-      config.maxBytes ?? DEFAULT_AUDIT_MAX_BYTES,
-      config.keep ?? DEFAULT_AUDIT_KEEP
-    );
-  return new MutationAuditLog(resolved, true);
+  if (sink) return new MutationAuditLog(sink, true);
+  const path = config.path || DEFAULT_AUDIT_LOG_PATH;
+  const keep = config.keep ?? DEFAULT_AUDIT_KEEP;
+  return new MutationAuditLog(
+    new FileAuditSink(path, config.maxBytes ?? DEFAULT_AUDIT_MAX_BYTES, keep),
+    true,
+    { path, keep }
+  );
 }
 
 /** Config from `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH` (see env.ts). */

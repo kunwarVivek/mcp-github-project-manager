@@ -3,6 +3,13 @@
  */
 
 export {
+  type AuditFileSet,
+  type AuditQuery,
+  type AuditQueryResult,
+  InvalidAuditQueryError,
+  queryAuditFiles,
+} from "./AuditLogQuery";
+export {
   getCorrelationId,
   getTraceContext,
   startTrace,

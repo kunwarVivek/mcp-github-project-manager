@@ -9,6 +9,8 @@ export type RateLimitKind = "graphql" | "rest";
 export interface RateLimitBudget {
   remaining: number;
   resetAt: Date;
+  /** Pool size when GitHub reported it (`x-ratelimit-limit`). */
+  limit?: number;
 }
 
 export interface RateLimitManagerOptions {
@@ -49,6 +51,28 @@ function errorHeaders(error: unknown): Record<string, unknown> | undefined {
   return parsed.success ? parsed.data.response.headers : undefined;
 }
 
+/** The most recent quota reading from any GitHub call in this process. */
+export interface RateLimitReading {
+  resource: RateLimitKind;
+  remaining: number;
+  /** Pool size; absent until a response header reported it. */
+  limit?: number;
+  /** ISO-8601 reset time. */
+  resetAt: string;
+}
+
+let lastReading: RateLimitReading | undefined;
+
+/** Quota reported by the latest GitHub response, or undefined before any call. */
+export function getLastRateLimitReading(): RateLimitReading | undefined {
+  return lastReading && { ...lastReading };
+}
+
+/** Forget the latest reading (tests). */
+export function clearLastRateLimitReading(): void {
+  lastReading = undefined;
+}
+
 /**
  * Tracks GitHub rate-limit quota per pool from response headers and the GraphQL
  * `rateLimit` field, and gates every outgoing request on it: once a pool's
@@ -59,6 +83,7 @@ function errorHeaders(error: unknown): Record<string, unknown> | undefined {
  */
 export class RateLimitManager {
   private readonly budgets = new Map<RateLimitKind, RateLimitBudget>();
+  private readonly limits = new Map<RateLimitKind, number>();
   private readonly floor: number;
   private readonly maxWaitMs: number;
 
@@ -70,13 +95,26 @@ export class RateLimitManager {
   /** Last known quota for a pool, or undefined when nothing was observed yet. */
   getBudget(kind: RateLimitKind): RateLimitBudget | undefined {
     const budget = this.budgets.get(kind);
-    return budget && { remaining: budget.remaining, resetAt: new Date(budget.resetAt) };
+    return budget && { ...budget, resetAt: new Date(budget.resetAt) };
   }
 
   /** Record an authoritative quota reading for a pool. */
   record(kind: RateLimitKind, budget: RateLimitBudget): void {
     if (Number.isNaN(budget.resetAt.getTime()) || !Number.isFinite(budget.remaining)) return;
-    this.budgets.set(kind, { remaining: budget.remaining, resetAt: budget.resetAt });
+    // The GraphQL `rateLimit` field carries no limit: keep the last one a header reported.
+    const limit = budget.limit ?? this.limits.get(kind);
+    if (limit !== undefined) this.limits.set(kind, limit);
+    this.budgets.set(kind, {
+      remaining: budget.remaining,
+      resetAt: budget.resetAt,
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    lastReading = {
+      resource: kind,
+      remaining: budget.remaining,
+      resetAt: budget.resetAt.toISOString(),
+      ...(limit !== undefined ? { limit } : {}),
+    };
   }
 
   /**
@@ -91,9 +129,11 @@ export class RateLimitManager {
     const remaining = headerValue(headers, "x-ratelimit-remaining");
     const reset = headerValue(headers, "x-ratelimit-reset");
     if (!kind || remaining === undefined || reset === undefined) return;
+    const limit = headerValue(headers, "x-ratelimit-limit");
     this.record(kind, {
       remaining: Number.parseInt(remaining, 10),
       resetAt: new Date(Number.parseInt(reset, 10) * 1000),
+      ...(limit !== undefined && Number.isFinite(Number(limit)) ? { limit: Number(limit) } : {}),
     });
   }
 

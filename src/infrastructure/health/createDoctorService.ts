@@ -1,0 +1,128 @@
+/**
+ * Wires {@link DoctorService} to the real probes: the health check, a scope
+ * inspection through the factory's own Octokit (no raw token needed), the
+ * project field listing, the agent registry branch and the server config.
+ */
+
+import { access, constants, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import {
+  AUDIT_LOG_ENABLED,
+  AUDIT_LOG_PATH,
+  CACHE_DIRECTORY,
+  EVENTS_ALLOW_UNAUTHENTICATED,
+  getSecret,
+  MCP_DENY_ACTIONS,
+  MCP_READ_ONLY,
+  OAUTH_ISSUER,
+  RATE_LIMIT_FLOOR,
+  SSE_ENABLED,
+  WEBHOOK_ALLOW_UNSIGNED,
+  WEBHOOK_HOST,
+  WEBHOOK_SECRET,
+} from "../../env";
+import {
+  type DoctorConfig,
+  type DoctorScopeInspection,
+  DoctorService,
+  type DoctorStorageProbe,
+} from "../../services/ops/DoctorService";
+import { AgentStore } from "../agent/AgentStore";
+import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
+import { projectFieldUnionSelection } from "../github/project-field-fragments";
+import type { HealthService } from "./HealthService";
+
+/** The event system runs when SSE is on or a webhook secret is set (mirrors index.ts startup). */
+export function doctorConfigFromEnv(): DoctorConfig {
+  return {
+    eventsEnabled: SSE_ENABLED || WEBHOOK_SECRET !== "",
+    eventsAuthConfigured: Boolean(getSecret("EVENTS_AUTH_TOKEN")) || OAUTH_ISSUER !== "",
+    eventsAllowUnauthenticated: EVENTS_ALLOW_UNAUTHENTICATED,
+    webhookSecretConfigured: WEBHOOK_SECRET !== "",
+    webhookAllowUnsigned: WEBHOOK_ALLOW_UNSIGNED,
+    webhookHost: WEBHOOK_HOST,
+    auditEnabled: AUDIT_LOG_ENABLED,
+    readOnly: MCP_READ_ONLY,
+    denyActions: MCP_DENY_ACTIONS.split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+    rateLimitFloor: RATE_LIMIT_FLOOR,
+  };
+}
+
+interface FieldNamesResponse {
+  node: { fields: { nodes: Array<{ name?: string | null } | null> } } | null;
+}
+
+async function probeDirectory(
+  label: string,
+  envVar: string,
+  path: string
+): Promise<DoctorStorageProbe> {
+  try {
+    await mkdir(path, { recursive: true });
+    await access(path, constants.W_OK);
+    return { label, envVar, path };
+  } catch (error) {
+    return { label, envVar, path, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function probeStorage(): Promise<DoctorStorageProbe[]> {
+  const probes = [probeDirectory("cache", "CACHE_DIRECTORY", CACHE_DIRECTORY)];
+  if (AUDIT_LOG_ENABLED) {
+    probes.push(probeDirectory("audit log", "AUDIT_LOG_PATH", dirname(AUDIT_LOG_PATH)));
+  }
+  return Promise.all(probes);
+}
+
+async function inspectScopes(factory: GitHubRepositoryFactory): Promise<DoctorScopeInspection> {
+  try {
+    const response = await factory.getOctokit().request("GET /user");
+    const header = response.headers["x-oauth-scopes"];
+    if (header === undefined) return { status: "unknown" };
+    return {
+      status: "known",
+      scopes: String(header)
+        .split(",")
+        .map((scope) => scope.trim())
+        .filter((scope) => scope.length > 0),
+    };
+  } catch (error) {
+    const status =
+      typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
+    return { status: status === 401 ? "rejected" : "unreachable" };
+  }
+}
+
+export function createDoctorService(
+  health: Pick<HealthService, "check">,
+  factory: GitHubRepositoryFactory | undefined
+): DoctorService {
+  return new DoctorService({
+    health: () => health.check(),
+    config: doctorConfigFromEnv,
+    storage: probeStorage,
+    ...(factory
+      ? {
+          scopes: () => inspectScopes(factory),
+          registryExists: () => new AgentStore(factory).registryExists(),
+          projectFieldNames: async (projectId: string) => {
+            const response = await factory.graphql<FieldNamesResponse>(
+              `query($projectId: ID!) {
+                node(id: $projectId) {
+                  ... on ProjectV2 {
+                    fields(first: 100) { nodes { __typename ${projectFieldUnionSelection({})} } }
+                  }
+                }
+              }`,
+              { projectId }
+            );
+            const nodes = response.node?.fields.nodes;
+            if (!nodes) throw new Error(`Project ${projectId} not found or not accessible.`);
+            return nodes.flatMap((node) => (node?.name ? [node.name] : []));
+          },
+        }
+      : {}),
+  });
+}

@@ -70,6 +70,10 @@ import { EventSubscriptionManager } from "./infrastructure/events/EventSubscript
 import { GitHubWebhookHandler } from "./infrastructure/events/GitHubWebhookHandler";
 import type { GitHubAuth } from "./infrastructure/github/auth/GitHubAuth";
 import { GitHubRepositoryFactory } from "./infrastructure/github/GitHubRepositoryFactory";
+import { GitHubProjectSnapshotRepository } from "./infrastructure/github/repositories/GitHubProjectSnapshotRepository";
+import { createDoctorService } from "./infrastructure/health/createDoctorService";
+import { HealthService } from "./infrastructure/health/HealthService";
+import { InsightStateStore } from "./infrastructure/insights/InsightStateStore";
 import { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, Logger, logger } from "./infrastructure/logger";
 import {
@@ -96,6 +100,8 @@ import { IssueEnrichmentService } from "./services/IssueEnrichmentService";
 import { IssueService } from "./services/IssueService";
 import { IssueTriagingService } from "./services/IssueTriagingService";
 import { IterationService } from "./services/IterationService";
+import { InsightService } from "./services/insights/InsightService";
+import { ProjectSnapshotService } from "./services/insights/ProjectSnapshotService";
 import { LabelService } from "./services/LabelService";
 import { MilestoneService } from "./services/MilestoneService";
 import { PRDGenerationService } from "./services/PRDGenerationService";
@@ -263,7 +269,11 @@ export function configureContainer(
   // Register AI task-generation pipeline services
   // These now accept AIServiceFactory via constructor for proper DI.
   container.register("PRDGenerationService", {
-    useFactory: (c) => new PRDGenerationService(c.resolve("AIServiceFactory")),
+    useFactory: (c) =>
+      new PRDGenerationService(
+        c.resolve("AIServiceFactory"),
+        c.resolve("ProjectManagementService")
+      ),
   });
 
   container.register("TaskContextGenerationService", {
@@ -315,6 +325,48 @@ export function configureContainer(
 
   container.register("WorkProductStore", {
     useFactory: (c) => new WorkProductStore(c.resolve("GitHubRepositoryFactory")),
+  });
+
+  // Insights: one snapshot service so detectors, briefs and the push scheduler share one
+  // read per TTL window (the memo lives in the instance, hence instance caching).
+  container.register("ProjectSnapshotService", {
+    useFactory: instanceCachingFactory((c) => {
+      const factory = c.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
+      return new ProjectSnapshotService(
+        new GitHubProjectSnapshotRepository(factory.getOctokit(), factory.getConfig()),
+        c.resolve("AgentStore"),
+        c.resolve("UnpaidDebitLedger")
+      );
+    }),
+  });
+
+  container.register("InsightService", {
+    useFactory: instanceCachingFactory((c) => {
+      const agentStore = c.resolve<AgentStore>("AgentStore");
+      return new InsightService({
+        snapshots: c.resolve("ProjectSnapshotService"),
+        state: new InsightStateStore(c.resolve("GitHubRepositoryFactory"), {
+          ensureBranch: () => agentStore.listAgents(),
+        }),
+      });
+    }),
+  });
+
+  container.register("HealthService", {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new HealthService({
+          aiFactory: c.resolve("AIServiceFactory"),
+          cache: c.resolve("ResourceCache"),
+          githubFactory: c.resolve("GitHubRepositoryFactory"),
+        })
+    ),
+  });
+
+  container.register("DoctorService", {
+    useFactory: instanceCachingFactory((c) =>
+      createDoctorService(c.resolve("HealthService"), c.resolve("GitHubRepositoryFactory"))
+    ),
   });
 
   container.register("ProjectFieldSetup", {

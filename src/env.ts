@@ -2,6 +2,8 @@ import { join, resolve } from "node:path";
 import * as dotenv from "dotenv";
 import { parseCommandLineArgs } from "./cli";
 import { validateConfig, validateConfigWarnings } from "./domain/config-schema";
+import type { RepoAllowList } from "./domain/repo-ref";
+import { RepoAllowListSchema } from "./domain/repo-ref";
 import { readGitHubAppCredentials } from "./infrastructure/github/auth/appCredentials";
 import type { GitHubAppCredentials } from "./infrastructure/github/auth/credentials";
 import { GhTokenSource } from "./infrastructure/github/auth/gh/GhTokenSource";
@@ -203,6 +205,27 @@ export const GITHUB_REPO = isTestEnv
     : "test-repo"
   : getConfigValue("GITHUB_REPO", cliOptions.repo);
 
+/**
+ * Extra repositories a call may target besides the configured one:
+ * `GITHUB_REPO_ALLOWLIST`, comma-separated `owner/repo` or `owner/*` entries.
+ * Read fresh each call. Unset = only the configured repository. A malformed
+ * entry throws, naming the setting, rather than silently widening or narrowing access.
+ */
+export function getRepoAllowList(): RepoAllowList {
+  const raw = getOptionalConfigValue("GITHUB_REPO_ALLOWLIST", "");
+  const entries = raw
+    .split(",")
+    .map((e) => e.trim())
+    .filter(Boolean);
+  const parsed = RepoAllowListSchema.safeParse(entries);
+  if (!parsed.success) {
+    throw new Error(
+      `GITHUB_REPO_ALLOWLIST is invalid: ${parsed.error.issues.map((i) => i.message).join("; ")}. Use comma-separated 'owner/repo' or 'owner/*' entries.`
+    );
+  }
+  return parsed.data;
+}
+
 // GitHub credential inputs. The credential itself is never exported as a module
 // constant: it is resolved on demand by `resolveGitHubAuth()` so a token rotated
 // on disk or an `auth login` performed after start is picked up. These accessors
@@ -286,6 +309,12 @@ export const WEBHOOK_PORT = getNumericConfigValue("WEBHOOK_PORT", 3001);
 export const SSE_ENABLED = getBooleanConfigValue("SSE_ENABLED", true);
 export const EVENT_RETENTION_DAYS = getNumericConfigValue("EVENT_RETENTION_DAYS", 7);
 export const MAX_EVENTS_IN_MEMORY = getNumericConfigValue("MAX_EVENTS_IN_MEMORY", 1000);
+// Preventive push: every INSIGHT_PUSH_INTERVAL_MS the server recomputes insights and publishes
+// `insight.raised` / `insight.worsened` events for new or worsened ones. 0 = off (default).
+export const INSIGHT_PUSH_INTERVAL_MS = getNumericConfigValue("INSIGHT_PUSH_INTERVAL_MS", 0);
+// The GitHub Project (v2 node id, `PVT_...`) whose insights the preventive push watches.
+// Without it the push stays off even when INSIGHT_PUSH_INTERVAL_MS > 0.
+export const INSIGHT_PROJECT_ID = getOptionalConfigValue("INSIGHT_PROJECT_ID", "");
 export const WEBHOOK_TIMEOUT_MS = getNumericConfigValue("WEBHOOK_TIMEOUT_MS", 5000);
 export const WEBHOOK_ALLOWED_ORIGINS = getOptionalConfigValue("WEBHOOK_ALLOWED_ORIGINS", "");
 export const WEBHOOK_RATE_LIMIT = getNumericConfigValue("WEBHOOK_RATE_LIMIT", 100);
@@ -324,10 +353,16 @@ export const OAUTH_REQUIRED_SCOPES = getOptionalConfigValue("OAUTH_REQUIRED_SCOP
 export const OAUTH_RESOURCE_URL = getOptionalConfigValue("OAUTH_RESOURCE_URL", "");
 // --- end inbound HTTP authentication ----------------------------------------
 
-// Mutation audit log (JSONL file). Off by default.
-export const AUDIT_LOG_ENABLED = getBooleanConfigValue("AUDIT_LOG_ENABLED", false);
+// Mutation audit log (JSONL file). On by default; AUDIT_LOG_ENABLED=false turns it off.
+export const AUDIT_LOG_ENABLED = getBooleanConfigValue("AUDIT_LOG_ENABLED", true);
 export const DEFAULT_AUDIT_LOG_PATH = ".mcp-audit/mutations.jsonl";
 export const AUDIT_LOG_PATH = getOptionalConfigValue("AUDIT_LOG_PATH", DEFAULT_AUDIT_LOG_PATH);
+
+// Permission policy enforced by the tool dispatcher (see domain/policy.ts).
+//   MCP_READ_ONLY=true            refuse every write and destructive action
+//   MCP_DENY_ACTIONS="a.b,c.*"    refuse named actions ("tool.action" or "tool.*"), comma-separated
+export const MCP_READ_ONLY = getBooleanConfigValue("MCP_READ_ONLY", false);
+export const MCP_DENY_ACTIONS = getOptionalConfigValue("MCP_DENY_ACTIONS", "");
 
 // OpenTelemetry export. Tracing export is active only when an endpoint is set.
 export const OTEL_EXPORTER_OTLP_ENDPOINT = getOptionalConfigValue(

@@ -32,6 +32,7 @@ required** — App-only, OAuth-only and `gh`-only setups boot fine.
 |----------|-------------|---------|
 | `GITHUB_OWNER` | GitHub username or organization | `your-username` |
 | `GITHUB_REPO` | Repository name | `my-project` |
+| `GITHUB_REPO_ALLOWLIST` | Optional. Comma-separated `owner/repo` or `owner/*` entries for additional repositories a call may target via `repo`. Unset = only `GITHUB_OWNER/GITHUB_REPO`. A repository outside the list is rejected before any request is made. | `acme/api,acme/*` |
 
 #### GitHub Credential Chain
 
@@ -398,6 +399,8 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 | `WEBHOOK_RATE_WINDOW_MS` | `60000` | Webhook rate-limit window (ms) |
 | `SSE_ENABLED` | `true` | Enable server-sent events streaming |
 | `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |
+| `INSIGHT_PUSH_INTERVAL_MS` | `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` events are published to the event stream; a persistent insight is not re-published until it worsens |
+| `INSIGHT_PROJECT_ID` | _(unset)_ | GitHub Project (v2 node id, `PVT_...`) whose insights the preventive push watches. Required for the push: when unset the push stays off and the server logs why |
 | `MAX_EVENTS_IN_MEMORY` | `1000` | Max events held in memory |
 
 ### Inbound HTTP Authentication (`/events/*`)
@@ -467,7 +470,9 @@ ignored when any credentials are configured.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AUDIT_LOG_ENABLED` | `false` | Write a JSONL record of every mutating tool call |
+| `AUDIT_LOG_ENABLED` | `true` | Write a JSONL record of every mutating tool call (actor = agent id, token login or `token`); set `false` to turn it off |
+| `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work); a refused call returns a `PolicyDenied` error naming the policy |
+| `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*` |
 | `AUDIT_LOG_PATH` | `.mcp-audit/mutations.jsonl` | Audit log file path |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP endpoint for trace export; export is active only when set |
 | `OTEL_SERVICE_NAME` | `mcp-github-project-manager` | Service name reported to OpenTelemetry |
@@ -977,7 +982,9 @@ LOG_FORMAT=text
 # WEBHOOK_TRUSTED_PROXIES=        # comma-separated proxy IPs whose X-Forwarded-For is trusted
 # EVENTS_AUTH_TOKEN=change_me     # bearer token for /events/*; unset => 503 (fail closed)
 # EVENTS_ALLOW_UNAUTHENTICATED=false
-# AUDIT_LOG_ENABLED=false
+# AUDIT_LOG_ENABLED=true
+# MCP_READ_ONLY=false
+# MCP_DENY_ACTIONS=
 # AUDIT_LOG_PATH=.mcp-audit/mutations.jsonl
 # OTEL_EXPORTER_OTLP_ENDPOINT=
 # OTEL_SERVICE_NAME=mcp-github-project-manager
