@@ -32,10 +32,13 @@ async function digest(
   return { body, items };
 }
 
-/** An insight that is safe to hide for good: about something only this run created. */
+/**
+ * An insight that is safe to hide for good: about something only this run created. A folded
+ * group has an id of its shape, shared by every run, so acking it would hide later runs' own.
+ */
 function isRunScoped(insight: Json): boolean {
   const subject = rec(insight.subject, "insight.subject");
-  return insight.family !== "platform" && subject.kind !== "repo";
+  return insight.family !== "platform" && subject.kind !== "repo" && insight.group === undefined;
 }
 
 /**

@@ -238,9 +238,11 @@ async function eventsSection(ctx: SeedContext) {
 async function discoverySection(ctx: SeedContext) {
   const catalog = await entity(ctx, "discover_tools", {});
   const tools = new Set<string>(["discover_tools"]);
-  for (const [domain, entry] of Object.entries(catalog)) {
-    if (domain === "aiStatus") continue;
-    const e = rec(entry, `catalog.${domain}`);
+  for (const [domain, overview] of Object.entries(catalog)) {
+    if (domain === "aiStatus" || domain === "hint") continue;
+    // The overview is slim (tool, description, actions); the effects come with the domain.
+    rec(overview, `catalog.${domain}`);
+    const e = await entity(ctx, "discover_tools", { domain });
     if (typeof e.tool !== "string") fail(`catalog.${domain}: no tool name`);
     const actions = arr(e.actions, `catalog.${domain}.actions`);
     if (actions.length === 0) fail(`catalog.${domain}: empty action list`);

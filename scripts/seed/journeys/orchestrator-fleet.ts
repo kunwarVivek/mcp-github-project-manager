@@ -427,7 +427,12 @@ export const journey = defineJourney({
       await j.step(
         "needs attention: only agents that need a decision are listed, each with a call to fix it",
         async () => {
-          const brief = await entity(ctx, "agent_manage", { action: "attention", projectId });
+          const brief = await entity(ctx, "agent_manage", {
+            action: "attention",
+            projectId,
+            view: "detail",
+            limit: 50,
+          });
           const swarm = rec(brief.swarm, "attention.swarm");
           const attention = arr(
             rec(swarm.attention, "attention.swarm.attention").items,

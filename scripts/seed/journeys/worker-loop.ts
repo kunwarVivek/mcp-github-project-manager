@@ -142,16 +142,18 @@ export const journey = defineJourney({
         actions.some((a) => a.tool === "agent_work" && a.args.action === name);
 
       await j.step(
-        "before any work: the worker is idle and the state recommends checking out a task",
+        "before any work: the worker is idle and, with no default project, the state recommends picking one",
         async () => {
           const s = await myState();
           j.equal(s.agent.id, f.worker.agentId, "state describes this worker");
           j.equal(s.agent.status, "idle", "a fresh worker is idle");
           j.equal(s.task, null, "a fresh worker holds no task");
           j.equal(s.heartbeat.isStale, false, "a worker that just registered is not stale");
+          // The seed server has no PROJECT_ID, so the way out of idle is to pick a project first.
+          const first = s.actions[0] as NextAction | undefined;
           j.expect(
-            s.actions.length >= 1 && hasAction([s.actions[0] as NextAction], "checkout_task"),
-            `an idle worker's first recommendation is checkout_task, got ${JSON.stringify(s.actions.map((a) => a.args.action))}`
+            first !== undefined && first.tool === "manage_project" && first.args.action === "list",
+            `with no default project an idle worker's first recommendation is to list projects, got ${JSON.stringify(s.actions.map((a) => `${a.tool}/${a.args.action}`))}`
           );
           // Claiming is a write (and would take any repo task): the call is validated, the step below claims.
           await checkNextActions(ctx, s.actions, "idle get_my_state");

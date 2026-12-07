@@ -65,9 +65,11 @@ export function classifyAgentHealth(
 ): AgentHealth {
   const holdsClaim = agent.currentTaskId !== undefined;
   const lastSeen = agent.lastSeenAt === undefined ? Number.NaN : Date.parse(agent.lastSeenAt);
-  const silentMinutes = Number.isNaN(lastSeen)
+  // Staleness compares the exact silence, as `reclaim_stale` does; the reported minutes are whole.
+  const silentExact = Number.isNaN(lastSeen)
     ? undefined
-    : Math.max(0, Math.floor((context.now - lastSeen) / 60_000));
+    : Math.max(0, context.now - lastSeen) / 60_000;
+  const silentMinutes = silentExact === undefined ? undefined : Math.floor(silentExact);
   const verdict = (state: AgentHealthState): AgentHealth => ({
     state,
     ...(silentMinutes === undefined ? {} : { silentMinutes }),
@@ -83,7 +85,7 @@ export function classifyAgentHealth(
   const exempt = agent.external === true || agent.status === "needs_review";
   if (!exempt) {
     const silentTooLong =
-      silentMinutes === undefined ? holdsClaim : silentMinutes > context.staleLimitMinutes;
+      silentExact === undefined ? holdsClaim : silentExact > context.staleLimitMinutes;
     if (silentTooLong) return verdict("stale");
   }
   if (agent.status === "blocked") return verdict("blocked");

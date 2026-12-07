@@ -15,7 +15,7 @@ import {
   ensureLabel,
   entity,
   expectRefusal,
-  insightAbout,
+  insightCovering,
   insightItems,
   listAll,
   outcome,
@@ -203,14 +203,14 @@ export const journey = defineJourney({
             types: ["agent_stale"],
           });
           j.expect(
-            insightAbout(insights, "agent_stale", slow.agentId) !== undefined,
-            `agent_stale must name ${slow.agentId}, raised ${JSON.stringify(insights.map((i) => rec(i.subject, "s").ref))}`
+            insightCovering(insights, "agent_stale", slow.agentId) !== undefined,
+            `agent_stale must cover ${slow.agentId}, raised ${JSON.stringify(insights.map((i) => i.agentIds ?? rec(i.subject, "s").ref))}`
           );
           j.expect(
-            insightAbout(insights, "agent_stale", live.agentId) === undefined,
+            insightCovering(insights, "agent_stale", live.agentId) === undefined,
             "the live engineer must not be raised as stale"
           );
-          const hit = insightAbout(insights, "agent_stale", slow.agentId);
+          const hit = insightCovering(insights, "agent_stale", slow.agentId);
           if (hit) {
             const roles = arr(hit.roles, "roles");
             j.expect(
@@ -255,7 +255,7 @@ export const journey = defineJourney({
           types: ["agent_stale"],
         });
         j.expect(
-          insightAbout(insights, "agent_stale", live.agentId) === undefined,
+          insightCovering(insights, "agent_stale", live.agentId) === undefined,
           "back on the default limit the live engineer is not stale"
         );
       });

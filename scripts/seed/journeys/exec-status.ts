@@ -274,7 +274,6 @@ export const journey = defineJourney({
           arr(draft.rationale, "draft.rationale").length >= 1,
           "the draft says why it suggests that status"
         );
-        str(draft, "body", "draft");
         if (anyOverdue) {
           j.expect(
             suggested !== "ON_TRACK",
@@ -302,6 +301,8 @@ export const journey = defineJourney({
         j.equal(post.tool, "manage_status_updates", "the first recommendation posts the draft");
         j.equal(post.args.action, "create", "the first recommendation is a create");
         j.equal(post.effect, "write", "posting is a write");
+        // The body travels once, inside the create call.
+        const draftBody = str(post.args, "body", "status_draft create call");
         await checkNextActions(ctx, [post], "status_draft", { execute: false });
         const posted = dataOf(await act(ctx, post.tool, post.args), "posted draft");
         const postedId = text(posted.id, "posted status update id");
@@ -330,7 +331,7 @@ export const journey = defineJourney({
         );
         j.equal(
           rec(mine, "posted update").body,
-          draft.body,
+          draftBody,
           "the posted update carries the drafted body"
         );
         await checkNextActions(ctx, actions.slice(1), "rest of status_draft nextActions");

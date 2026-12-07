@@ -2,6 +2,7 @@ import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
+import { pollUntil } from "../runtime/util";
 import { need } from "../state";
 import {
   type AgentHandle,
@@ -368,14 +369,27 @@ export const journey = defineJourney({
       await j.step(
         "D. blocked_chain names the blocker as the root, addressed to the PM",
         async () => {
-          const items = await insightItems(ctx, projectId, {
-            role: "pm",
-            types: ["blocked_chain"],
-          });
-          const hit = insightAbout(items, "blocked_chain", `#${assign.blocker.number}`);
+          const ref = `#${assign.blocker.number}`;
+          // Three or more blocked chains are folded into one row (`group`: count and the top three
+          // roots), so the new root is either its own row or one of the group's members.
+          const folded = (i: Json) =>
+            isRecord(i.group) && typeof i.group.count === "number" && i.group.count >= 3;
+          const raised = (found: Json[]) =>
+            insightAbout(found, "blocked_chain", ref) !== undefined ||
+            found.some((i) => i.type === "blocked_chain" && folded(i));
+          // The board's copy of a blocker edge lags the write by a few seconds.
+          const items = await pollUntil(
+            "blocked_chain names the new root",
+            () => insightItems(ctx, projectId, { role: "pm", types: ["blocked_chain"] }),
+            raised,
+            { timeoutMs: 40_000 }
+          ).catch(async () =>
+            insightItems(ctx, projectId, { role: "pm", types: ["blocked_chain"] })
+          );
+          const hit = insightAbout(items, "blocked_chain", ref);
           j.expect(
-            hit,
-            `blocked_chain must name #${assign.blocker.number} as the root, raised ${JSON.stringify(items.map((i) => rec(i.subject, "s").ref))}`
+            hit !== undefined || raised(items),
+            `blocked_chain must name ${ref} as the root (or fold it into a group of 3+ chains), raised ${JSON.stringify(items.map((i) => [rec(i.subject, "s").ref, i.group]))}`
           );
           if (!hit) return;
           const related = arr(hit.relatedSubjects, "related").map((s) => rec(s, "s").ref);

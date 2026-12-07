@@ -265,7 +265,13 @@ export const journey = defineJourney({
     );
 
     await j.step("Paging: walking a list to its end never repeats or drops an item", async () => {
-      const small = await listAll(ctx, "manage_labels", { action: "list", limit: 5 });
+      // The scratch repository accumulates run labels; a small page must still finish within the walk cap.
+      const small = await listAll(
+        ctx,
+        "manage_labels",
+        { action: "list", limit: 5 },
+        { maxPages: 100 }
+      );
       const big = await listAll(ctx, "manage_labels", { action: "list", limit: 100 });
       j.expect(
         small.pages >= 2,

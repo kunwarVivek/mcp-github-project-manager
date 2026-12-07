@@ -384,9 +384,11 @@ async function loadCatalog(ctx: SeedContext): Promise<Map<string, ActionDetail>>
     cached = (async () => {
       const { data } = await ctx.client.call("discover_tools", {});
       const map = new Map<string, ActionDetail>();
-      for (const [domain, entry] of Object.entries(rec(data, "discover_tools"))) {
-        if (domain === "aiStatus") continue;
-        const e = rec(entry, `catalog.${domain}`);
+      for (const domain of Object.keys(rec(data, "discover_tools"))) {
+        if (domain === "aiStatus" || domain === "hint") continue;
+        // The overview is slim; one entry's full detail comes from asking for its domain.
+        const full = await ctx.client.call("discover_tools", { domain });
+        const e = rec(full.data, `catalog.${domain}`);
         const tools = str(e.tool, `catalog.${domain}.tool`)
           .split("/")
           .map((t) => t.trim());
@@ -801,4 +803,21 @@ export async function insightItems(
 /** The insight of `type` whose subject names `ref`, if the digest raises one. */
 export function insightAbout(items: readonly Json[], type: string, ref: string): Json | undefined {
   return items.find((i) => i.type === type && isRecord(i.subject) && String(i.subject.ref) === ref);
+}
+
+/**
+ * The insight of `type` that names `ref` as its subject or among the agents it covers: a fleet
+ * verdict (`agent_stale`) is raised once for the project and lists its agents in `agentIds`.
+ */
+export function insightCovering(
+  items: readonly Json[],
+  type: string,
+  ref: string
+): Json | undefined {
+  return items.find(
+    (i) =>
+      i.type === type &&
+      ((isRecord(i.subject) && String(i.subject.ref) === ref) ||
+        (Array.isArray(i.agentIds) && i.agentIds.includes(ref)))
+  );
 }

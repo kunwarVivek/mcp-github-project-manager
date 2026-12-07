@@ -168,6 +168,20 @@ describe("one definition of agent health (3ib.4)", () => {
     expect(of({ status: "working", currentTaskId: "5", external: true })).toBe("working");
   });
 
+  it("judges silence against a sub-minute limit exactly, as reclaim_stale does", () => {
+    const now = Date.parse("2026-01-01T12:00:00Z");
+    const health = classifyAgentHealth(
+      {
+        status: "working",
+        currentTaskId: "7",
+        lastSeenAt: new Date(now - 20_000).toISOString(),
+      },
+      { now, staleLimitMinutes: 0.25 }
+    );
+    expect(health.state).toBe("stale");
+    expect(health.silentMinutes).toBe(0);
+  });
+
   it("never calls an agent with tokens left exhausted, whatever its status says", () => {
     const ctx = { now: NOW.getTime(), staleLimitMinutes: 30 };
     expect(

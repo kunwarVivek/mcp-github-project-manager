@@ -566,6 +566,21 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
     `rejected task #${claim.number} must stay open`
   );
 
+  // The author takes the task back by number, as the reject_task next call says. It happens before
+  // the split: once the parent has open sub-issues it is a container and nobody can claim it.
+  const rework = claimOf(
+    await checkout(ctx, engA, projectId, { ...claimArgs, issueNumber: claim.number }),
+    `${engA.name} rework`
+  );
+  expect(
+    rework.number === claim.number,
+    `the rejected task #${claim.number} should be claimed again by its author, got #${rework.number}`
+  );
+  const feedback = rec(rework.result.reworkFeedback, "checkout reworkFeedback");
+  expect(
+    typeof feedback.body === "string" && feedback.body.includes(REVIEW_FEEDBACK),
+    `checkout should hand the reviewer's feedback to the engineer, got ${JSON.stringify(feedback).slice(0, 300)}`
+  );
   // PM splits the rejected task; the sub-issue's handoff context must carry
   // the parent's rejection feedback and prior work product.
   const decomposed = await call(ctx, "agent_manage", "decompose_task", {
@@ -625,17 +640,7 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
     `handoff should include the failing prior work product, got ${JSON.stringify(prior).slice(0, 300)}`
   );
 
-  // The engineer picks the task up again and sees the feedback at checkout.
-  const rework = claimOf(await checkout(ctx, engA, projectId, claimArgs), `${engA.name} rework`);
-  expect(
-    rework.number === claim.number,
-    `the rejected task #${claim.number} should return to the pool and be claimed again, got #${rework.number}`
-  );
-  const feedback = rec(rework.result.reworkFeedback, "checkout reworkFeedback");
-  expect(
-    typeof feedback.body === "string" && feedback.body.includes(REVIEW_FEEDBACK),
-    `checkout should hand the reviewer's feedback to the engineer, got ${JSON.stringify(feedback).slice(0, 300)}`
-  );
+  // The feedback reached the engineer at checkout; the split task is then delivered and approved.
   await deliverAndApprove(
     ctx,
     fleet,
