@@ -101,6 +101,8 @@ mcp-github-project-manager auth logout
 **Setup:** create an OAuth App (Settings → Developer settings → OAuth Apps) or
 a GitHub App, enable **Device Flow**, and copy its Client ID.
 
+To walk through registering both app types, creating throwaway Projects v2 and logging in against them, run `scripts/wizards/oauth-live-verify.sh`.
+
 - `auth login` prints the verification URL and user code to **stderr**, polls at GitHub's interval (honouring `slow_down`), then saves the token and the `GET /user` login.
 - `auth status` prints to stdout: store path, mode, login, client id, scopes, token kind (non-expiring vs expiring + refresh), expiry and a permission check. It also prints the [GitHub CLI section](#github-cli-tier-gh). Exit code follows the **effective credential** (the server's exact precedence): `0` when any tier yields a usable credential (App, env/`SECRETS_DIR` token, a valid or refreshable stored login, or gh), `1` when none is found or the only candidate is unusable (e.g. an expired stored login with no refresh, unreadable store, insecure permissions), `2` on a usage error. A missing gh scope never changes it (an under-scoped token still exits `0`). It never prints a token.
 - `auth logout` revokes via `DELETE /applications/{client_id}/token` when `GITHUB_OAUTH_CLIENT_SECRET` is set; otherwise it prints the manual revocation URL `https://github.com/settings/connections/applications/<client_id>`. The local file is always deleted.
