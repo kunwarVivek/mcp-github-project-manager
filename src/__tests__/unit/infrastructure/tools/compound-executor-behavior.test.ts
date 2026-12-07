@@ -3,7 +3,7 @@ import {
   executeManageIssues,
   executeManageProject,
   executeManageSprints,
-} from "../../../../infrastructure/tools/compound/compound-executors";
+} from "../../../../infrastructure/tools/compound/tools";
 
 const createIssue = vi.fn();
 const updateProject = vi.fn();

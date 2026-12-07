@@ -6,7 +6,7 @@ import {
   mapFromGraphQLFieldType,
   mapToGraphQLFieldType,
 } from "../../../../infrastructure/github/util/graphql-helpers";
-import { manageProjectSchema } from "../../../../infrastructure/tools/compound/compound-schemas";
+import { manageProjectSchema } from "../../../../infrastructure/tools/compound/tools";
 import {
   createProjectFieldSchema,
   createProjectViewSchema,

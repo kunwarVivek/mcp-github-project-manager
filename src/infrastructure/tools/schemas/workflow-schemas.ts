@@ -4,7 +4,7 @@
  * runs and logs, cancel runs).
  *
  * Follows the same flat z.object + `action` discriminator pattern as the
- * other compound schemas in `compound/compound-schemas.ts`: all parameters
+ * other compound schemas in `compound/tools/<tool>/schema.ts`: all parameters
  * are merged and marked `.optional()` since they are action-dependent, and
  * the executor validates action-specific requirements at dispatch time.
  */

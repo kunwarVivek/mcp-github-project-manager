@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { executeManageIssues } from "../../../../infrastructure/tools/compound/compound-executors";
+import { executeManageIssues } from "../../../../infrastructure/tools/compound/tools";
 
 /**
  * `manage_issues remove_blocker` must answer with a payload.

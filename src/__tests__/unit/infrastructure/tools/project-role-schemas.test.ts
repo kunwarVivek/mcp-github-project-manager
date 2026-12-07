@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { manageProjectSchema } from "../../../../infrastructure/tools/compound/compound-schemas";
+import { manageProjectSchema } from "../../../../infrastructure/tools/compound/tools";
 import {
   projectCollaboratorSchema,
   projectRoleSchema,

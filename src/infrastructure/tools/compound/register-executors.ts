@@ -21,7 +21,7 @@ import {
   executeManageStatusUpdates,
   executeManageWorkflows,
   executeSystem,
-} from "./compound-executors";
+} from "./tools";
 
 /**
  * Register the executors of the COMPOUND tools — the only tools an MCP client

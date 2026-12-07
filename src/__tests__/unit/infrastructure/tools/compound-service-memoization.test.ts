@@ -3,7 +3,7 @@ import type {
   GitHubAuth,
   GitHubAuthSource,
 } from "../../../../infrastructure/github/auth/GitHubAuth";
-import { executeManageProject } from "../../../../infrastructure/tools/compound/compound-executors";
+import { executeManageProject } from "../../../../infrastructure/tools/compound/tools";
 
 const updateProject = vi.fn();
 const createProjectManagementService = vi.fn(() => ({ projects: { updateProject } }));

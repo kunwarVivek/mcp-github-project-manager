@@ -7,7 +7,7 @@ import {
   type InsightType,
 } from "../../../../../domain/insights/types";
 import { DEFAULT_STALE_POLICY } from "../../../../../domain/policy";
-import { compoundSchemas } from "../../../../../infrastructure/tools/compound/compound-schemas";
+import { compoundSchemas } from "../../../../../infrastructure/tools/compound/tools";
 import {
   DEFAULT_INSIGHT_POLICY,
   DETECTORS,

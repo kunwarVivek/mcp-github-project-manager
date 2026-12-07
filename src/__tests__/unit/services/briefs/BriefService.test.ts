@@ -5,7 +5,7 @@ import { type ProjectSnapshot, ProjectSnapshotSchema } from "../../../../domain/
 import {
   compoundSchemas,
   manageStatusUpdatesSchema,
-} from "../../../../infrastructure/tools/compound/compound-schemas";
+} from "../../../../infrastructure/tools/compound/tools";
 import { manageReleasesSchema } from "../../../../infrastructure/tools/schemas/release-schemas";
 import { BriefService } from "../../../../services/briefs/BriefService";
 import type { BriefServiceOptions, SwarmAttentionBrief } from "../../../../services/briefs/types";

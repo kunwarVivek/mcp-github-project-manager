@@ -1,0 +1,87 @@
+/**
+ * Public surface of the compound tool layer: one module per tool under
+ * `tools/<tool_name>/` (`schema.ts` = zod input schema, `executor.ts` = action
+ * dispatch), helpers shared by several tools under `../shared/`.
+ */
+
+import { agentManageSchema } from "./agent_manage/schema";
+import { agentWorkSchema } from "./agent_work/schema";
+import { aiAnalyzeSchema } from "./ai_analyze/schema";
+import { aiGenerateSchema } from "./ai_generate/schema";
+import { aiPlanSchema } from "./ai_plan/schema";
+import { analyticsSchema } from "./analytics/schema";
+import { discoverToolsSchema } from "./discover_tools/schema";
+import { manageAutomationSchema } from "./manage_automation/schema";
+import { manageEventsSchema } from "./manage_events/schema";
+import { manageIssuesSchema } from "./manage_issues/schema";
+import { manageIterationsSchema } from "./manage_iterations/schema";
+import { manageLabelsSchema } from "./manage_labels/schema";
+import { manageMilestonesSchema } from "./manage_milestones/schema";
+import { manageProjectSchema } from "./manage_project/schema";
+import { managePrsSchema } from "./manage_prs/schema";
+import { manageSprintsSchema } from "./manage_sprints/schema";
+import { manageStatusUpdatesSchema } from "./manage_status_updates/schema";
+import { systemSchema } from "./system/schema";
+
+export const compoundSchemas = {
+  manage_project: manageProjectSchema,
+  manage_issues: manageIssuesSchema,
+  manage_prs: managePrsSchema,
+  manage_milestones: manageMilestonesSchema,
+  manage_sprints: manageSprintsSchema,
+  manage_labels: manageLabelsSchema,
+  manage_automation: manageAutomationSchema,
+  manage_iterations: manageIterationsSchema,
+  manage_events: manageEventsSchema,
+  manage_status_updates: manageStatusUpdatesSchema,
+  ai_generate: aiGenerateSchema,
+  ai_analyze: aiAnalyzeSchema,
+  ai_plan: aiPlanSchema,
+  agent_work: agentWorkSchema,
+  agent_manage: agentManageSchema,
+  system: systemSchema,
+  discover_tools: discoverToolsSchema,
+  analytics: analyticsSchema,
+} as const;
+
+export type CompoundToolName = keyof typeof compoundSchemas;
+
+export * from "./agent_manage/executor";
+export * from "./agent_manage/schema";
+export * from "./agent_work/executor";
+export * from "./agent_work/schema";
+export * from "./ai_analyze/executor";
+export * from "./ai_analyze/schema";
+export * from "./ai_generate/executor";
+export * from "./ai_generate/schema";
+export * from "./ai_plan/executor";
+export * from "./ai_plan/schema";
+export * from "./analytics/executor";
+export * from "./analytics/schema";
+export * from "./discover_tools/executor";
+export * from "./discover_tools/schema";
+export * from "./manage_automation/executor";
+export * from "./manage_automation/schema";
+export * from "./manage_branches/executor";
+export * from "./manage_events/executor";
+export * from "./manage_events/schema";
+export * from "./manage_issues/executor";
+export * from "./manage_issues/schema";
+export * from "./manage_iterations/executor";
+export * from "./manage_iterations/schema";
+export * from "./manage_labels/executor";
+export * from "./manage_labels/schema";
+export * from "./manage_milestones/executor";
+export * from "./manage_milestones/schema";
+export * from "./manage_project/executor";
+export * from "./manage_project/schema";
+export * from "./manage_prs/executor";
+export * from "./manage_prs/schema";
+export * from "./manage_releases/executor";
+export * from "./manage_sprints/executor";
+export * from "./manage_sprints/schema";
+export * from "./manage_status_updates/executor";
+export * from "./manage_status_updates/schema";
+export * from "./manage_workflows/executor";
+export * from "./system/executor";
+export * from "./system/schema";

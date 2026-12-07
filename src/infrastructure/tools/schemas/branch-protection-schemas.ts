@@ -4,7 +4,7 @@
  * Consolidates GitHub branch-protection operations (get/update/delete a
  * branch's protection rules, list a repository's branches) behind a single
  * action-based compound tool, matching the pattern used by
- * `manage_labels`/`manage_milestones` in ../compound/compound-schemas.ts.
+ * `manage_labels`/`manage_milestones` in ../compound/tools/<tool>/schema.ts.
  */
 
 import { z } from "zod";

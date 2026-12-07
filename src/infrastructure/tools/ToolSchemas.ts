@@ -17,7 +17,7 @@ export { executeGeneratePRD, generatePRDTool } from "./ai-tasks/GeneratePRDTool"
 export { executeGetNextTask, getNextTaskTool } from "./ai-tasks/GetNextTaskTool";
 export { executeParsePRD, parsePRDTool } from "./ai-tasks/ParsePRDTool";
 // Compound tool schemas (aggregated tools exposed over MCP)
-export * from "./compound/compound-schemas";
+export * from "./compound/tools";
 export {
   executeFilterProjectItems,
   executeSearchIssuesAdvanced,

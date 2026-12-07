@@ -3,6 +3,7 @@ import { manageBranchesSchema } from "../schemas/branch-protection-schemas";
 import { manageReleasesSchema } from "../schemas/release-schemas";
 import { manageWorkflowsSchema } from "../schemas/workflow-schemas";
 import type { ToolAnnotations, ToolDefinition } from "../ToolValidator";
+import { schemaVersionOf } from "./schema-version";
 import {
   agentManageSchema,
   agentWorkSchema,
@@ -22,8 +23,7 @@ import {
   manageSprintsSchema,
   manageStatusUpdatesSchema,
   systemSchema,
-} from "./compound-schemas";
-import { schemaVersionOf } from "./schema-version";
+} from "./tools";
 
 /**
  * The public (compound) tool surface, kept free of any executor or service

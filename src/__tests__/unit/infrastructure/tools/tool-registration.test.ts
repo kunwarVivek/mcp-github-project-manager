@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { executeDiscoverTools } from "../../../../infrastructure/tools/compound/compound-executors";
 import { registerCompoundExecutors } from "../../../../infrastructure/tools/compound/register-executors";
+import { executeDiscoverTools } from "../../../../infrastructure/tools/compound/tools";
 import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
 
 /**

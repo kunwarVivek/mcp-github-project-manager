@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WORK_PRODUCT_MARKER, type WorkProduct } from "../../../domain/agent-orchestration-types";
-import { executeAgentWork } from "../../../infrastructure/tools/compound/compound-executors";
+import { executeAgentWork } from "../../../infrastructure/tools/compound/tools";
 import { FakeGitHub } from "../../helpers/FakeGitHub";
 
 /**

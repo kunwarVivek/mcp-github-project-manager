@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentManageSchema,
   agentWorkSchema,
-} from "../../../../infrastructure/tools/compound/compound-schemas";
+} from "../../../../infrastructure/tools/compound/tools";
 import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
 import { must } from "../../../helpers/must";
 
