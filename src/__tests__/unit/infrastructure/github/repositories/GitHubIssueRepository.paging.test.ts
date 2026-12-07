@@ -91,6 +91,47 @@ describe("GitHubIssueRepository issue listing beyond one page", () => {
     expect(vars.orderBy).toEqual({ field: "UPDATED_AT", direction: "ASC" });
   });
 
+  it("findPage filters by a milestone NUMBER directly, without a node lookup", async () => {
+    serveIssues(graphql, 1);
+
+    await repository.findPage({ milestoneId: "29" });
+
+    expect(graphql).toHaveBeenCalledTimes(1);
+    expect(graphql.mock.calls[0][1].filterBy).toEqual({ milestoneNumber: "29" });
+  });
+
+  it("findPage resolves a milestone node id to its number first", async () => {
+    serveIssues(graphql, 1);
+    const listing = graphql.getMockImplementation() as (q: string, v: never) => unknown;
+    graphql.mockImplementation((q: string, v: { id?: string }) =>
+      v.id === "MI_abc" ? Promise.resolve({ node: { number: 7 } }) : listing(q, v as never)
+    );
+
+    await repository.findPage({ milestoneId: "MI_abc" });
+
+    expect(graphql.mock.calls[1][1].filterBy).toEqual({ milestoneNumber: "7" });
+  });
+
+  it("findPage asks GitHub for unassigned issues when assignee is 'none'", async () => {
+    serveIssues(graphql, 1);
+
+    await repository.findPage({ assignee: "none" });
+
+    // GitHub treats `null` as "no assignee"; the literal login "none" is rejected.
+    expect(graphql.mock.calls[0][1].filterBy).toEqual({ assignee: null });
+  });
+
+  it("findPage maps milestone 'none' and '*' to GitHub's has-none / has-any filters", async () => {
+    serveIssues(graphql, 1);
+
+    await repository.findPage({ milestoneId: "none" });
+    await repository.findPage({ milestoneId: "*" });
+
+    expect(graphql).toHaveBeenCalledTimes(2);
+    expect(graphql.mock.calls[0][1].filterBy).toEqual({ milestoneNumber: null });
+    expect(graphql.mock.calls[1][1].filterBy).toEqual({ milestoneNumber: "*" });
+  });
+
   it("findPage asks for no state restriction when state is all", async () => {
     serveIssues(graphql, 1);
 

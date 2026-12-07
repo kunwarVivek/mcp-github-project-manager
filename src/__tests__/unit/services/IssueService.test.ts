@@ -123,6 +123,50 @@ describe("IssueService", () => {
     });
   });
 
+  describe("createIssue issue type", () => {
+    const nativeBug = { id: "IT_1", name: "Bug", source: "native" as const };
+
+    it("sets the native issue type instead of adding a type label", async () => {
+      mockIssueRepo.create.mockResolvedValue({ ...mockIssue, labels: [] });
+      const setIssueType = vi.fn().mockResolvedValue(nativeBug);
+      Object.assign(mockIssueRepo, { setIssueType });
+
+      const result = await service.createIssue({
+        title: "Crash",
+        description: "d",
+        type: "Bug",
+      });
+
+      expect(mockIssueRepo.create).toHaveBeenCalledWith(expect.objectContaining({ labels: [] }));
+      expect(setIssueType).toHaveBeenCalledWith("1", "Bug");
+      expect(result.issueTypeName).toBe("Bug");
+      expect(result.labels).toEqual([]);
+    });
+
+    it("shows the type label on the returned issue when only the fallback applied", async () => {
+      mockIssueRepo.create.mockResolvedValue({ ...mockIssue, labels: [] });
+      Object.assign(mockIssueRepo, {
+        setIssueType: vi.fn().mockResolvedValue({ name: "Chore", source: "label" }),
+      });
+
+      const result = await service.createIssue({ title: "t", description: "d", type: "Chore" });
+
+      expect(result.labels).toEqual(["type:chore"]);
+      expect(result.issueTypeName).toBeUndefined();
+    });
+
+    it("names the created issue when the type write fails", async () => {
+      mockIssueRepo.create.mockResolvedValue({ ...mockIssue, number: 42 });
+      Object.assign(mockIssueRepo, {
+        setIssueType: vi.fn().mockRejectedValue(new Error("Bad credentials")),
+      });
+
+      await expect(
+        service.createIssue({ title: "t", description: "d", type: "Bug" })
+      ).rejects.toThrow(/Issue #42 was created but setting its type/);
+    });
+  });
+
   describe("listIssues", () => {
     const page = (issues: Issue[], totalCount = issues.length) => ({
       issues,
@@ -294,29 +338,28 @@ describe("IssueService", () => {
   });
 
   describe("Draft Issues", () => {
-    const draft = { id: "draft-1", title: "Draft Issue", body: "Draft body" };
+    const created = { itemId: "PVTI_1", draftIssueId: "DI_1", title: "Draft Issue", body: "b" };
+    const updated = { draftIssueId: "DI_1", title: "Draft Issue", body: "b" };
 
     it("creates and updates a draft issue through the repository", async () => {
-      mockDraftRepo.create.mockResolvedValue(draft);
-      mockDraftRepo.update.mockResolvedValue(draft);
+      mockDraftRepo.create.mockResolvedValue(created);
+      mockDraftRepo.update.mockResolvedValue(updated);
 
-      const createData = { projectId: "project-1", title: "Draft Issue", body: "Draft body" };
-      expect(await service.createDraftIssue(createData)).toEqual(draft);
+      const createData = { projectId: "project-1", title: "Draft Issue", body: "b" };
+      expect(await service.createDraftIssue(createData)).toEqual(created);
       expect(mockDraftRepo.create).toHaveBeenCalledWith(createData);
 
-      const updateData = { draftIssueId: "draft-1", title: "Draft Issue" };
-      expect(await service.updateDraftIssue(updateData)).toEqual(draft);
+      const updateData = { draftIssueId: "DI_1", title: "Draft Issue" };
+      expect(await service.updateDraftIssue(updateData)).toEqual(updated);
       expect(mockDraftRepo.update).toHaveBeenCalledWith(updateData);
     });
 
-    it("confirms draft issue deletion", async () => {
+    it("deletes a draft through its project item id", async () => {
       mockDraftRepo.delete.mockResolvedValue();
 
-      expect(await service.deleteDraftIssue({ draftIssueId: "draft-1" })).toEqual({
-        success: true,
-        message: "Draft issue draft-1 deleted successfully",
-      });
-      expect(mockDraftRepo.delete).toHaveBeenCalledWith("draft-1");
+      const result = await service.deleteDraftIssue({ projectId: "project-1", itemId: "PVTI_1" });
+      expect(result.success).toBe(true);
+      expect(mockDraftRepo.delete).toHaveBeenCalledWith("project-1", "PVTI_1");
     });
   });
 });

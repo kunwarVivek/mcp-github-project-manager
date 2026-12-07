@@ -96,7 +96,7 @@ describe("GitHubSubIssueRepository", () => {
       );
     });
 
-    it("includes sub_issues feature header in request", async () => {
+    it("sends no GraphQL-Features preview header (sub-issues are GA)", async () => {
       mockGraphql.mockResolvedValueOnce({
         addSubIssue: {
           issue: { id: "I_p", title: "P" },
@@ -107,7 +107,7 @@ describe("GitHubSubIssueRepository", () => {
       await repository.addSubIssue("I_p", "I_s", false);
 
       const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.headers).toEqual({ "GraphQL-Features": "sub_issues" });
+      expect(callArgs.headers).toBeUndefined();
     });
   });
 
@@ -231,7 +231,7 @@ describe("GitHubSubIssueRepository", () => {
       expect(callArgs.first).toBe(100);
     });
 
-    it("includes sub_issues feature header", async () => {
+    it("sends no GraphQL-Features preview header (sub-issues are GA)", async () => {
       mockGraphql.mockResolvedValueOnce({
         node: {
           subIssues: {
@@ -246,7 +246,7 @@ describe("GitHubSubIssueRepository", () => {
       await repository.listSubIssues("I_parent");
 
       const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.headers).toEqual({ "GraphQL-Features": "sub_issues" });
+      expect(callArgs.headers).toBeUndefined();
     });
   });
 
@@ -294,7 +294,7 @@ describe("GitHubSubIssueRepository", () => {
       );
     });
 
-    it("includes sub_issues feature header", async () => {
+    it("sends no GraphQL-Features preview header (sub-issues are GA)", async () => {
       mockGraphql.mockResolvedValueOnce({
         node: { parent: null },
       });
@@ -302,7 +302,7 @@ describe("GitHubSubIssueRepository", () => {
       await repository.getParentIssue("I_child");
 
       const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.headers).toEqual({ "GraphQL-Features": "sub_issues" });
+      expect(callArgs.headers).toBeUndefined();
     });
   });
 
@@ -359,7 +359,7 @@ describe("GitHubSubIssueRepository", () => {
       expect(callArgs.input.afterId).toBe("I_sub1");
     });
 
-    it("includes sub_issues feature header", async () => {
+    it("sends no GraphQL-Features preview header (sub-issues are GA)", async () => {
       mockGraphql.mockResolvedValueOnce({
         reprioritizeSubIssue: {
           issue: { id: "I_p", title: "P" },
@@ -370,7 +370,7 @@ describe("GitHubSubIssueRepository", () => {
       await repository.reprioritizeSubIssue("I_p", "I_s");
 
       const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.headers).toEqual({ "GraphQL-Features": "sub_issues" });
+      expect(callArgs.headers).toBeUndefined();
     });
   });
 
@@ -400,7 +400,7 @@ describe("GitHubSubIssueRepository", () => {
       );
     });
 
-    it("includes sub_issues feature header", async () => {
+    it("sends no GraphQL-Features preview header (sub-issues are GA)", async () => {
       mockGraphql.mockResolvedValueOnce({
         removeSubIssue: {
           issue: { id: "I_p" },
@@ -411,7 +411,7 @@ describe("GitHubSubIssueRepository", () => {
       await repository.removeSubIssue("I_p", "I_s");
 
       const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.headers).toEqual({ "GraphQL-Features": "sub_issues" });
+      expect(callArgs.headers).toBeUndefined();
     });
   });
 

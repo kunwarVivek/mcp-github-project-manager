@@ -72,6 +72,25 @@ describe("GitHubErrorHandler GraphQL errors", () => {
     expect(err.message).not.toContain("undefined");
   });
 
+  it("names the code and path of a status-less schema validation error", () => {
+    const err = handler.handleError(
+      new FakeGraphqlResponseError([
+        {
+          message: "Field 'projectV2Item' doesn't exist on type 'AddProjectV2DraftIssuePayload'",
+          path: ["mutation", "addProjectV2DraftIssue", "projectV2Item"],
+          extensions: { code: "undefinedField", typeName: "AddProjectV2DraftIssuePayload" },
+        },
+      ]),
+      "executing GraphQL query"
+    ) as GitHubApiError;
+    expect(err).toBeInstanceOf(GitHubApiError);
+    expect(err.message).not.toContain("undefined)");
+    expect(err.message).not.toContain("(undefined");
+    expect(err.message).toContain("undefinedField");
+    expect(err.message).toContain("mutation.addProjectV2DraftIssue.projectV2Item");
+    expect(err.message).toContain("doesn't exist on type");
+  });
+
   it("keeps REST messages unchanged", () => {
     const rest = Object.assign(new Error("Not Found"), { status: 404 });
     expect(handler.handleError(rest).message).toBe("Resource not found: Not Found");

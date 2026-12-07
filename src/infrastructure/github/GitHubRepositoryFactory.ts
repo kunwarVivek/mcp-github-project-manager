@@ -24,9 +24,16 @@ import { GitHubStatusUpdateRepository } from "./repositories/GitHubStatusUpdateR
 import { GitHubSubIssueRepository } from "./repositories/GitHubSubIssueRepository";
 import type { OctokitInstance } from "./types";
 
+/**
+ * The dated REST API version every request is pinned to (verified accepted by
+ * api.github.com). Pinning here, once, keeps behavior independent of GitHub's
+ * default version. GitHub Enterprise Server hosts that predate it must be
+ * configured with a version they support.
+ */
+export const GITHUB_REST_API_VERSION = "2026-03-10";
+
 export interface RepositoryFactoryOptions {
   baseUrl?: string;
-  previews?: string[];
 }
 
 export class GitHubRepositoryFactory {
@@ -51,8 +58,10 @@ export class GitHubRepositoryFactory {
     // auth object's concern, so this covers every repository the factory hands out.
     this.octokit = new Octokit({
       baseUrl: options.baseUrl || "https://api.github.com",
-      previews: options.previews || ["inertia-preview"],
       ...auth.octokitAuth(),
+    });
+    this.octokit.hook.before("request", (requestOptions) => {
+      requestOptions.headers["x-github-api-version"] = GITHUB_REST_API_VERSION;
     });
 
     this.executor = GitHubRequestExecutor.for(this.octokit);

@@ -50,35 +50,6 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
   }
 
   /**
-   * Execute GraphQL query with preview feature headers
-   *
-   * Some GitHub GraphQL APIs require preview headers to be enabled.
-   * For example, sub-issues require the 'sub_issues' feature flag.
-   *
-   * @param query - The GraphQL query string
-   * @param variables - Variables for the query
-   * @param features - Array of feature flags (e.g., ['sub_issues'])
-   * @returns The query result
-   */
-  protected async graphqlWithFeatures<T>(
-    query: string,
-    variables: Record<string, unknown> = {},
-    features: string[] = []
-  ): Promise<T> {
-    const headers: Record<string, string> = {};
-    if (features.length > 0) {
-      headers["GraphQL-Features"] = features.join(",");
-    }
-
-    return this.executor.graphql<T>(
-      this.octokit,
-      query,
-      { owner: this.owner, repo: this.repo, ...variables, headers },
-      `executing GraphQL query with features: ${features.join(",")}`
-    );
-  }
-
-  /**
    * Resolve an issue number to its GitHub node ID
    *
    * GraphQL mutations require node IDs (e.g., 'I_kwDO...'), not issue numbers.

@@ -70,7 +70,6 @@ export class IssueService {
     return safeCall(async () => {
       const labels = data.labels || [];
       if (data.priority) labels.push(`priority:${data.priority}`);
-      if (data.type) labels.push(`type:${data.type}`);
 
       const issueData: CreateIssue = {
         title: data.title,
@@ -81,8 +80,24 @@ export class IssueService {
       };
 
       const issue = await this.issueRepo.create(issueData);
-      // Return plain object for MCP compatibility
-      return issue;
+      if (!data.type) return issue;
+
+      // Native-first: the organization issue type is a separate write. Only when
+      // GitHub has no such native type does the repository fall back to a
+      // `type:<name>` label, and that fallback is visible on the returned issue.
+      let applied: IssueTypeDefinition | null;
+      try {
+        applied = await this.issueRepo.setIssueType(String(issue.number), data.type);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Issue #${issue.number} was created but setting its type to "${data.type}" failed: ${reason}`
+        );
+      }
+      if (!applied) return issue;
+      return applied.source === "label"
+        ? { ...issue, labels: [...issue.labels, `type:${applied.name.toLowerCase()}`] }
+        : { ...issue, issueTypeName: applied.name, issueTypeId: applied.id };
     });
   }
 
@@ -260,16 +275,18 @@ export class IssueService {
     title?: string;
     body?: string;
     assigneeIds?: string[];
-  }): Promise<DraftIssue> {
+  }): Promise<Omit<DraftIssue, "itemId">> {
     return safeCall(async () => this.draftRepo.update(data));
   }
 
+  /** Delete a draft by deleting its project item (`PVTI_…`). */
   async deleteDraftIssue(data: {
-    draftIssueId: string;
+    projectId: string;
+    itemId: string;
   }): Promise<{ success: boolean; message: string }> {
     return safeCall(async () => {
-      await this.draftRepo.delete(data.draftIssueId);
-      return { success: true, message: `Draft issue ${data.draftIssueId} deleted successfully` };
+      await this.draftRepo.delete(data.projectId, data.itemId);
+      return { success: true, message: `Draft item ${data.itemId} deleted successfully` };
     });
   }
 }

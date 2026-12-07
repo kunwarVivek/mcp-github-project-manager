@@ -317,6 +317,9 @@ interface IssueRef {
   number: number;
 }
 
+/** The requested issue type is not in the organization's catalogue. */
+class UnknownIssueTypeError extends Error {}
+
 export class GitHubIssueRepository extends BaseGitHubRepository implements IssueRepository {
   private readonly dependencies = new GitHubIssueDependencyRepository(this.octokit, this.config);
   private readonly issueTypes = new GitHubIssueTypeRepository(this.octokit, this.config);
@@ -575,9 +578,15 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   async findPage(filters: IssueListFilters = {}): Promise<IssuePage> {
     const limit = Math.min(Math.max(1, filters.limit ?? 30), MAX_ISSUE_LIST_LIMIT);
 
-    const filterBy: Record<string, string> = {};
-    if (filters.assignee) filterBy.assignee = filters.assignee;
-    if (filters.milestoneId) {
+    // GraphQL `IssueFilters`: `null` means "has none", `*` means "has any".
+    // Callers use the REST-style words `none` / `*` for the same filters.
+    const filterBy: Record<string, string | null> = {};
+    if (filters.assignee) {
+      filterBy.assignee = filters.assignee === "none" ? null : filters.assignee;
+    }
+    if (filters.milestoneId === "none" || filters.milestoneId === "*") {
+      filterBy.milestoneNumber = filters.milestoneId === "none" ? null : "*";
+    } else if (filters.milestoneId) {
       const milestoneNumber = await this.resolveMilestoneNumber(filters.milestoneId);
       if (milestoneNumber === null) {
         return { issues: [], totalCount: 0, truncated: false };
@@ -687,6 +696,10 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
    * `null` when the milestone does not exist (or is not visible).
    */
   private async resolveMilestoneNumber(milestoneId: string): Promise<number | null> {
+    // A digit-only value is the milestone number (what manage_milestones
+    // returns); only a node id needs a lookup.
+    if (/^\d+$/.test(milestoneId)) return Number(milestoneId);
+
     const query = `
       query($id: ID!) {
         node(id: $id) {
@@ -917,11 +930,11 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     let resolved: { id: string; name: string };
     try {
       resolved = await this.resolveIssueType(issueType);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof UnknownIssueTypeError)) throw error;
       // The type is not in the organization's catalogue. The platform's own
-      // `type:<name>` label is the other half of the convention (the agent
-      // layer matches capabilities against it), so the label is written
-      // instead of failing the call.
+      // `type:<name>` label is written instead of failing the call, and the
+      // result reports `source: "label"`.
       await this.writeTypeLabel(issue.nodeId, issueType);
       return { name: issueType, source: "label" };
     }
@@ -1135,7 +1148,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     }
 
     const available = catalogue.map((type) => type.name).join(", ");
-    throw new Error(
+    throw new UnknownIssueTypeError(
       `Unknown issue type "${issueType}". Available issue types: ${available || "none"}`
     );
   }

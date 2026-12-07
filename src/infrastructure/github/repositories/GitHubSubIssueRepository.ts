@@ -268,12 +268,8 @@ interface IssueTimelineResponse {
  *
  * Sub-issues allow creating parent-child hierarchies between issues.
  * GitHub enforces a maximum depth of 8 levels and 100 sub-issues per parent.
- *
- * Note: All operations require the 'sub_issues' GraphQL feature flag.
  */
 export class GitHubSubIssueRepository extends BaseGitHubRepository {
-  private static readonly SUB_ISSUES_FEATURE = ["sub_issues"];
-
   /**
    * Add an existing issue as a sub-issue of a parent issue.
    *
@@ -290,17 +286,13 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     subIssueId: string,
     replaceParent: boolean = false
   ): Promise<SubIssueResult> {
-    const response = await this.graphqlWithFeatures<AddSubIssueResponse>(
-      ADD_SUB_ISSUE_MUTATION,
-      {
-        input: {
-          issueId: parentIssueId,
-          subIssueId: subIssueId,
-          replaceParent,
-        },
+    const response = await this.graphql<AddSubIssueResponse>(ADD_SUB_ISSUE_MUTATION, {
+      input: {
+        issueId: parentIssueId,
+        subIssueId: subIssueId,
+        replaceParent,
       },
-      GitHubSubIssueRepository.SUB_ISSUES_FEATURE
-    );
+    });
 
     return {
       issue: {
@@ -330,15 +322,11 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     first: number = 50,
     after?: string
   ): Promise<SubIssueListResult> {
-    const response = await this.graphqlWithFeatures<ListSubIssuesResponse>(
-      LIST_SUB_ISSUES_QUERY,
-      {
-        issueId,
-        first: Math.min(first, 100),
-        after: after || null,
-      },
-      GitHubSubIssueRepository.SUB_ISSUES_FEATURE
-    );
+    const response = await this.graphql<ListSubIssuesResponse>(LIST_SUB_ISSUES_QUERY, {
+      issueId,
+      first: Math.min(first, 100),
+      after: after || null,
+    });
 
     if (!response.node) {
       throw new Error(`Issue with ID ${issueId} not found`);
@@ -375,13 +363,9 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
    * @returns The parent issue if it exists, null otherwise
    */
   async getParentIssue(issueId: string): Promise<ParentIssueResult | null> {
-    const response = await this.graphqlWithFeatures<GetParentIssueResponse>(
-      GET_PARENT_ISSUE_QUERY,
-      {
-        issueId,
-      },
-      GitHubSubIssueRepository.SUB_ISSUES_FEATURE
-    );
+    const response = await this.graphql<GetParentIssueResponse>(GET_PARENT_ISSUE_QUERY, {
+      issueId,
+    });
 
     if (!response.node) {
       throw new Error(`Issue with ID ${issueId} not found`);
@@ -413,7 +397,7 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     subIssueId: string,
     afterId?: string
   ): Promise<SubIssueResult> {
-    const response = await this.graphqlWithFeatures<ReprioritizeSubIssueResponse>(
+    const response = await this.graphql<ReprioritizeSubIssueResponse>(
       REPRIORITIZE_SUB_ISSUE_MUTATION,
       {
         input: {
@@ -421,8 +405,7 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
           subIssueId: subIssueId,
           afterId: afterId || null,
         },
-      },
-      GitHubSubIssueRepository.SUB_ISSUES_FEATURE
+      }
     );
 
     return {
@@ -449,16 +432,12 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
    * @param subIssueId - Node ID of the sub-issue to remove
    */
   async removeSubIssue(parentIssueId: string, subIssueId: string): Promise<void> {
-    await this.graphqlWithFeatures<RemoveSubIssueResponse>(
-      REMOVE_SUB_ISSUE_MUTATION,
-      {
-        input: {
-          issueId: parentIssueId,
-          subIssueId: subIssueId,
-        },
+    await this.graphql<RemoveSubIssueResponse>(REMOVE_SUB_ISSUE_MUTATION, {
+      input: {
+        issueId: parentIssueId,
+        subIssueId: subIssueId,
       },
-      GitHubSubIssueRepository.SUB_ISSUES_FEATURE
-    );
+    });
   }
 
   /**
@@ -481,11 +460,12 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     let found = false;
     const nodes = await collectConnection<IssueTimelineNode | null>(
       async (after) => {
-        const response = await this.graphqlWithFeatures<IssueTimelineResponse>(
-          ISSUE_TIMELINE_QUERY,
-          { owner: this.owner, repo: this.repo, number: issueNumber, after },
-          GitHubSubIssueRepository.SUB_ISSUES_FEATURE
-        );
+        const response = await this.graphql<IssueTimelineResponse>(ISSUE_TIMELINE_QUERY, {
+          owner: this.owner,
+          repo: this.repo,
+          number: issueNumber,
+          after,
+        });
         const issue = response.repository?.issue;
         if (!issue) return null;
         found = true;

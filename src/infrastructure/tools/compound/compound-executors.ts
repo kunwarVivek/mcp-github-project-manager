@@ -911,7 +911,8 @@ async function dispatchManageIssues(
     case "delete_draft":
       return toPlain(
         await svc.issues.deleteDraftIssue({
-          draftIssueId: req(rest.draftIssueId, "draftIssueId"),
+          projectId: req(rest.projectId, "projectId"),
+          itemId: req(rest.itemId, "itemId"),
         })
       );
 

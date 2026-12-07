@@ -62,20 +62,31 @@ export class GitHubErrorHandler {
       return undefined;
     }
     const raw: unknown[] = error.errors;
-    const entries = raw.filter(
-      (e): e is { type?: string; message?: string; path?: unknown[] } =>
-        typeof e === "object" && e !== null
-    );
-    if (entries.length === 0 || !entries.some((e) => typeof e.type === "string")) {
+    // GraphQL errors carry their class in `type` (NOT_FOUND, FORBIDDEN, ...) or,
+    // for schema validation failures, in `extensions.code` (undefinedField, ...).
+    type Entry = {
+      type?: string;
+      message?: string;
+      path?: unknown[];
+      extensions?: { code?: unknown };
+    };
+    const entries = raw.filter((e): e is Entry => typeof e === "object" && e !== null);
+    const codeOf = (e: Entry): string | undefined =>
+      typeof e.type === "string"
+        ? e.type
+        : typeof e.extensions?.code === "string"
+          ? e.extensions.code
+          : undefined;
+    if (entries.length === 0 || !entries.some((e) => codeOf(e) !== undefined)) {
       return undefined;
     }
 
     const contextMessage = context ? ` while ${context}` : "";
-    const types = new Set(entries.map((e) => e.type).filter((t): t is string => !!t));
+    const types = new Set(entries.map(codeOf).filter((t): t is string => !!t));
     const cap = 10;
     const details = {
       graphqlErrors: entries.slice(0, cap).map((e) => ({
-        type: e.type,
+        type: codeOf(e),
         message: e.message,
         path: e.path,
       })),
@@ -127,12 +138,18 @@ export class GitHubErrorHandler {
         details
       );
     }
-    const first = entries[0]?.message ?? error.message;
+    const firstEntry = entries[0];
+    const first = firstEntry?.message ?? error.message;
     const more = entries.length > 1 ? ` (+${entries.length - 1} more errors)` : "";
+    const firstCode = codeOf(firstEntry as Entry);
+    const firstPath =
+      Array.isArray(firstEntry?.path) && firstEntry.path.length > 0
+        ? ` at ${firstEntry.path.join(".")}`
+        : "";
     return new GitHubApiError(
-      `GitHub GraphQL error${contextMessage}: ${first}${more}`,
+      `GitHub GraphQL error${contextMessage}${firstCode ? ` [${firstCode}]` : ""}${firstPath}: ${first}${more}`,
       undefined,
-      [...types][0] ?? "API_ERROR",
+      firstCode ?? "API_ERROR",
       MCPErrorCode.INTERNAL_ERROR,
       details
     );

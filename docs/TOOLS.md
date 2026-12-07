@@ -273,10 +273,10 @@ Manage GitHub issues: CRUD, comments, draft issues, advanced search, and sub-iss
 | `update_comment` | `commentId` (req), `body` (req) | Update comment |
 | `delete_comment` | `commentId` (req) | Delete comment (destructive) |
 | `list_comments` | `issueNumber` (req) | List comments |
-| `create_draft` | `projectId` (req), `title` (req), `body` | Create draft issue |
-| `update_draft` | `projectId` (req), `draftId` (req), `title`, `body` | Update draft |
-| `delete_draft` | `projectId` (req), `draftId` (req) | Delete draft |
-| `convert_draft` | `projectId` (req), `draftId` (req), `repositoryId` (req) | Convert draft to issue |
+| `create_draft` | `projectId` (req), `title` (req), `body`, `assigneeIds` | Create draft issue; returns `itemId` (PVTI_…) and `draftIssueId` (DI_…) |
+| `update_draft` | `draftIssueId` (req, DI_…), `title`, `body`, `assigneeIds` | Update draft |
+| `delete_draft` | `projectId` (req), `itemId` (req, PVTI_…) | Delete draft (deletes its project item) |
+| `convert_draft` | `itemId` (req, PVTI_…), `owner` (req), `repo` (req) | Convert draft to issue |
 | `search_advanced` | `query` (req), `limit`, `cursor` | Advanced search |
 | `add_sub_issue` | `issueNumber` (req), `subIssueNumber` (req), `idempotencyKey` | Add sub-issue |
 | `list_sub_issues` | `issueNumber` (req), `cursor` | List sub-issues |

@@ -469,6 +469,52 @@ describe("GitHubIssueRepository — native issue types", () => {
     expect(update?.variables.input).toEqual({ id: "I_7", labelIds: ["LA_new"] });
   });
 
+  it("reports the label fallback when the type is not in the organization catalogue", async () => {
+    const { repository } = makeRepository((query, variables) => {
+      if (query.includes("query ListIssueTypes")) {
+        return {
+          repository: {
+            owner: {
+              login: "test-owner",
+              issueTypes: {
+                nodes: [
+                  { id: "IT_1", name: "Bug", color: "RED", description: null, isEnabled: true },
+                ],
+              },
+            },
+          },
+        };
+      }
+      if (query.includes("query GetIssueLabels")) {
+        return { node: { id: "I_7", labels: { nodes: [] } } };
+      }
+      if (query.includes("query GetRepositoryLabels")) {
+        return { repository: { labels: { nodes: [] } } };
+      }
+      if (query.includes("mutation UpdateIssueLabels")) {
+        return { updateIssue: { issue: { id: "I_7", number: 7 } } };
+      }
+      return issueRead(variables);
+    });
+
+    await expect(repository.setIssueType("7", "Chore")).resolves.toEqual({
+      name: "Chore",
+      source: "label",
+    });
+  });
+
+  it("does not mask a failed catalogue read as a label fallback", async () => {
+    const { repository, calls } = makeRepository((query, variables) => {
+      if (query.includes("query ListIssueTypes")) {
+        throw new Error("Bad credentials");
+      }
+      return issueRead(variables);
+    });
+
+    await expect(repository.setIssueType("7", "Bug")).rejects.toThrow("Bad credentials");
+    expect(calls.some((call) => call.query.includes("mutation UpdateIssueLabels"))).toBe(false);
+  });
+
   it("lists the organization issue type catalogue", async () => {
     const { repository } = makeRepository((query, variables) => {
       if (query.includes("query ListIssueTypes")) {
