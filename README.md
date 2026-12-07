@@ -6,13 +6,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![MseeP.ai Security Assessment Badge](https://mseep.net/pr/kunwarvivek-mcp-github-project-manager-badge.png)](https://mseep.ai/app/kunwarvivek-mcp-github-project-manager)
 
-**The task substrate for AI coding agents.** An [MCP](https://modelcontextprotocol.io) server that turns GitHub Projects v2 into an agentic project-management layer: agents register, self-assign work, heartbeat, submit work products for review, and spend against token budgets — through **<!-- count:tools -->21<!-- /count --> compound tools exposing <!-- count:actions -->191<!-- /count --> actions**, backed entirely by GitHub-native storage. No database, no Redis, no external infra.
+**The task substrate for AI coding agents.** An [MCP](https://modelcontextprotocol.io) server that turns GitHub Projects v2 into an agentic project-management layer: agents register, self-assign work, heartbeat, submit work products for review, and spend against token budgets — through **<!-- count:tools -->21<!-- /count --> compound tools exposing <!-- count:actions -->193<!-- /count --> actions**, backed entirely by GitHub-native storage. No database, no Redis, no external infra.
 
 You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any MCP client). This is the backbone that tells them what to work on and keeps them from colliding.
 
 | Surface | Detail |
 |---|---|
-| Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->191<!-- /count --> actions, `action`-routed |
+| Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->193<!-- /count --> actions, `action`-routed |
 | Resources | 6 read-only GitHub-backed views |
 | Prompts | 6 reusable AI templates |
 | Transport | MCP v2 over stdio (webhook/SSE optional) |
@@ -24,7 +24,7 @@ You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any M
 - **Agents need a work queue, not a chat window.** `agent_work` / `agent_manage` give agents atomic task checkout, heartbeats, and a review loop instead of "go figure it out."
 - **Budgets must be enforced somewhere the agent cannot skip.** Each agent has a token budget with warning thresholds and a hard stop; the server debits itself, and `record_usage` covers the agent's own runtime spend.
 - **AI plans are worthless if they never become issues.** `ai_generate` runs idea → PRD → tasks → materialized GitHub issues, grouped into milestones and sprints.
-- **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->191<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
+- **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->193<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
 - **State should live where the work already is.** The agent registry is a file on a dedicated branch (compare-and-swap writes), task claims are project fields, work products are issue comments — no new infrastructure to operate.
 
 ## Quick start
@@ -91,7 +91,7 @@ Works with any stdio MCP client — Claude Desktop, Claude Code, Codex, Cursor, 
 
 ## The tool surface
 
-Every tool takes an `action` string that routes to the underlying operation, so clients see <!-- count:tools -->21<!-- /count --> schemas instead of <!-- count:actions -->191<!-- /count -->.
+Every tool takes an `action` string that routes to the underlying operation, so clients see <!-- count:tools -->21<!-- /count --> schemas instead of <!-- count:actions -->193<!-- /count -->.
 
 | Tool | Group | Actions | Covers |
 |---|---|---|---|
@@ -269,7 +269,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/contributing/index.md](d
 
 | Guide | What it covers |
 |---|---|
-| [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->191<!-- /count --> actions, per-action parameters |
+| [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->193<!-- /count --> actions, per-action parameters |
 | [Configuration](docs/CONFIGURATION.md) | Every environment variable and per-role AI setup |
 | [Deployment](docs/deployment.md) | Install paths, Docker, MCP client configuration |
 | [Architecture](docs/architecture.md) | Layers, patterns, data flow, agent orchestration |

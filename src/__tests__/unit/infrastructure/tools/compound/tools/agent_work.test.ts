@@ -13,9 +13,21 @@ const holder = vi.hoisted(() => ({
   checkout: undefined as unknown,
 }));
 
-vi.mock("../../../../../../infrastructure/tools/shared-services", () => ({
-  getSharedAgentStore: () => holder.store,
-}));
+vi.mock("../../../../../../infrastructure/tools/shared-services", async () => {
+  const { buildAgentQueryService, buildCopilotWorkerService } = await import(
+    "../../../../../../infrastructure/agent/agent-services"
+  );
+  const { createGitHubFactory } = await import(
+    "../../../../../../infrastructure/tools/tool-factory"
+  );
+  return {
+    getSharedAgentStore: () => holder.store,
+    getAgentQueryService: () =>
+      buildAgentQueryService(createGitHubFactory(), holder.store as never),
+    getCopilotWorkerService: () =>
+      buildCopilotWorkerService(createGitHubFactory(), holder.store as never),
+  };
+});
 vi.mock("../../../../../../infrastructure/tools/tool-factory", () => ({
   createGitHubFactory: () => ({}),
 }));

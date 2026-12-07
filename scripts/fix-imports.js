@@ -12,7 +12,8 @@ function processDirectory(directory) {
     const stat = fs.statSync(fullPath);
 
     if (stat.isDirectory()) {
-      // Recursively process subdirectories
+      // build/ui is the Vite bundle: already browser-ready, never rewrite it.
+      if (fullPath === uiDir) continue;
       processDirectory(fullPath);
     } else if (file.endsWith(".js")) {
       // Process JavaScript files
@@ -84,6 +85,7 @@ const __dirname = path.dirname(__filename);
 
 // Main entry point
 const buildDir = path.join(__dirname, "..", "build");
+const uiDir = path.join(buildDir, "ui");
 console.log(`Fixing imports in ${buildDir}...`);
 processDirectory(buildDir);
 console.log("Done fixing imports.");

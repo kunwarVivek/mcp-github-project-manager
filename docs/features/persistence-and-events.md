@@ -225,7 +225,7 @@ HTTP_PORT=3001                   # HTTP server port
 SSE_ENABLED=true                    # Enable Server-Sent Events
 EVENT_RETENTION_DAYS=7              # Event storage retention period
 MAX_EVENTS_IN_MEMORY=1000          # Maximum events in memory buffer
-WEBHOOK_TIMEOUT_MS=5000             # Webhook request timeout
+HTTP_TIMEOUT_MS=5000             # HTTP socket timeout (all routes; streams lift it)
 ```
 
 ### CLI Options

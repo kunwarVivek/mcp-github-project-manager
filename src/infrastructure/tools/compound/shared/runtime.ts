@@ -3,6 +3,7 @@ import type { InsightService } from "../../../../services/insights/InsightServic
 import type { DoctorService } from "../../../../services/ops/DoctorService";
 import type { EventStore } from "../../../events/EventStore";
 import type { EventSubscriptionManager } from "../../../events/EventSubscriptionManager";
+import { currentPrincipal } from "../../../mcp/caller-context";
 import type { MutationAuditLog } from "../../../observability/MutationAuditLog";
 
 /**
@@ -44,7 +45,10 @@ export function setTokenIdentity(login: string | undefined): void {
   tokenIdentity = login;
 }
 
-/** Who a call without an agent id acts as: the token's login when known, else `"token"`. */
+/**
+ * Who a call without an agent id acts as: the remote request's principal, else
+ * the token's login when known, else `"token"`.
+ */
 export function callerIdentity(agentId?: string): string {
-  return agentId ?? tokenIdentity ?? "token";
+  return agentId ?? currentPrincipal() ?? tokenIdentity ?? "token";
 }

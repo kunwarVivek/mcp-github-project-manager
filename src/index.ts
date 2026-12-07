@@ -9,19 +9,32 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { DependencyContainer } from "tsyringe";
 import { configureContainer } from "./container";
 import {
+  A2A_ENABLED,
+  A2A_PROJECT_ID,
+  A2A_PUBLIC_URL,
+  A2A_TASK_LABEL,
   AGENT_RECLAIM_ENABLED,
   AGENT_RECLAIM_INTERVAL_MS,
   AGENT_STALE_AFTER_MINUTES,
+  AGUI_DEBOUNCE_MS,
+  AGUI_ENABLED,
+  AGUI_KEEPALIVE_MS,
+  AGUI_MAX_QUEUE,
+  AGUI_REFRESH_MS,
   CACHE_DIRECTORY,
   CLI_OPTIONS,
+  COPILOT_AGENT_ENABLED,
+  DASHBOARD_ENABLED,
   EVENTS_ALLOW_UNAUTHENTICATED,
   GITHUB_OWNER,
   GITHUB_REPO,
   getGhCliTokenSource,
   getSecret,
+  HTTP_HOST,
   HTTP_PORT,
   INSIGHT_PROJECT_ID,
   INSIGHT_PUSH_INTERVAL_MS,
+  MCP_HTTP_ENABLED,
   OAUTH_AUDIENCE,
   OAUTH_ISSUER,
   OAUTH_JWKS_URI,
@@ -32,7 +45,10 @@ import {
   SYNC_TIMEOUT_MS,
   WEBHOOK_SECRET,
 } from "./env";
+import { createA2aConfig } from "./infrastructure/a2a/create-a2a-config";
+import { registerCopilotWebhookSync } from "./infrastructure/agent/CopilotWebhookSync";
 import type { ResourceCache } from "./infrastructure/cache/ResourceCache";
+import { createDashboardApi } from "./infrastructure/dashboard/createDashboardApi";
 import {
   DomainEventPublisher,
   insightPushToDomainEvent,
@@ -50,9 +66,12 @@ import { resolveGitHubAuth } from "./infrastructure/github/auth/resolveGitHubAut
 import type { GitHubRepositoryFactory } from "./infrastructure/github/GitHubRepositoryFactory";
 import { createInboundAuthenticator } from "./infrastructure/http/auth/createInboundAuthenticator";
 import { HttpServer } from "./infrastructure/http/HttpServer";
+import type { A2aConfig } from "./infrastructure/http/routes/a2a";
+import type { AguiConfig } from "./infrastructure/http/routes/agui-hub";
 import { getIdempotencyStore } from "./infrastructure/idempotency/IdempotencyStore";
 import type { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, logger, redactSecretPatterns } from "./infrastructure/logger/index";
+import { currentPrincipal } from "./infrastructure/mcp/caller-context";
 import { createMcpServer } from "./infrastructure/mcp/create-mcp-server";
 import { ToolDispatcher } from "./infrastructure/mcp/ToolDispatcher";
 import type { TraceParent } from "./infrastructure/mcp/traceparent";
@@ -69,6 +88,7 @@ import type { FilePersistenceAdapter } from "./infrastructure/persistence/FilePe
 import { registerCompoundExecutors } from "./infrastructure/tools/compound/register-executors";
 import { setTokenIdentity } from "./infrastructure/tools/compound/shared/runtime";
 import { specTools } from "./infrastructure/tools/compound/tools";
+import { getCopilotWorkerService } from "./infrastructure/tools/shared-services";
 import { ToolRegistry } from "./infrastructure/tools/ToolRegistry";
 import type { AgentBudgetService } from "./services/agent/AgentBudgetService";
 import type { AgentReclaimScheduler } from "./services/agent/AgentReclaimScheduler";
@@ -77,9 +97,12 @@ import {
   clientSupportsSampling,
   createClientSamplingFn,
 } from "./services/ai/SamplingLanguageModel";
+import { BriefService } from "./services/briefs/BriefService";
+import { DashboardStateService } from "./services/dashboard/DashboardStateService";
 import { GitHubStateSyncService } from "./services/GitHubStateSyncService";
 import { InsightScheduler } from "./services/insights/InsightScheduler";
 import type { InsightService } from "./services/insights/InsightService";
+import type { ProjectSnapshotService } from "./services/insights/ProjectSnapshotService";
 import type { ProjectManagementService } from "./services/ProjectManagementService";
 import { PACKAGE_VERSION } from "./version";
 
@@ -109,6 +132,7 @@ class GitHubProjectManagerServer {
   private subscriptionManager: EventSubscriptionManager;
   private eventStore: EventStore;
   private httpServer?: HttpServer;
+  private unsubscribeCopilotSync?: () => void;
   private gracefulShutdown: GracefulShutdown;
 
   // Observability
@@ -168,7 +192,7 @@ class GitHubProjectManagerServer {
       budget: () => this.di.resolve<AgentBudgetService>("AgentBudgetService"),
       audit: this.audit,
       logger: this.logger,
-      tokenIdentity: () => this.tokenLogin,
+      tokenIdentity: () => currentPrincipal() ?? this.tokenLogin,
     });
     this.registerToolExecutors();
     this.setupEventHandlers();
@@ -299,7 +323,17 @@ class GitHubProjectManagerServer {
    * message templates that never call GitHub.
    */
   private createServer(): McpServer {
-    this.server = createMcpServer({
+    this.server = this.buildMcpServer();
+    return this.server;
+  }
+
+  /**
+   * One fully registered MCP server that is not remembered. The remote
+   * `POST /mcp` endpoint builds one per request; keeping them out of
+   * `this.server` leaves sampling and shutdown bound to the stdio connection.
+   */
+  private buildMcpServer(): McpServer {
+    return createMcpServer({
       name: "github-project-manager",
       version: PACKAGE_VERSION,
       tools: this.toolRegistry.getToolsForMCP(),
@@ -318,7 +352,6 @@ class GitHubProjectManagerServer {
         },
       },
     });
-    return this.server;
   }
 
   /**
@@ -470,9 +503,16 @@ class GitHubProjectManagerServer {
    * Initialize the HTTP server (webhooks, events, health)
    */
   private async initializeHttpServer(): Promise<void> {
-    if (!SSE_ENABLED && !WEBHOOK_SECRET) {
+    if (
+      !SSE_ENABLED &&
+      !WEBHOOK_SECRET &&
+      !MCP_HTTP_ENABLED &&
+      !AGUI_ENABLED &&
+      !DASHBOARD_ENABLED &&
+      !A2A_ENABLED
+    ) {
       this.logger.info(
-        "Event system disabled (no SSE and no webhook secret), skipping HTTP server"
+        "HTTP features disabled (no SSE, webhook secret, remote MCP, AG-UI, dashboard or A2A), skipping HTTP server"
       );
       return;
     }
@@ -498,7 +538,7 @@ class GitHubProjectManagerServer {
       this.logger
     );
 
-    // Also outside the try/catch: a wildcard WEBHOOK_ALLOWED_ORIGINS combined
+    // Also outside the try/catch: a wildcard HTTP_ALLOWED_ORIGINS combined
     // with credentials must abort startup.
     this.httpServer = new HttpServer(
       this.webhookHandler,
@@ -507,11 +547,23 @@ class GitHubProjectManagerServer {
       {
         port: HTTP_PORT,
         enableSSE: SSE_ENABLED,
+        mcpServerFactory: MCP_HTTP_ENABLED ? () => this.buildMcpServer() : undefined,
+        agui: AGUI_ENABLED ? this.buildAguiConfig() : undefined,
+        dashboardApi: DASHBOARD_ENABLED ? createDashboardApi() : undefined,
+        a2a: A2A_ENABLED ? this.buildA2aConfig() : undefined,
       },
       this.logger,
       undefined,
       inboundAuth
     );
+
+    if (COPILOT_AGENT_ENABLED && WEBHOOK_SECRET) {
+      this.unsubscribeCopilotSync = registerCopilotWebhookSync({
+        copilot: getCopilotWorkerService(),
+        repository: `${GITHUB_OWNER}/${GITHUB_REPO}`,
+        logger: this.logger,
+      });
+    }
 
     try {
       await this.httpServer.start();
@@ -520,6 +572,34 @@ class GitHubProjectManagerServer {
       this.logger.error("Failed to start HTTP server:", error);
       this.logger.warn("Continuing without HTTP server - real-time events will not be available");
     }
+  }
+
+  /** A2A adapter over the task pool; a missing `A2A_PROJECT_ID` aborts startup. */
+  private buildA2aConfig(): A2aConfig {
+    return createA2aConfig(this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory"), {
+      projectId: A2A_PROJECT_ID,
+      label: A2A_TASK_LABEL,
+      publicUrl: A2A_PUBLIC_URL,
+      host: HTTP_HOST,
+      port: HTTP_PORT,
+      version: PACKAGE_VERSION,
+    });
+  }
+
+  /** AG-UI stream config: state from the shared snapshot service, tunables from env. */
+  private buildAguiConfig(): AguiConfig {
+    const snapshots = this.di.resolve<ProjectSnapshotService>("ProjectSnapshotService");
+    return {
+      source: new DashboardStateService({
+        insights: this.di.resolve<InsightService>("InsightService"),
+        briefs: new BriefService({ snapshots }),
+      }),
+      defaultProjectId: INSIGHT_PROJECT_ID || undefined,
+      debounceMs: AGUI_DEBOUNCE_MS,
+      refreshMs: AGUI_REFRESH_MS,
+      keepAliveMs: AGUI_KEEPALIVE_MS,
+      maxQueue: AGUI_MAX_QUEUE,
+    };
   }
 
   /**
@@ -532,6 +612,7 @@ class GitHubProjectManagerServer {
       // Stop the agent auto-reclaim scheduler
       this.reclaimScheduler.stop();
       this.insightScheduler?.stop();
+      this.unsubscribeCopilotSync?.();
       setDomainEventPublisher(undefined);
 
       // Stop HTTP server

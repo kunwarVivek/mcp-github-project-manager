@@ -1,0 +1,130 @@
+import type * as http from "node:http";
+import { createMcpHandler, type McpHttpHandler } from "@modelcontextprotocol/server";
+import { runAsCaller } from "../../mcp/caller-context";
+import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
+
+/** The path the remote MCP endpoint is served on. Advertise it as the RFC 9728 resource. */
+export const MCP_HTTP_PATH = "/mcp";
+
+/**
+ * A tool call can run for minutes (a bulk GitHub write, an AI call). The server-wide
+ * socket timeout (`HTTP_TIMEOUT_MS`, 5 s by default) is meant for webhook
+ * deliveries and would cut such a call off mid-flight, so /mcp gets its own cap.
+ */
+export const MCP_SOCKET_TIMEOUT_MS = 300_000;
+
+const HOP_BY_HOP_RESPONSE_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding"]);
+
+/** A Node request as a web `Request`, body already read (the 1 MB server limit applies). */
+function toWebRequest(req: http.IncomingMessage, body: string, signal: AbortSignal): Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) for (const v of value) headers.append(name, v);
+    else headers.set(name, value);
+  }
+  const origin = `http://${req.headers.host ?? "localhost"}`;
+  const method = req.method ?? "POST";
+  const hasBody = method !== "GET" && method !== "HEAD";
+  return new Request(new URL(req.url ?? MCP_HTTP_PATH, origin), {
+    method,
+    headers,
+    body: hasBody ? body : undefined,
+    signal,
+  });
+}
+
+/** Copy a web `Response` onto the Node response, streaming SSE bodies as they arrive. */
+async function sendWebResponse(response: Response, res: http.ServerResponse): Promise<void> {
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, name) => {
+    if (!HOP_BY_HOP_RESPONSE_HEADERS.has(name)) headers[name] = value;
+  });
+  res.writeHead(response.status, headers);
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(value)) {
+        await new Promise<void>((resolve) => {
+          const release = () => {
+            res.off("drain", release);
+            res.off("close", release);
+            resolve();
+          };
+          res.once("drain", release);
+          res.once("close", release);
+        });
+      }
+      if (res.destroyed) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    res.end();
+  }
+}
+
+/**
+ * Browsers attach `Origin` to cross-site requests; a request with one that is not
+ * on the `HTTP_ALLOWED_ORIGINS` allowlist is a DNS-rebinding / CSRF attempt
+ * (MCP transport spec: servers MUST validate Origin). Non-browser clients send none.
+ */
+function originRejected(req: http.IncomingMessage, ctx: HttpRouteContext): boolean {
+  return req.headers.origin !== undefined && ctx.allowedOrigin === undefined;
+}
+
+/**
+ * POST /mcp - the same tool surface as stdio over stateless Streamable HTTP
+ * (MCP 2026-07-28; 2025-era clients are served statelessly by the SDK's
+ * fallback). Every request gets a fresh server from `deps.mcpServerFactory`, so
+ * no state is shared between clients. GET/DELETE are 405: there is no session
+ * and no standing GET stream. The authenticated principal becomes the audit
+ * actor for the calls the request makes.
+ */
+export function mcpRoutes(deps: HttpRouteDeps): HttpRoute[] {
+  const factory = deps.mcpServerFactory;
+  if (!factory) return [];
+  const handler: McpHttpHandler = createMcpHandler(() => factory(), {
+    onerror: (error) => deps.logger.warn(`MCP request error: ${error.message}`),
+  });
+
+  return [
+    {
+      method: "POST",
+      path: MCP_HTTP_PATH,
+      auth: "inbound",
+      async handle(req, res, ctx) {
+        if (originRejected(req, ctx)) {
+          deps.securityLog.record({
+            type: "cors_origin_rejected",
+            source: ctx.clientIp,
+            details: { path: ctx.pathname, origin: String(req.headers.origin) },
+            severity: "medium",
+          });
+          ctx.error(403, "Forbidden: Origin not allowed");
+          return;
+        }
+        req.socket.setTimeout(MCP_SOCKET_TIMEOUT_MS);
+        const body = await ctx.readBody();
+
+        // Abort the exchange when the client goes away before the response ends.
+        const abort = new AbortController();
+        res.once("close", () => {
+          if (!res.writableFinished) abort.abort();
+        });
+
+        const request = toWebRequest(req, body, abort.signal);
+        const response = await runAsCaller(ctx.auth?.subject, () => handler.fetch(request));
+        await sendWebResponse(response, res);
+      },
+      async onStop() {
+        await handler.close();
+      },
+    },
+  ];
+}

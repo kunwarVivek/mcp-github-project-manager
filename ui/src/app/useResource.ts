@@ -1,0 +1,74 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type ApiClient, ApiError } from "../lib/api";
+import { useApiContext } from "./context";
+
+export interface Resource<T> {
+  data: T | undefined;
+  error: ApiError | undefined;
+  /** True while a request is in flight (including a refresh behind existing data). */
+  loading: boolean;
+  reload(): void;
+}
+
+function toApiError(error: unknown): ApiError {
+  return error instanceof ApiError
+    ? error
+    : new ApiError(0, "Unexpected response from the server.");
+}
+
+/**
+ * Loads data once per `key` and again on `reload()` or `refreshToken` change.
+ * Data for an older key is never returned (switching role never shows the
+ * previous role's numbers); data for the same key stays visible while it refreshes.
+ */
+export function useResource<T>(
+  key: string,
+  load: (api: ApiClient, signal: AbortSignal) => Promise<T>,
+  refreshToken: unknown = 0
+): Resource<T> {
+  const { api, authEpoch } = useApiContext();
+  const [version, setVersion] = useState(0);
+  const [state, setState] = useState<{ key: string; data?: T; error?: ApiError }>({ key: "" });
+  const [pending, setPending] = useState(true);
+  // A token change during the first load is ignored (that load is as fresh as the change);
+  // afterwards every change refetches.
+  const armed = useRef(false);
+  const [appliedToken, setAppliedToken] = useState(refreshToken);
+  useEffect(() => {
+    if (armed.current) setAppliedToken(refreshToken);
+  }, [refreshToken]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `load` is intentionally keyed by `key`
+  useEffect(() => {
+    const controller = new AbortController();
+    setPending(true);
+    load(api, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        armed.current = true;
+        setState({ key, data });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setState((previous) => ({
+          key,
+          data: previous.key === key ? previous.data : undefined,
+          error: toApiError(error),
+        }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPending(false);
+      });
+    return () => controller.abort();
+  }, [api, authEpoch, key, version, appliedToken]);
+
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  const current = state.key === key ? state : undefined;
+  return { data: current?.data, error: current?.error, loading: pending, reload };
+}
+
+/** Prefers live data when the server pushed some for this view; REST otherwise. */
+export function preferLive<T>(rest: Resource<T>, live: T | undefined): Resource<T> {
+  if (live === undefined) return rest;
+  return { data: live, error: undefined, loading: false, reload: rest.reload };
+}

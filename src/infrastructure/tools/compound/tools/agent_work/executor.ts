@@ -1,16 +1,11 @@
 import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
-import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
-import { AgentHeartbeatResolver } from "../../../../../services/agent/AgentHeartbeatResolver";
-import { AgentMetricsService } from "../../../../../services/agent/AgentMetricsService";
-import { AgentQueryService } from "../../../../../services/agent/AgentQueryService";
 import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
 import { TaskCheckoutService } from "../../../../../services/agent/TaskCheckoutService";
 import { WorkValidationService } from "../../../../../services/agent/WorkValidationService";
-import { ItemHeartbeatStore } from "../../../../agent/ItemHeartbeatStore";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
 import { executeCheckWorkStatus } from "../../../agent-orchestration-tools";
-import { getSharedAgentStore } from "../../../shared-services";
+import { getAgentQueryService, getSharedAgentStore } from "../../../shared-services";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
@@ -68,23 +63,9 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
     }
 
     case "get_my_state": {
-      const factory = createGitHubFactory();
-      const store = getSharedAgentStore();
-      const checkout = checkoutService();
-      const state = await new AgentQueryService({
-        factory,
-        store,
-        budgets: new AgentBudgetService(store),
-        heartbeats: new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)),
-        workProducts: new WorkProductStore(factory),
-        completedToday: () =>
-          new AgentMetricsService(
-            factory,
-            store,
-            new WorkProductStore(factory)
-          ).getCompletedToday(),
-        reworkFeedback: (issueNumber) => checkout.getReworkFeedback(issueNumber),
-      }).getAgentState(args.agentId, { staleAfterMinutes: args.staleAfterMinutes });
+      const state = await getAgentQueryService().getAgentState(args.agentId, {
+        staleAfterMinutes: args.staleAfterMinutes,
+      });
       if (!state) {
         return failedOutcome("AGENT_NOT_FOUND", {
           data: { message: `Agent not found: ${args.agentId}` },

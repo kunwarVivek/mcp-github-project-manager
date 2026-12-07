@@ -1,0 +1,89 @@
+:root {
+  color-scheme: light dark;
+
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.35rem;
+  --text-2xl: 1.6rem;
+
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-pill: 999px;
+
+  --container: 1200px;
+  --gutter: 24px;
+  --control-h: 36px;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+
+  /* Light */
+  --color-paper: oklch(98.6% 0.004 250);
+  --color-paper-2: oklch(96% 0.006 250);
+  --color-paper-3: oklch(92.5% 0.008 250);
+  --color-ink: oklch(22% 0.02 260);
+  --color-ink-2: oklch(38% 0.02 260);
+  --color-muted: oklch(47% 0.016 258);
+  --color-rule: oklch(90% 0.008 250);
+  --color-rule-2: oklch(80% 0.01 250);
+
+  --color-accent: oklch(47% 0.17 258);
+  --color-accent-ink: oklch(99% 0 0);
+  --color-accent-wash: oklch(94.5% 0.03 256);
+  --color-focus: oklch(47% 0.17 258);
+
+  --color-critical: oklch(46% 0.19 27);
+  --color-critical-wash: oklch(95% 0.03 27);
+  --color-high: oklch(48% 0.14 50);
+  --color-high-wash: oklch(95% 0.035 55);
+  --color-medium: oklch(46% 0.1 90);
+  --color-medium-wash: oklch(95% 0.045 95);
+  --color-low: oklch(47% 0.03 258);
+  --color-low-wash: oklch(94% 0.01 258);
+  --color-good: oklch(43% 0.12 150);
+  --color-good-wash: oklch(94.5% 0.035 150);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: oklch(18% 0.012 260);
+    --color-paper-2: oklch(21.5% 0.014 260);
+    --color-paper-3: oklch(26% 0.016 260);
+    --color-ink: oklch(94% 0.006 250);
+    --color-ink-2: oklch(83% 0.01 250);
+    --color-muted: oklch(72% 0.015 255);
+    --color-rule: oklch(29% 0.014 260);
+    --color-rule-2: oklch(38% 0.016 260);
+
+    --color-accent: oklch(74% 0.13 258);
+    --color-accent-ink: oklch(18% 0.02 260);
+    --color-accent-wash: oklch(27% 0.05 258);
+    --color-focus: oklch(78% 0.13 258);
+
+    --color-critical: oklch(76% 0.15 27);
+    --color-critical-wash: oklch(28% 0.07 27);
+    --color-high: oklch(77% 0.12 55);
+    --color-high-wash: oklch(28% 0.055 55);
+    --color-medium: oklch(80% 0.11 95);
+    --color-medium-wash: oklch(28% 0.05 95);
+    --color-low: oklch(76% 0.025 258);
+    --color-low-wash: oklch(26% 0.014 258);
+    --color-good: oklch(77% 0.12 150);
+    --color-good-wash: oklch(27% 0.05 150);
+  }
+}

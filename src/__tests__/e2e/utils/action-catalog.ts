@@ -5,7 +5,7 @@ import { ToolRegistry } from "../../../infrastructure/tools/ToolRegistry";
 /**
  * The catalog of the public MCP surface, derived at RUNTIME.
  *
- * The numbers the README and the docs publish (21 tools, 191 actions) are
+ * The numbers the README and the docs publish (21 tools, 193 actions) are
  * only worth anything if they are checked against the code that serves the
  * requests - so nothing here is hand-written. The registry is the single
  * source of truth: `getToolsForMCP()` returns exactly the tools an MCP
@@ -65,7 +65,7 @@ export function getToolCatalog(): ToolEntry[] {
  */
 export const PUBLISHED_SURFACE = {
   tools: 21,
-  actions: 191,
+  actions: 193,
 } as const;
 
 type JsonSchema = {

@@ -11,6 +11,8 @@ export type {
   AgentDeregisteredEventData,
   AgentHeartbeatEventData,
   AgentRegisteredEventData,
+  CopilotPullRequestAction,
+  CopilotPullRequestEventData,
   TaskReclaimedEventData,
   TaskReleasedEventData,
 } from "./AgentEvents";
@@ -20,6 +22,7 @@ export {
   AgentHeartbeatEvent,
   // Agent events
   AgentRegisteredEvent,
+  CopilotPullRequestEvent,
   TaskApprovedEvent,
   TaskCheckedOutEvent,
   TaskCompletedEvent,

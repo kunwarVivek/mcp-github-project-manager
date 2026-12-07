@@ -1,0 +1,42 @@
+.topbar {
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper);
+}
+.topbar__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-lg);
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: var(--space-sm) var(--gutter) 0;
+}
+.topbar__inner--nav {
+  padding-top: 0;
+  justify-content: space-between;
+}
+.topbar__brand {
+  font-weight: 700;
+  font-size: var(--text-lg);
+}
+.topbar__project {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.topbar__version {
+  margin-left: var(--space-xs);
+  color: var(--color-muted);
+}
+.topbar__readonly {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  padding-bottom: var(--space-xs);
+}
+.main {
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: var(--space-xl) var(--gutter) var(--space-2xl);
+}

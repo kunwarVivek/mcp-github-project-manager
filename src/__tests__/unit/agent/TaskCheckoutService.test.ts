@@ -1032,6 +1032,24 @@ describe("TaskCheckoutService", () => {
       expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
     });
 
+    it("reclaim never takes the claim away from an external worker such as Copilot", async () => {
+      mockAgentStore.agents.set(
+        "copilot-42",
+        makeAgent("copilot-42", {
+          currentTaskId: "42",
+          status: "working",
+          lastHeartbeat: minutesAgo(300),
+          metadata: { external: "copilot", issueNumber: 42 },
+        })
+      );
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "copilot-42", status: "in_progress" })];
+
+      const result = await service.reclaimStaleTasks(30);
+
+      expect(result.reclaimed).toBe(0);
+      expect(mockAgentStore.agents.get("copilot-42")?.currentTaskId).toBe("42");
+    });
+
     it("reclaim dryRun lists what would be reclaimed and changes nothing", async () => {
       mockAgentStore.agents.set(
         "agent-1",

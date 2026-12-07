@@ -1,7 +1,7 @@
 {
   "name": "mcp-github-project-manager",
   "version": "5.1.1",
-  "description": "MCP server for AI-powered GitHub project management — 21 tools (191 actions), agent swarm orchestration, GitHub Actions/Releases/Branches, MCP Resources & Prompts, PRD-to-issues pipeline",
+  "description": "MCP server for AI-powered GitHub project management — 21 tools (193 actions), agent swarm orchestration, GitHub Actions/Releases/Branches, MCP Resources & Prompts, PRD-to-issues pipeline",
   "type": "module",
   "exports": "./build/index.js",
   "bin": {
@@ -59,8 +59,11 @@
   "scripts": {
     "clean": "rimraf build",
     "prebuild": "rimraf build",
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.typecheck.json && tsc -p tsconfig.test.json",
+    "build": "tsc -p tsconfig.build.json && vite build --config ui/vite.config.ts",
+    "build:ui": "vite build --config ui/vite.config.ts",
+    "dev:ui": "vite --config ui/vite.config.ts",
+    "dev:ui:fixture": "GITHUB_OWNER=acme GITHUB_REPO=app GITHUB_TOKEN=fixture tsx scripts/ui-fixture-server.ts",
+    "typecheck": "tsc -p tsconfig.typecheck.json && tsc -p tsconfig.test.json && tsc -p ui/tsconfig.json",
     "postbuild": "chmod +x build/bin.js build/index.js && node scripts/fix-imports.js",
     "start": "node build/bin.js",
     "dev": "tsx watch src/index.ts",
@@ -114,6 +117,9 @@
     "seed:report": "tsx scripts/seed/cli.ts report"
   },
   "dependencies": {
+    "@a2a-js/sdk": "^1.3.0",
+    "@ag-ui/core": "^1.0.5",
+    "@ag-ui/encoder": "^1.0.5",
     "@ai-sdk/anthropic": "^4.0.115",
     "@ai-sdk/google": "^4.0.133",
     "@ai-sdk/google-vertex": "5.0.155",
@@ -156,9 +162,14 @@
     "@octokit/types": "^18.0.0",
     "@types/graphlib": "^2.1.12",
     "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "@vitest/coverage-v8": "^5.1.2",
     "chalk": "^6.0.1",
     "nock": "^15.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "rimraf": "^6.1.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

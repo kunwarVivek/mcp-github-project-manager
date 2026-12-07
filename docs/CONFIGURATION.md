@@ -388,16 +388,27 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 | `SYNC_RESOURCES` | `PROJECT,MILESTONE,ISSUE,SPRINT` | Comma-separated resource types to sync |
 | `WEBHOOK_SECRET` | _(unset)_ | HMAC secret for GitHub webhook signature validation |
 | `WEBHOOK_ALLOW_UNSIGNED` | `false` | **Security:** when no `WEBHOOK_SECRET` is set, webhooks are rejected (fail closed). Set `true` only in trusted dev to accept unsigned webhooks. |
-| `HTTP_PORT` | `3001` | Port of the HTTP listener (webhooks, `/events/*`, `/health`, OAuth metadata) |
+| `HTTP_PORT` | `3001` | Port of the HTTP listener (`/webhooks`, `/events/*`, `/mcp`, `/a2a`, `/agui`, `/api/v1`, `/ui`, `/health`, OAuth metadata; see [deployment.md](deployment.md#http-surfaces)) |
 | `HTTP_HOST` | `127.0.0.1` | Interface the HTTP server binds. Loopback by default; set `0.0.0.0` (or a specific interface) explicitly to accept external traffic — required inside containers that publish `HTTP_PORT`. |
 | `HTTP_TRUSTED_PROXIES` | _(unset)_ | Comma-separated exact IPs of reverse proxies. `X-Forwarded-For` is used for rate-limit keying only when the socket peer is in this list; otherwise it is ignored and the socket address is used. |
 | `EVENTS_AUTH_TOKEN` | _(unset)_ | Bearer token required on every `/events/*` route (SSE stream, subscribe/unsubscribe, replay, recent). Resolved via `getSecret()` (so `SECRETS_DIR` works) on each request. With no token the routes fail closed (HTTP 503). `/webhooks/github` (HMAC) and `/health` are unaffected. |
 | `EVENTS_ALLOW_UNAUTHENTICATED` | `false` | **Security:** set `true` only in trusted dev to serve `/events/*` without a token; a warning is logged at startup. |
-| `WEBHOOK_TIMEOUT_MS` | `5000` | Webhook request timeout (ms) |
-| `WEBHOOK_ALLOWED_ORIGINS` | `""` | Comma-separated list of exact allowed CORS origins. `*` is **refused at startup** when `EVENTS_AUTH_TOKEN` or `OAUTH_ISSUER` is set (wildcard + credentials); it is accepted, with a warning, only without inbound credentials (trusted dev). |
-| `WEBHOOK_RATE_LIMIT` | `100` | Max webhook requests per window |
-| `WEBHOOK_RATE_WINDOW_MS` | `60000` | Webhook rate-limit window (ms) |
+| `HTTP_TIMEOUT_MS` | `5000` | Socket timeout (ms) for every HTTP route. Streaming routes (`/events/stream`, `/agui`, `/a2a` streams) lift it per connection. |
+| `HTTP_ALLOWED_ORIGINS` | `""` | Comma-separated list of exact allowed CORS origins. `*` is **refused at startup** when `EVENTS_AUTH_TOKEN` or `OAUTH_ISSUER` is set (wildcard + credentials); it is accepted, with a warning, only without inbound credentials (trusted dev). |
+| `HTTP_RATE_LIMIT` | `100` | Max requests per client IP per window, across every HTTP route |
+| `HTTP_RATE_WINDOW_MS` | `60000` | Rate-limit window (ms) |
 | `SSE_ENABLED` | `true` | Enable server-sent events streaming |
+| `MCP_HTTP_ENABLED` | `false` | Serve the MCP tools over stateless Streamable HTTP at `POST /mcp` on the HTTP listener (same tools, prompts, resources, policy and audit as stdio). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); a browser `Origin` must be on `HTTP_ALLOWED_ORIGINS`. See [deployment.md](deployment.md#remote-mcp). |
+| `AGUI_ENABLED` | `false` | Stream dashboard state to a UI at `POST /agui` as an [AG-UI](https://docs.ag-ui.com) event stream (snapshot, JSON Patch deltas, domain events). Requires inbound auth. Starts the HTTP server. See [features/ag-ui.md](features/ag-ui.md). |
+| `AGUI_DEBOUNCE_MS` | `500` | Domain events arriving within this window share one state recomputation |
+| `AGUI_REFRESH_MS` | `0` (events only) | While someone watches, also recompute this often (costs GitHub reads); `0` = only when events arrive |
+| `AGUI_KEEPALIVE_MS` | `15000` | Keep-alive comment period on an idle AG-UI stream |
+| `AGUI_MAX_QUEUE` | `100` | Events buffered for a slow viewer before it is resynchronized with a fresh snapshot |
+| `A2A_ENABLED` | `false` | Serve the A2A v1 adapter on the HTTP listener: the public agent card at `GET /.well-known/agent-card.json` and the authenticated JSON-RPC endpoint `POST /a2a` over the task pool. Needs `A2A_PROJECT_ID` (startup error without it) and inbound auth. See [features/a2a.md](features/a2a.md). |
+| `A2A_PROJECT_ID` | _(unset)_ | The GitHub Project (v2 node id, `PVT_...`) whose issue items are the A2A task pool. Required with `A2A_ENABLED`. |
+| `A2A_TASK_LABEL` | `a2a` | Label put on every issue created through A2A `SendMessage`. |
+| `A2A_PUBLIC_URL` | _(derived)_ | Public base URL published in the agent card (`<url>/a2a` is the JSON-RPC endpoint). Default `http://HTTP_HOST:HTTP_PORT` (`localhost` for a wildcard bind). Set it behind a reverse proxy. |
+| `DASHBOARD_ENABLED` | `false` | Serve the read-only dashboard JSON API under `/api/v1` on the HTTP listener (and `/ui` when the UI is built). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); `projectId` defaults to `INSIGHT_PROJECT_ID`. Turning it on starts the listener. See [features/dashboard-api.md](features/dashboard-api.md). |
 | `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |
 | `INSIGHT_PUSH_INTERVAL_MS` | `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` events are published to the event stream; a persistent insight is not re-published until it worsens |
 | `INSIGHT_PROJECT_ID` | _(unset)_ | GitHub Project (v2 node id, `PVT_...`) whose insights the preventive push watches. Required for the push: when unset the push stays off and the server logs why |
@@ -408,7 +419,7 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 The HTTP listener (`HTTP_PORT`, default `3001`) protects its event
 endpoints with bearer authentication. With nothing configured (no
 `EVENTS_AUTH_TOKEN`, no `OAUTH_*`, no `EVENTS_ALLOW_UNAUTHENTICATED=true`) these
-endpoints fail closed with `503` ("Events API disabled").
+endpoints fail closed with `503` ("API disabled: no inbound authentication is configured").
 
 Protected: `GET /events/stream`, `POST /events/subscribe`,
 `DELETE /events/subscribe/:id`, `GET /events/replay/:id`, `GET /events/recent`.
@@ -444,7 +455,7 @@ audience) aborts boot.
 
 | Response | When |
 |----------|------|
-| `503` "Events API disabled" | No authenticator configured and `EVENTS_ALLOW_UNAUTHENTICATED` not set |
+| `503` "API disabled: no inbound authentication is configured" | No authenticator configured and `EVENTS_ALLOW_UNAUTHENTICATED` not set |
 | `401` + `WWW-Authenticate: Bearer realm="github-project-manager-events"` | No/invalid credentials while an authenticator is configured (`error="invalid_token"` and `resource_metadata` added when relevant) |
 | `403` `insufficient_scope` | Token lacks required scopes (named in the response) |
 | `400` `invalid_request` | Malformed `Bearer` header |
@@ -461,7 +472,7 @@ request would then share the proxy's address, so list the proxy's exact IP(s) in
 `HTTP_TRUSTED_PROXIES`: `X-Forwarded-For` is honored only when the socket peer
 is in that list; otherwise it is ignored.
 
-`WEBHOOK_ALLOWED_ORIGINS=*` is rejected at startup while `EVENTS_AUTH_TOKEN` or
+`HTTP_ALLOWED_ORIGINS=*` is rejected at startup while `EVENTS_AUTH_TOKEN` or
 `OAUTH_ISSUER` is configured; list exact origins instead.
 `EVENTS_ALLOW_UNAUTHENTICATED=true` (trusted dev only; logs a startup warning) is
 ignored when any credentials are configured.
@@ -496,6 +507,7 @@ posts an audit comment on each reclaimed issue. One crash no longer blocks a tas
 | `AGENT_RECLAIM_ENABLED` | `true` | Master switch for the auto-reclaim scheduler |
 | `AGENT_RECLAIM_INTERVAL_MS` | `300000` (5 min) | How often the reclaim sweep runs. `0` disables the loop. |
 | `AGENT_STALE_AFTER_MINUTES` | `30` | Heartbeat age after which a working agent is considered stale and its task reclaimed |
+| `COPILOT_AGENT_ENABLED` | `false` | Enables `agent_manage` `delegate_to_copilot` / `copilot_status` (GitHub Copilot coding agent as an external worker; needs a Copilot plan and a user token — see [Copilot worker](features/copilot-worker.md)). When off, both actions refuse with `COPILOT_DISABLED` |
 
 > **Note:** the sweep itself is read-only — a repository that has no agent registry (no
 > `agent-registry` branch and no legacy registry issue) is skipped, so the sweep never

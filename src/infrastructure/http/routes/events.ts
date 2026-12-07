@@ -24,6 +24,7 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
     const clientId = ctx.query.get("clientId") || `client-${Date.now()}`;
     const lastEventId = req.headers["last-event-id"] as string;
 
+    ctx.keepOpen();
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",

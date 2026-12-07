@@ -1,6 +1,6 @@
 # MCP Tools Reference
 
-This document provides comprehensive documentation for the <!-- count:tools -->21<!-- /count --> compound MCP tools exposed by the MCP GitHub Project Manager. Each compound tool groups related actions behind a single `action` parameter, reducing tool-selection overhead for AI agents while preserving full access to all <!-- count:actions -->191<!-- /count --> underlying operations.
+This document provides comprehensive documentation for the <!-- count:tools -->21<!-- /count --> compound MCP tools exposed by the MCP GitHub Project Manager. Each compound tool groups related actions behind a single `action` parameter, reducing tool-selection overhead for AI agents while preserving full access to all <!-- count:actions -->193<!-- /count --> underlying operations.
 
 > This file is the **reference** for the tool surface. The README links here rather
 > than duplicating it.
@@ -16,7 +16,7 @@ This document provides comprehensive documentation for the <!-- count:tools -->2
 | Metric | Value |
 |--------|-------|
 | Compound Tools | <!-- count:tools -->21<!-- /count --> |
-| Total Actions | <!-- count:actions -->191<!-- /count --> |
+| Total Actions | <!-- count:actions -->193<!-- /count --> |
 | MCP SDK | `@modelcontextprotocol/server` v2 (2026-07-28 spec) |
 | All tools have | Behavior annotations, an `action` parameter, and a JSON Schema input |
 
@@ -103,7 +103,7 @@ tool — including the `system` tool — is subject to the filter.
 11. [ai_analyze](#ai_analyze) (8 actions)
 12. [ai_plan](#ai_plan) (7 actions)
 13. [agent_work](#agent_work) (13 actions)
-14. [agent_manage](#agent_manage) (21 actions)
+14. [agent_manage](#agent_manage) (23 actions)
 15. [system](#system) (4 actions)
 16. [discover_tools](#discover_tools) (meta-tool)
 17. [manage_workflows](#manage_workflows) (6 actions)
@@ -708,7 +708,7 @@ Agent task lifecycle: register, see your own state, check out tasks, report prog
 
 Agent administration: list agents, budgets, activity and work products, attention and fleet budget briefs, redistribute work and drive PM convergence. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)).
 
-**Action enum:** `list` | `deregister` | `get_activity` | `list_work_products` | `submit_work_product` | `get_budget` | `set_budget` | `reclaim_stale` | `record_usage` | `get_metrics` | `setup_fields` | `assign_task` | `get_swarm_status` | `rebalance_workload` | `decompose_task` | `smart_assign` | `converge_project` | `converge_until_done` | `cleanup_registry` | `attention` | `fleet_budget`
+**Action enum:** `list` | `deregister` | `get_activity` | `list_work_products` | `submit_work_product` | `get_budget` | `set_budget` | `reclaim_stale` | `record_usage` | `get_metrics` | `setup_fields` | `assign_task` | `get_swarm_status` | `rebalance_workload` | `decompose_task` | `smart_assign` | `converge_project` | `converge_until_done` | `cleanup_registry` | `attention` | `fleet_budget` | `delegate_to_copilot` | `copilot_status`
 
 **Lists** (`list`, `get_activity`, `list_work_products`) take `limit` (1-100, default 30), `cursor` and `view` (`summary` default \| `detail`) and return a `ListResult` `{items, total?, pageInfo {hasMore, nextCursor?}, truncated, view}`; pass `pageInfo.nextCursor` back as `cursor` with the same `limit`. **Stateful actions** return an `ActionOutcome` `{ok, code?, data, failures?, nextActions}`: an expected refusal is `ok: false` with a stable `code`, and a batch that partly failed is `ok: false` (`RECLAIM_PARTIAL`, `REBALANCE_PARTIAL`, `ASSIGN_PARTIAL`, `DECOMPOSE_PARTIAL`, `CONVERGE_PARTIAL`, `CLEANUP_PARTIAL`) with one `failures[{target, reason}]` entry per failed target and `data` still reporting what was done. Destructive and bulk actions take `dryRun`; `taskId` is the issue number as a digit string.
 
@@ -737,6 +737,8 @@ Agent administration: list agents, budgets, activity and work products, attentio
 | `cleanup_registry` | destructive | `staleAfterMinutes` (default 30), `dryRun` | `{dryRun, cleaned, wouldRemove, remaining, removed[], skipped[], failed[], summary}`. Agents holding a task or with an exhausted budget are never removed; removal cascades like `deregister`; a record that could not be removed is a `failures` entry (`CLEANUP_PARTIAL`) |
 | `attention` | read | `projectId` (req) | Brief of the agents that need attention now (`budget_exhausted`, `budget_warning`, `blocked`, `stale`, `idle_with_work_available`), the review queue depth and unclaimed ready work, with `snapshot` completeness, `caveats` and `nextActions` |
 | `fleet_budget` | read | `projectId` (req) | Brief of token burn per budget owner (root ancestor), most urgent first, with `caveats` and `nextActions` |
+| `delegate_to_copilot` | write | `taskId` (req), `projectId`, `baseRef`, `customInstructions`, `dryRun` | Claims the issue for the synthetic agent `copilot-<taskId>` and assigns it to the GitHub Copilot coding agent. Refused while `COPILOT_AGENT_ENABLED` is off (`COPILOT_DISABLED`), when Copilot is not assignable in the repository (`COPILOT_UNAVAILABLE`, nothing is claimed or assigned), or when the claim is refused (its code, e.g. `CLAIM_CONFLICT`); a failed assignment releases the claim (`ASSIGN_FAILED`). On an issue already delegated it syncs instead: records Copilot's PR as a work product and moves the task (ready PR → review queue, merged → completed, closed unmerged → back to the pool); a failed step is a `failures` entry (`COPILOT_SYNC_PARTIAL`). See [Copilot worker](features/copilot-worker.md) |
+| `copilot_status` | read | `taskId` (req) | `{phase (not_delegated\|assigned\|working\|ready_for_review\|merged\|closed), claimed, assignedToCopilot, pullRequest?, pendingTransition?}`. Changes nothing; `pendingTransition` is what `delegate_to_copilot` would apply. `COPILOT_DISABLED` while the flag is off |
 
 > **Auto-reclaim scheduler:** the server runs a background sweep every
 > `AGENT_RECLAIM_INTERVAL_MS` (default 5 min, enabled by default) that reclaims
@@ -1007,7 +1009,7 @@ What needs attention, ranked for a role. Detectors read one snapshot of the proj
 ## Granular Tools (Internal)
 
 The compound API is the recommended interface for MCP clients:
-- **Fewer tools** — <!-- count:tools -->21<!-- /count --> tools covering <!-- count:actions -->191<!-- /count --> actions, instead of one tool per operation
+- **Fewer tools** — <!-- count:tools -->21<!-- /count --> tools covering <!-- count:actions -->193<!-- /count --> actions, instead of one tool per operation
 - **Progressive disclosure** — `discover_tools` lets agents explore capabilities at runtime
 - **Same underlying operations** — compound tools delegate directly to the same internal executors
 - **Configurable exposure** — `MCP_TOOL_GROUPS` (group names: `core`, `ai`, `agents`, `events`, `system`) lets you limit which tool groups are visible

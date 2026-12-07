@@ -145,7 +145,7 @@ EVENTS_AUTH_TOKEN=$(openssl rand -hex 32) WEBHOOK_SECRET=$(openssl rand -hex 32)
   restrictions in front of it; do not expose it bare to the internet.
 - Healthcheck: `GET /health`. Anonymous callers get `{status}` only; stats need
   the bearer token.
-- `WEBHOOK_ALLOWED_ORIGINS="*"` together with inbound auth is a startup error.
+- `HTTP_ALLOWED_ORIGINS="*"` together with inbound auth is a startup error.
 
 **`seed` profile**
 
@@ -232,6 +232,69 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 There are no built-in default models — configure the model names you want to
 use. See [CONFIGURATION.md](CONFIGURATION.md#per-role-ai-provider-configuration)
 for per-provider overrides.
+
+## HTTP surfaces
+
+One listener (`HTTP_PORT`, default `3001`, bound to `HTTP_HOST`, loopback by default) serves every
+HTTP feature. It starts when any of the flags below is on. Every `inbound` route needs
+`Authorization: Bearer` (`EVENTS_AUTH_TOKEN` or OAuth 2.1); with no authenticator configured it answers
+`503` "API disabled: no inbound authentication is configured". `HTTP_ALLOWED_ORIGINS`, `HTTP_RATE_LIMIT` /
+`HTTP_RATE_WINDOW_MS`, `HTTP_TIMEOUT_MS` and `HTTP_TRUSTED_PROXIES` apply to all of them.
+
+| Surface | Routes | Enabled by | Auth | Docs |
+|---|---|---|---|---|
+| Health | `GET /health` | always | public (detail only with a credential) | [Docker Compose](#docker-compose) |
+| GitHub webhooks | `POST /webhooks/github` | `WEBHOOK_SECRET` | HMAC signature | [persistence-and-events](features/persistence-and-events.md), [copilot-worker](features/copilot-worker.md#webhook-driven-sync) |
+| Events | `GET /events/stream` (SSE), `POST /events/subscribe`, `DELETE /events/subscribe/:id`, `GET /events/replay/:ts`, `GET /events/recent` | `SSE_ENABLED` (stream); the rest with the server | inbound | [persistence-and-events](features/persistence-and-events.md) |
+| Remote MCP | `POST /mcp` | `MCP_HTTP_ENABLED` | inbound | [below](#remote-mcp), [ADR-016](adr/016-remote-mcp-streamable-http.md) |
+| A2A | `GET /.well-known/agent-card.json` (public), `POST /a2a` | `A2A_ENABLED` + `A2A_PROJECT_ID` | card public, RPC inbound | [features/a2a.md](features/a2a.md) |
+| AG-UI | `POST /agui` (SSE) | `AGUI_ENABLED` | inbound | [features/ag-ui.md](features/ag-ui.md) |
+| Dashboard API | `GET /api/v1/*` | `DASHBOARD_ENABLED` | inbound | [features/dashboard-api.md](features/dashboard-api.md) |
+| Dashboard UI | `/ui` (static SPA, needs the UI build) | `DASHBOARD_ENABLED` | assets public, data calls inbound | [features/dashboard-ui.md](features/dashboard-ui.md) |
+
+Every variable is in [CONFIGURATION.md](CONFIGURATION.md). Behind a TLS-terminating proxy, list its IP in
+`HTTP_TRUSTED_PROXIES` and set `A2A_PUBLIC_URL` / `OAUTH_RESOURCE_URL` to the public URLs.
+
+## Remote MCP
+
+One shared server for many clients: the same 21 tools, prompts, resources, policy and audit as stdio, served as stateless Streamable HTTP (MCP 2026-07-28; 2025-era clients are served statelessly too) at `POST /mcp`. Decision record: [ADR-016](adr/016-remote-mcp-streamable-http.md).
+
+Enable it and authenticate callers:
+
+```bash
+MCP_HTTP_ENABLED=true
+HTTP_HOST=0.0.0.0                      # inside a container / to accept remote clients
+EVENTS_AUTH_TOKEN=...                  # or a file $SECRETS_DIR/EVENTS_AUTH_TOKEN; or OAUTH_ISSUER + OAUTH_AUDIENCE
+HTTP_ALLOWED_ORIGINS=https://app.example.com   # only for browser clients
+```
+
+- `/mcp` requires `Authorization: Bearer`. Without credentials: `401` with a `WWW-Authenticate` challenge; with no authenticator configured: `503`. Terminate TLS in front of the server and list the proxy in `HTTP_TRUSTED_PROXIES`.
+- A request with an `Origin` header that is not on `HTTP_ALLOWED_ORIGINS` gets `403`. Non-browser clients send none.
+- With OAuth, set `OAUTH_RESOURCE_URL=https://mcp.example.com/mcp` so the RFC 9728 metadata (`/.well-known/oauth-protected-resource/mcp`) and the challenge advertise `/mcp` as the resource. The token `sub` becomes the audit actor.
+- `GET`/`DELETE /mcp` are `405`: there are no sessions and no standing stream. Sampling is unavailable, so AI tools need a provider key.
+- `/mcp` requests count against `HTTP_RATE_LIMIT` (per client IP).
+
+Docker Compose profile `remote` (runtime image, `HTTP_HOST=0.0.0.0`, `MCP_HTTP_ENABLED=true`, healthcheck on `/health`); it refuses to start without a credential:
+
+```bash
+mkdir -p .secrets && printf '%s' "$(openssl rand -hex 32)" > .secrets/EVENTS_AUTH_TOKEN
+GITHUB_TOKEN=$(gh auth token) GITHUB_OWNER=acme GITHUB_REPO=platform \
+  docker compose --profile remote up -d mcp-remote
+```
+
+Client configuration (Claude Code `.mcp.json`; any Streamable HTTP client works the same way):
+
+```json
+{
+  "mcpServers": {
+    "github-project-manager": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${MCP_TOKEN}" }
+    }
+  }
+}
+```
 
 ## Environment Variables
 
@@ -375,7 +438,7 @@ GitHub API has rate limits:
 - **Breaking:** `/events/stream`, `/events/subscribe`, `/events/replay/:id` and
   `/events/recent` require `Authorization: Bearer`. Set `EVENTS_AUTH_TOKEN` or
   the `OAUTH_ISSUER` + `OAUTH_AUDIENCE` resource-server settings; with neither,
-  they return `503` ("Events API disabled"), and with an authenticator
+  they return `503` ("API disabled: no inbound authentication is configured"), and with an authenticator
   configured missing/invalid credentials return `401`.
   `EVENTS_ALLOW_UNAUTHENTICATED=true` opts out (trusted dev only).
   `POST /webhooks/github` is unchanged (HMAC only).
@@ -383,7 +446,7 @@ GitHub API has rate limits:
   `HTTP_TRUSTED_PROXIES`. The rate limiter otherwise keys on the socket peer
   address and ignores `X-Forwarded-For`, so all clients would share the proxy's
   bucket.
-- `WEBHOOK_ALLOWED_ORIGINS=*` aborts startup while `EVENTS_AUTH_TOKEN` or
+- `HTTP_ALLOWED_ORIGINS=*` aborts startup while `EVENTS_AUTH_TOKEN` or
   `OAUTH_ISSUER` is set; list exact origins.
 - **Breaking:** anonymous `/health` now returns only `{"status":"healthy"}`;
   full stats need a bearer token. Probes that only check status are unaffected.

@@ -1,5 +1,10 @@
+import { a2aRoutes } from "./a2a";
+import { aguiRoutes } from "./agui";
+import { dashboardApiRoutes } from "./dashboard-api";
+import { dashboardUiRoutes } from "./dashboard-ui";
 import { eventRoutes } from "./events";
 import { healthRoutes } from "./health";
+import { mcpRoutes } from "./mcp";
 import { oauthMetadataRoutes } from "./oauth-metadata";
 import type { HttpRoute, HttpRouteDeps } from "./types";
 import { webhookRoutes } from "./webhooks";
@@ -18,6 +23,11 @@ export function buildRoutes(deps: HttpRouteDeps): HttpRoute[] {
     ...webhookRoutes(deps),
     ...eventRoutes(deps),
     ...healthRoutes(deps),
+    ...mcpRoutes(deps),
+    ...dashboardApiRoutes(deps),
+    ...dashboardUiRoutes(deps),
+    ...aguiRoutes(deps),
+    ...a2aRoutes(deps),
   ];
 }
 

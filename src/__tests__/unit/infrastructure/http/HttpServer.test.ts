@@ -16,8 +16,8 @@ vi.mock("../../../../env", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("../../../../env");
   return {
     ...actual,
-    WEBHOOK_RATE_LIMIT: 5,
-    WEBHOOK_RATE_WINDOW_MS: 1000,
+    HTTP_RATE_LIMIT: 5,
+    HTTP_RATE_WINDOW_MS: 1000,
     // Ephemeral port so the bind-host test never collides with a real listener.
     HTTP_PORT: 0,
     getSecret: (name: string) => secrets.values.get(name),
@@ -249,7 +249,7 @@ describe("HttpServer", () => {
 
     it("returns false while under the configured limit", () => {
       const ip = "10.0.0.1";
-      // WEBHOOK_RATE_LIMIT is mocked to 5; the limiter only trips once count
+      // HTTP_RATE_LIMIT is mocked to 5; the limiter only trips once count
       // exceeds the limit, so the first 5 calls in a window must all pass.
       const results = Array.from({ length: 5 }, () => internals(server).isRateLimited(ip));
       expect(results).toEqual([false, false, false, false, false]);
@@ -261,7 +261,7 @@ describe("HttpServer", () => {
       expect(results).toEqual([false, false, false, false, false, true]);
     });
 
-    it("resets the window after WEBHOOK_RATE_WINDOW_MS elapses", () => {
+    it("resets the window after HTTP_RATE_WINDOW_MS elapses", () => {
       const ip = "10.0.0.3";
       for (let i = 0; i < 6; i++) {
         internals(server).isRateLimited(ip);

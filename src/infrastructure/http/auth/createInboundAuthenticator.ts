@@ -131,7 +131,7 @@ export function createInboundAuthenticator(
   } else {
     if (!sharedConfigured && !oauth) {
       logger.warn(
-        "No event endpoint authentication configured: /events/* will answer 503 (Events API disabled). " +
+        "No event endpoint authentication configured: every authenticated route (/events, /mcp, /a2a, /agui, /api) will answer 503 (API disabled). " +
           "Set EVENTS_AUTH_TOKEN or OAUTH_ISSUER+OAUTH_AUDIENCE, or EVENTS_ALLOW_UNAUTHENTICATED=true for trusted local/dev use."
       );
     }

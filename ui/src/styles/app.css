@@ -1,0 +1,11 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom (own tokens, system faces, one blue signal)
+ * nav: role tabs under a top bar · signature: the attention ledger, ranked rows with evidence and copyable next calls · states: loading, empty, error, full
+ * axes: light+dark/system-sans/cool · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P3 H3 E3 S3 R3 V3 · weakest: V, one signal colour carries state and the primary action, so severity is also spelled out in words */
+@import "./tokens.css";
+@import "./base.css";
+@import "./atoms.css";
+@import "./molecules.css";
+@import "./organisms.css";
+@import "./templates.css";
+@import "./pages.css";

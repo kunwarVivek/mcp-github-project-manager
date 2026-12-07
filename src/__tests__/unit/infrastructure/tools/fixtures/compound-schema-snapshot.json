@@ -52,8 +52,8 @@
     "hash": "84517411700be2d8b30cb69cea91c1091d292ec2fceeeec6bdeee8cff90aec0e"
   },
   "agent_manage": {
-    "version": "3.0.1",
-    "hash": "e3590748100e563f60623bd0c8e9a2a0b7a2ec63a907b56bee3b531353e1a14a"
+    "version": "3.1.0",
+    "hash": "c9549c215fade2e8ecb37bafca258d7842b7b2e0b9aaa139519edd8688714b2d"
   },
   "system": {
     "version": "3.0.0",

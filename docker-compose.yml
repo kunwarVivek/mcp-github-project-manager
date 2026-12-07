@@ -1,6 +1,7 @@
 # Profiles:
 #   (none)   mcp-server   stdio MCP server
 #   events   mcp-events   server with the webhook/SSE HTTP listener
+#   remote   mcp-remote   server with remote MCP (POST /mcp) over Streamable HTTP
 #   seed     seed         seed run against the real GitHub API (scratch repo)
 #   journey  seed-journey role journeys over an existing seed run
 # See docs/deployment.md#docker-compose.
@@ -103,7 +104,56 @@ services:
       HTTP_HOST: 0.0.0.0
       EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
-      WEBHOOK_ALLOWED_ORIGINS: ${WEBHOOK_ALLOWED_ORIGINS:-}
+      HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
+    ports:
+      - "${HTTP_PORT:-3001}:${HTTP_PORT:-3001}"
+    # The server also speaks stdio; keep stdin open so it does not exit on EOF
+    stdin_open: true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.HTTP_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  mcp-remote:
+    <<: *server
+    profiles: [remote]
+    container_name: mcp-github-pm-remote
+    # Remote MCP is an authenticated endpoint: refuse to start without a credential
+    # (EVENTS_AUTH_TOKEN env or secret file, or an OAuth issuer).
+    entrypoint:
+      - sh
+      - -c
+      - '[ -n "$$EVENTS_AUTH_TOKEN" ] || [ -s /run/secrets/EVENTS_AUTH_TOKEN ] || [ -n "$$OAUTH_ISSUER" ] || { echo "Set EVENTS_AUTH_TOKEN (or put it in SECRETS_HOST_DIR/EVENTS_AUTH_TOKEN) or OAUTH_ISSUER for the remote profile" >&2; exit 1; }; exec node build/bin.js "$$@"'
+      - --
+    environment:
+      <<: *server-env
+      MCP_HTTP_ENABLED: "true"
+      SSE_ENABLED: "false"
+      HTTP_PORT: ${HTTP_PORT:-3001}
+      # Containers must bind all interfaces for the published port to be reachable
+      HTTP_HOST: 0.0.0.0
+      EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-}
+      OAUTH_AUDIENCE: ${OAUTH_AUDIENCE:-}
+      OAUTH_RESOURCE_URL: ${OAUTH_RESOURCE_URL:-}
+      HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
+      HTTP_TRUSTED_PROXIES: ${HTTP_TRUSTED_PROXIES:-}
+      # Other HTTP surfaces on the same listener, off unless set in your shell or .env
+      # (see docs/deployment.md#http-surfaces). Each needs the credential above:
+      #   DASHBOARD_ENABLED=true            /api/v1 and /ui
+      #   AGUI_ENABLED=true                 POST /agui
+      #   A2A_ENABLED=true + A2A_PROJECT_ID=PVT_...   agent card + POST /a2a
+      DASHBOARD_ENABLED: ${DASHBOARD_ENABLED:-false}
+      AGUI_ENABLED: ${AGUI_ENABLED:-false}
+      A2A_ENABLED: ${A2A_ENABLED:-false}
+      A2A_PROJECT_ID: ${A2A_PROJECT_ID:-}
+      A2A_PUBLIC_URL: ${A2A_PUBLIC_URL:-}
     ports:
       - "${HTTP_PORT:-3001}:${HTTP_PORT:-3001}"
     # The server also speaks stdio; keep stdin open so it does not exit on EOF

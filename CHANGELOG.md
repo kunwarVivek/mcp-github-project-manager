@@ -8,7 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Breaking:** `WebhookServer` is now `HttpServer`, the single HTTP listener, with endpoints registered as route modules (`src/infrastructure/http/routes/`). Environment variables renamed with no aliases: `WEBHOOK_PORT` -> `HTTP_PORT`, `WEBHOOK_HOST` -> `HTTP_HOST`, `WEBHOOK_TRUSTED_PROXIES` -> `HTTP_TRUSTED_PROXIES`. `WEBHOOK_SECRET` and the other `WEBHOOK_*` settings are unchanged.
+- **Breaking:** `WebhookServer` is now `HttpServer`, the single HTTP listener, with endpoints registered as route modules (`src/infrastructure/http/routes/`). Environment variables renamed with no aliases: `WEBHOOK_PORT` -> `HTTP_PORT`, `WEBHOOK_HOST` -> `HTTP_HOST`, `WEBHOOK_TRUSTED_PROXIES` -> `HTTP_TRUSTED_PROXIES`, `WEBHOOK_ALLOWED_ORIGINS` -> `HTTP_ALLOWED_ORIGINS`, `WEBHOOK_RATE_LIMIT` -> `HTTP_RATE_LIMIT`, `WEBHOOK_RATE_WINDOW_MS` -> `HTTP_RATE_WINDOW_MS`, `WEBHOOK_TIMEOUT_MS` -> `HTTP_TIMEOUT_MS` (they govern every HTTP route, not only webhooks). `WEBHOOK_SECRET` and `WEBHOOK_ALLOW_UNSIGNED` are unchanged.
+- The `503` an HTTP route answers when no inbound authentication is configured now reads "API disabled: no inbound authentication is configured" on every route (it said "Events API disabled" even on `/mcp`, `/a2a`, `/api`).
+- A quiet `/events/stream` is no longer cut by the server socket timeout; streaming routes share one `ctx.keepOpen()` helper.
+- Copilot-delegated work: synthetic external agents (`copilot-<n>`) are never reported stale, skipped by `smart_assign`, or reclaimed; a signed `pull_request` webhook (opened / ready_for_review / closed) from the Copilot bot syncs the linked issue automatically when `COPILOT_AGENT_ENABLED` and `WEBHOOK_SECRET` are set.
 - A known path requested with an unsupported method now answers `405` with an `Allow` header (previously `404`); unknown `/events/*` paths still answer `404` only after authentication.
 
 ## [5.1.1] - 2026-11-05

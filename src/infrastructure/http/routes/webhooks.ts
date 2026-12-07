@@ -1,4 +1,6 @@
 import type * as http from "node:http";
+import { domainEventBus } from "../../../domain/events/DomainEventBus";
+import { copilotPullRequestEventOf } from "../../events/copilotPullRequest";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
 
 const MAX_DELIVERY_CACHE = 10_000;
@@ -81,6 +83,12 @@ export function webhookRoutes(deps: HttpRouteDeps): HttpRoute[] {
       const result = await webhookHandler.processWebhookEvent(webhookEvent);
 
       if (delivery) trackDelivery(delivery);
+
+      // The signature is verified: a Copilot PR may move its delegated task.
+      if (eventType === "pull_request") {
+        const copilotPr = copilotPullRequestEventOf(payload);
+        if (copilotPr) domainEventBus.publish(copilotPr);
+      }
 
       if (result.success) {
         if (result.events.length > 0) {

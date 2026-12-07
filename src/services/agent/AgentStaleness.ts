@@ -26,13 +26,26 @@ export function lastSeenAt(agent: Agent, heartbeat?: string): string {
   return heartbeat ?? agent.lastHeartbeat ?? agent.registeredAt;
 }
 
-/** True when the agent has not been heard from within `staleMs`. Any status can be stale. */
+/**
+ * True for workers that live outside this server (the Copilot coding agent's synthetic
+ * `copilot-<n>` agents). They cannot heartbeat, so their liveness is the GitHub PR state
+ * (CopilotWorkerService.sync), never a heartbeat window.
+ */
+export function isExternalWorker(agent: Agent): boolean {
+  return typeof agent.metadata?.external === "string";
+}
+
+/**
+ * True when the agent has not been heard from within `staleMs`. Any status can be stale,
+ * except external workers, which have no heartbeat to miss.
+ */
 export function isAgentStale(
   agent: Agent,
   now: number,
   staleMs: number,
   heartbeat?: string
 ): boolean {
+  if (isExternalWorker(agent)) return false;
   return now - new Date(lastSeenAt(agent, heartbeat)).getTime() > staleMs;
 }
 

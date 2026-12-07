@@ -14,12 +14,8 @@ import {
 import { AgentAssignmentService } from "../../../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
-import { AgentHeartbeatResolver } from "../../../../../services/agent/AgentHeartbeatResolver";
 import { AgentMetricsService } from "../../../../../services/agent/AgentMetricsService";
-import {
-  AgentQueryService,
-  type SwarmAgentStatus,
-} from "../../../../../services/agent/AgentQueryService";
+import type { SwarmAgentStatus } from "../../../../../services/agent/AgentQueryService";
 import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
 import { AgentRegistryCleanupService } from "../../../../../services/agent/AgentRegistryCleanupService";
 import { createConvergeEffects } from "../../../../../services/agent/ConvergenceEffects";
@@ -30,10 +26,13 @@ import {
   TaskDecompositionService,
 } from "../../../../../services/agent/TaskDecompositionService";
 import { WorkProductService } from "../../../../../services/agent/WorkProductService";
-import { ItemHeartbeatStore } from "../../../../agent/ItemHeartbeatStore";
 import { ProjectFieldSetup } from "../../../../agent/ProjectFieldSetup";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
-import { getSharedAgentStore } from "../../../shared-services";
+import {
+  getAgentQueryService,
+  getCopilotWorkerService,
+  getSharedAgentStore,
+} from "../../../shared-services";
 import { executeAddSubIssue } from "../../../sub-issue-tools";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction, projectList } from "../../shared/contract";
@@ -107,22 +106,6 @@ function reportOutcome<T>(
 const agentNotFound = (agentId: string): ActionOutcome =>
   failedOutcome("AGENT_NOT_FOUND", { data: { message: `Agent not found: ${agentId}` } });
 
-function queryService(): AgentQueryService {
-  const factory = createGitHubFactory();
-  const store = getSharedAgentStore();
-  const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
-  return new AgentQueryService({
-    factory,
-    store,
-    budgets: new AgentBudgetService(store),
-    heartbeats: new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)),
-    workProducts: new WorkProductStore(factory),
-    completedToday: () =>
-      new AgentMetricsService(factory, store, new WorkProductStore(factory)).getCompletedToday(),
-    reworkFeedback: (issueNumber) => checkout.getReworkFeedback(issueNumber),
-  });
-}
-
 /** The writes of a decomposition, on the configured repository. */
 function decomposeEffects(): DecomposeEffects {
   const factory = createGitHubFactory();
@@ -163,7 +146,7 @@ function decomposeEffects(): DecomposeEffects {
 export async function executeAgentManage(args: AgentManageArgs): Promise<unknown> {
   switch (args.action) {
     case "list": {
-      const page = await queryService().listAgentsPage(args);
+      const page = await getAgentQueryService().listAgentsPage(args);
       return projectList(page, args.view, agentSummary);
     }
 
@@ -204,12 +187,12 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "get_activity": {
-      const page = await queryService().activityPage(args);
+      const page = await getAgentQueryService().activityPage(args);
       return projectList(page, args.view, activitySummary);
     }
 
     case "list_work_products": {
-      const page = await queryService().listWorkProductsPage({
+      const page = await getAgentQueryService().listWorkProductsPage({
         issueNumber: Number(args.taskId),
         limit: args.limit,
         cursor: args.cursor,
@@ -370,7 +353,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "get_swarm_status": {
-      const status = await queryService().swarmStatus(args);
+      const status = await getAgentQueryService().swarmStatus(args);
       return okOutcome(
         { ...status, agents: projectList(status.agents, args.view, swarmSummary) },
         {
@@ -603,6 +586,70 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
 
     case "fleet_budget":
       return getBriefService().fleetBudget(args.projectId);
+
+    case "delegate_to_copilot": {
+      const result = await getCopilotWorkerService().delegate(Number(args.taskId), {
+        projectId: args.projectId,
+        baseRef: args.baseRef,
+        customInstructions: args.customInstructions,
+        dryRun: args.dryRun,
+      });
+      if (!result.ok) {
+        return failedOutcome(result.code, {
+          data: { message: result.message },
+          failures: result.failures,
+        });
+      }
+      const nextActions = result.dryRun
+        ? [
+            nextAction(
+              agentManageTool,
+              {
+                action: "delegate_to_copilot",
+                taskId: args.taskId,
+                ...(args.projectId ? { projectId: args.projectId } : {}),
+              },
+              `Claim #${args.taskId} and assign it to Copilot`
+            ),
+          ]
+        : [
+            nextAction(
+              agentManageTool,
+              { action: "copilot_status", taskId: args.taskId },
+              "Check Copilot's progress on the task"
+            ),
+          ];
+      return reportOutcome(
+        result,
+        result.sync?.failures ?? [],
+        "COPILOT_SYNC_PARTIAL",
+        nextActions
+      );
+    }
+
+    case "copilot_status": {
+      const result = await getCopilotWorkerService().status(Number(args.taskId));
+      if (!result.ok) {
+        return failedOutcome(result.code, { data: { message: result.message } });
+      }
+      return okOutcome(result.status, {
+        nextActions: result.status.pendingTransition
+          ? [
+              nextAction(
+                agentManageTool,
+                { action: "delegate_to_copilot", taskId: args.taskId },
+                `Sync: record Copilot's PR and ${
+                  result.status.pendingTransition === "submit_for_review"
+                    ? "move the task to review"
+                    : result.status.pendingTransition === "complete"
+                      ? "complete the task"
+                      : "release the task back to the pool"
+                }`
+              ),
+            ]
+          : [],
+      });
+    }
 
     default:
       return unknownAction("agent_manage", (args as { action: string }).action);

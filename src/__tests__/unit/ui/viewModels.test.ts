@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import {
+  budgetRows,
+  groupAttentionByAgent,
+  groupBlockers,
+  milestoneRows,
+} from "../../../../ui/src/lib/briefs";
+import { summarizeDigest, toInsightCards } from "../../../../ui/src/lib/digest";
+import { formatMinutes, humanize } from "../../../../ui/src/lib/format";
+import { hashFor, roleFromHash, visibleRoles } from "../../../../ui/src/lib/roles";
+import type { Insight } from "../../../domain/insights/types";
+
+const NOW = new Date("2026-03-10T12:00:00Z");
+const next = {
+  tool: "manage_issues",
+  args: { action: "get", issueNumber: 7 },
+  effect: "read" as const,
+  reason: "Read it",
+};
+
+function insight(over: Partial<Insight> = {}): Insight {
+  return {
+    id: "i1",
+    family: "flow_blockers",
+    type: "blocked_chain",
+    severity: "high",
+    score: 77.6,
+    headline: "Three issues are blocked behind #7",
+    evidence: [{ metric: "blocked_items", value: 3, threshold: 2, window: "7d" }],
+    subject: { kind: "issue", ref: "#7", title: "Callback" },
+    relatedSubjects: [{ kind: "issue", ref: "#8" }],
+    roles: ["pm"],
+    next: [next],
+    firstSeenAt: "2026-03-10T10:00:00Z",
+    ...over,
+  };
+}
+
+describe("attention cards", () => {
+  it("keeps the server's ranking and shows evidence and a copyable call", () => {
+    const [a, b] = toInsightCards([insight(), insight({ id: "i2", score: 90 })], NOW);
+    expect(a?.id).toBe("i1");
+    expect(b?.id).toBe("i2");
+    expect(a).toMatchObject({
+      score: 78,
+      family: "Flow blockers",
+      firstSeen: "2 h ago",
+      relatedCount: 1,
+    });
+    expect(a?.evidence).toEqual(["Blocked items: 3, limit 2, over 7d"]);
+    expect(JSON.parse(a?.actions[0]?.text ?? "")).toEqual({
+      name: "manage_issues",
+      arguments: { action: "get", issueNumber: 7 },
+    });
+  });
+
+  it("states acknowledgement and an active snooze, but not an expired one", () => {
+    const base = { by: "ana", at: "2026-03-10T09:00:00Z", scoreAtAck: 50, insightId: "i1" };
+    const [ack] = toInsightCards([insight({ ack: base })], NOW);
+    expect(ack?.status).toBe("Acknowledged by ana");
+    const snooze = { ...base, until: "2026-03-12T00:00:00Z", scoreAtSnooze: 50 };
+    expect(toInsightCards([insight({ snooze })], NOW)[0]?.status).toMatch(
+      /^Snoozed until Mar 12, 2026 by ana/
+    );
+    expect(
+      toInsightCards([insight({ snooze: { ...snooze, until: "2026-03-09T00:00:00Z" } })], NOW)[0]
+        ?.status
+    ).toBeUndefined();
+  });
+
+  it("never hides suppressed items silently", () => {
+    const s = summarizeDigest({
+      items: [insight(), insight({ id: "x", severity: "low" })],
+      suppressed: { count: 3, byType: { stalled_item: 2, throughput_drop: 1 } },
+    });
+    expect(s.bySeverity).toMatchObject({ high: 1, low: 1, critical: 0 });
+    expect(s.suppressedLine).toBe(
+      "3 lower-ranked or acknowledged items not shown (2 stalled item, 1 throughput drop)."
+    );
+    expect(
+      summarizeDigest({ items: [], suppressed: { count: 0, byType: {} } }).suppressedLine
+    ).toBeUndefined();
+  });
+});
+
+describe("brief view models", () => {
+  it("groups several attention reasons under one agent and de-duplicates its actions", () => {
+    const rows = groupAttentionByAgent([
+      { agentId: "a1", reason: "stale", detail: "no heartbeat", sinceMinutes: 47, next: [next] },
+      { agentId: "a1", reason: "blocked", detail: "waiting", next: [next] },
+      { agentId: "a2", reason: "budget_exhausted", detail: "out", next: [next] },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.reasons.map((r) => r.label)).toEqual(["Stale", "Blocked"]);
+    expect(rows[0]?.reasons[0]?.since).toBe("47 min");
+    expect(rows[0]?.actions).toHaveLength(1);
+  });
+
+  it("clamps the meter but keeps the true over-budget figure", () => {
+    const [row] = budgetRows({
+      owners: [
+        { agentId: "a", totalTokens: 100, usedTokens: 130, usagePercent: 130, state: "exhausted" },
+      ],
+    });
+    expect(row).toMatchObject({ meterPercent: 100, usageLabel: "130%", tone: "bad" });
+  });
+
+  it("orders release blockers the way they are cleared and drops empty groups", () => {
+    const groups = groupBlockers([
+      { kind: "open_issue", ref: "#1", reason: "open" },
+      { kind: "failing_ci", ref: "#2", reason: "red", next },
+    ]);
+    expect(groups.map((g) => g.kind)).toEqual(["failing_ci", "open_issue"]);
+    expect(groups[0]?.items[0]?.action?.tool).toBe("manage_issues");
+  });
+
+  it("describes overdue and late milestones in words", () => {
+    const [row] = milestoneRows([
+      {
+        milestone: { number: 4, title: "v2", dueOn: "2026-03-01T00:00:00Z" },
+        verdict: "off_track",
+        rationale: "late",
+        progress: { open: 5, closed: 5, percent: 50 },
+        daysOverdue: 9,
+        slipDays: 4,
+        projectedFinish: "2026-03-15T00:00:00Z",
+        nextActions: [],
+      },
+    ]);
+    expect(row).toMatchObject({
+      due: "Mar 1, 2026, 9 d overdue",
+      slip: "Projected Mar 15, 2026, 4 d late",
+      progress: "5 of 10 closed",
+    });
+  });
+});
+
+describe("formatting and routing", () => {
+  it("humanizes identifiers and durations", () => {
+    expect(humanize("AT_RISK")).toBe("At risk");
+    expect(formatMinutes(0.2)).toBe("under a minute");
+    expect(formatMinutes(95)).toBe("1 h 35 min");
+    expect(formatMinutes(3 * 24 * 60)).toBe("3 d");
+  });
+
+  it("offers only the roles the server lists and falls back to the first for an unknown route", () => {
+    const roles = visibleRoles(["worker", "reviewer", "exec"]);
+    expect(roles).toEqual(["exec", "reviewer"]);
+    expect(roleFromHash("#/reviewer", roles)).toBe("reviewer");
+    expect(roleFromHash("#/pm", roles)).toBe("exec");
+    expect(roleFromHash("", roles)).toBe("exec");
+    expect(roleFromHash("#/em", [])).toBeUndefined();
+    expect(hashFor("pm")).toBe("#/pm");
+  });
+});

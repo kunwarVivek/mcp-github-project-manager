@@ -344,6 +344,32 @@ const fleetBudget = defineAction({
     .passthrough(),
 });
 
+const delegateToCopilot = defineAction({
+  name: "delegate_to_copilot",
+  effect: "write",
+  summary:
+    "Assign an issue to the GitHub Copilot coding agent and claim it in the pool for agent copilot-<taskId>; on an issue already delegated, record Copilot's PR and move the task (ready PR to review, merged to done, closed back to the pool). Needs COPILOT_AGENT_ENABLED, a Copilot plan and a user token",
+  input: z.strictObject({
+    taskId: taskIdSchema,
+    projectId: projectIdSchema
+      .optional()
+      .describe("Project whose board holds the issue (narrows the claim lookup)"),
+    baseRef: z.string().min(1).optional().describe("Branch Copilot branches from"),
+    customInstructions: z.string().min(1).optional().describe("Extra instructions for Copilot"),
+    dryRun: dryRun("the claim and the assignment (still checks that Copilot is assignable)"),
+  }),
+  output: actionOutcomeSchema(payload),
+});
+
+const copilotStatus = defineAction({
+  name: "copilot_status",
+  effect: "read",
+  summary:
+    "Show where an issue stands with the Copilot coding agent: assigned, working, ready for review, merged or closed, the linked PR, and the task change a sync would make",
+  input: z.strictObject({ taskId: taskIdSchema }),
+  output: actionOutcomeSchema(payload),
+});
+
 export const agentManageTool = defineSpecTool("agent_manage", [
   listAgents,
   deregister,
@@ -366,6 +392,8 @@ export const agentManageTool = defineSpecTool("agent_manage", [
   cleanupRegistry,
   attention,
   fleetBudget,
+  delegateToCopilot,
+  copilotStatus,
 ] as const);
 
 export const agentManageSchema = agentManageTool.schema;

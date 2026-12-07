@@ -253,3 +253,29 @@ describe("AgentQueryService.swarmStatus", () => {
     expect(status.agents.pageInfo.hasMore).toBe(true);
   });
 });
+
+describe("external workers (Copilot) are never stale", () => {
+  const copilot = agent("copilot-42", {
+    status: "working",
+    currentTaskId: "42",
+    registeredAt: minutesAgo(5000),
+    metadata: { external: "copilot", issueNumber: 42 },
+  });
+
+  it("activity and swarm status do not flag a heartbeat-less Copilot agent as stale, but still flag a silent native agent", async () => {
+    const silent = agent("native", { status: "working", lastHeartbeat: minutesAgo(500) });
+    const { svc } = service([copilot, silent]);
+
+    const activity = await svc.activityPage({
+      includeOffline: true,
+      staleAfterMinutes: 30,
+      limit: 10,
+    });
+    const byId = new Map(activity.items.map((e) => [e.agent.id, e]));
+    expect(byId.get("copilot-42")?.isStale).toBe(false);
+    expect(byId.get("native")?.isStale).toBe(true);
+
+    const swarm = await svc.swarmStatus({ staleAfterMinutes: 30, limit: 10 });
+    expect(swarm.stale).toBe(1);
+  });
+});

@@ -23,8 +23,8 @@ vi.mock("../../../../env", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("../../../../env");
   return {
     ...actual,
-    WEBHOOK_RATE_LIMIT: 3,
-    WEBHOOK_RATE_WINDOW_MS: 60000,
+    HTTP_RATE_LIMIT: 3,
+    HTTP_RATE_WINDOW_MS: 60000,
   };
 });
 
@@ -141,19 +141,17 @@ describe("HttpServer hardening", () => {
     });
   });
 
-  describe("WEBHOOK_ALLOWED_ORIGINS wildcard", () => {
+  describe("HTTP_ALLOWED_ORIGINS wildcard", () => {
     it("refuses '*' when inbound auth is configured", () => {
       expect(() => build({ allowedOrigins: "*", credentialsConfigured: true })).toThrow(
-        /WEBHOOK_ALLOWED_ORIGINS="\*" is not allowed/
+        /HTTP_ALLOWED_ORIGINS="\*" is not allowed/
       );
     });
 
     it("allows '*' without credentials (dev mode), warns, and reflects '*'", async () => {
       const url = await start({ allowedOrigins: "*", credentialsConfigured: false });
 
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('WEBHOOK_ALLOWED_ORIGINS="*"')
-      );
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('HTTP_ALLOWED_ORIGINS="*"'));
       const res = await fetch(`${url}/health`, { headers: { Origin: "https://anywhere.example" } });
       await res.arrayBuffer();
       expect(res.status).toBe(200);

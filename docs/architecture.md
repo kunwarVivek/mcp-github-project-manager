@@ -9,7 +9,7 @@ MCP GitHub Project Manager follows Clean Architecture principles with clear sepa
 │                         MCP Layer                                │
 │  ┌──────────────┐ ┌────────────┐ ┌──────────────┐ ┌───────────┐ │
 │  │ 21 Compound  │ │ Resources  │ │ Req Handling  │ │ Graceful  │ │
-│  │ Tools (191   │ │            │ │              │ │ Shutdown  │ │
+│  │ Tools (193   │ │            │ │              │ │ Shutdown  │ │
 │  │ actions)     │ │            │ │              │ │           │ │
 │  └──────────────┘ └────────────┘ └──────────────┘ └───────────┘ │
 ├──────────────────────────────────────────────────────────────────┤
@@ -149,7 +149,7 @@ External integrations and technical concerns. 15 subdirectories:
 | Directory | Purpose |
 |-----------|---------|
 | `github/` | GitHub REST/GraphQL API integration — repositories, `GitHubRepositoryFactory` (`fromAuth`), `auth/` (`GitHubAuth`, `resolveGitHubAuth`: six-tier chain, App outranks tokens; OAuth device flow), `GitHubRequestExecutor` (the one retry + rate-limit path), `RateLimitManager` (proactive budgeting against `RATE_LIMIT_FLOOR`), error handling |
-| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
+| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->193<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
 | `cache/` | In-memory caching with TTL and LRU eviction (`ResourceCache`), persistence adapter |
 | `resilience/` | `CircuitBreakerService` and `AIResiliencePolicy` (circuit breaker, timeout and retry around AI provider calls) — GitHub calls are retried by `GitHubRequestExecutor`, not here |
 | `events/` | Webhook handling (`GitHubWebhookHandler`), `EventStore` with persistence, `EventSubscriptionManager` |
@@ -280,7 +280,7 @@ console.log(issue.labels);       // string[]
 Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 (2026-07-28 spec):
 
-- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
+- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->193<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
 - **Progressive disclosure** — `discover_tools` meta-tool lets agents explore available actions and schemas at runtime
 - **Capability profiles** — the `MCP_TOOL_GROUPS` env var selects which compound tool **groups** are exposed (default: `all`); only `discover_tools` is always exposed
 - **Resources** — 6 registered resources (github://config, github://projects, github://sprints/current, github://milestones, github://agents, github://tools)
@@ -673,7 +673,7 @@ Each role also accepts `AI_<ROLE>_PROVIDER`, `AI_<ROLE>_API_KEY` and
 | `HTTP_HOST` | `127.0.0.1` | Interface the HTTP server binds (loopback by default) |
 | `EVENTS_AUTH_TOKEN` | — | Bearer token required on `/events/*` (503 when unset, unless `EVENTS_ALLOW_UNAUTHENTICATED=true`) |
 | `HTTP_TRUSTED_PROXIES` | — | Comma-separated proxy IPs whose `X-Forwarded-For` is trusted |
-| `WEBHOOK_TIMEOUT_MS` | `5000` | Webhook processing timeout |
+| `HTTP_TIMEOUT_MS` | `5000` | HTTP socket timeout (streaming routes lift it) |
 | `SSE_ENABLED` | `true` | Enable Server-Sent Events endpoint |
 | `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |
 | `MAX_EVENTS_IN_MEMORY` | `1000` | Max events held in memory |
@@ -716,7 +716,7 @@ See [CONFIGURATION.md](CONFIGURATION.md) for full details.
 ## Compound Tool Architecture
 
 The MCP server uses progressive disclosure to reduce tool-selection overhead
-for AI agents: <!-- count:actions -->191<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
+for AI agents: <!-- count:actions -->193<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
 an `action` parameter.
 
 ```

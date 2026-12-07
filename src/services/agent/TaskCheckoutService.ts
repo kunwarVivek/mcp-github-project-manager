@@ -40,6 +40,7 @@ import { AgentBudgetService } from "./AgentBudgetService";
 import type { AgentContextService } from "./AgentContextService";
 import { AgentFieldProvisioner, AgentFieldProvisioningError } from "./AgentFieldProvisioner";
 import { AgentHeartbeatResolver, claimantChain } from "./AgentHeartbeatResolver";
+import { isExternalWorker } from "./AgentStaleness";
 
 /** Milliseconds since `iso`; `Infinity` when absent or unparsable (nothing proves it is recent). */
 function ageMs(iso: string | undefined, now: number): number {
@@ -1176,6 +1177,7 @@ export class TaskCheckoutService {
       const candidates = agents.filter(
         (a) =>
           a.currentTaskId &&
+          !isExternalWorker(a) &&
           a.status !== "needs_review" &&
           a.lastHeartbeat &&
           ageMs(a.lastHeartbeat, now) >= timeoutMs

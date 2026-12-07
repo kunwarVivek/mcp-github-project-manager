@@ -1,0 +1,28 @@
+.page__head {
+  margin-bottom: var(--space-xl);
+}
+.page__title {
+  font-size: var(--text-2xl);
+  line-height: 1.2;
+}
+.page__summary {
+  margin-top: var(--space-2xs);
+  color: var(--color-ink-2);
+  max-width: 62ch;
+}
+.page__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xl) var(--space-xl);
+}
+@media (min-width: 64rem) {
+  .page__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .page__wide {
+    grid-column: 1 / -1;
+  }
+}
+.page__wide {
+  min-width: 0;
+}

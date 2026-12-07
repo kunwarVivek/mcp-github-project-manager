@@ -11,6 +11,7 @@ import type { AgentBudgetService } from "./AgentBudgetService";
 import {
   DEFAULT_STALE_AFTER_MINUTES,
   isAgentStale,
+  isExternalWorker,
   lastSeenAt,
   staleThresholdMs,
 } from "./AgentStaleness";
@@ -169,7 +170,12 @@ export class AgentAssignmentService {
       if (options.roleFilter && agent.role !== options.roleFilter) continue;
       const skip = (reason: AssignSkipReason, detail: string) =>
         skippedAgents.push({ agentId: agent.id, agentName: agent.name, reason, detail });
-      if (agent.status !== "idle") {
+      if (isExternalWorker(agent)) {
+        skip(
+          "not_idle",
+          `external worker (${agent.metadata?.external}) is assigned through GitHub`
+        );
+      } else if (agent.status !== "idle") {
         skip("not_idle", `status is ${agent.status}`);
       } else if (isAgentStale(agent, now, staleMs)) {
         skip("stale", `last heard from ${lastSeenAt(agent)}, older than the stale window`);

@@ -1,16 +1,25 @@
 import {
   assessMilestoneHealth,
   assessSprintHealth,
+  type BriefEnvelope,
   type BudgetOwnerInput,
   budgetState,
   buildReleaseReadiness,
   composeStatusBody,
+  type FleetBudgetBrief,
   type HealthVerdict,
   type MilestoneHealth,
+  type MilestoneHealthBrief,
+  type PlanExclusion,
   previewSprintPlan,
   type ReleaseBlocker,
+  type ReleaseReadinessBrief,
   type SprintHealth,
+  type SprintHealthBrief,
+  type SprintPlanPreviewBrief,
+  type StatusUpdateDraftBrief,
   type SwarmAttention,
+  type SwarmAttentionBrief,
   suggestProjectStatus,
   summarizeFleetBudget,
 } from "../../domain/briefs";
@@ -37,19 +46,7 @@ import {
   sizeOf,
   snapshotCaveats,
 } from "./helpers";
-import type {
-  BriefEnvelope,
-  BriefServiceOptions,
-  FleetBudgetBrief,
-  MilestoneHealthBrief,
-  PlanExclusion,
-  ReleaseReadinessBrief,
-  SnapshotSource,
-  SprintHealthBrief,
-  SprintPlanPreviewBrief,
-  StatusUpdateDraftBrief,
-  SwarmAttentionBrief,
-} from "./types";
+import type { BriefServiceOptions, SnapshotSource } from "./types";
 
 export const DEFAULT_THROUGHPUT_WINDOW_DAYS = 14;
 const DEFAULT_WARNING_FRACTION = 0.8;

@@ -457,3 +457,43 @@ export class TaskReclaimedEvent extends DomainEvent<TaskReclaimedEventData> {
     );
   }
 }
+
+// =============================================================================
+// External worker events
+// =============================================================================
+
+/** Pull-request actions that can move a Copilot-delegated task. */
+export type CopilotPullRequestAction = "opened" | "ready_for_review" | "closed";
+
+/**
+ * Data for CopilotPullRequestEvent
+ */
+export interface CopilotPullRequestEventData {
+  action: CopilotPullRequestAction;
+  /** `owner/repo` the pull request belongs to. */
+  repository: string;
+  prNumber: number;
+  /** Issues the pull request body links with a closing keyword (`Fixes #42`). */
+  issueNumbers: number[];
+}
+
+/**
+ * Event emitted when the Copilot coding agent opens, readies or closes a pull
+ * request (from a signed GitHub webhook). Subscribers sync the linked issue's task.
+ */
+export class CopilotPullRequestEvent extends DomainEvent<CopilotPullRequestEventData> {
+  public readonly eventType = "CopilotPullRequest";
+  public readonly resourceType = ResourceType.ISSUE;
+
+  constructor(
+    aggregateId: string,
+    data: CopilotPullRequestEventData,
+    causedBy: string = "github-webhook"
+  ) {
+    super(aggregateId, data, causedBy);
+  }
+
+  static create(data: CopilotPullRequestEventData): CopilotPullRequestEvent {
+    return new CopilotPullRequestEvent(`${data.repository}#${data.prNumber}`, data);
+  }
+}

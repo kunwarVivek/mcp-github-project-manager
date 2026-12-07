@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
 COPY src/ ./src/
+COPY ui/ ./ui/
 COPY tsconfig.json tsconfig.build.json ./
 COPY scripts/fix-imports.js ./scripts/
 

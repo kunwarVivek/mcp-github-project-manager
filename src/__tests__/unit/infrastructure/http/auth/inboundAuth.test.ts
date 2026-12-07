@@ -134,7 +134,7 @@ describe("inbound HTTP authentication", () => {
 
   async function startServer(
     authenticator?: InboundAuthenticator,
-    options: { enableSSE?: boolean; webhookValid?: boolean } = {}
+    options: { enableSSE?: boolean; webhookValid?: boolean; timeout?: number } = {}
   ): Promise<{ url: string; webhookHandler: { validateSignature: ReturnType<typeof vi.fn> } }> {
     const webhookHandler = {
       validateSignature: vi.fn(async () => options.webhookValid ?? true),
@@ -171,7 +171,7 @@ describe("inbound HTTP authentication", () => {
       webhookHandler as unknown as GitHubWebhookHandler,
       subscriptionManager as unknown as EventSubscriptionManager,
       eventStore as unknown as EventStore,
-      { port: 0, enableSSE: options.enableSSE ?? false },
+      { port: 0, enableSSE: options.enableSSE ?? false, timeout: options.timeout },
       logger,
       undefined,
       authenticator
@@ -186,7 +186,7 @@ describe("inbound HTTP authentication", () => {
   });
 
   describe("fail-closed default", () => {
-    it("answers every /events/* route with 503 'Events API disabled' and no Bearer challenge", async () => {
+    it("answers every /events/* route with 503 'API disabled' and no Bearer challenge", async () => {
       const { url } = await startServer();
       const routes: Array<[string, string]> = [
         ["GET", "/events/stream"],
@@ -200,7 +200,7 @@ describe("inbound HTTP authentication", () => {
         const res = await fetch(`${url}${path}`, { method });
         expect(res.status, `${method} ${path}`).toBe(503);
         expect(res.headers.get("www-authenticate"), `${method} ${path}`).toBeNull();
-        expect(await res.text()).toContain("Events API disabled");
+        expect(await res.text()).toContain("API disabled: no inbound authentication is configured");
       }
     });
 
@@ -585,6 +585,28 @@ describe("inbound HTTP authentication", () => {
         // Real socket behaviour: a short real wait is the only way to observe "still open".
         new Promise<string>((resolve) => setTimeout(() => resolve("open"), 300)),
       ]);
+      expect(outcome).toBe("open");
+      controller.abort();
+    });
+
+    it("keeps a quiet /events/stream open past the server's socket timeout", async () => {
+      const authenticator = createInboundAuthenticator(
+        { sharedToken: () => SHARED_TOKEN, allowUnauthenticated: false },
+        logger
+      );
+      const { url } = await startServer(authenticator, { enableSSE: true, timeout: 100 });
+      const controller = new AbortController();
+      const res = await fetch(`${url}/events/stream`, {
+        headers: { Authorization: `Bearer ${SHARED_TOKEN}` },
+        signal: controller.signal,
+      });
+      const reader = res.body?.getReader();
+      await reader?.read(); // "connected" frame
+      const outcome = await Promise.race([
+        reader?.read().then((r) => (r.done ? "destroyed" : "frame")),
+        // Real socket behaviour: 4x the 100 ms socket timeout with no traffic.
+        new Promise<string>((resolve) => setTimeout(() => resolve("open"), 400)),
+      ]).catch(() => "destroyed");
       expect(outcome).toBe("open");
       controller.abort();
     });

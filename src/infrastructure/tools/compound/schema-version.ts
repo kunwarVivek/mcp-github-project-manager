@@ -20,7 +20,7 @@ export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   ai_analyze: "3.1.0",
   ai_plan: "3.0.0",
   agent_work: "3.0.1",
-  agent_manage: "3.0.1",
+  agent_manage: "3.1.0",
   system: "3.0.0",
   discover_tools: "1.1.0",
   manage_branches: "2.1.0",

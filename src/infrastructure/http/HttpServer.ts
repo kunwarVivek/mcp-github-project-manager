@@ -1,17 +1,19 @@
 import * as http from "node:http";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   EVENTS_ALLOW_UNAUTHENTICATED,
   getSecret,
+  HTTP_ALLOWED_ORIGINS,
   HTTP_HOST,
   HTTP_PORT,
+  HTTP_RATE_LIMIT,
+  HTTP_RATE_WINDOW_MS,
+  HTTP_TIMEOUT_MS,
   HTTP_TRUSTED_PROXIES,
   OAUTH_ISSUER,
   SSE_ENABLED,
-  WEBHOOK_ALLOWED_ORIGINS,
-  WEBHOOK_RATE_LIMIT,
-  WEBHOOK_RATE_WINDOW_MS,
-  WEBHOOK_TIMEOUT_MS,
 } from "../../env";
+import type { DashboardApi } from "../dashboard/DashboardApi";
 import type { EventStore } from "../events/EventStore";
 import type { EventSubscriptionManager } from "../events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../events/GitHubWebhookHandler";
@@ -26,6 +28,8 @@ import {
   type InboundAuthRejected,
   NO_AUTHENTICATOR_REASON,
 } from "./auth/InboundAuthenticator";
+import type { A2aConfig } from "./routes/a2a";
+import type { AguiConfig } from "./routes/agui-hub";
 import { buildRoutes } from "./routes/index";
 import { resolveRoute } from "./routes/router";
 import { SseHub } from "./routes/sse-hub";
@@ -39,7 +43,7 @@ export interface HttpServerOptions {
   host: string;
   enableSSE: boolean;
   timeout: number;
-  /** Raw `WEBHOOK_ALLOWED_ORIGINS` value. Defaults to the env setting. */
+  /** Raw `HTTP_ALLOWED_ORIGINS` value. Defaults to the env setting. */
   allowedOrigins: string;
   /**
    * Whether inbound credentials (EVENTS_AUTH_TOKEN or OAUTH_ISSUER) are
@@ -54,6 +58,14 @@ export interface HttpServerOptions {
    * `inboundAuth` is injected; an injected authenticator carries its own opt-out.
    */
   allowUnauthenticatedEvents: boolean;
+  /** Builds a fresh MCP server per `POST /mcp` request; absent = remote MCP is not mounted. */
+  mcpServerFactory?: () => McpServer;
+  /** Read model behind `/api/v1`; absent = the dashboard JSON API is not mounted. */
+  dashboardApi?: DashboardApi;
+  /** AG-UI dashboard stream (`POST /agui`); absent = the endpoint is not mounted. */
+  agui?: AguiConfig;
+  /** A2A v1 adapter (agent card + `POST /a2a`); absent = not mounted. */
+  a2a?: A2aConfig;
   /** Feature routes appended after the built-in list in `routes/index.ts`. */
   extraRoutes: HttpRoute[];
 }
@@ -95,8 +107,8 @@ export class HttpServer {
       port: options?.port ?? HTTP_PORT,
       host: options?.host || HTTP_HOST,
       enableSSE: options?.enableSSE ?? SSE_ENABLED,
-      timeout: options?.timeout || WEBHOOK_TIMEOUT_MS,
-      allowedOrigins: options?.allowedOrigins ?? WEBHOOK_ALLOWED_ORIGINS,
+      timeout: options?.timeout || HTTP_TIMEOUT_MS,
+      allowedOrigins: options?.allowedOrigins ?? HTTP_ALLOWED_ORIGINS,
       credentialsConfigured:
         options?.credentialsConfigured ?? Boolean(getSecret("EVENTS_AUTH_TOKEN") || OAUTH_ISSUER),
       trustedProxies:
@@ -107,20 +119,24 @@ export class HttpServer {
       allowUnauthenticatedEvents:
         options?.allowUnauthenticatedEvents ?? EVENTS_ALLOW_UNAUTHENTICATED,
       extraRoutes: options?.extraRoutes ?? [],
+      mcpServerFactory: options?.mcpServerFactory,
+      dashboardApi: options?.dashboardApi,
+      agui: options?.agui,
+      a2a: options?.a2a,
     };
 
     // Fail fast on misconfiguration that would silently weaken security.
     if (this.options.allowedOrigins.trim() === "*") {
       if (this.options.credentialsConfigured) {
         throw new Error(
-          'WEBHOOK_ALLOWED_ORIGINS="*" is not allowed while inbound authentication ' +
+          'HTTP_ALLOWED_ORIGINS="*" is not allowed while inbound authentication ' +
             "(EVENTS_AUTH_TOKEN or OAUTH_ISSUER) is configured: a wildcard origin combined " +
             "with credentials lets any website call the authenticated API. " +
             "List the exact origins instead (comma-separated)."
         );
       }
       this.logger.warn(
-        'WEBHOOK_ALLOWED_ORIGINS="*" allows every website to call this server from a browser. ' +
+        'HTTP_ALLOWED_ORIGINS="*" allows every website to call this server from a browser. ' +
           "Acceptable only for trusted local/dev use; list exact origins in production."
       );
     }
@@ -145,6 +161,10 @@ export class HttpServer {
       enableSSE: this.options.enableSSE,
       logger: this.logger,
       securityLog: this.securityLog,
+      mcpServerFactory: this.options.mcpServerFactory,
+      dashboardApi: this.options.dashboardApi,
+      agui: this.options.agui,
+      a2a: this.options.a2a,
       getServerStatus: () => this.getStatus(),
     };
     this.routes = [...buildRoutes(deps), ...this.options.extraRoutes];
@@ -283,6 +303,7 @@ export class HttpServer {
         auth: accepted,
         allowedOrigin: this.resolveAllowedOrigin(req),
         readBody: () => this.readRequestBody(req),
+        keepOpen: () => req.socket.setTimeout(0),
         json: (status, data) => this.sendJSONResponse(res, status, data),
         error: (status, message) => this.sendErrorResponse(res, status, message),
       };
@@ -348,7 +369,7 @@ export class HttpServer {
       this.sendErrorResponse(
         res,
         503,
-        "Events API disabled: EVENTS_AUTH_TOKEN or OAUTH_ISSUER is not configured"
+        "API disabled: no inbound authentication is configured (set EVENTS_AUTH_TOKEN or OAUTH_ISSUER)"
       );
       return;
     }
@@ -389,7 +410,7 @@ export class HttpServer {
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
       res.setHeader(
         "Access-Control-Allow-Headers",
-        "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery"
+        "Content-Type, Authorization, Accept, MCP-Protocol-Version, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery"
       );
       res.setHeader("Vary", "Origin");
     } else if (req.headers.origin) {
@@ -455,8 +476,8 @@ export class HttpServer {
    */
   private isRateLimited(ip: string): boolean {
     const now = Date.now();
-    const limit = WEBHOOK_RATE_LIMIT;
-    const window = WEBHOOK_RATE_WINDOW_MS;
+    const limit = HTTP_RATE_LIMIT;
+    const window = HTTP_RATE_WINDOW_MS;
     const entry = this.rateLimitMap.get(ip);
     if (!entry || now - entry.windowStart >= window) {
       if (!entry && this.rateLimitMap.size >= HttpServer.MAX_RATE_LIMIT_ENTRIES) {
@@ -476,7 +497,7 @@ export class HttpServer {
   /** Drop every rate-limit window that has already expired. */
   private evictExpiredRateLimits(now = Date.now()): void {
     for (const [ip, entry] of this.rateLimitMap) {
-      if (now - entry.windowStart >= WEBHOOK_RATE_WINDOW_MS) {
+      if (now - entry.windowStart >= HTTP_RATE_WINDOW_MS) {
         this.rateLimitMap.delete(ip);
       }
     }
@@ -486,7 +507,7 @@ export class HttpServer {
     this.stopRateLimitSweep();
     this.rateLimitSweepTimer = setInterval(
       () => this.evictExpiredRateLimits(),
-      WEBHOOK_RATE_WINDOW_MS
+      HTTP_RATE_WINDOW_MS
     );
     this.rateLimitSweepTimer.unref();
   }

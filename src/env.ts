@@ -298,6 +298,9 @@ export const SYNC_RESOURCES = getOptionalConfigValue(
 export const AGENT_RECLAIM_ENABLED = getBooleanConfigValue("AGENT_RECLAIM_ENABLED", true);
 export const AGENT_RECLAIM_INTERVAL_MS = getNumericConfigValue("AGENT_RECLAIM_INTERVAL_MS", 300000); // 5 min; 0 = disabled
 export const AGENT_STALE_AFTER_MINUTES = getNumericConfigValue("AGENT_STALE_AFTER_MINUTES", 30);
+// Copilot coding agent as an external worker: agent_manage delegate_to_copilot / copilot_status.
+// Off by default; when off both actions refuse with COPILOT_DISABLED.
+export const COPILOT_AGENT_ENABLED = getBooleanConfigValue("COPILOT_AGENT_ENABLED", false);
 
 // Event system configuration
 export const WEBHOOK_SECRET = getOptionalConfigValue("WEBHOOK_SECRET", "");
@@ -307,6 +310,32 @@ export const WEBHOOK_SECRET = getOptionalConfigValue("WEBHOOK_SECRET", "");
 export const WEBHOOK_ALLOW_UNSIGNED = getBooleanConfigValue("WEBHOOK_ALLOW_UNSIGNED", false);
 export const HTTP_PORT = getNumericConfigValue("HTTP_PORT", 3001);
 export const SSE_ENABLED = getBooleanConfigValue("SSE_ENABLED", true);
+// Remote MCP: serve the same tools over stateless Streamable HTTP at POST /mcp on the
+// HTTP listener (inbound auth required). Off by default; starts the HTTP server.
+export const MCP_HTTP_ENABLED = getBooleanConfigValue("MCP_HTTP_ENABLED", false);
+// AG-UI: stream dashboard state (snapshot, JSON Patch deltas, domain events) to a UI at
+// POST /agui on the HTTP listener (inbound auth required). Off by default; starts the HTTP server.
+export const AGUI_ENABLED = getBooleanConfigValue("AGUI_ENABLED", false);
+// Events arriving within this window share one state recomputation (ms).
+export const AGUI_DEBOUNCE_MS = getNumericConfigValue("AGUI_DEBOUNCE_MS", 500);
+// While someone watches, recompute at this period even without events (ms). 0 = events only.
+export const AGUI_REFRESH_MS = getNumericConfigValue("AGUI_REFRESH_MS", 0);
+// SSE keep-alive comment period (ms).
+export const AGUI_KEEPALIVE_MS = getNumericConfigValue("AGUI_KEEPALIVE_MS", 15000);
+// Events buffered for a slow viewer before it is resynchronized with a fresh snapshot.
+export const AGUI_MAX_QUEUE = getNumericConfigValue("AGUI_MAX_QUEUE", 100);
+// A2A v1 server adapter: publishes /.well-known/agent-card.json (public) and POST /a2a (JSON-RPC,
+// inbound auth) over the task pool. Off by default; starts the HTTP server. Needs A2A_PROJECT_ID.
+export const A2A_ENABLED = getBooleanConfigValue("A2A_ENABLED", false);
+// The GitHub Project (v2 node id, `PVT_...`) whose items are the A2A task pool.
+export const A2A_PROJECT_ID = getOptionalConfigValue("A2A_PROJECT_ID", "");
+// Label put on every issue created through A2A SendMessage.
+export const A2A_TASK_LABEL = getOptionalConfigValue("A2A_TASK_LABEL", "a2a");
+// Public base URL of this server, published in the agent card (default http://HTTP_HOST:HTTP_PORT).
+export const A2A_PUBLIC_URL = getOptionalConfigValue("A2A_PUBLIC_URL", "");
+// Dashboard: the read-only JSON API under /api/v1 (and /ui when the UI is built) on the HTTP
+// listener, inbound auth required. Off by default; starts the HTTP server.
+export const DASHBOARD_ENABLED = getBooleanConfigValue("DASHBOARD_ENABLED", false);
 export const EVENT_RETENTION_DAYS = getNumericConfigValue("EVENT_RETENTION_DAYS", 7);
 export const MAX_EVENTS_IN_MEMORY = getNumericConfigValue("MAX_EVENTS_IN_MEMORY", 1000);
 // Preventive push: every INSIGHT_PUSH_INTERVAL_MS the server recomputes insights and publishes
@@ -315,10 +344,10 @@ export const INSIGHT_PUSH_INTERVAL_MS = getNumericConfigValue("INSIGHT_PUSH_INTE
 // The GitHub Project (v2 node id, `PVT_...`) whose insights the preventive push watches.
 // Without it the push stays off even when INSIGHT_PUSH_INTERVAL_MS > 0.
 export const INSIGHT_PROJECT_ID = getOptionalConfigValue("INSIGHT_PROJECT_ID", "");
-export const WEBHOOK_TIMEOUT_MS = getNumericConfigValue("WEBHOOK_TIMEOUT_MS", 5000);
-export const WEBHOOK_ALLOWED_ORIGINS = getOptionalConfigValue("WEBHOOK_ALLOWED_ORIGINS", "");
-export const WEBHOOK_RATE_LIMIT = getNumericConfigValue("WEBHOOK_RATE_LIMIT", 100);
-export const WEBHOOK_RATE_WINDOW_MS = getNumericConfigValue("WEBHOOK_RATE_WINDOW_MS", 60000);
+export const HTTP_TIMEOUT_MS = getNumericConfigValue("HTTP_TIMEOUT_MS", 5000);
+export const HTTP_ALLOWED_ORIGINS = getOptionalConfigValue("HTTP_ALLOWED_ORIGINS", "");
+export const HTTP_RATE_LIMIT = getNumericConfigValue("HTTP_RATE_LIMIT", 100);
+export const HTTP_RATE_WINDOW_MS = getNumericConfigValue("HTTP_RATE_WINDOW_MS", 60000);
 // Network exposure: the HTTP server binds loopback by default. Set HTTP_HOST=0.0.0.0
 // (or a specific interface) explicitly to accept external traffic, e.g. GitHub webhook
 // deliveries or remote SSE clients.

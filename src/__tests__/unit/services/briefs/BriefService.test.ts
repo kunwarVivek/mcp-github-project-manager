@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SwarmAttentionBrief } from "../../../../domain/briefs";
 import { NextActionSchema } from "../../../../domain/contract/actions";
 import { ValidationError } from "../../../../domain/errors";
 import { type ProjectSnapshot, ProjectSnapshotSchema } from "../../../../domain/insights/snapshot";
@@ -9,7 +10,7 @@ import {
   specTools,
 } from "../../../../infrastructure/tools/compound/tools";
 import { BriefService } from "../../../../services/briefs/BriefService";
-import type { BriefServiceOptions, SwarmAttentionBrief } from "../../../../services/briefs/types";
+import type { BriefServiceOptions } from "../../../../services/briefs/types";
 
 const NOW = new Date("2026-12-07T12:00:00Z");
 const DAY = 86_400_000;
