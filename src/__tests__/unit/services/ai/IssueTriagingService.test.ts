@@ -1,644 +1,268 @@
 import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
-import type { IssueService } from "../../../../services/IssueService";
-import { IssueTriagingService } from "../../../../services/IssueTriagingService";
-import type { ProjectLinkingService } from "../../../../services/ProjectLinkingService";
-import { ProjectManagementService } from "../../../../services/ProjectManagementService";
-import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
+import type { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
+import type { AIServiceError } from "../../../../services/ai/context/response-meta";
+import {
+  IssueTriagingService,
+  MAX_TRIAGE_BATCH,
+  TRIAGED_LABEL,
+} from "../../../../services/IssueTriagingService";
+import {
+  type FakePMS,
+  fakeFactory,
+  fakePMS,
+  label,
+  makeIssue,
+  modelResult,
+} from "./context/harness";
 
-// Mock the AI service factory
-vi.mock("../../../../services/ai/AIServiceFactory", () => {
-  const mockFactory = {
-    getMainModel: vi.fn(),
-    getFallbackModel: vi.fn(),
-    getModel: vi.fn(),
-    getBestAvailableModel: vi.fn(),
-    getPRDModel: vi.fn(),
-    getResearchModel: vi.fn(),
-  };
+vi.mock("ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("ai")>()),
+  generateText: vi.fn(),
+}));
+
+const generate = generateText as unknown as Mock;
+
+function triage(
+  actions: Array<{ type: string; value: string }> = [{ type: "label", value: "bug" }]
+) {
   return {
-    AIServiceFactory: {
-      getInstance: vi.fn().mockReturnValue(mockFactory),
-    },
+    classification: { category: "bug", priority: "high", actionable: true },
+    actions: actions.map((a) => ({ ...a, description: `${a.type} it` })),
+    reasoning: "reproducible crash",
   };
+}
+
+const params = (over: Record<string, unknown> = {}) => ({
+  projectId: "P",
+  issueId: "I_node_1",
+  issueNumber: 1,
+  issueTitle: "Crash",
+  ...over,
 });
 
-// Mock the ai package
-vi.mock("ai", () => ({
-  generateText: vi.fn(),
-  Output: {
-    object: ({ schema }: { schema: unknown }) => ({ schema }),
-    array: ({ element }: { element: unknown }) => ({ element }),
-  },
-}));
-
-// Mock ProjectManagementService
-vi.mock("../../../../services/ProjectManagementService", () => ({
-  ProjectManagementService: vi.fn().mockImplementation(function () {
-    return {
-      listProjectItems: vi.fn(),
-      updateProjectItem: vi.fn(),
-      createIssue: vi.fn(),
-      listIssues: vi.fn().mockResolvedValue([]),
-      updateIssue: vi.fn().mockResolvedValue({}),
-      createIssueComment: vi
-        .fn()
-        .mockResolvedValue({ id: 1, body: "", user: "", createdAt: "", updatedAt: "" }),
-    };
-  }),
-}));
-
 describe("IssueTriagingService", () => {
-  let service: IssueTriagingService;
-  let mockAIService: { modelId: string; provider: string };
-  let mockProjectService: {
-    listProjectItems: Mock;
-    updateProjectItem: Mock;
-    listIssues: Mock;
-    updateIssue: Mock;
-    createIssueComment: Mock;
-  };
+  let fake: FakePMS;
+  const make = (factory = fakeFactory()) =>
+    new IssueTriagingService(factory as unknown as AIServiceFactory, fake.pms);
 
   beforeEach(() => {
-    vi.clearAllMocks();
-    vi.resetAllMocks();
-
-    // Mock AI service - just needs to be a valid model object
-    mockAIService = {
-      modelId: "test-model",
-      provider: "test-provider",
-    };
-
-    // Mock AIServiceFactory
-    const mockFactory = {
-      getMainModel: vi.fn().mockReturnValue(mockAIService),
-      getFallbackModel: vi.fn().mockReturnValue(mockAIService),
-      getModel: vi.fn().mockReturnValue(mockAIService),
-      getBestAvailableModel: vi.fn().mockReturnValue(mockAIService),
-      getPRDModel: vi.fn().mockReturnValue(mockAIService),
-      getResearchModel: vi.fn().mockReturnValue(mockAIService),
-    };
-
-    (AIServiceFactory.getInstance as Mock).mockReturnValue(mockFactory);
-
-    // Mock ProjectManagementService methods
-    mockProjectService = {
-      listProjectItems: vi.fn().mockResolvedValue([
-        { contentId: "issue-1", contentType: "issue" },
-        { contentId: "issue-2", contentType: "issue" },
-      ]),
-      updateProjectItem: vi.fn(),
-      listIssues: vi.fn().mockResolvedValue([]),
-      updateIssue: vi.fn().mockResolvedValue({}),
-      createIssueComment: vi
-        .fn()
-        .mockResolvedValue({ id: 1, body: "", user: "", createdAt: "", updatedAt: "" }),
-    };
-
-    (ProjectManagementService as Mock).mockImplementation(() => mockProjectService);
-
-    // Use the mock project service directly since ProjectManagementService is mocked
-    // This avoids TypeScript errors from the new 7-argument constructor signature
-    service = new IssueTriagingService(
-      AIServiceFactory.getInstance(),
-      partialFake<ProjectManagementService>({
-        linking: partialFake<ProjectLinkingService>({
-          listProjectItems: mockProjectService.listProjectItems,
-        }),
-        issues: partialFake<IssueService>({
-          listIssues: mockProjectService.listIssues,
-          updateIssue: mockProjectService.updateIssue,
-          createIssueComment: mockProjectService.createIssueComment,
-        }),
-      })
-    );
+    generate.mockReset();
+    fake = fakePMS({ issues: [makeIssue(1, { title: "Crash on save", labels: ["needs-info"] })] });
+    fake.labels.listLabels.mockResolvedValue([
+      label("bug"),
+      label("needs-info"),
+      label(TRIAGED_LABEL),
+    ]);
   });
 
   describe("triageIssue", () => {
-    it("should triage a critical bug correctly", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "bug",
-          priority: "critical",
-          severity: "high",
-          actionable: true,
-        },
-        actions: [
-          {
-            type: "add_label",
-            description: "Add critical bug label",
-            value: "critical-bug",
-            applied: false,
-          },
-          {
-            type: "set_priority",
-            description: "Set priority to critical",
-            value: "critical",
-            applied: false,
-          },
-          {
-            type: "assign_milestone",
-            description: "Assign to current sprint",
-            value: "Sprint 5",
-            applied: false,
-          },
-        ],
-        reasoning: "Critical security vulnerability affecting production users",
-      };
+    it("grounds the prompt on the real label catalog and the issue's own record", async () => {
+      generate.mockResolvedValue(modelResult(triage()));
 
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
+      await make().triageIssue(params());
 
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-critical",
-        issueNumber: 100,
-        issueTitle: "SQL Injection vulnerability in search",
-        issueDescription: "User input not sanitized in search endpoint",
-      });
-
-      expect(result.issueId).toBe("issue-critical");
-      expect(result.classification.category).toBe("bug");
-      expect(result.classification.priority).toBe("critical");
-      expect(result.classification.severity).toBe("high");
-      expect(result.actions).toHaveLength(3);
-      expect(result.actions[0].type).toBe("add_label");
-      expect(result.actions[0].applied).toBe(false);
-      expect(result.reasoning).toBeDefined();
-      expect(generateText).toHaveBeenCalledTimes(1);
+      const prompt = generate.mock.calls[0][0].prompt as string;
+      expect(prompt).toContain("Existing repository labels");
+      expect(prompt).toContain("needs-info");
+      expect(prompt).toContain("Crash on save");
     });
 
-    it("should triage a feature request appropriately", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "feature",
-          priority: "medium",
-          severity: "low",
-          actionable: true,
-        },
-        actions: [
-          {
-            type: "add_label",
-            description: "Add enhancement label",
-            value: "enhancement",
-            applied: false,
-          },
-          {
-            type: "set_priority",
-            description: "Set priority to medium",
-            value: "medium",
-            applied: false,
-          },
-        ],
-        reasoning: "Valid feature request that aligns with product roadmap",
-      };
+    it("is read-only by default: no issue update, no comment, but the proposed writes are listed", async () => {
+      generate.mockResolvedValue(
+        modelResult(
+          triage([
+            { type: "label", value: "bug" },
+            { type: "assignee", value: "octocat" },
+          ])
+        )
+      );
 
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
+      const result = await make().triageIssue(params());
 
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-feature",
-        issueNumber: 101,
-        issueTitle: "Add dark mode support",
-        issueDescription: "Users want a dark theme option",
+      expect(fake.issues.updateIssue).not.toHaveBeenCalled();
+      expect(fake.issues.createIssueComment).not.toHaveBeenCalled();
+      expect(result.changes.mode).toBe("preview");
+      expect(result.changes.proposed.map((c) => c.op)).toEqual(["update_issue", "add_comment"]);
+      expect(result.changes.proposed[0].patch).toMatchObject({
+        labels: ["needs-info", "bug", TRIAGED_LABEL],
+        assignees: ["octocat"],
       });
-
-      expect(result.classification.category).toBe("feature");
-      expect(result.classification.priority).toBe("medium");
-      expect(result.actions[0].value).toBe("enhancement");
+      expect(result.actions.every((a) => !a.applied)).toBe(true);
     });
 
-    it("should identify non-actionable issues", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "question",
-          priority: "low",
-          severity: "none",
-          actionable: false,
-        },
-        actions: [
-          {
-            type: "add_label",
-            description: "Add question label",
-            value: "question",
-            applied: false,
-          },
-          {
-            type: "close",
-            description: "Close as answered",
-            value: "answered",
-            applied: false,
-          },
-        ],
-        reasoning: "User question that should be answered in discussions",
-      };
+    it("with apply: true performs one merged update plus the audit comment, keeping existing labels", async () => {
+      generate.mockResolvedValue(modelResult(triage()));
 
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
+      const result = await make().triageIssue(params({ apply: true }));
 
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-question",
-        issueNumber: 102,
-        issueTitle: "How do I install this?",
-        issueDescription: "I am not sure how to install the application",
+      expect(fake.issues.updateIssue).toHaveBeenCalledTimes(1);
+      expect(fake.issues.updateIssue).toHaveBeenCalledWith("I_node_1", {
+        labels: ["needs-info", "bug", TRIAGED_LABEL],
+        assignees: [],
       });
-
-      expect(result.classification.actionable).toBe(false);
-      expect(result.actions).toContainEqual(expect.objectContaining({ type: "close" }));
+      expect(fake.issues.createIssueComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          issueNumber: 1,
+          body: expect.stringContaining("<!-- auto-triage -->"),
+        })
+      );
+      expect(result.actions.every((a) => a.applied)).toBe(true);
+      expect(result.changes.failures).toEqual([]);
     });
 
-    it("should triage documentation issues with low priority", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "documentation",
-          priority: "low",
-          severity: "low",
-          actionable: true,
-        },
-        actions: [
-          {
-            type: "add_label",
-            description: "Add documentation label",
-            value: "documentation",
-            applied: false,
-          },
-          {
-            type: "add_label",
-            description: "Add good-first-issue label",
-            value: "good-first-issue",
-            applied: false,
-          },
-        ],
-        reasoning: "Simple documentation fix suitable for new contributors",
-      };
+    it("discards a label action for a label that does not exist instead of letting the write silently drop it", async () => {
+      generate.mockResolvedValue(
+        modelResult(
+          triage([
+            { type: "label", value: "invented" },
+            { type: "priority", value: "p0" },
+          ])
+        )
+      );
 
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
+      const result = await make().triageIssue(params({ apply: true }));
 
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-docs",
-        issueNumber: 103,
-        issueTitle: "Fix typo in API documentation",
-        issueDescription: 'Change "recieve" to "receive" in API docs',
+      expect(result.actions).toEqual([]);
+      expect(result.discardedActions).toEqual([
+        expect.objectContaining({
+          type: "label",
+          value: "invented",
+          reason: expect.stringContaining("does not exist"),
+        }),
+        expect.objectContaining({
+          type: "priority",
+          reason: expect.stringContaining("unsupported"),
+        }),
+      ]);
+      const written = fake.issues.updateIssue.mock.calls[0][1].labels as string[];
+      expect(written).not.toContain("invented");
+    });
+
+    it("does not claim success or post the audit comment when the update failed", async () => {
+      fake.issues.updateIssue.mockRejectedValue(new Error("422 validation failed"));
+      generate.mockResolvedValue(modelResult(triage()));
+
+      const result = await make().triageIssue(params({ apply: true }));
+
+      expect(result.actions.every((a) => !a.applied)).toBe(true);
+      expect(fake.issues.createIssueComment).not.toHaveBeenCalled();
+      expect(result.changes.failures).toEqual([
+        { target: "issue:1", reason: "422 validation failed" },
+      ]);
+      expect(result.changes.applied).toEqual([]);
+    });
+
+    it("types a missing model as AI_UNAVAILABLE with meta.degraded=true and writes nothing", async () => {
+      const error = (await make(fakeFactory(null))
+        .triageIssue(params({ apply: true }))
+        .catch((e: unknown) => e)) as AIServiceError;
+
+      expect(error.code).toBe("AI_UNAVAILABLE");
+      expect(error.meta.degraded).toBe(true);
+      expect(fake.issues.updateIssue).not.toHaveBeenCalled();
+    });
+
+    it("reports model, usage and grounding in meta", async () => {
+      generate.mockResolvedValue(modelResult(triage(), { input: 500, output: 60 }));
+
+      const { meta } = await make().triageIssue(params());
+
+      expect(meta).toMatchObject({
+        degraded: false,
+        model: "test-model-1",
+        usage: { inputTokens: 500, outputTokens: 60 },
       });
-
-      expect(result.classification.category).toBe("documentation");
-      expect(result.classification.priority).toBe("low");
-      expect(result.actions).toContainEqual(expect.objectContaining({ value: "good-first-issue" }));
+      expect(meta.groundedOn.map((s) => s.source)).toEqual(
+        expect.arrayContaining(["labels", "backlog"])
+      );
     });
   });
 
   describe("triageAllIssues", () => {
-    it("should triage multiple issues in bulk", async () => {
-      const mockIssues = [
-        {
-          id: "issue-1",
-          number: 1,
-          title: "Critical bug",
-          description: "System crash",
-          labels: [],
-          assignees: [],
-          status: "open",
-          createdAt: "2026-01-01",
-          updatedAt: "2026-01-01",
-          url: "",
-        },
-        {
-          id: "issue-2",
-          number: 2,
-          title: "Feature request",
-          description: "Add export functionality",
-          labels: [],
-          assignees: [],
-          status: "open",
-          createdAt: "2026-01-01",
-          updatedAt: "2026-01-01",
-          url: "",
-        },
-      ];
-
-      mockProjectService.listIssues.mockResolvedValue(mockIssues);
-
-      vi.mocked(generateText)
-        .mockResolvedValueOnce(
-          structuredOutputResult({
-            classification: {
-              category: "bug",
-              priority: "critical",
-              severity: "high",
-              actionable: true,
-            },
-            actions: [{ type: "add_label", description: "Add critical label", value: "critical" }],
-            reasoning: "Critical bug",
-          })
-        )
-        .mockResolvedValueOnce(
-          structuredOutputResult({
-            classification: {
-              category: "feature",
-              priority: "medium",
-              severity: "low",
-              actionable: true,
-            },
-            actions: [{ type: "add_label", description: "Add enhancement", value: "enhancement" }],
-            reasoning: "Valid feature",
-          })
-        );
-
-      const result = await service.triageAllIssues({
-        projectId: "project-123",
-        onlyUntriaged: true,
-      });
-
-      expect(result.triaged).toBe(2);
-      expect(result.results).toHaveLength(2);
-    });
-
-    it("should handle empty project gracefully", async () => {
-      mockProjectService.listIssues.mockResolvedValue([]);
-
-      const result = await service.triageAllIssues({
-        projectId: "empty-project",
-      });
-
-      expect(result.triaged).toBe(0);
-      expect(result.results).toHaveLength(0);
-    });
-
-    it("should skip already triaged issues when onlyUntriaged is true", async () => {
-      const mockIssues = [
-        {
-          id: "issue-1",
-          number: 1,
-          title: "Bug",
-          description: "Test",
-          labels: ["bug", "triaged"],
-          assignees: [],
-          status: "open",
-          createdAt: "2026-01-01",
-          updatedAt: "2026-01-01",
-          url: "",
-        },
-        {
-          id: "issue-2",
-          number: 2,
-          title: "Feature",
-          description: "Test",
-          labels: [],
-          assignees: [],
-          status: "open",
-          createdAt: "2026-01-01",
-          updatedAt: "2026-01-01",
-          url: "",
-        },
-      ];
-
-      mockProjectService.listIssues.mockResolvedValue(mockIssues);
-
-      vi.mocked(generateText).mockResolvedValue(
-        structuredOutputResult({
-          classification: {
-            category: "feature",
-            priority: "medium",
-            severity: "low",
-            actionable: true,
-          },
-          actions: [],
-          reasoning: "Feature request",
-        })
+    const projectOf = (issues: ReturnType<typeof makeIssue>[]) => {
+      fake = fakePMS({ issues });
+      fake.labels.listLabels.mockResolvedValue([label("bug"), label(TRIAGED_LABEL)]);
+      fake.linking.listProjectItems.mockResolvedValue(
+        issues.map((i) => ({ id: `PVTI_${i.number}`, contentId: i.id }))
       );
+    };
 
-      const result = await service.triageAllIssues({
-        projectId: "project-123",
-        onlyUntriaged: true,
-      });
+    it("previews by default: nothing is labelled `triaged` or commented", async () => {
+      projectOf([makeIssue(1), makeIssue(2)]);
+      generate.mockResolvedValue(modelResult(triage()));
 
-      // Only issue-2 should be triaged (issue-1 has 'triaged' label)
-      expect(result.triaged).toBe(1);
-      expect(result.results).toHaveLength(1);
-    });
-  });
+      const result = await make().triageAllIssues({ projectId: "P" });
 
-  describe("triageAllIssues side effects and scope", () => {
-    const issue = (id: string, number: number, labels: string[] = []) => ({
-      id,
-      number,
-      title: `Issue ${number}`,
-      description: "body",
-      labels,
-      assignees: [],
-      status: "open",
-      createdAt: "2026-01-01",
-      updatedAt: "2026-01-01",
-      url: "",
-    });
-    const triageOutput = structuredOutputResult({
-      classification: { category: "bug", priority: "high", actionable: true },
-      actions: [{ type: "label", description: "Add label", value: "needs-repro" }],
-      reasoning: "r",
+      expect(result).toMatchObject({ mode: "preview", triaged: 2, remaining: 0, failures: [] });
+      expect(fake.issues.updateIssue).not.toHaveBeenCalled();
+      expect(fake.issues.createIssueComment).not.toHaveBeenCalled();
     });
 
-    it("writes nothing to GitHub unless autoApply is set", async () => {
-      mockProjectService.listIssues.mockResolvedValue([issue("issue-1", 1)]);
-      vi.mocked(generateText).mockResolvedValue(triageOutput);
-
-      const result = await service.triageAllIssues({ projectId: "p" });
-
-      expect(result.triaged).toBe(1);
-      expect(mockProjectService.updateIssue).not.toHaveBeenCalled();
-      expect(mockProjectService.createIssueComment).not.toHaveBeenCalled();
-    });
-
-    it("with autoApply keeps applied labels when adding the triaged marker", async () => {
-      mockProjectService.listIssues.mockResolvedValue([issue("issue-1", 1, ["existing"])]);
-      vi.mocked(generateText).mockResolvedValue(triageOutput);
-
-      await service.triageAllIssues({ projectId: "p", autoApply: true });
-
-      const lastLabelWrite = mockProjectService.updateIssue.mock.calls.at(-1);
-      expect(lastLabelWrite?.[1].labels).toEqual(
-        expect.arrayContaining(["existing", "needs-repro", "triaged"])
-      );
-      expect(mockProjectService.createIssueComment).toHaveBeenCalledTimes(1);
-    });
-
-    it("only triages issues that belong to the given project", async () => {
-      mockProjectService.listIssues.mockResolvedValue([
-        issue("issue-1", 1),
-        issue("issue-elsewhere", 9),
+    it("scopes to the project's issues and, with onlyUntriaged, skips already triaged ones", async () => {
+      projectOf([makeIssue(1, { labels: [TRIAGED_LABEL] }), makeIssue(2)]);
+      fake.issues.listIssues.mockResolvedValue([
+        makeIssue(1, { labels: [TRIAGED_LABEL] }),
+        makeIssue(2),
+        makeIssue(3), // open in the repo but not an item of project P
       ]);
-      vi.mocked(generateText).mockResolvedValue(triageOutput);
+      generate.mockResolvedValue(modelResult(triage()));
 
-      const result = await service.triageAllIssues({ projectId: "p" });
+      const result = await make().triageAllIssues({ projectId: "P", onlyUntriaged: true });
 
-      expect(result.results.map((r) => r.issueId)).toEqual(["issue-1"]);
-    });
-  });
-
-  describe("error handling", () => {
-    it("should throw error when AI service is unavailable", async () => {
-      const mockFactory = AIServiceFactory.getInstance();
-      (mockFactory.getModel as Mock).mockReturnValue(null);
-      (mockFactory.getBestAvailableModel as Mock).mockReturnValue(null);
-
-      await expect(
-        service.triageIssue({
-          projectId: "test",
-          issueId: "test",
-          issueNumber: 1,
-          issueTitle: "Test",
-        })
-      ).rejects.toThrow("AI service is not available");
+      expect(result.results.map((r) => r.issueId)).toEqual(["I_node_2"]);
     });
 
-    it("should handle malformed AI responses", async () => {
-      vi.mocked(generateText).mockResolvedValue({
-        output: { invalid: true },
-      } as never);
+    it("apply: true writes per issue and creates the `triaged` label first when it is missing", async () => {
+      projectOf([makeIssue(1)]);
+      fake.labels.listLabels.mockResolvedValue([label("bug")]);
+      generate.mockResolvedValue(modelResult(triage()));
 
-      await expect(
-        service.triageIssue({
-          projectId: "test",
-          issueId: "test",
-          issueNumber: 1,
-          issueTitle: "Test",
-        })
-      ).rejects.toThrow();
-    });
+      const result = await make().triageAllIssues({ projectId: "P", apply: true });
 
-    it("should handle AI generation errors", async () => {
-      vi.mocked(generateText).mockRejectedValue(new Error("AI timeout"));
-
-      await expect(
-        service.triageIssue({
-          projectId: "test",
-          issueId: "test",
-          issueNumber: 1,
-          issueTitle: "Test",
-        })
-      ).rejects.toThrow("AI timeout");
-    });
-
-    it("should return empty results when no open issues exist", async () => {
-      mockProjectService.listIssues.mockResolvedValue([]);
-
-      const result = await service.triageAllIssues({
-        projectId: "test",
+      expect(fake.labels.createLabel).toHaveBeenCalledWith(
+        expect.objectContaining({ name: TRIAGED_LABEL })
+      );
+      expect(result.createdLabels).toEqual([TRIAGED_LABEL]);
+      expect(fake.issues.updateIssue).toHaveBeenCalledWith("I_node_1", {
+        labels: ["bug", TRIAGED_LABEL],
+        assignees: [],
       });
-
-      expect(result.triaged).toBe(0);
-      expect(result.results).toHaveLength(0);
-      expect(mockProjectService.listIssues).toHaveBeenCalled();
-    });
-  });
-
-  describe("action types", () => {
-    it("should handle various action types correctly", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "bug",
-          priority: "critical",
-          severity: "high",
-          actionable: true,
-        },
-        actions: [
-          {
-            type: "add_label",
-            description: "Add label",
-            value: "critical",
-            applied: false,
-          },
-          {
-            type: "set_priority",
-            description: "Set priority",
-            value: "critical",
-            applied: false,
-          },
-          {
-            type: "assign_milestone",
-            description: "Assign milestone",
-            value: "Sprint 10",
-            applied: false,
-          },
-          {
-            type: "assign",
-            description: "Assign to team lead",
-            value: "@team-lead",
-            applied: false,
-          },
-        ],
-        reasoning: "Critical production bug",
-      };
-
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
-
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-prod",
-        issueNumber: 250,
-        issueTitle: "Production outage",
-        issueDescription: "Service down for all users",
-      });
-
-      expect(result.actions).toHaveLength(4);
-      expect(result.actions.map((a) => a.type)).toContain("add_label");
-      expect(result.actions.map((a) => a.type)).toContain("set_priority");
-      expect(result.actions.map((a) => a.type)).toContain("assign_milestone");
-      expect(result.actions.map((a) => a.type)).toContain("assign");
-    });
-  });
-
-  describe("severity assessment", () => {
-    it("should assess high severity for critical bugs", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "bug",
-          priority: "critical",
-          severity: "high",
-          actionable: true,
-        },
-        actions: [],
-        reasoning: "Data loss bug",
-      };
-
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
-
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-dataloss",
-        issueNumber: 300,
-        issueTitle: "User data getting deleted",
-        issueDescription: "Data disappears after save",
-      });
-
-      expect(result.classification.severity).toBe("high");
-      expect(result.classification.priority).toBe("critical");
     });
 
-    it("should assess low severity for cosmetic issues", async () => {
-      const mockTriageResult = {
-        classification: {
-          category: "bug",
-          priority: "low",
-          severity: "low",
-          actionable: true,
-        },
-        actions: [],
-        reasoning: "Minor UI alignment issue",
-      };
+    it(`caps a batch at ${MAX_TRIAGE_BATCH} issues and reports how many remain`, async () => {
+      projectOf(Array.from({ length: MAX_TRIAGE_BATCH + 7 }, (_, i) => makeIssue(i + 1)));
+      generate.mockResolvedValue(modelResult(triage()));
 
-      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
+      const result = await make().triageAllIssues({ projectId: "P" });
 
-      const result = await service.triageIssue({
-        projectId: "project-123",
-        issueId: "issue-ui",
-        issueNumber: 301,
-        issueTitle: "Button slightly misaligned",
-        issueDescription: "Button is 2px off center",
-      });
+      expect(result.triaged).toBe(MAX_TRIAGE_BATCH);
+      expect(result.remaining).toBe(7);
+      expect(fake.labels.listLabels).toHaveBeenCalledTimes(1); // catalog shared by the batch
+    });
 
-      expect(result.classification.severity).toBe("low");
-      expect(result.classification.priority).toBe("low");
+    it("returns a per-issue failure instead of swallowing it, and keeps going", async () => {
+      projectOf([makeIssue(1), makeIssue(2)]);
+      generate
+        .mockRejectedValueOnce(new Error("overloaded"))
+        .mockResolvedValueOnce(modelResult(triage()));
+
+      const result = await make().triageAllIssues({ projectId: "P" });
+
+      expect(result.triaged).toBe(1);
+      expect(result.failures).toEqual([
+        { target: "issue:1", reason: expect.stringContaining("overloaded") },
+      ]);
+      expect(result.meta.degraded).toBe(true);
+    });
+
+    it("sums token usage over the batch", async () => {
+      projectOf([makeIssue(1), makeIssue(2), makeIssue(3)]);
+      generate.mockResolvedValue(modelResult(triage(), { input: 100, output: 10 }));
+
+      const { meta } = await make().triageAllIssues({ projectId: "P" });
+
+      expect(meta.usage).toEqual({ inputTokens: 300, outputTokens: 30 });
     });
   });
 });

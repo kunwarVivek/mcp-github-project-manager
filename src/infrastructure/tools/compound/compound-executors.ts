@@ -1447,30 +1447,15 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
 
     // ── Server-bound replications ────────────────────────────────
     case "enrich_issue": {
-      // Validate before the model call so a bad issueNumber never wastes tokens.
-      if (
-        rest.autoApply &&
-        (!Number.isInteger(rest.issueNumber) || (rest.issueNumber as number) <= 0)
-      ) {
-        throw new Error("enrich_issue with autoApply requires issueNumber (positive integer)");
-      }
-      const svc = getEnrichmentService();
-      const enrichment = await svc.enrichIssue({
+      const enrichment = await getEnrichmentService().enrichIssue({
         projectId: rest.projectId as string,
         issueId: rest.issueId as string,
-        issueTitle: rest.issueTitle as string,
+        issueTitle: rest.issueTitle,
         issueDescription: rest.issueDescription,
         projectContext: rest.projectContext,
+        apply: rest.apply,
       });
-      const applied = rest.autoApply
-        ? await svc.applyEnrichment({
-            projectId: rest.projectId as string,
-            issueNumber: rest.issueNumber as number,
-            enrichment,
-            applyLabels: true,
-          })
-        : undefined;
-      return { success: true, enrichment, applied };
+      return { ok: enrichment.changes.failures.length === 0, enrichment };
     }
 
     case "enrich_bulk": {
@@ -1481,12 +1466,17 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
         limit: 200,
       });
       const issueIds = rest.issueIds ?? items.map((item) => item.id);
-      const enrichments = await svc.enrichIssues({
+      const bulk = await svc.enrichIssues({
         projectId: rest.projectId as string,
         issueIds,
         projectContext: rest.projectContext,
+        apply: rest.apply,
       });
-      return { success: true, enriched: enrichments.length, enrichments };
+      return {
+        ok: bulk.failures.length === 0,
+        enriched: bulk.enrichments.length,
+        ...bulk,
+      };
     }
 
     case "triage_issue": {
@@ -1498,9 +1488,9 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
         issueTitle: rest.issueTitle as string,
         issueDescription: rest.issueDescription,
         projectContext: rest.projectContext,
-        autoApply: rest.autoApply,
+        apply: rest.apply,
       });
-      return { success: true, triage };
+      return { ok: triage.changes.failures.length === 0, triage };
     }
 
     case "triage_all": {
@@ -1508,10 +1498,10 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
       const result = await svc.triageAllIssues({
         projectId: rest.projectId as string,
         onlyUntriaged: rest.onlyUntriaged,
-        autoApply: rest.autoApply,
+        apply: rest.apply,
         projectContext: rest.projectContext,
       });
-      return { success: true, triaged: result.triaged, results: result.results };
+      return { ok: result.failures.length === 0, ...result };
     }
 
     default:
@@ -1539,7 +1529,7 @@ export async function executeAiPlan(args: AiPlanArgs): Promise<unknown> {
       // Two shapes of the same request:
       // - no projectId: plan a roadmap from a free-form brief (AI only).
       // - projectId: plan from the issues ALREADY in that project, and with
-      //   autoCreate also create the milestones and assign them to those
+      //   apply also create the milestones and assign them to those
       //   issues. The project id is what makes the persistence land on the
       //   right project instead of only on the repository.
       if (rest.projectId) {
@@ -1555,14 +1545,12 @@ export async function executeAiPlan(args: AiPlanArgs): Promise<unknown> {
           sprintDurationWeeks: rest.sprintDurationWeeks,
           targetMilestones: rest.targetMilestones,
         });
-        if (!rest.autoCreate) {
-          return toPlain(plan);
-        }
-        const created = await planner.createRoadmapInGitHub({
+        const written = await planner.createRoadmapInGitHub({
           projectId: rest.projectId,
           roadmap: plan,
+          apply: rest.apply,
         });
-        return toPlain({ ...plan, created });
+        return toPlain({ ...plan, written });
       }
       return route(executeGenerateRoadmap, rest);
     case "generate_visualization":

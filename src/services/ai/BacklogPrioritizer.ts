@@ -10,7 +10,7 @@
  * Implements requirement AI-10: Backlog prioritization (multi-factor).
  */
 
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import { DependencyGraph, type GraphAnalysisResult } from "../../analysis/DependencyGraph";
 import {
@@ -31,6 +31,13 @@ import { logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import {
+  type AIResponseMeta,
+  markDegraded,
+  trackedGenerateText,
+  withAIMeta,
+  withGrounding,
+} from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import { prioritizationPromptVariables, SPRINT_PROMPT_IDS } from "./prompts/SprintPlanningPrompts";
 
@@ -82,6 +89,18 @@ const DEFAULT_WEIGHTS: PrioritizationWeights = {
 // BacklogPrioritizer Implementation
 // ============================================================================
 
+export interface PrioritizeParams {
+  backlogItems: BacklogItem[];
+  sprintCapacity: number;
+  businessGoals?: string[];
+  riskTolerance?: "low" | "medium" | "high";
+  /** Real project context (see AIContextLoader) put in front of the prompt. */
+  grounding?: string;
+}
+
+/** A prioritization with the response metadata (`meta.degraded` is true when priority labels stood in for the model). */
+export type GroundedPrioritizationResult = PrioritizationResult & { meta: AIResponseMeta };
+
 /**
  * Multi-factor backlog prioritizer with AI business value assessment.
  */
@@ -100,12 +119,12 @@ export class BacklogPrioritizer {
    * @param params - Prioritization parameters
    * @returns Prioritized items with scoring details
    */
-  async prioritize(params: {
-    backlogItems: BacklogItem[];
-    sprintCapacity: number;
-    businessGoals?: string[];
-    riskTolerance?: "low" | "medium" | "high";
-  }): Promise<PrioritizationResult> {
+  async prioritize(params: PrioritizeParams): Promise<GroundedPrioritizationResult> {
+    const { value, meta } = await withAIMeta(() => this.runPrioritization(params));
+    return { ...value, meta };
+  }
+
+  private async runPrioritization(params: PrioritizeParams): Promise<PrioritizationResult> {
     if (params.backlogItems.length === 0) {
       return this.getEmptyResult();
     }
@@ -116,7 +135,8 @@ export class BacklogPrioritizer {
     // 2. Get AI business value scoring (with fallback)
     const aiScoring = await this.getAIBusinessValueScoring(
       params.backlogItems,
-      params.businessGoals || []
+      params.businessGoals || [],
+      params.grounding
     );
 
     // 3. Calculate composite scores with weights
@@ -191,12 +211,14 @@ export class BacklogPrioritizer {
    */
   private async getAIBusinessValueScoring(
     items: BacklogItem[],
-    goals: string[]
+    goals: string[],
+    grounding?: string
   ): Promise<AIBusinessValueResult> {
     const model = this.aiFactory.getModel("main") || this.aiFactory.getBestAvailableModel();
 
     if (!model) {
       // Fallback: use priority as proxy for business value
+      markDegraded("no AI model configured: business value derived from priority labels");
       return {
         items: items.map((item) => ({
           itemId: item.id,
@@ -208,15 +230,18 @@ export class BacklogPrioritizer {
     }
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.prioritizationSystem),
-        prompt: defaultPromptRegistry.render(
-          SPRINT_PROMPT_IDS.prioritizationUser,
-          prioritizationPromptVariables(
-            items.map((item) => ({ ...item, title: InputSanitizer.sanitizeText(item.title) })),
-            goals?.map((g) => InputSanitizer.sanitizeText(g)) ?? []
-          )
+        prompt: withGrounding(
+          defaultPromptRegistry.render(
+            SPRINT_PROMPT_IDS.prioritizationUser,
+            prioritizationPromptVariables(
+              items.map((item) => ({ ...item, title: InputSanitizer.sanitizeText(item.title) })),
+              goals?.map((g) => InputSanitizer.sanitizeText(g)) ?? []
+            )
+          ),
+          grounding
         ),
         output: Output.object({ schema: AIBusinessValueSchema }),
         temperature: 0.3,

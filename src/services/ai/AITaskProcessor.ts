@@ -1,4 +1,4 @@
-import { generateText, type LanguageModel, Output } from "ai";
+import { type LanguageModel, Output } from "ai";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import {
@@ -20,6 +20,7 @@ import { type ILogger, Logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { ConfidenceScorer } from "./ConfidenceScorer";
+import { AIServiceError, currentRecorder, trackedGenerateText } from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import { CONFIDENCE_PROMPT_IDS, withConfidenceAssessment } from "./prompts/ConfidencePrompts";
 import { PRD_PROMPT_CONFIGS } from "./prompts/PRDGenerationPrompts";
@@ -57,6 +58,13 @@ export class AITaskProcessor {
     this.logger = logger ?? Logger.getInstance();
   }
 
+  /** An `AI_UNAVAILABLE` error, also noted on the ambient AI operation (so its meta says degraded). */
+  private unavailable(message: string): AIServiceError {
+    const error = new AIServiceError("AI_UNAVAILABLE", message);
+    currentRecorder()?.recordUnavailable(error);
+    return error;
+  }
+
   /**
    * Get AI model with fallback logic
    */
@@ -76,13 +84,13 @@ export class AITaskProcessor {
     if (!model) {
       const { hasAnyProvider } = this.aiFactory.validateConfiguration();
       if (hasAnyProvider) {
-        throw new Error(
+        throw this.unavailable(
           "AI provider credentials found but no model configured. " +
             'Set AI_MAIN_MODEL (e.g. "claude-sonnet-4-20250514", "gpt-4o-mini", "gemini-2.0-flash") ' +
             "or per-role models (AI_PRD_MODEL, AI_RESEARCH_MODEL, AI_FALLBACK_MODEL)."
         );
       }
-      throw new Error(
+      throw this.unavailable(
         "No AI provider configured. Set an API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY, PERPLEXITY_API_KEY) " +
           "or Gemini via Vertex AI (GOOGLE_VERTEX_PROJECT + Google Application Default Credentials) " +
           "and a model (AI_MAIN_MODEL), or use per-role config (AI_MAIN_PROVIDER + AI_MAIN_API_KEY + AI_MAIN_MODEL). " +
@@ -113,7 +121,7 @@ export class AITaskProcessor {
     });
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -133,8 +141,10 @@ export class AITaskProcessor {
       return prd;
     } catch (error) {
       this.logger.error("Error generating PRD from idea", error);
-      throw new Error(
-        `Failed to generate PRD: ${error instanceof Error ? error.message : "Unknown error"}`
+      throw new AIServiceError(
+        "AI_CALL_FAILED",
+        `Failed to generate PRD: ${error instanceof Error ? error.message : "Unknown error"}`,
+        { cause: error }
       );
     }
   }
@@ -173,7 +183,7 @@ export class AITaskProcessor {
     const PRDWithConfidenceSchema = withConfidenceAssessment(PRDDocumentSchema);
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(prdConfig.systemPromptId),
         prompt,
@@ -256,8 +266,10 @@ export class AITaskProcessor {
       };
     } catch (error) {
       this.logger.error("Error generating PRD with confidence", error);
-      throw new Error(
-        `Failed to generate PRD: ${error instanceof Error ? error.message : "Unknown error"}`
+      throw new AIServiceError(
+        "AI_CALL_FAILED",
+        `Failed to generate PRD: ${error instanceof Error ? error.message : "Unknown error"}`,
+        { cause: error }
       );
     }
   }
@@ -280,7 +292,7 @@ export class AITaskProcessor {
     });
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -297,8 +309,10 @@ export class AITaskProcessor {
       return prd;
     } catch (error) {
       this.logger.error("Error enhancing PRD", error);
-      throw new Error(
-        `Failed to enhance PRD: ${error instanceof Error ? error.message : "Unknown error"}`
+      throw new AIServiceError(
+        "AI_CALL_FAILED",
+        `Failed to enhance PRD: ${error instanceof Error ? error.message : "Unknown error"}`,
+        { cause: error }
       );
     }
   }
@@ -315,7 +329,7 @@ export class AITaskProcessor {
     });
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -330,8 +344,10 @@ export class AITaskProcessor {
       }));
     } catch (error) {
       this.logger.error("Error extracting features from PRD", error);
-      throw new Error(
-        `Failed to extract features: ${error instanceof Error ? error.message : "Unknown error"}`
+      throw new AIServiceError(
+        "AI_CALL_FAILED",
+        `Failed to extract features: ${error instanceof Error ? error.message : "Unknown error"}`,
+        { cause: error }
       );
     }
   }
@@ -355,7 +371,7 @@ export class AITaskProcessor {
       autoEstimate: String(params.autoEstimate || true),
     });
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -379,8 +395,10 @@ export class AITaskProcessor {
       }));
     } catch (error) {
       this.logger.error("Error generating tasks from PRD", error);
-      throw new Error(
-        `Failed to generate tasks: ${error instanceof Error ? error.message : "Unknown error"}`
+      throw new AIServiceError(
+        "AI_CALL_FAILED",
+        `Failed to generate tasks: ${error instanceof Error ? error.message : "Unknown error"}`,
+        { cause: error }
       );
     }
   }
@@ -417,7 +435,7 @@ export class AITaskProcessor {
         recommendations: z.array(z.string()),
       });
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -470,7 +488,7 @@ export class AITaskProcessor {
         ),
       });
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -547,7 +565,7 @@ export class AITaskProcessor {
         ),
       });
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -611,7 +629,7 @@ export class AITaskProcessor {
         return false;
       }
 
-      await generateText({
+      await trackedGenerateText({
         model,
         prompt: "Test connection",
         maxOutputTokens: 10,

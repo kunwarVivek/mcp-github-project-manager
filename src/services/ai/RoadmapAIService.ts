@@ -11,7 +11,7 @@
  * - AI-16: Visualization data for Gantt rendering
  */
 
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import { complexityToPoints } from "../../analysis/EstimationCalibrator";
 import type { SectionConfidence, TaskComplexity } from "../../domain/ai-types";
@@ -27,6 +27,13 @@ import type {
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import {
+  type AIResponseMeta,
+  markDegraded,
+  trackedGenerateText,
+  withAIMeta,
+  withGrounding,
+} from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import {
   formatConstraintsForPrompt,
@@ -90,6 +97,9 @@ type ParsedRequirement = z.infer<typeof RequirementParseSchema>["requirements"][
 // RoadmapAIService
 // ============================================================================
 
+/** A generated roadmap with the response metadata (`meta.degraded` is true when any step fell back to heuristics). */
+export type GroundedGeneratedRoadmap = GeneratedRoadmap & { meta: AIResponseMeta };
+
 /**
  * Service for AI-powered roadmap generation
  *
@@ -117,7 +127,12 @@ export class RoadmapAIService {
    * @param input - Roadmap generation input with requirements and constraints
    * @returns Generated roadmap with phases, milestones, and dates
    */
-  async generateRoadmap(input: RoadmapGenerationInput): Promise<GeneratedRoadmap> {
+  async generateRoadmap(input: RoadmapGenerationInput): Promise<GroundedGeneratedRoadmap> {
+    const { value, meta } = await withAIMeta(() => this.buildRoadmap(input));
+    return { ...value, meta };
+  }
+
+  private async buildRoadmap(input: RoadmapGenerationInput): Promise<GeneratedRoadmap> {
     // 1. Parse requirements if string
     const requirements =
       typeof input.requirements === "string"
@@ -140,7 +155,8 @@ export class RoadmapAIService {
     const roadmapStructure = await this.generateRoadmapStructure(
       estimatedRequirements,
       input.constraints,
-      totalWeeks
+      totalWeeks,
+      input.businessContext
     );
 
     // 5. Calculate milestone dates from velocity (AI-15: velocity-grounded)
@@ -221,11 +237,12 @@ export class RoadmapAIService {
 
     if (!model) {
       // Fallback: split by lines and create basic requirements
+      markDegraded("no AI model configured: requirements split by line");
       return this.fallbackParseRequirements(text);
     }
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(ROADMAP_PROMPT_IDS.requirementsParsing),
         prompt: InputSanitizer.sanitizeText(text, InputSanitizer.MAX_ISSUE_CONTENT_LENGTH),
@@ -307,16 +324,19 @@ export class RoadmapAIService {
   private async generateRoadmapStructure(
     requirements: Array<RequirementItem & { estimatedPoints: number }>,
     constraints: RoadmapGenerationInput["constraints"],
-    totalWeeks: number
+    totalWeeks: number,
+    businessContext?: string
   ): Promise<RoadmapStructure> {
     const model = this.aiFactory.getModel("prd") || this.aiFactory.getBestAvailableModel();
 
     if (!model) {
+      markDegraded("no AI model configured: phases split evenly by requirement count");
       return this.getFallbackRoadmapStructure(requirements, totalWeeks);
     }
 
     try {
-      const prompt = `Generate a roadmap for the following requirements:
+      const prompt = withGrounding(
+        `Generate a roadmap for the following requirements:
 
 ${formatRequirementsForPrompt(requirements)}
 ${formatConstraintsForPrompt(constraints)}
@@ -325,9 +345,11 @@ Total estimated timeline: ${totalWeeks} weeks
 
 Create logical phases with milestones. Use weekNumber to indicate when each milestone should be completed (1 = first week, ${totalWeeks} = last week).
 
-IMPORTANT: Follow phase sequencing rules - foundation first, then core, then advanced features.`;
+IMPORTANT: Follow phase sequencing rules - foundation first, then core, then advanced features.`,
+        businessContext ? InputSanitizer.sanitizeText(businessContext, 6000) : undefined
+      );
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(ROADMAP_PROMPT_IDS.generationSystem),
         prompt,

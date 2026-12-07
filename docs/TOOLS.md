@@ -602,11 +602,11 @@ AI-powered analysis: issue enrichment, triage, label suggestions, and duplicate 
 
 | Action | Additional Parameters | Description |
 |--------|----------------------|-------------|
-| `enrich_issue` | `issueTitle` (req), `issueDescription`, `projectContext`, `autoApply`, `issueNumber` (req with `autoApply`, positive integer, validated before the model call) | AI-enrich a single issue (labels, priority, type, complexity, effort). With `autoApply` the result also carries `applied: {applied, addedLabels}` — what was actually written |
+| `enrich_issue` | `projectId`, `issueId`, `issueTitle` (optional: falls back to the issue's own title), `issueDescription`, `projectContext`, `apply` | AI-enrich a single issue (labels, priority, type, complexity, effort). Preview by default: `enrichment.changes.proposed` lists the label write; with `apply: true` it is performed and a failed write appears in `enrichment.changes.failures` (`ok: false`) |
 | `enrich_issue_sections` | `issueTitle` (req), `issueDescription`, `projectContext`, `repositoryLabels` | Enrich an issue into structured sections (Problem / Solution / Context / Impact / AcceptanceCriteria) with per-section confidence |
-| `enrich_bulk` | `issueIds` (req) | Bulk enrich multiple issues |
-| `triage_issue` | `issueTitle` (req), `issueDescription`, `projectContext` | AI triage a single issue |
-| `triage_all` | `projectId`, `onlyUntriaged` | Triage all untriaged issues |
+| `enrich_bulk` | `projectId`, `issueIds` (project item ids), `projectContext`, `apply` | Bulk enrich up to 25 issues per call; returns `enrichments`, per-item `failures[{target, reason}]` and `truncated` |
+| `triage_issue` | `issueTitle` (req), `issueDescription`, `projectContext`, `apply` | AI triage a single issue. Preview by default (`changes`); `apply: true` writes the update and audit comment |
+| `triage_all` | `projectId`, `onlyUntriaged`, `projectContext`, `apply` | Triage up to 25 issues per call; returns `results`, `failures[{target, reason}]` and `remaining`. Preview by default |
 | `suggest_labels` | `issueTitle` (req), `issueDescription`, `existingLabels` (req), `issueHistory`, `config` | Suggest labels for an issue |
 | `detect_duplicates` | `issueTitle` (req), `issueDescription`, `existingIssues` (req), `thresholds`, `maxResults` | Detect duplicate issues |
 | `find_related` | `issueId` (req), `issueTitle` (req), `issueDescription`, `repositoryIssues` (req), `issueLabels`, `relationConfig` | Find related issues |
@@ -619,7 +619,7 @@ AI-powered analysis: issue enrichment, triage, label suggestions, and duplicate 
 
 ```json
 // Enrich an issue with AI
-{"tool": "ai_analyze", "arguments": {"action": "enrich_issue", "issueNumber": 42}}
+{"tool": "ai_analyze", "arguments": {"action": "enrich_issue", "projectId": "PVT_kwDOAB...", "issueId": "I_kwDOAB...", "apply": true}}
 
 // Rewrite an issue into structured sections with confidence scores
 {"tool": "ai_analyze", "arguments": {"action": "enrich_issue_sections", "issueTitle": "Add OAuth login", "issueDescription": "Users need SSO"}}
@@ -647,7 +647,7 @@ AI-powered planning: capacity analysis, backlog prioritization, risk assessment,
 | `prioritize_backlog` | `backlogItems` (req), `sprintCapacity`, `businessGoals`, `riskTolerance` | AI-prioritize the backlog |
 | `assess_risk` | `sprintItems` (req), `capacity`, `dependencies` | Assess sprint risk |
 | `suggest_composition` | `backlogItems` (req), `velocity`, `sprintDurationDays`, `teamMembers`, `businessGoals`, `riskTolerance` | Suggest sprint composition |
-| `generate_roadmap` | `requirements` (req), `constraints`, `businessContext` — or `projectId` (+ `projectTitle`, `autoCreate`) to plan from an existing project and create the milestones | Generate project roadmap |
+| `generate_roadmap` | `requirements` (req), `constraints`, `businessContext` — or `projectId` (+ `projectTitle`, `apply`) to plan from an existing project; milestones are created only with `apply: true`, otherwise `written.changes` previews them | Generate project roadmap |
 | `generate_visualization` | `roadmap` (req) | Generate visualization data |
 
 `teamMembers[]` accepts `name`, `availabilityPercent` (0-100), `skills` and the
@@ -665,7 +665,7 @@ accepts `sprintId`, `name`, `startDate`, `endDate`, `plannedPoints`,
 {"tool": "ai_plan", "arguments": {"action": "prioritize_backlog", "backlogItems": [{"id": "1", "title": "Fix login", "points": 3}], "sprintCapacity": 20, "businessGoals": ["ship v1"]}}
 
 // Plan a roadmap for an existing project and create its milestones
-{"tool": "ai_plan", "arguments": {"action": "generate_roadmap", "projectId": "PVT_kwDOAB...", "autoCreate": true}}
+{"tool": "ai_plan", "arguments": {"action": "generate_roadmap", "projectId": "PVT_kwDOAB...", "apply": true}}
 ```
 
 ---

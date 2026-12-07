@@ -44,12 +44,12 @@
     "hash": "ac2d78550bb4963f723f2f492fd76152e5b38e1397f15ae61763711e5cd3f4a8"
   },
   "ai_analyze": {
-    "version": "1.0.0",
-    "hash": "c082efb57b14e5403566165c7fd626016bc3730877cea29118e094f6fbffa0c4"
+    "version": "2.0.0",
+    "hash": "219103143542f9db7dc4be96bd85f714602af95d8b4c0101cf58286b0259a658"
   },
   "ai_plan": {
-    "version": "1.0.0",
-    "hash": "c42cde13c378cddcb78599c767d0274db5dbe3b702ace2dde9a14e9bcc432dc8"
+    "version": "2.0.0",
+    "hash": "772f752df50d9830a2c47583b198f50557b0ebe757e272c9b90efa38bf5329ca"
   },
   "agent_work": {
     "version": "2.0.0",

@@ -11,7 +11,7 @@
  * - Falls back to basic structure when AI unavailable
  */
 
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import type { ConfidenceFactors, ConfidenceTier, SectionConfidence } from "../../domain/ai-types";
 import type {
@@ -24,8 +24,18 @@ import { logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import type { AIContextLoader } from "./context/AIContextLoader";
+import {
+  type AIResponseMeta,
+  markDegraded,
+  trackedGenerateText,
+  withAIMeta,
+} from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import { enrichmentPromptVariables, ISSUE_PROMPT_IDS } from "./prompts/IssueIntelligencePrompts";
+
+/** An enriched issue with the response metadata (`meta.degraded` is true for the basic-structure fallback). */
+export type GroundedEnrichedIssue = EnrichedIssue & { meta: AIResponseMeta };
 
 // ============================================================================
 // Zod Schemas for AI Response Validation
@@ -92,7 +102,16 @@ export class IssueEnrichmentAIService {
   private aiFactory: AIServiceFactory;
   private config: IssueEnrichmentConfig;
 
-  constructor(aiFactory?: AIServiceFactory, config?: Partial<IssueEnrichmentConfig>) {
+  /**
+   * @param contextLoader when given, an enrichment without caller-supplied
+   *   `repositoryLabels` is grounded on the real label catalog, active sprint
+   *   and open backlog.
+   */
+  constructor(
+    aiFactory?: AIServiceFactory,
+    config?: Partial<IssueEnrichmentConfig>,
+    private readonly contextLoader?: AIContextLoader
+  ) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
     this.config = { ...DEFAULT_ENRICHMENT_CONFIG, ...config };
   }
@@ -108,6 +127,31 @@ export class IssueEnrichmentAIService {
     issueDescription: string;
     projectContext?: string;
     repositoryLabels?: string[];
+  }): Promise<GroundedEnrichedIssue> {
+    const { value, meta } = await withAIMeta(async () => {
+      if (!this.contextLoader || params.repositoryLabels?.length) {
+        return this.runEnrichment(params);
+      }
+      const grounding = await this.contextLoader.load({
+        sprint: {},
+        backlog: { limit: 20 },
+        labels: true,
+        budgetTokens: 2000,
+      });
+      return this.runEnrichment({
+        ...params,
+        repositoryLabels: grounding.labelCatalog,
+        projectContext: [params.projectContext, grounding.text].filter(Boolean).join("\n\n"),
+      });
+    });
+    return { ...value, meta };
+  }
+
+  private async runEnrichment(params: {
+    issueTitle: string;
+    issueDescription: string;
+    projectContext?: string;
+    repositoryLabels?: string[];
   }): Promise<EnrichedIssue> {
     // Only preserve original when config allows AND description is substantial
     const preserveOriginal =
@@ -119,6 +163,7 @@ export class IssueEnrichmentAIService {
 
     if (!model) {
       // Fallback when AI unavailable
+      markDegraded("no AI model configured: basic structure fallback");
       return this.getFallbackEnrichment({
         ...params,
         preserveOriginal,
@@ -126,7 +171,7 @@ export class IssueEnrichmentAIService {
     }
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.enrichmentSystem),
         prompt: defaultPromptRegistry.render(

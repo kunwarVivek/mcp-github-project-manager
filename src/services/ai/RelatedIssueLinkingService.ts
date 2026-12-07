@@ -9,7 +9,7 @@
  * Falls back to keyword/label matching when AI unavailable.
  */
 
-import { cosineSimilarity, type EmbeddingModel, embed, embedMany, generateText, Output } from "ai";
+import { cosineSimilarity, type EmbeddingModel, embed, embedMany, Output } from "ai";
 import { z } from "zod";
 import { EmbeddingCache } from "../../cache/EmbeddingCache";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
@@ -24,6 +24,13 @@ import { type ILogger, Logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import {
+  type AIResponseMeta,
+  currentRecorder,
+  markDegraded,
+  trackedGenerateText,
+  withAIMeta,
+} from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import { ISSUE_PROMPT_IDS } from "./prompts/IssueIntelligencePrompts";
 
@@ -102,6 +109,17 @@ const AIDependencySchema = z.object({
 // RelatedIssueLinkingService
 // ============================================================================
 
+export interface FindRelatedParams {
+  issueId: string;
+  issueTitle: string;
+  issueDescription: string;
+  issueLabels?: string[];
+  repositoryIssues: IssueInput[];
+}
+
+/** Related issues with the response metadata (`meta.degraded` is true when a strategy could not run). */
+export type GroundedRelatedIssueResult = RelatedIssueResult & { meta: AIResponseMeta };
+
 /**
  * Service for detecting relationships between issues.
  *
@@ -144,13 +162,12 @@ export class RelatedIssueLinkingService {
    * @param params - Source issue and repository context
    * @returns Related issues with relationship types and confidence
    */
-  async findRelatedIssues(params: {
-    issueId: string;
-    issueTitle: string;
-    issueDescription: string;
-    issueLabels?: string[];
-    repositoryIssues: IssueInput[];
-  }): Promise<RelatedIssueResult> {
+  async findRelatedIssues(params: FindRelatedParams): Promise<GroundedRelatedIssueResult> {
+    const { value, meta } = await withAIMeta(() => this.runLinking(params));
+    return { ...value, meta };
+  }
+
+  private async runLinking(params: FindRelatedParams): Promise<RelatedIssueResult> {
     const { issueId, issueTitle, issueDescription, issueLabels = [], repositoryIssues } = params;
 
     // Filter out the source issue
@@ -175,6 +192,9 @@ export class RelatedIssueLinkingService {
         allRelationships.push(...semanticRelations);
       } catch (error) {
         this.logger.error("[RelatedIssueLinking] Semantic analysis failed", error);
+        markDegraded(
+          `semantic similarity unavailable (${error instanceof Error ? error.message : String(error)}): other strategies only`
+        );
         // Continue with other strategies
       }
     }
@@ -272,6 +292,7 @@ export class RelatedIssueLinkingService {
   private requireEmbeddingModel(): EmbeddingModel {
     const model = this.aiFactory.getEmbeddingModel();
     if (!model) throw new Error("No embedding API key configured");
+    currentRecorder()?.recordModel(model);
     return model;
   }
 
@@ -428,6 +449,7 @@ export class RelatedIssueLinkingService {
     const model = this.aiFactory.getModel("main") || this.aiFactory.getBestAvailableModel();
     if (!model) {
       // AI unavailable
+      markDegraded("no AI model configured: AI dependency analysis skipped");
       return [];
     }
 
@@ -435,7 +457,7 @@ export class RelatedIssueLinkingService {
       // Limit candidates to prevent token overflow
       const limitedCandidates = candidateIssues.slice(0, 20);
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.relatedSystem),
         prompt: this.formatDependencyAnalysisPrompt(sourceIssue, limitedCandidates),

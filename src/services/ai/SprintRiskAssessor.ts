@@ -7,7 +7,7 @@
  * Implements requirement AI-11: Sprint risk assessment.
  */
 
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import type { DetectedDependency } from "../../analysis/DependencyGraph";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
@@ -28,6 +28,13 @@ import { logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import {
+  type AIResponseMeta,
+  markDegraded,
+  trackedGenerateText,
+  withAIMeta,
+  withGrounding,
+} from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import { riskPromptVariables, SPRINT_PROMPT_IDS } from "./prompts/SprintPlanningPrompts";
 
@@ -80,7 +87,12 @@ export interface RiskAssessmentParams {
   dependencies?: DetectedDependency[];
   /** Optional historical data for context */
   historicalData?: SprintMetrics[];
+  /** Real project context (see AIContextLoader) put in front of the prompt. */
+  grounding?: string;
 }
+
+/** A risk assessment with the response metadata (`meta.degraded` is true for the algorithmic fallback). */
+export type GroundedSprintRiskAssessment = SprintRiskAssessment & { meta: AIResponseMeta };
 
 // ============================================================================
 // SprintRiskAssessor Implementation
@@ -102,18 +114,24 @@ export class SprintRiskAssessor {
    * @param params - Risk assessment parameters
    * @returns Risk assessment with mitigations
    */
-  async assessRisks(params: RiskAssessmentParams): Promise<SprintRiskAssessment> {
+  async assessRisks(params: RiskAssessmentParams): Promise<GroundedSprintRiskAssessment> {
+    const { value, meta } = await withAIMeta(() => this.runAssessment(params));
+    return { ...value, meta };
+  }
+
+  private async runAssessment(params: RiskAssessmentParams): Promise<SprintRiskAssessment> {
     const model = this.aiFactory.getModel("main") || this.aiFactory.getBestAvailableModel();
 
     if (!model) {
+      markDegraded("no AI model configured: algorithmic risk detection");
       return this.getFallbackAssessment(params);
     }
 
     try {
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.riskSystem),
-        prompt: this.formatRiskPromptFromParams(params),
+        prompt: withGrounding(this.formatRiskPromptFromParams(params), params.grounding),
         output: Output.object({ schema: SprintRiskAssessmentSchema }),
         temperature: 0.3,
       });

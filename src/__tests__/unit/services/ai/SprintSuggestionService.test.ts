@@ -9,6 +9,7 @@ import { type Mock, vi } from "vitest";
 
 import type { BacklogItem } from "../../../../domain/sprint-planning-types";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
+import { AIServiceError } from "../../../../services/ai/context/response-meta";
 import { SprintSuggestionService } from "../../../../services/ai/SprintSuggestionService";
 
 // Mock AIServiceFactory
@@ -512,14 +513,32 @@ describe("SprintSuggestionService", () => {
   });
 
   describe("getAISuggestion", () => {
-    it("should return null when AI unavailable", async () => {
-      const result = await service.getAISuggestion({
-        backlogItems: [createBacklogItem({ id: "1" })],
+    it("throws a typed AI_UNAVAILABLE error (not null) when no model is configured", async () => {
+      const error = await service
+        .getAISuggestion({
+          backlogItems: [createBacklogItem({ id: "1" })],
+          velocity: 20,
+          sprintDurationDays: 10,
+        })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(AIServiceError);
+      expect((error as AIServiceError).code).toBe("AI_UNAVAILABLE");
+      expect((error as AIServiceError).meta.degraded).toBe(true);
+    });
+  });
+
+  describe("response metadata", () => {
+    it("reports degraded when the composition ran on heuristics because no model exists", async () => {
+      const result = await service.suggestSprintComposition({
+        backlogItems: [createBacklogItem({ id: "1", points: 5, priority: "high" })],
         velocity: 20,
         sprintDurationDays: 10,
       });
 
-      expect(result).toBeNull();
+      expect(result.meta.degraded).toBe(true);
+      expect(result.meta.degradedReason).toMatch(/no AI model/);
+      expect(result.meta.model).toBeNull();
     });
   });
 });

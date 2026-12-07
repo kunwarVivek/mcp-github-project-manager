@@ -713,7 +713,12 @@ export const aiAnalyzeSchema = z
     issueTitle: z.string().optional(),
     issueDescription: z.string().optional(),
     projectContext: z.string().optional(),
-    autoApply: z.boolean().optional(),
+    apply: z
+      .boolean()
+      .optional()
+      .describe(
+        "enrich_issue, enrich_bulk, triage_issue, triage_all: perform the proposed GitHub writes. Omitted = preview only (nothing is written)."
+      ),
     // Enrich bulk
     issueIds: z.array(z.string()).optional(),
     // Triage all
@@ -947,18 +952,18 @@ export const aiPlanSchema = z
       )
       .optional(),
     // generate_roadmap against an EXISTING project: the plan is generated
-    // from the issues already in the project, and (with autoCreate) the
+    // from the issues already in the project, and (with apply) the
     // milestones are created and assigned to those issues.
     projectId: z.string().optional(),
     projectTitle: z.string().optional(),
     projectDescription: z.string().optional(),
     sprintDurationWeeks: z.number().optional(),
     targetMilestones: z.number().optional(),
-    autoCreate: z
+    apply: z
       .boolean()
       .optional()
       .describe(
-        "generate_roadmap only: create the milestones in GitHub and assign them to the project's issues. Requires projectId."
+        "generate_roadmap only: create the milestones in GitHub and assign them to the project's issues. Requires projectId. Omitted = preview only."
       ),
   })
   .describe(

@@ -7,7 +7,7 @@
  * Implements requirement AI-12: Sprint scope recommendations.
  */
 
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import { DependencyGraph, type GraphAnalysisResult } from "../../analysis/DependencyGraph";
 import type { EstimationCalibrator } from "../../analysis/EstimationCalibrator";
@@ -30,11 +30,17 @@ import {
   type SuggestedItem,
   type TeamMember,
 } from "../../domain/sprint-planning-types";
-import { type ILogger, Logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { BacklogPrioritizer } from "./BacklogPrioritizer";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import {
+  type AIResponseMeta,
+  requireModel,
+  trackedGenerateText,
+  withAIMeta,
+  withGrounding,
+} from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import {
   SPRINT_PROMPT_IDS,
@@ -98,7 +104,12 @@ export interface SprintSuggestionParams {
   historicalSprints?: SprintMetrics[];
   /** Optional estimation calibrator for better estimates */
   estimationCalibrator?: EstimationCalibrator;
+  /** Real project context (see AIContextLoader) put in front of the AI prompts. */
+  grounding?: string;
 }
+
+/** A suggestion with the response metadata (`meta.degraded` is true when any model step fell back to heuristics). */
+export type GroundedSprintSuggestion = SprintSuggestion & { meta: AIResponseMeta };
 
 // ============================================================================
 // SprintSuggestionService Implementation
@@ -112,7 +123,6 @@ export class SprintSuggestionService {
   private capacityAnalyzer: SprintCapacityAnalyzer;
   private prioritizer: BacklogPrioritizer;
   private riskAssessor: SprintRiskAssessor;
-  private logger: ILogger = Logger.getInstance();
 
   constructor(aiFactory?: AIServiceFactory, estimationCalibrator?: EstimationCalibrator) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
@@ -127,7 +137,16 @@ export class SprintSuggestionService {
    * @param params - Sprint suggestion parameters
    * @returns Sprint composition suggestion with risks
    */
-  async suggestSprintComposition(params: SprintSuggestionParams): Promise<SprintSuggestion> {
+  async suggestSprintComposition(
+    params: SprintSuggestionParams
+  ): Promise<GroundedSprintSuggestion> {
+    // The prioritizer and risk assessor run inside this scope, so their model
+    // calls, usage and fallbacks are folded into this suggestion's meta.
+    const { value, meta } = await withAIMeta(() => this.composeSuggestion(params));
+    return { ...value, meta };
+  }
+
+  private async composeSuggestion(params: SprintSuggestionParams): Promise<SprintSuggestion> {
     if (params.backlogItems.length === 0) {
       return this.getEmptySuggestion();
     }
@@ -146,6 +165,7 @@ export class SprintSuggestionService {
       sprintCapacity: capacity.recommendedLoad,
       businessGoals: params.businessGoals,
       riskTolerance: params.riskTolerance,
+      grounding: params.grounding,
     });
 
     // 3. Build dependency graph for selection
@@ -172,6 +192,7 @@ export class SprintSuggestionService {
     const riskAssessment = await this.riskAssessor.assessRisks({
       sprintItems: selectedBacklogItems,
       sprintCapacity: capacity,
+      grounding: params.grounding,
     });
 
     // 7. Calculate confidence
@@ -505,25 +526,30 @@ export class SprintSuggestionService {
    * Get AI-powered sprint suggestion (alternative flow).
    * Uses AI directly for composition instead of combining services.
    */
-  async getAISuggestion(params: SprintSuggestionParams): Promise<SprintSuggestion | null> {
-    const model = this.aiFactory.getModel("main") || this.aiFactory.getBestAvailableModel();
+  async getAISuggestion(params: SprintSuggestionParams): Promise<GroundedSprintSuggestion> {
+    const { value, meta } = await withAIMeta(() => this.askModelForSuggestion(params));
+    return { ...value, meta };
+  }
 
-    if (!model) {
-      return null;
-    }
+  /**
+   * @throws AIServiceError `AI_UNAVAILABLE` / `AI_CALL_FAILED` (`meta.degraded: true`);
+   *   this flow has no heuristic fallback, so it never answers without a model.
+   */
+  private async askModelForSuggestion(params: SprintSuggestionParams): Promise<SprintSuggestion> {
+    const model = requireModel(this.aiFactory);
 
-    try {
-      // Calculate capacity first
-      const capacity = await this.capacityAnalyzer.calculateCapacity({
-        velocity: params.velocity,
-        sprintDurationDays: params.sprintDurationDays,
-        teamMembers: params.teamMembers || [],
-      });
+    // Calculate capacity first
+    const capacity = await this.capacityAnalyzer.calculateCapacity({
+      velocity: params.velocity,
+      sprintDurationDays: params.sprintDurationDays,
+      teamMembers: params.teamMembers || [],
+    });
 
-      const result = await generateText({
-        model,
-        instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.suggestionSystem),
-        prompt: defaultPromptRegistry.render(
+    const result = await trackedGenerateText({
+      model,
+      instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.suggestionSystem),
+      prompt: withGrounding(
+        defaultPromptRegistry.render(
           SPRINT_PROMPT_IDS.suggestionUser,
           sprintSuggestionPromptVariables({
             availableItems: params.backlogItems.map((item) => ({
@@ -537,45 +563,43 @@ export class SprintSuggestionService {
             riskTolerance: params.riskTolerance || "medium",
           })
         ),
-        output: Output.object({ schema: SprintSuggestionSchema }),
-        temperature: 0.4,
-      });
+        params.grounding
+      ),
+      output: Output.object({ schema: SprintSuggestionSchema }),
+      temperature: 0.4,
+    });
 
-      // Map AI response to SprintSuggestion
-      return {
-        suggestedItems: result.output.suggestedItems.map((item) => ({
-          itemId: item.itemId,
-          title: item.title,
-          points: item.points,
-          priority: item.priority as PriorityTier,
-          includeReason: item.includeReason,
-          dependencies: item.dependencies,
-        })),
-        totalPoints: result.output.totalPoints,
-        capacityUtilization: result.output.capacityUtilization,
-        reasoning: result.output.reasoning,
-        risks: result.output.risks.map((r) => ({
-          id: `ai-risk-${Math.random().toString(36).substr(2, 9)}`,
-          category: r.category,
-          title: r.description.substring(0, 50),
-          description: r.description,
-          probability: r.probability,
-          impact: "medium" as const,
-          relatedItems: [],
-        })),
-        confidence: {
-          sectionId: "ai-sprint-suggestion",
-          sectionName: "AI Sprint Suggestion",
-          score: 70,
-          tier: "medium",
-          factors: { inputCompleteness: 0.7, aiSelfAssessment: 0.7, patternMatch: 0.7 },
-          reasoning: "AI-generated sprint composition",
-          needsReview: false,
-        },
-      };
-    } catch (error) {
-      this.logger.warn("AI sprint suggestion failed", { error });
-      return null;
-    }
+    // Map AI response to SprintSuggestion
+    return {
+      suggestedItems: result.output.suggestedItems.map((item) => ({
+        itemId: item.itemId,
+        title: item.title,
+        points: item.points,
+        priority: item.priority as PriorityTier,
+        includeReason: item.includeReason,
+        dependencies: item.dependencies,
+      })),
+      totalPoints: result.output.totalPoints,
+      capacityUtilization: result.output.capacityUtilization,
+      reasoning: result.output.reasoning,
+      risks: result.output.risks.map((r) => ({
+        id: `ai-risk-${Math.random().toString(36).substr(2, 9)}`,
+        category: r.category,
+        title: r.description.substring(0, 50),
+        description: r.description,
+        probability: r.probability,
+        impact: "medium" as const,
+        relatedItems: [],
+      })),
+      confidence: {
+        sectionId: "ai-sprint-suggestion",
+        sectionName: "AI Sprint Suggestion",
+        score: 70,
+        tier: "medium",
+        factors: { inputCompleteness: 0.7, aiSelfAssessment: 0.7, patternMatch: 0.7 },
+        reasoning: "AI-generated sprint composition",
+        needsReview: false,
+      },
+    };
   }
 }

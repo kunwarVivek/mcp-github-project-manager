@@ -9,66 +9,229 @@ import {
 } from "../domain/ai-types";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
 import { AITaskProcessor } from "./ai/AITaskProcessor";
+import { AIContextLoader } from "./ai/context/AIContextLoader";
+import {
+  type ChangeSet,
+  newChangeSet,
+  type ProposedChange,
+  runChange,
+  shouldApply,
+} from "./ai/context/change-set";
+import { PRDStore, prdToMarkdown, type StoredPRD } from "./ai/context/PRDStore";
+import { type AIResponseMeta, withAIMeta } from "./ai/context/response-meta";
+import type { ProjectManagementService } from "./ProjectManagementService";
 import { InputSanitizer } from "./utils/InputSanitizer";
 import { safeCall } from "./utils/safeCall";
 
+const GROUNDING_BUDGET_TOKENS = 1500;
+
+export interface PRDGenerationParams {
+  projectIdea: string;
+  projectName: string;
+  targetUsers?: string[];
+  timeline?: string;
+  complexity?: "low" | "medium" | "high";
+  author: string;
+  stakeholders?: string[];
+}
+
+/** A drafted PRD: preview by default, persisted as a `prd` issue with `apply: true`. */
+export interface PRDDraftResult {
+  prd: PRDDocument;
+  /** The markdown that is (or would be) the issue body. */
+  markdown: string;
+  mode: "preview" | "applied";
+  /** The stored PRD issue; present only after `apply: true` succeeded. */
+  stored?: StoredPRD;
+  changes: ChangeSet;
+  meta: AIResponseMeta;
+}
+
+/** A revised stored PRD: preview by default, written back to its issue with `apply: true`. */
+export interface PRDRevisionResult {
+  /** The PRD issue that was (or would be) updated. */
+  source: StoredPRD;
+  prd: PRDDocument;
+  markdown: string;
+  mode: "preview" | "applied";
+  stored?: StoredPRD;
+  changes: ChangeSet;
+  meta: AIResponseMeta;
+}
+
 /**
- * Service for generating and managing Product Requirements Documents (PRDs)
+ * Service for generating and managing Product Requirements Documents (PRDs).
+ *
+ * A PRD is a GitHub issue labelled `prd` (see {@link PRDStore}); give the service
+ * a ProjectManagementService to enable grounding on the real backlog/sprint and
+ * persistence. Without one it still generates, but `draftPRD` cannot `apply`.
  */
 export class PRDGenerationService {
   private aiProcessor: AITaskProcessor;
+  private readonly context?: AIContextLoader;
+  private readonly store?: PRDStore;
 
-  constructor(aiFactory?: AIServiceFactory) {
+  constructor(aiFactory?: AIServiceFactory, projectService?: ProjectManagementService) {
     this.aiProcessor = new AITaskProcessor(aiFactory);
+    if (projectService) {
+      this.context = new AIContextLoader(projectService);
+      this.store = new PRDStore(projectService);
+    }
+  }
+
+  /** The durable PRD store (undefined without a ProjectManagementService). */
+  get prds(): PRDStore | undefined {
+    return this.store;
+  }
+
+  /**
+   * Draft a PRD grounded on the real backlog and active sprint (so it does not
+   * duplicate work that exists). Preview by default; `apply: true` creates the
+   * `prd` issue and returns it in `stored`, so later actions can refer to the PRD
+   * by issue number.
+   *
+   * @throws AIServiceError `AI_UNAVAILABLE` / `AI_CALL_FAILED` (`meta.degraded: true`).
+   */
+  async draftPRD(params: PRDGenerationParams & { apply?: boolean }): Promise<PRDDraftResult> {
+    if (shouldApply(params.apply) && !this.store) {
+      throw new Error("Persisting a PRD requires a ProjectManagementService");
+    }
+    const { value, meta } = await withAIMeta(async () => {
+      let existingWork = "";
+      if (this.context) {
+        const grounding = await this.context.load({
+          sprint: {},
+          backlog: { limit: 30 },
+          budgetTokens: GROUNDING_BUDGET_TOKENS,
+        });
+        existingWork = grounding.text;
+      }
+      const prd = await this.buildPRD(params, existingWork);
+      const markdown = prdToMarkdown(prd);
+
+      const change: ProposedChange = {
+        op: "create_issue",
+        target: "prd:new",
+        summary: `create issue "${prd.title}" labelled "prd" (${markdown.length} characters)`,
+        patch: { title: prd.title, labels: ["prd"], body: markdown },
+      };
+      const changes = newChangeSet(params.apply, [change]);
+      let stored: StoredPRD | undefined;
+      if (shouldApply(params.apply) && this.store) {
+        const store = this.store;
+        await runChange(changes, change, async () => {
+          stored = await store.createFromDocument(prd);
+        });
+      }
+      return {
+        prd,
+        markdown,
+        mode: changes.mode,
+        ...(stored ? { stored } : {}),
+        changes,
+      };
+    });
+    return { ...value, meta };
+  }
+
+  /**
+   * Enhance a stored PRD (referenced by issue number, e.g. `"42"`). Preview by
+   * default: returns the revised markdown; `apply: true` writes it back to the
+   * issue body.
+   *
+   * @throws PRDStoreError `INVALID_PRD_REFERENCE` / `PRD_NOT_FOUND` / `NOT_A_PRD`;
+   *   AIServiceError when the model is unavailable or fails (`meta.degraded: true`).
+   */
+  async reviseStoredPRD(params: {
+    prd: string | number;
+    enhancementType: "comprehensive" | "technical" | "user_focused" | "business_focused";
+    focusAreas?: string[];
+    apply?: boolean;
+  }): Promise<PRDRevisionResult> {
+    const store = this.store;
+    if (!store) throw new Error("Revising a stored PRD requires a ProjectManagementService");
+    const { value, meta } = await withAIMeta(async () => {
+      const source = await store.read(params.prd);
+      const revised = await this.aiProcessor.enhancePRD({
+        currentPRD: source.markdown,
+        enhancementType: params.enhancementType,
+        focusAreas: params.focusAreas,
+      });
+      const previousVersion = /<!-- mcp-gpm:prd [^>]*version=(\S+) -->/.exec(source.markdown)?.[1];
+      revised.version = this.incrementVersion(previousVersion ?? "1.0.0");
+      const prd = PRDDocumentSchema.parse({
+        ...revised,
+        title: source.title.replace(/^PRD:\s*/i, ""),
+      });
+      const markdown = prdToMarkdown(prd);
+
+      const change: ProposedChange = {
+        op: "update_issue_body",
+        target: `issue:${source.issueNumber}`,
+        summary: `replace the body of PRD #${source.issueNumber} with the revised version ${prd.version}`,
+        patch: { body: markdown },
+      };
+      const changes = newChangeSet(params.apply, [change]);
+      let stored: StoredPRD | undefined;
+      if (shouldApply(params.apply)) {
+        await runChange(changes, change, async () => {
+          stored = await store.update(source.issueNumber, { markdown });
+        });
+      }
+      return {
+        source,
+        prd,
+        markdown,
+        mode: changes.mode,
+        ...(stored ? { stored } : {}),
+        changes,
+      };
+    });
+    return { ...value, meta };
   }
 
   /**
    * Generate a comprehensive PRD from a project idea
    */
-  async generatePRDFromIdea(params: {
-    projectIdea: string;
-    projectName: string;
-    targetUsers?: string[];
-    timeline?: string;
-    complexity?: "low" | "medium" | "high";
-    author: string;
-    stakeholders?: string[];
-  }): Promise<PRDDocument> {
-    return safeCall(async () => {
-      // Sanitize inputs
-      const projectIdea = InputSanitizer.sanitizePRDContent(params.projectIdea);
-      const projectName = InputSanitizer.sanitizeText(params.projectName);
+  async generatePRDFromIdea(params: PRDGenerationParams): Promise<PRDDocument> {
+    return safeCall(() => this.buildPRD(params));
+  }
 
-      if (!projectIdea) {
-        throw new Error("Project idea is required");
-      }
+  private async buildPRD(params: PRDGenerationParams, existingWork?: string): Promise<PRDDocument> {
+    // Sanitize inputs
+    const projectIdea = InputSanitizer.sanitizePRDContent(params.projectIdea);
+    const projectName = InputSanitizer.sanitizeText(params.projectName);
 
-      if (!projectName) {
-        throw new Error("Project name is required");
-      }
+    if (!projectIdea) {
+      throw new Error("Project idea is required");
+    }
 
-      // Generate PRD using AI
-      const generatedPRD = await this.aiProcessor.generatePRDFromIdea({
-        projectIdea,
-        targetUsers: params.targetUsers?.join(", "),
-        timeline: params.timeline,
-        complexity: params.complexity,
-      });
+    if (!projectName) {
+      throw new Error("Project name is required");
+    }
 
-      // Enhance with provided metadata
-      const enhancedPRD: PRDDocument = {
-        ...generatedPRD,
-        title: projectName,
-        author: params.author,
-        stakeholders: params.stakeholders || [],
-        version: "1.0.0",
-      };
+    // Existing work is context for the model, never part of the user's idea text
+    // that ends up in the PRD.
+    const ideaForModel = existingWork
+      ? `${projectIdea}\n\nEXISTING WORK IN THE REPOSITORY (do not duplicate it; build on it):\n${existingWork}`
+      : projectIdea;
 
-      // Validate the generated PRD
-      const validatedPRD = PRDDocumentSchema.parse(enhancedPRD);
-
-      return validatedPRD;
+    // Generate PRD using AI
+    const generatedPRD = await this.aiProcessor.generatePRDFromIdea({
+      projectIdea: ideaForModel,
+      targetUsers: params.targetUsers?.join(", "),
+      timeline: params.timeline,
+      complexity: params.complexity,
     });
+
+    // Enhance with provided metadata, then validate.
+    return PRDDocumentSchema.parse({
+      ...generatedPRD,
+      title: projectName,
+      author: params.author,
+      stakeholders: params.stakeholders || [],
+      version: "1.0.0",
+    } satisfies PRDDocument);
   }
 
   /**

@@ -23,6 +23,12 @@ import { type ILogger, Logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
+import {
+  type AIResponseMeta,
+  currentRecorder,
+  markDegraded,
+  withAIMeta,
+} from "./context/response-meta";
 
 // ============================================================================
 // Constants
@@ -127,6 +133,16 @@ const DEFAULT_MAX_RESULTS = 10;
 // DuplicateDetectionService
 // ============================================================================
 
+export interface DetectDuplicatesParams {
+  issueTitle: string;
+  issueDescription: string;
+  existingIssues: IssueInput[];
+  maxResults?: number;
+}
+
+/** Duplicate candidates with the response metadata (`meta.degraded` is true for the keyword fallback). */
+export type GroundedDuplicateDetectionResult = DuplicateDetectionResult & { meta: AIResponseMeta };
+
 /**
  * Service for detecting duplicate issues using semantic similarity.
  *
@@ -161,6 +177,7 @@ export class DuplicateDetectionService {
   private requireEmbeddingModel(): EmbeddingModel {
     const model = this.aiFactory.getEmbeddingModel();
     if (!model) throw new Error("No embedding API key configured");
+    currentRecorder()?.recordModel(model);
     return model;
   }
 
@@ -170,12 +187,14 @@ export class DuplicateDetectionService {
    * @param params - Detection parameters
    * @returns Tiered duplicate candidates with confidence
    */
-  async detectDuplicates(params: {
-    issueTitle: string;
-    issueDescription: string;
-    existingIssues: IssueInput[];
-    maxResults?: number;
-  }): Promise<DuplicateDetectionResult> {
+  async detectDuplicates(
+    params: DetectDuplicatesParams
+  ): Promise<GroundedDuplicateDetectionResult> {
+    const { value, meta } = await withAIMeta(() => this.runDetection(params));
+    return { ...value, meta };
+  }
+
+  private async runDetection(params: DetectDuplicatesParams): Promise<DuplicateDetectionResult> {
     const {
       issueTitle,
       issueDescription,
@@ -203,6 +222,9 @@ export class DuplicateDetectionService {
     } catch (error) {
       // Fallback to keyword-based detection
       this.logger.error("[DuplicateDetection] Embedding failed, using keyword fallback", error);
+      markDegraded(
+        `embedding similarity unavailable (${error instanceof Error ? error.message : String(error)}): keyword fallback`
+      );
       return this.getFallbackDetection({
         newIssueText,
         existingIssues,
