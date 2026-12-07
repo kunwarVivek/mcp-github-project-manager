@@ -1,6 +1,7 @@
 import { container } from "../../../../container";
 import type { InsightService } from "../../../../services/insights/InsightService";
 import type { DoctorService } from "../../../../services/ops/DoctorService";
+import type { OpsPolicyStore } from "../../../agent/OpsPolicyStore";
 import type { EventStore } from "../../../events/EventStore";
 import type { EventSubscriptionManager } from "../../../events/EventSubscriptionManager";
 import { currentPrincipal } from "../../../mcp/caller-context";
@@ -32,6 +33,11 @@ export function getAuditLog(): MutationAuditLog {
 
 export function getInsightService(): InsightService {
   return container.resolve<InsightService>("InsightService");
+}
+
+/** The team process policy (stale thresholds, work-loop gates); one cached instance per process. */
+export function getOpsPolicyProvider(): OpsPolicyStore {
+  return container.resolve<OpsPolicyStore>("OpsPolicyProvider");
 }
 
 export function getDoctorService(): DoctorService {

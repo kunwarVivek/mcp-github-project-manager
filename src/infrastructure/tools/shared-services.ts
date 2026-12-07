@@ -3,6 +3,7 @@ import type { CopilotWorkerService } from "../../services/agent/CopilotWorkerSer
 import { AgentStore } from "../agent/AgentStore";
 import { buildAgentQueryService, buildCopilotWorkerService } from "../agent/agent-services";
 import { resolveGitHubAuth } from "../github/auth/resolveGitHubAuth";
+import { lazyOpsPolicy } from "./compound/tools/agent_work/ops-policy";
 import { createGitHubFactory } from "./tool-factory";
 
 /**
@@ -48,7 +49,11 @@ export function getCopilotWorkerService(): CopilotWorkerService {
   if (copilotWorkerService?.key !== key) {
     copilotWorkerService = {
       key,
-      service: buildCopilotWorkerService(createGitHubFactory(), getSharedAgentStore()),
+      service: buildCopilotWorkerService(
+        createGitHubFactory(),
+        getSharedAgentStore(),
+        lazyOpsPolicy
+      ),
     };
   }
   return copilotWorkerService.service;

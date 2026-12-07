@@ -117,3 +117,63 @@ describe("InsightScheduler", () => {
     expect(scheduler.start()).toBe(false);
   });
 });
+
+describe("InsightScheduler persisted baseline", () => {
+  function durable(initial: Insight[], stored: Record<string, number> = {}) {
+    const port = {
+      stored: { ...stored },
+      failLoad: false,
+      async load() {
+        if (this.failLoad) throw new Error("registry branch unreachable");
+        return { ...this.stored };
+      },
+      async save(scores: Record<string, number>) {
+        this.stored = { ...scores };
+      },
+    };
+    const published: InsightPushEvent[] = [];
+    const make = () =>
+      new InsightScheduler({
+        run: async () => initial,
+        publish: async (e) => {
+          published.push(e);
+        },
+        baseline: port,
+        intervalMs: 1000,
+        logger,
+      });
+    return { port, published, make };
+  }
+
+  it("a restart with the same insight set publishes nothing", async () => {
+    const d = durable([insight("#1", 60), insight("#2", 70)]);
+    const first = d.make();
+    expect((await first.tick()).raised).toHaveLength(2);
+
+    const restarted = d.make(); // new process, same registry branch
+    const result = await restarted.tick();
+    expect(result.raised).toEqual([]);
+    expect(result.worsened).toEqual([]);
+    expect(d.published).toHaveLength(2);
+  });
+
+  it("still announces what is genuinely new after a restart", async () => {
+    const d = durable([insight("#1", 60)], { "stuck_issue:issue:#9": 50 });
+    const result = await d.make().tick();
+    expect(result.raised).toEqual(["stuck_issue:issue:#1"]);
+    // the resolved #9 is forgotten, so its recurrence would be announced as new
+    expect(d.port.stored).toEqual({ "stuck_issue:issue:#1": 60 });
+  });
+
+  it("does not announce against an unreadable baseline (that would re-announce everything)", async () => {
+    const d = durable([insight("#1", 60)], { "stuck_issue:issue:#1": 60 });
+    d.port.failLoad = true;
+    const scheduler = d.make();
+    expect((await scheduler.tick()).skipped).toBe("baseline-unreadable");
+    expect(d.published).toEqual([]);
+    d.port.failLoad = false;
+    const recovered = await scheduler.tick();
+    expect(recovered.skipped).toBeUndefined();
+    expect(recovered.raised).toEqual([]);
+  });
+});

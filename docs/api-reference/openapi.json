@@ -4490,7 +4490,7 @@
                         "description": "Sprint title"
                       },
                       "description": {
-                        "description": "What the sprint is for",
+                        "description": "The sprint's goal: stored as a project status update dated to the sprint and read back by get_current",
                         "type": "string"
                       },
                       "startDate": {
@@ -4581,6 +4581,16 @@
                           "summary",
                           "detail"
                         ]
+                      },
+                      "owner": {
+                        "description": "Repository owner (defaults to the configured GITHUB_OWNER)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+                      },
+                      "repo": {
+                        "description": "Repository name (defaults to the configured GITHUB_REPO)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]{1,100}$"
                       }
                     },
                     "required": [
@@ -4606,6 +4616,16 @@
                         "default": false,
                         "description": "Also resolve the full issue of every assigned item (one request per issue)",
                         "type": "boolean"
+                      },
+                      "owner": {
+                        "description": "Repository owner (defaults to the configured GITHUB_OWNER)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+                      },
+                      "repo": {
+                        "description": "Repository name (defaults to the configured GITHUB_REPO)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]{1,100}$"
                       }
                     },
                     "required": [
@@ -4637,6 +4657,7 @@
                         "minLength": 1
                       },
                       "description": {
+                        "description": "The sprint's goal; an empty string clears it. Read back as `description` by get_current",
                         "type": "string"
                       },
                       "startDate": {
@@ -4654,6 +4675,16 @@
                           "active",
                           "completed"
                         ]
+                      },
+                      "owner": {
+                        "description": "Repository owner (defaults to the configured GITHUB_OWNER)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+                      },
+                      "repo": {
+                        "description": "Repository name (defaults to the configured GITHUB_REPO)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]{1,100}$"
                       }
                     },
                     "required": [
@@ -4662,7 +4693,7 @@
                       "sprintId"
                     ],
                     "additionalProperties": false,
-                    "description": "Change a sprint's title, description, dates or status and return it; issue membership is changed with add_issues / remove_issues"
+                    "description": "Change a sprint's title, goal (`description`), dates or status and return it; the goal is stored as a project status update dated to the sprint, and one that cannot be saved is ok:false GOAL_NOT_SAVED; issue membership is changed with add_issues / remove_issues"
                   },
                   {
                     "type": "object",
@@ -4779,6 +4810,16 @@
                         "default": false,
                         "description": "Also resolve the full issue of every assigned item (one request per issue)",
                         "type": "boolean"
+                      },
+                      "owner": {
+                        "description": "Repository owner (defaults to the configured GITHUB_OWNER)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+                      },
+                      "repo": {
+                        "description": "Repository name (defaults to the configured GITHUB_REPO)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]{1,100}$"
                       }
                     },
                     "required": [
@@ -4889,6 +4930,16 @@
                       "confirm": {
                         "description": "Must be true to delete; the sprint's iteration is removed and cannot be restored",
                         "type": "boolean"
+                      },
+                      "owner": {
+                        "description": "Repository owner (defaults to the configured GITHUB_OWNER)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+                      },
+                      "repo": {
+                        "description": "Repository name (defaults to the configured GITHUB_REPO)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]{1,100}$"
                       }
                     },
                     "required": [
@@ -4936,6 +4987,16 @@
                           "summary",
                           "detail"
                         ]
+                      },
+                      "owner": {
+                        "description": "Repository owner (defaults to the configured GITHUB_OWNER)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+                      },
+                      "repo": {
+                        "description": "Repository name (defaults to the configured GITHUB_REPO)",
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]{1,100}$"
                       }
                     },
                     "required": [
@@ -5067,10 +5128,11 @@
                   "description": {
                     "anyOf": [
                       {
-                        "description": "What the sprint is for",
+                        "description": "The sprint's goal: stored as a project status update dated to the sprint and read back by get_current",
                         "type": "string"
                       },
                       {
+                        "description": "The sprint's goal; an empty string clears it. Read back as `description` by get_current",
                         "type": "string"
                       },
                       {
@@ -5942,19 +6004,13 @@
                         }
                       },
                       "transport": {
-                        "default": "internal",
-                        "description": "How events are delivered; webhook needs `endpoint`",
+                        "default": "sse",
+                        "description": "How events are delivered: sse = the client's GET /events/stream connection with this clientId; internal = in-process cache invalidation only",
                         "type": "string",
                         "enum": [
                           "sse",
-                          "webhook",
                           "internal"
                         ]
-                      },
-                      "endpoint": {
-                        "description": "Webhook URL, http or https (transport webhook)",
-                        "type": "string",
-                        "format": "uri"
                       },
                       "expiresAt": {
                         "description": "When the subscription ends",
@@ -5968,7 +6024,7 @@
                       "clientId"
                     ],
                     "additionalProperties": false,
-                    "description": "Register a subscription that receives matching events over SSE, a webhook or internally, and return its id"
+                    "description": "Register a subscription that receives matching events over SSE (default; the client connects to GET /events/stream with the same clientId) or internally, and return its id"
                   },
                   {
                     "type": "object",
@@ -6217,19 +6273,13 @@
                     }
                   },
                   "transport": {
-                    "default": "internal",
-                    "description": "How events are delivered; webhook needs `endpoint`",
+                    "default": "sse",
+                    "description": "How events are delivered: sse = the client's GET /events/stream connection with this clientId; internal = in-process cache invalidation only",
                     "type": "string",
                     "enum": [
                       "sse",
-                      "webhook",
                       "internal"
                     ]
-                  },
-                  "endpoint": {
-                    "description": "Webhook URL, http or https (transport webhook)",
-                    "type": "string",
-                    "format": "uri"
                   },
                   "expiresAt": {
                     "description": "When the subscription ends",
@@ -6793,7 +6843,7 @@
                       "prd"
                     ],
                     "additionalProperties": false,
-                    "description": "Read a stored PRD (its markdown, title, state and URL) by issue number"
+                    "description": "Read a stored PRD (its markdown, title, state and URL) by issue number, with the tasks materialized from it (its sub-issues)"
                   },
                   {
                     "type": "object",
@@ -6862,6 +6912,11 @@
                       "includeSubtasks": {
                         "type": "boolean"
                       },
+                      "projectId": {
+                        "description": "GitHub Project (v2) node id the plan will be materialized into; fills the recommended materialize_tasks call",
+                        "type": "string",
+                        "minLength": 1
+                      },
                       "agentId": {
                         "description": "Agent this call is made for; the tokens it spends are debited to its budget",
                         "type": "string",
@@ -6873,7 +6928,7 @@
                       "prd"
                     ],
                     "additionalProperties": false,
-                    "description": "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; materialize_tasks creates the issues)"
+                    "description": "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; the result's nextActions carry the materialize_tasks call that creates the issues)"
                   },
                   {
                     "type": "object",
@@ -7360,7 +7415,7 @@
                         "type": "boolean"
                       },
                       "prd": {
-                        "description": "Stored PRD whose sections go into the issue bodies; wins over prdContent",
+                        "description": "Stored PRD the tasks belong to: its sections go into the issue bodies (wins over prdContent), every issue names it and becomes its sub-issue, and the same task title under another PRD is a separate issue",
                         "type": "string",
                         "pattern": "^[1-9]\\d*$"
                       },
@@ -7440,7 +7495,7 @@
                         "description": "The PRD issue number as a digit string, e.g. \"42\""
                       },
                       {
-                        "description": "Stored PRD whose sections go into the issue bodies; wins over prdContent",
+                        "description": "Stored PRD the tasks belong to: its sections go into the issue bodies (wins over prdContent), every issue names it and becomes its sub-issue, and the same task title under another PRD is a separate issue",
                         "type": "string",
                         "pattern": "^[1-9]\\d*$"
                       }
@@ -7472,6 +7527,29 @@
                   "includeSubtasks": {
                     "type": "boolean"
                   },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "description": "GitHub Project (v2) node id the plan will be materialized into; fills the recommended materialize_tasks call",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "description": "GitHub Project (v2) node id; without it the repository's open issues are ranked",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "GitHub Project (v2) node id the issues are added to"
+                      }
+                    ]
+                  },
                   "featureIdea": {
                     "type": "string",
                     "minLength": 10,
@@ -7502,24 +7580,6 @@
                   },
                   "createLifecycle": {
                     "type": "boolean"
-                  },
-                  "projectId": {
-                    "anyOf": [
-                      {
-                        "description": "GitHub Project (v2) node id; without it the repository's open issues are ranked",
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "GitHub Project (v2) node id the issues are added to"
-                      }
-                    ]
                   },
                   "featureId": {
                     "description": "Only tasks labelled with this feature",
@@ -10912,6 +10972,12 @@
                       "milestone": {
                         "type": "string"
                       },
+                      "issueNumber": {
+                        "description": "Claim exactly this issue instead of picking from the pool (assignment, or taking a rejected task back for rework)",
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
                       "skipBlocked": {
                         "description": "Skip issues whose declared blockers are still open (default true); false claims blocked tasks",
                         "type": "boolean"
@@ -10997,7 +11063,7 @@
                       "summary"
                     ],
                     "additionalProperties": false,
-                    "description": "Close a held task with a summary and clear its claim; optionally claim the next task"
+                    "description": "Close a held task with a summary and clear its claim; optionally claim the next task. Refused with REVIEW_REQUIRED while the work-loop policy requires a review: submit_for_review, then a different agent approves"
                   },
                   {
                     "type": "object",
@@ -11014,9 +11080,9 @@
                         "type": "string",
                         "enum": [
                           "working",
-                          "blocked",
-                          "needs_review"
-                        ]
+                          "blocked"
+                        ],
+                        "description": "working, or blocked (shown on the board; a working beat clears it). Hand work over with submit_for_review"
                       },
                       "taskId": {
                         "description": "Defaults to the task the agent holds",
@@ -11122,7 +11188,7 @@
                       "taskId"
                     ],
                     "additionalProperties": false,
-                    "description": "Move a held task into the review queue; the submitter then waits for a verdict"
+                    "description": "Move a held task into the review queue; the submitter then waits for a verdict. When the work-loop policy requires a linked PR, the newest work product must name a PR that exists and closes the issue (PR_REQUIRED / PR_NOT_LINKED otherwise)"
                   },
                   {
                     "type": "object",
@@ -11169,16 +11235,18 @@
                         "description": "Task id: the GitHub issue number as a digit string, e.g. \"42\""
                       },
                       "feedback": {
-                        "type": "string"
+                        "type": "string",
+                        "minLength": 1
                       }
                     },
                     "required": [
                       "action",
                       "reviewerId",
-                      "taskId"
+                      "taskId",
+                      "feedback"
                     ],
                     "additionalProperties": false,
-                    "description": "Reject a task awaiting review: record the feedback on the issue and return it to the pool for rework"
+                    "description": "Reject a task awaiting review: record the feedback on the issue and return it to the pool for rework, held for its author for a while"
                   },
                   {
                     "type": "object",
@@ -11314,6 +11382,12 @@
                   "milestone": {
                     "type": "string"
                   },
+                  "issueNumber": {
+                    "description": "Claim exactly this issue instead of picking from the pool (assignment, or taking a rejected task back for rework)",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "skipBlocked": {
                     "description": "Skip issues whose declared blockers are still open (default true); false claims blocked tasks",
                     "type": "boolean"
@@ -11377,9 +11451,9 @@
                     "type": "string",
                     "enum": [
                       "working",
-                      "blocked",
-                      "needs_review"
-                    ]
+                      "blocked"
+                    ],
+                    "description": "working, or blocked (shown on the board; a working beat clears it). Hand work over with submit_for_review"
                   },
                   "progress": {
                     "type": "number",
@@ -11404,7 +11478,8 @@
                     "minLength": 1
                   },
                   "feedback": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "action": {
                     "type": "string",
@@ -11714,6 +11789,11 @@
                         "exclusiveMinimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "noPrReason": {
+                        "description": "Why there is no PR; accepted only when the policy does not require a linked PR",
+                        "type": "string",
+                        "minLength": 1
+                      },
                       "commitShas": {
                         "default": [],
                         "type": "array",
@@ -11752,7 +11832,7 @@
                       "summary"
                     ],
                     "additionalProperties": false,
-                    "description": "Record a work product (branch, PR, files, test results) on a task's issue for review"
+                    "description": "Record a work product (branch, PR, files, test results) on a task's issue for review; only the agent holding the task may submit, and when the work-loop policy requires a linked PR it must name a PR that exists and closes the issue"
                   },
                   {
                     "type": "object",
@@ -11824,10 +11904,18 @@
                         "const": "reclaim_stale"
                       },
                       "staleAfterMinutes": {
-                        "default": 30,
-                        "description": "Silence (minutes) after which an agent counts as stale",
+                        "description": "A flat silence limit (minutes) for every agent; omitted, each agent is judged against its role's limit in the team policy",
                         "type": "number",
                         "exclusiveMinimum": 0
+                      },
+                      "agentIds": {
+                        "description": "Reclaim only from these agents",
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       },
                       "dryRun": {
                         "description": "Preview the reclaim without writing",
@@ -11838,7 +11926,7 @@
                       "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Free the task claims of agents silent past the stale threshold (dryRun lists them first)"
+                    "description": "Free the task claims of agents silent past their stale limit (each role's limit in the team policy unless a flat staleAfterMinutes is given; agentIds narrows the sweep; dryRun lists them first)"
                   },
                   {
                     "type": "object",
@@ -11920,6 +12008,10 @@
                         "type": "string",
                         "pattern": "^[1-9]\\d{0,14}$",
                         "description": "Task id: the GitHub issue number as a digit string, e.g. \"42\""
+                      },
+                      "skipBlocked": {
+                        "description": "Default true: a task with an open blocker, or one that is not free on the board (in progress, in review, blocked, done), is refused. Pass false to assign a blocked task anyway",
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -11984,8 +12076,7 @@
                         "minLength": 1
                       },
                       "staleAfterMinutes": {
-                        "default": 30,
-                        "description": "Silence (minutes) after which an agent counts as stale",
+                        "description": "A flat silence limit (minutes) for every agent; omitted, each agent is judged against its role's limit in the team policy",
                         "type": "number",
                         "exclusiveMinimum": 0
                       },
@@ -12101,8 +12192,7 @@
                         "type": "string"
                       },
                       "staleAfterMinutes": {
-                        "default": 30,
-                        "description": "Silence (minutes) after which an agent counts as stale",
+                        "description": "A flat silence limit (minutes) for every agent; omitted, each agent is judged against its role's limit in the team policy",
                         "type": "number",
                         "exclusiveMinimum": 0
                       },
@@ -12206,6 +12296,35 @@
                     "properties": {
                       "action": {
                         "type": "string",
+                        "const": "release_claim"
+                      },
+                      "taskId": {
+                        "type": "string",
+                        "pattern": "^[1-9]\\d{0,14}$",
+                        "description": "Task id: the GitHub issue number as a digit string, e.g. \"42\""
+                      },
+                      "projectId": {
+                        "description": "Free the board claim on this project only (default: every board of the issue)",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "dryRun": {
+                        "description": "Preview the release without writing",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "taskId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Free an orphan claim on a task: a registry claim or board claim whose holder no longer holds the task (deregistered, or a checkout that died half-way). Refuses a claim a registered agent still holds (that one is released by its holder or reclaimed when stale). dryRun lists what would be freed"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
                         "const": "attention"
                       },
                       "projectId": {
@@ -12238,6 +12357,65 @@
                     ],
                     "additionalProperties": false,
                     "description": "Show token burn per budget owner across the fleet, most urgent first"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "delegate_to_copilot"
+                      },
+                      "taskId": {
+                        "type": "string",
+                        "pattern": "^[1-9]\\d{0,14}$",
+                        "description": "Task id: the GitHub issue number as a digit string, e.g. \"42\""
+                      },
+                      "projectId": {
+                        "description": "Project whose board holds the issue (narrows the claim lookup)",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "baseRef": {
+                        "description": "Branch Copilot branches from",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "customInstructions": {
+                        "description": "Extra instructions for Copilot",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "dryRun": {
+                        "description": "Preview the claim and the assignment (still checks that Copilot is assignable) without writing",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "taskId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Assign an issue to the GitHub Copilot coding agent and claim it in the pool for agent copilot-<taskId>; on an issue already delegated, record Copilot's PR and move the task (ready PR to review, merged to done, closed back to the pool). Needs COPILOT_AGENT_ENABLED, a Copilot plan and a user token"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "copilot_status"
+                      },
+                      "taskId": {
+                        "type": "string",
+                        "pattern": "^[1-9]\\d{0,14}$",
+                        "description": "Task id: the GitHub issue number as a digit string, e.g. \"42\""
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "taskId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Show where an issue stands with the Copilot coding agent: assigned, working, ready for review, merged or closed, the linked PR, and the task change a sync would make"
                   }
                 ],
                 "type": "object",
@@ -12330,6 +12508,14 @@
                       {
                         "description": "Preview the removals without writing",
                         "type": "boolean"
+                      },
+                      {
+                        "description": "Preview the release without writing",
+                        "type": "boolean"
+                      },
+                      {
+                        "description": "Preview the claim and the assignment (still checks that Copilot is assignable) without writing",
+                        "type": "boolean"
                       }
                     ]
                   },
@@ -12342,6 +12528,11 @@
                       {
                         "default": 30,
                         "description": "Silence (minutes) after which an agent counts as stale",
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      {
+                        "description": "A flat silence limit (minutes) for every agent; omitted, each agent is judged against its role's limit in the team policy",
                         "type": "number",
                         "exclusiveMinimum": 0
                       },
@@ -12363,6 +12554,11 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "noPrReason": {
+                    "description": "Why there is no PR; accepted only when the policy does not require a linked PR",
+                    "type": "string",
+                    "minLength": 1
                   },
                   "commitShas": {
                     "default": [],
@@ -12417,21 +12613,17 @@
                       "never"
                     ]
                   },
-                  "tokensUsed": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "projectId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "maxAssignments": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
                   "agentIds": {
                     "anyOf": [
+                      {
+                        "description": "Reclaim only from these agents",
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
                       {
                         "description": "Reassign only to these agents",
                         "type": "array",
@@ -12447,6 +12639,37 @@
                         }
                       }
                     ]
+                  },
+                  "tokensUsed": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "description": "Free the board claim on this project only (default: every board of the issue)",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "description": "Project whose board holds the issue (narrows the claim lookup)",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ]
+                  },
+                  "skipBlocked": {
+                    "description": "Default true: a task with an open blocker, or one that is not free on the board (in progress, in review, blocked, done), is refused. Pass false to assign a blocked task anyway",
+                    "type": "boolean"
+                  },
+                  "maxAssignments": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
                   },
                   "roleFilter": {
                     "anyOf": [
@@ -12503,6 +12726,16 @@
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "baseRef": {
+                    "description": "Branch Copilot branches from",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "customInstructions": {
+                    "description": "Extra instructions for Copilot",
+                    "type": "string",
+                    "minLength": 1
+                  },
                   "action": {
                     "type": "string",
                     "enum": [
@@ -12525,8 +12758,11 @@
                       "converge_project",
                       "converge_until_done",
                       "cleanup_registry",
+                      "release_claim",
                       "attention",
-                      "fleet_budget"
+                      "fleet_budget",
+                      "delegate_to_copilot",
+                      "copilot_status"
                     ]
                   }
                 },
@@ -12742,7 +12978,63 @@
                       "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Show what the server refuses (read-only mode, deny-list) and the stale-agent thresholds in force"
+                    "description": "Show what the server refuses (read-only mode, deny-list), the stored team policy (stale thresholds, review and linked-PR gates) and the reclaim sweep"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "update_policy"
+                      },
+                      "stale": {
+                        "description": "defaultMinutes: minutes without a heartbeat before an agent is stale; perRole: minutes per agent role (null removes that role's override)",
+                        "type": "object",
+                        "properties": {
+                          "defaultMinutes": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
+                          "perRole": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "workLoop": {
+                        "description": "requireReview: a task completes only through an approved review; requireLinkedPr: a work product must link a PR that closes the issue",
+                        "type": "object",
+                        "properties": {
+                          "requireReview": {
+                            "type": "boolean"
+                          },
+                          "requireLinkedPr": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Change the team policy stored on the registry branch (stale thresholds, review and linked-PR gates); only the fields you pass change, and the effective policy comes back"
                   }
                 ],
                 "type": "object",
@@ -12807,13 +13099,56 @@
                       "detail"
                     ]
                   },
+                  "stale": {
+                    "description": "defaultMinutes: minutes without a heartbeat before an agent is stale; perRole: minutes per agent role (null removes that role's override)",
+                    "type": "object",
+                    "properties": {
+                      "defaultMinutes": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "perRole": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "workLoop": {
+                    "description": "requireReview: a task completes only through an approved review; requireLinkedPr: a work product must link a PR that closes the issue",
+                    "type": "object",
+                    "properties": {
+                      "requireReview": {
+                        "type": "boolean"
+                      },
+                      "requireLinkedPr": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "action": {
                     "type": "string",
                     "enum": [
                       "health_check",
                       "doctor",
                       "audit_query",
-                      "policy"
+                      "policy",
+                      "update_policy"
                     ]
                   }
                 },
@@ -13088,13 +13423,16 @@
                             "blocked_chain",
                             "stalled_item",
                             "unowned_ready_work",
+                            "prd_unplanned",
                             "dependency_cycle",
                             "agent_stale",
                             "claim_without_progress",
                             "budget_burn_risk",
                             "budget_exhausted",
                             "agent_blocked",
+                            "review_pending",
                             "review_queue_aging",
+                            "pr_merged_unsettled",
                             "pr_ci_red",
                             "pr_stale",
                             "work_product_failing",
@@ -13104,6 +13442,11 @@
                             "unpaid_debit_pending"
                           ]
                         }
+                      },
+                      "agentId": {
+                        "description": "With role worker: only the insights about this agent (its claim, PRs and budget); other roles ignore it",
+                        "type": "string",
+                        "minLength": 1
                       },
                       "limit": {
                         "default": 10,
@@ -13185,6 +13528,18 @@
                         "minLength": 1,
                         "description": "`id` of an insight returned by `list` or `list_all`; it stays valid while the cause is"
                       },
+                      "role": {
+                        "type": "string",
+                        "enum": [
+                          "exec",
+                          "pm",
+                          "em",
+                          "orchestrator",
+                          "worker",
+                          "reviewer"
+                        ],
+                        "description": "The role you act as: exec, pm, em, orchestrator, worker or reviewer. The insight is hidden for this role only; other roles and the push feed still see it"
+                      },
                       "note": {
                         "description": "Why it is acknowledged",
                         "type": "string",
@@ -13199,10 +13554,11 @@
                     },
                     "required": [
                       "action",
-                      "insightId"
+                      "insightId",
+                      "role"
                     ],
                     "additionalProperties": false,
-                    "description": "Acknowledge an insight so it stops showing until it gets worse; refuses with INSIGHT_NOT_FOUND when nothing raises it any more"
+                    "description": "Acknowledge an insight for your role so it stops showing in that role's digest until it gets worse; refuses with INSIGHT_NOT_FOUND when nothing raises it any more and INSIGHT_NOT_FOR_ROLE when it is not addressed to your role"
                   },
                   {
                     "type": "object",
@@ -13220,6 +13576,18 @@
                         "type": "string",
                         "minLength": 1,
                         "description": "`id` of an insight returned by `list` or `list_all`; it stays valid while the cause is"
+                      },
+                      "role": {
+                        "type": "string",
+                        "enum": [
+                          "exec",
+                          "pm",
+                          "em",
+                          "orchestrator",
+                          "worker",
+                          "reviewer"
+                        ],
+                        "description": "The role you act as: exec, pm, em, orchestrator, worker or reviewer. The insight is hidden for this role only; other roles and the push feed still see it"
                       },
                       "until": {
                         "type": "string",
@@ -13242,10 +13610,11 @@
                     "required": [
                       "action",
                       "insightId",
+                      "role",
                       "until"
                     ],
                     "additionalProperties": false,
-                    "description": "Hide an insight until a future time (or until it gets worse); refuses with INSIGHT_NOT_FOUND or INVALID_SNOOZE_UNTIL"
+                    "description": "Hide an insight from your role until a future time (or until it gets worse); refuses with INSIGHT_NOT_FOUND, INSIGHT_NOT_FOR_ROLE or INVALID_SNOOZE_UNTIL"
                   },
                   {
                     "type": "object",
@@ -13258,6 +13627,17 @@
                         "type": "string",
                         "minLength": 1,
                         "description": "`id` of an insight returned by `list` or `list_all`; it stays valid while the cause is"
+                      },
+                      "role": {
+                        "type": "string",
+                        "enum": [
+                          "exec",
+                          "pm",
+                          "em",
+                          "orchestrator",
+                          "worker",
+                          "reviewer"
+                        ]
                       }
                     },
                     "required": [
@@ -13265,7 +13645,7 @@
                       "insightId"
                     ],
                     "additionalProperties": false,
-                    "description": "Remove a snooze so the insight shows again at once; succeeds when none was set"
+                    "description": "Remove a snooze so the insight shows again at once (your role's, or every role's when role is omitted); succeeds when none was set"
                   }
                 ],
                 "type": "object",
@@ -13276,16 +13656,43 @@
                     "minLength": 1
                   },
                   "role": {
-                    "type": "string",
-                    "enum": [
-                      "exec",
-                      "pm",
-                      "em",
-                      "orchestrator",
-                      "worker",
-                      "reviewer"
-                    ],
-                    "description": "Whose attention list: exec, pm, em, orchestrator, worker or reviewer"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "exec",
+                          "pm",
+                          "em",
+                          "orchestrator",
+                          "worker",
+                          "reviewer"
+                        ],
+                        "description": "Whose attention list: exec, pm, em, orchestrator, worker or reviewer"
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "exec",
+                          "pm",
+                          "em",
+                          "orchestrator",
+                          "worker",
+                          "reviewer"
+                        ],
+                        "description": "The role you act as: exec, pm, em, orchestrator, worker or reviewer. The insight is hidden for this role only; other roles and the push feed still see it"
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "exec",
+                          "pm",
+                          "em",
+                          "orchestrator",
+                          "worker",
+                          "reviewer"
+                        ]
+                      }
+                    ]
                   },
                   "minSeverity": {
                     "description": "Hide insights below this severity (critical > high > medium > low)",
@@ -13312,13 +13719,16 @@
                         "blocked_chain",
                         "stalled_item",
                         "unowned_ready_work",
+                        "prd_unplanned",
                         "dependency_cycle",
                         "agent_stale",
                         "claim_without_progress",
                         "budget_burn_risk",
                         "budget_exhausted",
                         "agent_blocked",
+                        "review_pending",
                         "review_queue_aging",
+                        "pr_merged_unsettled",
                         "pr_ci_red",
                         "pr_stale",
                         "work_product_failing",
@@ -13328,6 +13738,20 @@
                         "unpaid_debit_pending"
                       ]
                     }
+                  },
+                  "agentId": {
+                    "anyOf": [
+                      {
+                        "description": "With role worker: only the insights about this agent (its claim, PRs and budget); other roles ignore it",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "description": "Your registered agent id; recorded as who acted (default: the token's identity)",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ]
                   },
                   "limit": {
                     "anyOf": [
@@ -13385,11 +13809,6 @@
                         "maxLength": 500
                       }
                     ]
-                  },
-                  "agentId": {
-                    "description": "Your registered agent id; recorded as who acted (default: the token's identity)",
-                    "type": "string",
-                    "minLength": 1
                   },
                   "until": {
                     "type": "string",

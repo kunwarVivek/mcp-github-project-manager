@@ -3,18 +3,18 @@ import type {
   BudgetStatus,
   TaskCheckoutResult,
 } from "../../domain/agent-orchestration-types";
+import {
+  defaultOpsPolicyDocument,
+  type OpsPolicyProvider,
+  staleMinutesFor,
+} from "../../domain/policy";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import type { ProjectIssueItem } from "../../infrastructure/github/repositories/GitHubProjectItemRepository";
 import { Logger } from "../../infrastructure/logger";
 import type { AgentBudgetService } from "./AgentBudgetService";
-import {
-  DEFAULT_STALE_AFTER_MINUTES,
-  isAgentStale,
-  isExternalWorker,
-  lastSeenAt,
-  staleThresholdMs,
-} from "./AgentStaleness";
+import { isAgentStale, isExternalWorker, lastSeenAt } from "./AgentStaleness";
+import { hasOpenBlocker } from "./TaskBlockers";
 
 /** Board statuses that mean someone already holds the issue. */
 const CLAIMED_STATUSES = new Set(["in_progress", "review", "blocked"]);
@@ -45,11 +45,21 @@ export interface Assignment {
   reason: string;
 }
 
+/** An open issue that was not offered to any agent, and why. */
+export interface SkippedIssue {
+  issueNumber: number;
+  issueTitle: string;
+  /** `blocked`: an open blocker; `not_claimable`: the board does not offer it (for example it is in review). */
+  reason: "blocked" | "not_claimable";
+  detail: string;
+}
+
 export interface SmartAssignOptions {
   projectId: string;
   agentIds?: string[];
   roleFilter?: string;
   maxAssignments?: number;
+  /** A flat stale limit for every agent; omitted, each agent is judged against its role's limit in the team policy. */
   staleAfterMinutes?: number;
   /** Plan only: score and report, claim nothing. */
   dryRun?: boolean;
@@ -67,6 +77,8 @@ export interface SmartAssignResult {
   totalClaimedIssues: number;
   assignments: Assignment[];
   skippedAgents: SkippedAgent[];
+  /** Unclaimed open issues that were not offered (blocked, not claimable) and why. */
+  skippedIssues: SkippedIssue[];
   message: string;
 }
 
@@ -101,7 +113,7 @@ export interface AssignmentCheckout {
     options: { projectId: string; issueNumber: number }
   ): Promise<TaskCheckoutResult>;
   reclaimStaleTasks(
-    staleAfterMinutes: number,
+    staleAfterMinutes: number | undefined,
     options?: { dryRun?: boolean }
   ): Promise<{ reclaimed: number; details: StaleClaim[] }>;
 }
@@ -154,12 +166,17 @@ export class AgentAssignmentService {
     private readonly factory: GitHubRepositoryFactory,
     private readonly store: Pick<AgentStore, "listAgents">,
     private readonly budgets: Pick<AgentBudgetService, "getBudgetStatus">,
-    private readonly checkout: AssignmentCheckout
+    private readonly checkout: AssignmentCheckout,
+    private readonly policy: OpsPolicyProvider = {
+      get: async () => defaultOpsPolicyDocument(new Date()),
+    }
   ) {}
 
   async smartAssign(options: SmartAssignOptions): Promise<SmartAssignResult> {
     const dryRun = options.dryRun === true;
-    const staleMs = staleThresholdMs(options.staleAfterMinutes);
+    const stalePolicy = (await this.policy.get()).stale;
+    const staleMsOf = (agent: Agent): number =>
+      (options.staleAfterMinutes ?? staleMinutesFor(stalePolicy, agent.role)) * 60_000;
     const now = Date.now();
     const skippedAgents: SkippedAgent[] = [];
 
@@ -177,7 +194,7 @@ export class AgentAssignmentService {
         );
       } else if (agent.status !== "idle") {
         skip("not_idle", `status is ${agent.status}`);
-      } else if (isAgentStale(agent, now, staleMs)) {
+      } else if (isAgentStale(agent, now, staleMsOf(agent))) {
         skip("stale", `last heard from ${lastSeenAt(agent)}, older than the stale window`);
       } else {
         eligible.push(agent);
@@ -188,8 +205,23 @@ export class AgentAssignmentService {
       .createProjectItemRepository()
       .listAllIssueItems(options.projectId);
     const open = items.filter((i) => i.state === "OPEN");
-    const offered = open.filter((i) => !isClaimed(i, options.releasedIssueNumbers));
-    const claimedCount = open.length - offered.length;
+    const unclaimed = open.filter((i) => !isClaimed(i, options.releasedIssueNumbers));
+    const claimedCount = open.length - unclaimed.length;
+
+    // A task with an open blocker is not work yet: never offered, always reported.
+    const openNumbers = new Set(open.map((i) => i.number));
+    const skippedIssues: SkippedIssue[] = [];
+    const offered = unclaimed.filter((issue) => {
+      if (!hasOpenBlocker({ body: issue.body, labels: issue.labels }, openNumbers)) return true;
+      skippedIssues.push({
+        issueNumber: issue.number,
+        issueTitle: issue.title,
+        reason: "blocked",
+        detail: "it declares a blocker that is still open (finish the blocker first)",
+      });
+      return false;
+    });
+    const refused = new Set<number>();
 
     const assignments: Assignment[] = [];
     const taken = new Set<number>();
@@ -220,7 +252,7 @@ export class AgentAssignmentService {
       }
 
       const ranked = offered
-        .filter((i) => !taken.has(i.number))
+        .filter((i) => !taken.has(i.number) && !refused.has(i.number))
         .map((issue) => ({ issue, ...scoreIssue(agent, issue, budget) }))
         .filter((c) => c.score > 0)
         .sort((a, b) => b.score - a.score);
@@ -236,7 +268,9 @@ export class AgentAssignmentService {
 
       let assigned = false;
       let lastFailure = "";
-      for (const candidate of ranked.slice(0, dryRun ? 1 : MAX_CHECKOUT_ATTEMPTS)) {
+      let attempts = 0;
+      for (const candidate of ranked) {
+        if (attempts >= (dryRun ? 1 : MAX_CHECKOUT_ATTEMPTS)) break;
         if (!dryRun) {
           try {
             const result = await this.checkout.checkoutTask(agent.id, {
@@ -245,11 +279,25 @@ export class AgentAssignmentService {
             });
             if (!result.success) {
               lastFailure = `#${candidate.issue.number}: ${result.message}`;
+              if (result.code === "TASK_BLOCKED" || result.code === "TASK_NOT_CLAIMABLE") {
+                // The board says nobody can take it: report it, and spare the
+                // other agents (and this one's attempts) the same refusal.
+                refused.add(candidate.issue.number);
+                skippedIssues.push({
+                  issueNumber: candidate.issue.number,
+                  issueTitle: candidate.issue.title,
+                  reason: result.code === "TASK_BLOCKED" ? "blocked" : "not_claimable",
+                  detail: result.message,
+                });
+                continue;
+              }
+              attempts++;
               continue;
             }
           } catch (error) {
             lastFailure = `#${candidate.issue.number}: ${error instanceof Error ? error.message : String(error)}`;
             this.logger.warn("smart_assign: checkout threw", { agentId: agent.id, error });
+            attempts++;
             continue;
           }
         }
@@ -274,7 +322,7 @@ export class AgentAssignmentService {
         : eligible.length === 0
           ? "No eligible idle agents; see skippedAgents for why each agent was passed over"
           : offered.length === 0
-            ? `No unclaimed open issues (${claimedCount} open issue(s) already claimed)`
+            ? `No assignable open issues (${claimedCount} already claimed, ${skippedIssues.length} blocked or not claimable)`
             : "No assignment made; see skippedAgents for why each agent was passed over";
 
     return {
@@ -286,6 +334,7 @@ export class AgentAssignmentService {
       totalClaimedIssues: claimedCount,
       assignments,
       skippedAgents,
+      skippedIssues,
       message,
     };
   }
@@ -303,14 +352,16 @@ export class AgentAssignmentService {
     dryRun?: boolean;
   }): Promise<RebalanceResult> {
     const dryRun = options.dryRun === true;
-    const staleAfterMinutes = options.staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES;
+    const staleAfterMinutes =
+      options.staleAfterMinutes ?? (await this.policy.get()).stale.defaultMinutes;
     const stageErrors: RebalanceResult["stageErrors"] = [];
 
     let reclaimedTasks: StaleClaim[] = [];
     try {
       // On a dry run `details` lists what a real sweep would reclaim.
-      reclaimedTasks = (await this.checkout.reclaimStaleTasks(staleAfterMinutes, { dryRun }))
-        .details;
+      reclaimedTasks = (
+        await this.checkout.reclaimStaleTasks(options.staleAfterMinutes, { dryRun })
+      ).details;
     } catch (error) {
       stageErrors.push({
         stage: "reclaim",
@@ -325,7 +376,7 @@ export class AgentAssignmentService {
         agentIds: options.agentIds,
         roleFilter: options.roleFilter,
         maxAssignments: options.maxAssignments,
-        staleAfterMinutes,
+        staleAfterMinutes: options.staleAfterMinutes,
         dryRun,
         releasedIssueNumbers: dryRun
           ? new Set(reclaimedTasks.map((t) => Number.parseInt(t.taskId, 10)))

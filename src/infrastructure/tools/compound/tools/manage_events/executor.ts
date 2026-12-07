@@ -1,4 +1,4 @@
-import { failedOutcome, makeListResult, okOutcome } from "../../../../../domain/contract";
+import { makeListResult, okOutcome } from "../../../../../domain/contract";
 import {
   type CloudEvent,
   type CloudEventData,
@@ -31,16 +31,10 @@ function listOf(page: EventPage) {
 export async function executeManageEvents(args: ManageEventsArgs): Promise<unknown> {
   switch (args.action) {
     case "subscribe": {
-      if (args.transport === "webhook" && args.endpoint === undefined) {
-        return failedOutcome("ENDPOINT_REQUIRED", {
-          state: { transport: args.transport },
-        });
-      }
       const subscriptionId = getSubscriptionManager().subscribe({
         clientId: args.clientId,
         filters: args.filters,
         transport: args.transport,
-        endpoint: args.endpoint,
         expiresAt: args.expiresAt,
       });
       return okOutcome(

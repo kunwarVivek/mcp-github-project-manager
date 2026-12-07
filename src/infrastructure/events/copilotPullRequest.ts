@@ -13,6 +13,12 @@ const ACTIONS: ReadonlySet<string> = new Set<CopilotPullRequestAction>([
 // GitHub's closing keywords; only same-repository `#N` references link an issue.
 const CLOSING_KEYWORD = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
 
+/** Issue numbers a PR body links with a closing keyword (`Fixes #42`), deduplicated, in order. */
+export function closingIssueNumbers(body: unknown): number[] {
+  const text = typeof body === "string" ? body : "";
+  return [...new Set([...text.matchAll(CLOSING_KEYWORD)].map((m) => Number(m[1])))];
+}
+
 /**
  * The domain event for a `pull_request` webhook payload when the Copilot coding
  * agent authored the PR, the action can move a task, and the body links an issue;
@@ -32,8 +38,7 @@ export function copilotPullRequestEventOf(payload: unknown): CopilotPullRequestE
   const author = typeof pr.user?.login === "string" ? pr.user.login : undefined;
   if (!isCopilotLogin(author)) return undefined;
 
-  const body = typeof pr.body === "string" ? pr.body : "";
-  const issueNumbers = [...new Set([...body.matchAll(CLOSING_KEYWORD)].map((m) => Number(m[1])))];
+  const issueNumbers = closingIssueNumbers(pr.body);
   if (issueNumbers.length === 0) return undefined;
 
   return CopilotPullRequestEvent.create({

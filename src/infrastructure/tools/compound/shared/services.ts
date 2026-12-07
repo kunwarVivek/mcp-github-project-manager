@@ -1,15 +1,12 @@
-import { createProjectManagementService } from "../../../../container";
+import { container, createProjectManagementService } from "../../../../container";
 import type { RepoRef } from "../../../../domain/repo-ref";
 import { GITHUB_OWNER, GITHUB_REPO, getRepoAllowList } from "../../../../env";
-import { UnpaidDebitLedger } from "../../../../services/agent/UnpaidDebitLedger";
-import { BriefService } from "../../../../services/briefs";
-import { ProjectSnapshotService } from "../../../../services/insights/ProjectSnapshotService";
+import type { BriefService } from "../../../../services/briefs";
+import type { ProjectSnapshotService } from "../../../../services/insights/ProjectSnapshotService";
 import type { ProjectManagementService } from "../../../../services/ProjectManagementService";
-import { AgentStore } from "../../../agent/AgentStore";
 import { resolveGitHubAuth } from "../../../github/auth/resolveGitHubAuth";
 import { GitHubRepositoryFactory } from "../../../github/GitHubRepositoryFactory";
 import { createRepoScopedMemo } from "../../../github/RepoScopedMemo";
-import { GitHubProjectSnapshotRepository } from "../../../github/repositories/GitHubProjectSnapshotRepository";
 import type { RepoScope } from "./repo-scope";
 
 // The GitHub-backed services are memoized per (credential identity, repository):
@@ -68,33 +65,17 @@ export function memoOnPMS<T>(
   };
 }
 
-// The snapshot service memoizes one bounded project read for a short TTL; briefs and
-// detectors must share the instance for that memo to save requests. Like the PMS it is
-// rebuilt only when the credential identity changes.
-let _insights: { key: string; snapshots: ProjectSnapshotService; briefs: BriefService } | null =
-  null;
-
-function insights(): { snapshots: ProjectSnapshotService; briefs: BriefService } {
-  const auth = resolveGitHubAuth();
-  const key = `${auth.mode}:${auth.source}`;
-  if (!_insights || _insights.key !== key) {
-    const factory = GitHubRepositoryFactory.fromAuth(auth, GITHUB_OWNER, GITHUB_REPO);
-    const snapshots = new ProjectSnapshotService(
-      new GitHubProjectSnapshotRepository(factory.getOctokit(), factory.getConfig()),
-      new AgentStore(factory),
-      UnpaidDebitLedger.shared()
-    );
-    _insights = { key, snapshots, briefs: new BriefService({ snapshots }) };
-  }
-  return _insights;
-}
-
-/** The shared project snapshot service (one memoized read per project per TTL window). */
+/**
+ * The project snapshot service the DI container owns. Detectors, briefs, the push
+ * scheduler and the AG-UI stream must share this ONE instance: its memo is what saves
+ * requests, and an invalidation (a mutation or webhook event) only reaches readers of
+ * the same instance.
+ */
 export function getSnapshotService(): ProjectSnapshotService {
-  return insights().snapshots;
+  return container.resolve<ProjectSnapshotService>("ProjectSnapshotService");
 }
 
 /** The role-brief service, built on the shared snapshot service. */
 export function getBriefService(): BriefService {
-  return insights().briefs;
+  return container.resolve<BriefService>("BriefService");
 }

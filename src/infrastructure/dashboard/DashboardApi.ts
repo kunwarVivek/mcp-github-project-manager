@@ -16,6 +16,7 @@ import type {
 } from "../../domain/dashboard/api";
 import { ValidationError } from "../../domain/errors";
 import { type InsightRole, InsightRoleSchema } from "../../domain/insights/types";
+import type { OpsPolicyProvider } from "../../domain/policy";
 import type { AgentQueryService } from "../../services/agent/AgentQueryService";
 import type { BriefService } from "../../services/briefs/BriefService";
 import type { InsightService } from "../../services/insights/InsightService";
@@ -48,6 +49,8 @@ export interface DashboardApiDeps {
     | "fleetBudget"
   >;
   insights(): Pick<InsightService, "list" | "listAllPage">;
+  /** The team policy whose stale threshold the agents view applies. */
+  opsPolicy(): OpsPolicyProvider;
   agents(): Pick<AgentQueryService, "activityPage" | "getAgentState">;
   sprints(): Pick<SprintPlanningService, "listSprintsPage" | "getCurrentSprint">;
   milestones(): Pick<MilestoneService, "listMilestonesPage">;
@@ -76,8 +79,6 @@ export class DashboardUnavailableError extends Error {
     this.name = "DashboardUnavailableError";
   }
 }
-
-const DEFAULT_STALE_AFTER_MINUTES = 30;
 
 /**
  * The read model behind `/api/v1`. It only composes the services the MCP tools
@@ -154,10 +155,11 @@ export class DashboardApi {
     return run() as Promise<DashboardBriefs[N]>;
   }
 
-  agents(options: PageParams & { includeOffline: boolean }): Promise<DashboardAgents> {
+  async agents(options: PageParams & { includeOffline: boolean }): Promise<DashboardAgents> {
+    const { stale } = await this.deps.opsPolicy().get();
     return this.deps.agents().activityPage({
       includeOffline: options.includeOffline,
-      staleAfterMinutes: DEFAULT_STALE_AFTER_MINUTES,
+      staleAfterMinutes: stale.defaultMinutes,
       limit: options.limit,
       cursor: options.cursor,
     });

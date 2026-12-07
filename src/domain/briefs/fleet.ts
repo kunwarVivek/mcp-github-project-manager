@@ -29,6 +29,19 @@ export const SwarmAttentionSchema = z.object({
   reviewQueue: z.object({
     depth: z.number().int().nonnegative(),
     oldestMinutes: z.number().nonnegative().optional(),
+    /** Every task awaiting review, longest wait first, each with the reviewer-side calls. */
+    items: z.array(
+      z.object({
+        taskId: z.string().min(1),
+        number: z.number().int().positive(),
+        title: z.string(),
+        url: z.string(),
+        waitingMinutes: z.number().nonnegative(),
+        /** Agent that submitted the work (it can never approve it). */
+        submittedBy: z.string().min(1).optional(),
+        next: z.array(NextActionSchema).min(1),
+      })
+    ),
   }),
   unclaimedReady: z.number().int().nonnegative(),
 });

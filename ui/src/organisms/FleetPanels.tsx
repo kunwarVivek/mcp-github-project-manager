@@ -3,6 +3,7 @@ import { useNow } from "../app/useNow";
 import type { Resource } from "../app/useResource";
 import { Badge, Figure, Meter } from "../atoms";
 import { budgetRows, groupAttentionByAgent } from "../lib/briefs";
+import { toolCallModel } from "../lib/digest";
 import { formatMinutes, formatRelative } from "../lib/format";
 import type { FleetModel } from "../lib/models";
 import { Notice, PanelHeader, RegionState, ToolCallBlock } from "../molecules";
@@ -330,6 +331,28 @@ export function ReviewQueuePanel({ resource }: { resource: Resource<FleetModel> 
                 label="Oldest has waited"
               />
             </dl>
+            <ul className="agents">
+              {fleet.swarm.reviewQueue.items.map((task) => (
+                <li key={task.taskId} className="agents__item">
+                  <p>
+                    <a href={task.url}>
+                      #{task.number} {task.title}
+                    </a>{" "}
+                    <span className="table__sub">
+                      waiting {formatMinutes(task.waitingMinutes)}
+                      {task.submittedBy ? `, submitted by ${task.submittedBy}` : ""}
+                    </span>
+                  </p>
+                  <details className="table__details">
+                    <summary>Reviewer calls ({task.next.length})</summary>
+                    {task.next.map((next) => {
+                      const call = toolCallModel(next);
+                      return <ToolCallBlock key={call.text} call={call} />;
+                    })}
+                  </details>
+                </li>
+              ))}
+            </ul>
           </>
         )}
       </RegionState>

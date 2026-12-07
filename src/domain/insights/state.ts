@@ -1,5 +1,21 @@
 import { hasWorsened } from "./scoring";
-import type { Insight, InsightAck, InsightSnooze, InsightStateDocument } from "./types";
+import type {
+  Insight,
+  InsightAck,
+  InsightRole,
+  InsightSnooze,
+  InsightStateDocument,
+} from "./types";
+
+/**
+ * Key of an ack/snooze in the state document. A role-scoped entry is keyed
+ * `role|insightId` (insight ids always start with the type name, so the two key
+ * shapes cannot collide); an entry without a role keeps the plain insight id it
+ * had before roles existed and hides the insight for every role.
+ */
+export function stateKey(insightId: string, role?: InsightRole): string {
+  return role === undefined ? insightId : `${role}|${insightId}`;
+}
 
 export function emptyInsightState(now: Date): InsightStateDocument {
   return { version: 1, updatedAt: now.toISOString(), firstSeen: {}, acks: {}, snoozes: {} };
@@ -11,7 +27,11 @@ export function applyAck(
   now: Date
 ): InsightStateDocument {
   const full: InsightAck = { ...ack, at: ack.at ?? now.toISOString() };
-  return { ...state, updatedAt: now.toISOString(), acks: { ...state.acks, [ack.insightId]: full } };
+  return {
+    ...state,
+    updatedAt: now.toISOString(),
+    acks: { ...state.acks, [stateKey(ack.insightId, ack.role)]: full },
+  };
 }
 
 export function applySnooze(
@@ -26,7 +46,7 @@ export function applySnooze(
   return {
     ...state,
     updatedAt: now.toISOString(),
-    snoozes: { ...state.snoozes, [snooze.insightId]: full },
+    snoozes: { ...state.snoozes, [stateKey(snooze.insightId, snooze.role)]: full },
   };
 }
 
@@ -52,44 +72,69 @@ export function pruneInsightState(
   activeIds: ReadonlySet<string>,
   now: Date
 ): InsightStateDocument {
-  const keep = <V>(record: Record<string, V>, extra?: (v: V) => boolean): Record<string, V> =>
+  const keep = <V>(
+    record: Record<string, V>,
+    idOf: (key: string, v: V) => string,
+    extra?: (v: V) => boolean
+  ): Record<string, V> =>
     Object.fromEntries(
-      Object.entries(record).filter(([id, v]) => activeIds.has(id) && (extra?.(v) ?? true))
+      Object.entries(record).filter(([k, v]) => activeIds.has(idOf(k, v)) && (extra?.(v) ?? true))
     );
   return {
     ...state,
     updatedAt: now.toISOString(),
-    firstSeen: keep(state.firstSeen),
-    acks: keep(state.acks),
-    snoozes: keep(state.snoozes, (s) => Date.parse(s.until) > now.getTime()),
+    firstSeen: keep(state.firstSeen, (id) => id),
+    acks: keep(state.acks, (_k, a) => a.insightId),
+    snoozes: keep(
+      state.snoozes,
+      (_k, s) => s.insightId,
+      (s) => Date.parse(s.until) > now.getTime()
+    ),
   };
 }
 
 /**
- * Whether the persisted state hides this insight now: an active snooze or an ack
- * hides it, unless its score worsened by the resurface delta since.
+ * The ack/snooze entries that apply to a reader. With a `role`, that role's own entry
+ * and any role-less (legacy) entry; without one (the push feed, which serves every
+ * role), only role-less entries, so one role's acknowledgement never silences the others.
+ */
+function entryFor<V>(
+  record: Record<string, V>,
+  insightId: string,
+  role: InsightRole | undefined
+): V[] {
+  const found = [record[stateKey(insightId)]];
+  if (role !== undefined) found.push(record[stateKey(insightId, role)]);
+  return found.filter((v): v is V => v !== undefined);
+}
+
+/**
+ * Whether the persisted state hides this insight now for `role`: an active snooze or an
+ * ack hides it, unless its score worsened by the resurface delta since.
  */
 export function isInsightSuppressed(
   insight: Insight,
   state: InsightStateDocument,
-  now: Date
+  now: Date,
+  role?: InsightRole
 ): boolean {
-  const snooze = state.snoozes[insight.id];
-  if (
-    snooze &&
-    Date.parse(snooze.until) > now.getTime() &&
-    !hasWorsened(snooze.scoreAtSnooze, insight.score)
-  ) {
-    return true;
-  }
-  const ack = state.acks[insight.id];
-  return ack !== undefined && !hasWorsened(ack.scoreAtAck, insight.score);
+  const snoozed = entryFor(state.snoozes, insight.id, role).some(
+    (s) => Date.parse(s.until) > now.getTime() && !hasWorsened(s.scoreAtSnooze, insight.score)
+  );
+  if (snoozed) return true;
+  return entryFor(state.acks, insight.id, role).some(
+    (a) => !hasWorsened(a.scoreAtAck, insight.score)
+  );
 }
 
-/** Copies state onto the insight (`firstSeenAt`, `ack`, `snooze`) for output. */
-export function annotateInsight(insight: Insight, state: InsightStateDocument): Insight {
-  const ack = state.acks[insight.id];
-  const snooze = state.snoozes[insight.id];
+/** Copies state onto the insight (`firstSeenAt`, `ack`, `snooze`) for output, as `role` sees it. */
+export function annotateInsight(
+  insight: Insight,
+  state: InsightStateDocument,
+  role?: InsightRole
+): Insight {
+  const [ack] = entryFor(state.acks, insight.id, role).reverse();
+  const [snooze] = entryFor(state.snoozes, insight.id, role).reverse();
   return {
     ...insight,
     firstSeenAt: state.firstSeen[insight.id] ?? insight.firstSeenAt,

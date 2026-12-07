@@ -420,11 +420,12 @@ export class CopilotWorkerService {
         issueNumber,
       });
       if (!claim.success) {
-        if (created) await this.removeAgent(agentId);
+        const leftover = created ? await this.removeAgent(agentId) : undefined;
         return {
           ok: false,
           code: claim.code ?? "CLAIM_REFUSED",
           message: `Not assigned to Copilot: ${claim.message}`,
+          ...(leftover ? { failures: [leftover] } : {}),
         };
       }
       // Copilot never sends a heartbeat; without a beat the auto-reclaim sweep
@@ -455,9 +456,12 @@ export class CopilotWorkerService {
         const released = await this.deps.checkout
           .releaseTask(agentId, String(issueNumber), "Assigning the issue to Copilot failed")
           .catch((releaseError) => ({ success: false, message: reasonOf(releaseError) }));
-        if (released.success) await this.removeAgent(agentId);
-        else
+        if (released.success) {
+          const leftover = await this.removeAgent(agentId);
+          if (leftover) failures.push(leftover);
+        } else {
           failures.push({ target: `release claim of #${issueNumber}`, reason: released.message });
+        }
         return {
           ok: false,
           code: "ASSIGN_FAILED",
@@ -551,11 +555,12 @@ export class CopilotWorkerService {
             agentId,
             taskId,
             `Copilot's PR #${pr.number} (${pr.title}) was merged: ${pr.url}`,
-            { prNumber: pr.number, autoCheckoutNext: false }
+            { prNumber: pr.number, autoCheckoutNext: false, reviewedByMerge: true }
           );
           if (result.success) {
             applied.push("completed");
-            await this.removeAgent(agentId);
+            const leftover = await this.removeAgent(agentId);
+            if (leftover) failures.push(leftover);
           } else {
             failures.push({ target: `complete #${issueNumber}`, reason: result.message });
           }
@@ -569,7 +574,8 @@ export class CopilotWorkerService {
           );
           if (result.success) {
             applied.push("released");
-            await this.removeAgent(agentId);
+            const leftover = await this.removeAgent(agentId);
+            if (leftover) failures.push(leftover);
           } else {
             failures.push({ target: `release #${issueNumber}`, reason: result.message });
           }
@@ -651,8 +657,21 @@ export class CopilotWorkerService {
     return true;
   }
 
-  private async removeAgent(agentId: string): Promise<void> {
-    await this.deps.store.removeAgent(agentId).catch(() => undefined);
+  /**
+   * Remove the synthetic agent once its task is settled. A failed removal leaves a registry record
+   * behind (`cleanup_registry` sweeps `copilot-*` agents whose issue is closed), so it is returned
+   * as a failure for the result to show, never swallowed.
+   */
+  private async removeAgent(agentId: string): Promise<CopilotFailure | undefined> {
+    try {
+      await this.deps.store.removeAgent(agentId);
+      return undefined;
+    } catch (error) {
+      return {
+        target: `remove synthetic agent ${agentId}`,
+        reason: `${reasonOf(error)} (agent_manage cleanup_registry removes it once its issue is closed)`,
+      };
+    }
   }
 
   /** Records the PR once per PR number; true when a new work product was written. */
@@ -676,7 +695,8 @@ export class CopilotWorkerService {
       summary: `Copilot coding agent PR #${pr.number}: ${pr.title}`,
       submittedAt: this.now().toISOString(),
     };
-    await this.deps.workProducts.submitWorkProduct(product);
+    const result = await this.deps.workProducts.submitWorkProduct(product);
+    if (!result.success) throw new Error(result.message);
     return true;
   }
 }

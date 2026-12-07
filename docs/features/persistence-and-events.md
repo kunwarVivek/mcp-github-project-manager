@@ -125,10 +125,19 @@ result.events.forEach(event => {
 
 **Supported Events:**
 - `projects_v2`: Project creation, updates, deletion
-- `projects_v2_item`: Project item changes
+- `projects_v2_item`: Project item changes; an edit names the issue (`owner/repo#N`) and the field that moved (`metadata.field`, `from`, `to`)
 - `milestone`: Milestone lifecycle events
-- `issues`: Issue creation, updates, state changes
-- `pull_request`: Pull request events (treated as issues)
+- `issues`, `sub_issues`, `issue_dependencies`: `resourceId` and `subject` are the stable ref `owner/repo#N`; the numeric GitHub id is `metadata.githubId`
+- `pull_request`, `pull_request_review`: resource type `pull_request`, same `owner/repo#N` ref; a closed PR carries `metadata.merged`
+- `check_run`, `check_suite`: subject is the PR they gate (else the commit)
+
+Every other type (including GitHub's `ping`) is acknowledged with `200 {skipped: true}` and stores nothing.
+
+**Delivery rules (`POST /webhooks/github`):**
+- A delivery is remembered (deduplicated by `X-GitHub-Delivery`) only after its events are stored. A failing store answers `500`, so the same delivery id is processed when it is retried; event ids derive from the delivery id, so a redelivery never stores a second copy.
+- Malformed JSON is `400`, a bad signature `401`.
+- A signed delivery for a repository outside the configured repository plus `GITHUB_REPO_ALLOWLIST` is acknowledged (`200`, `skipped`, `repository_not_allowed`) and dropped: nothing is stored or streamed. Organization-level project events are matched on their owner login.
+- After a delivery is stored, merged / closed / reviewed pull requests and finished check runs refresh the live project snapshot and are announced as `pool.pr_merged`, `pool.pr_closed`, `pool.pr_reviewed`, `pool.checks_completed`. A task whose PR merged but whose claim is still held surfaces as the `pr_merged_unsettled` insight, naming the exact `approve_task` (or `submit_for_review`) call. Nothing settles a claim on its own: a reviewer's verdict does.
 
 ### Event Subscription Manager
 
@@ -153,9 +162,10 @@ subscriptionManager.unsubscribe(subscriptionId);
 ```
 
 **Transport Types:**
-- `sse`: Server-Sent Events for real-time browser updates
-- `webhook`: HTTP callbacks to external endpoints
+- `sse` (default): Server-Sent Events. Events are pushed to the connection the same `clientId` opened on `GET /events/stream`
 - `internal`: In-process event handling for cache invalidation
+
+There is no outbound webhook transport: a consumer that needs push delivery holds an SSE stream open, or polls `manage_events get_recent` with a cursor.
 
 ### Event Store
 
@@ -178,11 +188,13 @@ const missedEvents = await eventStore.getEventsFromTimestamp('2025-01-15T10:00:0
 ```
 
 **Features:**
-- **File-based storage**: Events stored in daily rotation files
+- **File-based storage**: Events are appended, one JSON document per line, to one rolling file per day (`events-<date>.jsonl`) by a single serialized writer, so concurrent stores never lose an event. Files from the earlier layout (`events-<date>-<n>.json`) stay readable.
 - **Memory buffer**: Fast access to recent events (configurable size)
 - **Query support**: Filter by resource type, event type, timestamp, etc.
 - **Retention policies**: Automatic cleanup of old events (default: 7 days)
 - **Event replay**: Retrieve missed events for disconnected clients
+
+**Single-writer deployment.** The event history (and the mutation audit log) are per-instance files, not GitHub state: they are the one place this server keeps data off GitHub on purpose, because events are a high-volume stream. Run one server process per event directory; two processes appending to the same day's file would interleave history, and a second instance sees only its own webhooks. Decision state (claims, budgets, the agent registry) lives on GitHub and is safe to share.
 
 ### Webhook Server
 

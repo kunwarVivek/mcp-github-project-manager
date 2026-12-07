@@ -20,8 +20,7 @@ export const subscribeToEventsSchema = z.object({
       })
     )
     .default([]),
-  transport: z.enum(["sse", "webhook", "internal"]).default("sse"),
-  endpoint: z.string().optional(),
+  transport: z.enum(["sse", "internal"]).default("sse"),
   expiresAt: z.string().datetime().optional(),
 });
 

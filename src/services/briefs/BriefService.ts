@@ -37,6 +37,7 @@ import { ResourceNotFoundError, ResourceType } from "../../domain/resource-types
 import {
   dayStart,
   isComplete,
+  isInReview,
   issueRef,
   MS_PER_DAY,
   minutesBetween,
@@ -80,11 +81,14 @@ export class BriefService {
   private readonly clock: () => Date;
   private readonly windowDays: number;
 
+  private readonly sprintGoal: BriefServiceOptions["sprintGoal"];
+
   constructor(options: BriefServiceOptions) {
     this.snapshots = options.snapshots;
     this.stalePolicy = options.stalePolicy ?? (() => DEFAULT_STALE_POLICY);
     this.clock = options.now ?? (() => new Date());
     this.windowDays = options.throughputWindowDays ?? DEFAULT_THROUGHPUT_WINDOW_DAYS;
+    this.sprintGoal = options.sprintGoal;
   }
 
   // ----------------------------------------------------------------- milestone
@@ -212,6 +216,16 @@ export class BriefService {
     if (snapshot.meta.truncation.items) {
       caveats.push("Sprint scope is measured on a capped item list; the sprint may be larger.");
     }
+    let goal: string | undefined;
+    if (this.sprintGoal) {
+      try {
+        goal = await this.sprintGoal(iteration.id, projectId);
+      } catch (error) {
+        caveats.push(
+          `The sprint goal could not be read: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
     return {
       ...this.envelope(
         snapshot,
@@ -220,6 +234,7 @@ export class BriefService {
         this.sprintNextActions(snapshot, health, items, size)
       ),
       health,
+      ...(goal ? { goal } : {}),
     };
   }
 
@@ -717,9 +732,7 @@ export class BriefService {
     const now = this.clock();
     const policy = await this.stalePolicy();
     const ready = readyWork(snapshot.items);
-    const reviewItems = snapshot.items.filter(
-      (i) => i.state === "open" && (i.reviewState ?? "").toLowerCase() === "review"
-    );
+    const reviewItems = snapshot.items.filter((i) => i.state === "open" && isInReview(i));
     const oldestReview = reviewItems.reduce<number | undefined>((oldest, i) => {
       const age = minutesBetween(i.updatedAt, now);
       return oldest === undefined || age > oldest ? age : oldest;
@@ -830,7 +843,12 @@ export class BriefService {
               agent.currentTaskId !== undefined
                 ? {
                     tool: "agent_manage",
-                    args: { action: "reclaim_stale", staleAfterMinutes: threshold, dryRun: true },
+                    args: {
+                      action: "reclaim_stale",
+                      agentIds: [agent.id],
+                      staleAfterMinutes: threshold,
+                      dryRun: true,
+                    },
                     effect: "read",
                     reason: `Preview which claims would be freed (the stale agent holds ${agent.currentTaskId}); rerun without dryRun to reclaim.`,
                   }
@@ -887,6 +905,7 @@ export class BriefService {
       reviewQueue: {
         depth: reviewItems.length,
         ...(oldestReview !== undefined ? { oldestMinutes: oldestReview } : {}),
+        items: this.reviewQueueItems(snapshot, reviewItems, now),
       },
       unclaimedReady: ready.length,
     };
@@ -896,7 +915,10 @@ export class BriefService {
     if (snapshot.meta.truncation.items) {
       caveats.push("Ready-work and review-queue counts come from a capped item list.");
     }
-    const nextActions = attention.flatMap((a) => a.next).slice(0, LIST_CAP);
+    const nextActions = [
+      ...attention.flatMap((a) => a.next),
+      ...(swarm.reviewQueue.items[0]?.next.slice(0, 1) ?? []),
+    ].slice(0, LIST_CAP);
     if (registryError !== undefined) {
       nextActions.unshift({
         tool: "agent_manage",
@@ -910,6 +932,76 @@ export class BriefService {
       swarm,
       ...(registryError !== undefined ? { registryError } : {}),
     };
+  }
+
+  /**
+   * Every task awaiting review, longest wait first, each with the calls a reviewer makes:
+   * take it from the queue, judge the work, approve. A reviewer that submitted the work is
+   * never named (self-approval is refused); with no reviewer agent the first call registers one.
+   */
+  private reviewQueueItems(
+    snapshot: ProjectSnapshot,
+    reviewItems: readonly SnapshotItem[],
+    now: Date
+  ): SwarmAttention["reviewQueue"]["items"] {
+    const reviewers = snapshot.agents
+      .filter((a) => a.role === "reviewer")
+      .sort((a, b) => Number(b.status === "idle") - Number(a.status === "idle"));
+    return reviewItems
+      .map((item) => ({ item, waitingMinutes: minutesBetween(item.updatedAt, now) }))
+      .sort((a, b) => b.waitingMinutes - a.waitingMinutes || a.item.number - b.item.number)
+      .map(({ item, waitingMinutes }) => {
+        const taskId = String(item.number);
+        const submittedBy =
+          item.claimedBy ?? snapshot.agents.find((a) => a.currentTaskId === taskId)?.id;
+        const reviewer = reviewers.find((a) => a.id !== submittedBy);
+        const validate: NextAction = {
+          tool: "agent_work",
+          args: { action: "validate_work_product", taskId },
+          effect: "read",
+          reason: `Judge the work submitted for ${issueRef(item.number)} before deciding.`,
+        };
+        const next: NextAction[] =
+          reviewer === undefined
+            ? [
+                {
+                  tool: "agent_work",
+                  args: { action: "register", name: "reviewer", role: "reviewer" },
+                  effect: "write",
+                  reason: "No reviewer agent other than the submitter exists: register one.",
+                },
+                validate,
+              ]
+            : [
+                {
+                  tool: "agent_work",
+                  args: {
+                    action: "checkout_task",
+                    agentId: reviewer.id,
+                    projectId: snapshot.meta.projectId,
+                    reviewQueue: true,
+                  },
+                  effect: "write",
+                  reason: `Have ${reviewer.id} take the next submitted task from the review queue.`,
+                },
+                validate,
+                {
+                  tool: "agent_work",
+                  args: { action: "approve_task", reviewerId: reviewer.id, taskId },
+                  effect: "write",
+                  reason: `Approve ${issueRef(item.number)} once validation passes (reject_task with feedback otherwise).`,
+                },
+              ];
+        return {
+          taskId,
+          number: item.number,
+          title: item.title,
+          url: item.url,
+          waitingMinutes,
+          ...(submittedBy === undefined ? {} : { submittedBy }),
+          next,
+        };
+      });
   }
 
   // -------------------------------------------------------------------- budget

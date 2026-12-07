@@ -1,11 +1,13 @@
+import { z } from "zod";
 import type { Agent, AgentBudget, BudgetStatus } from "../../domain/agent-orchestration-types";
 import {
   DEFAULT_AGENT_BUDGET_TOKENS,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../domain/agent-orchestration-types";
-import type { AgentStore } from "../../infrastructure/agent/AgentStore";
+import { AgentStore } from "../../infrastructure/agent/AgentStore";
+import { type ILogger, Logger } from "../../infrastructure/logger";
 import { safeCall } from "../utils/safeCall";
-import { type UnpaidDebit, UnpaidDebitLedger } from "./UnpaidDebitLedger";
+import { type UnpaidDebit, UnpaidDebitLedger, type UnpaidDebitStorage } from "./UnpaidDebitLedger";
 
 /** A metered debit that failed twice and is now parked in the ledger. */
 export interface BudgetDebitFailure {
@@ -43,6 +45,33 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Most unpaid debits kept on the registry branch; older ones are dropped (and were logged at the cap). */
+const MAX_DURABLE_DEBITS = 1000;
+
+const UnpaidDebitFileSchema = z.array(
+  z.object({
+    id: z.string().min(1),
+    agentId: z.string().min(1),
+    budgetOwnerId: z.string().optional(),
+    tokens: z.number(),
+    error: z.string(),
+    recordedAt: z.string(),
+    attempts: z.number(),
+  })
+);
+
+/** Unpaid debits as a file on the registry branch (`unpaid-debits.json`); none for a non-GitHub store. */
+function durableDebitsOf(agentStore: AgentStore): UnpaidDebitStorage | undefined {
+  if (!(agentStore instanceof AgentStore)) return undefined;
+  const file = agentStore.branchFile<UnpaidDebit[]>({
+    path: "unpaid-debits.json",
+    empty: () => [],
+    parse: (value) => UnpaidDebitFileSchema.parse(value),
+    message: "Update unpaid budget debits",
+  });
+  return { load: () => file.read(), update: (mutator) => file.update(mutator) };
+}
+
 /**
  * Per-agent token budget tracking and enforcement.
  *
@@ -56,10 +85,21 @@ function errorText(error: unknown): string {
 export class AgentBudgetService {
   private readonly agentStore: AgentStore;
   private readonly ledger: UnpaidDebitLedger;
+  private readonly durable: UnpaidDebitStorage | undefined;
+  private readonly logger: ILogger = Logger.getInstance();
 
-  constructor(agentStore: AgentStore, ledger: UnpaidDebitLedger = UnpaidDebitLedger.shared()) {
+  /**
+   * @param durable Where unpaid debits survive a restart and are shared by replicas.
+   *   Defaults to a file on the registry branch when `agentStore` is the GitHub-backed store.
+   */
+  constructor(
+    agentStore: AgentStore,
+    ledger: UnpaidDebitLedger = UnpaidDebitLedger.shared(),
+    durable: UnpaidDebitStorage | undefined = durableDebitsOf(agentStore)
+  ) {
     this.agentStore = agentStore;
     this.ledger = ledger;
+    this.durable = durable;
   }
 
   /** Return current budget status for an agent. Subagents return parent's budget. */
@@ -156,12 +196,13 @@ export class AgentBudgetService {
     }
 
     const error = errorText(lastError);
-    this.ledger.record({
+    const debit = this.ledger.record({
       agentId,
       budgetOwnerId: await this.tryResolveOwnerId(agentId),
       tokens,
       error,
     });
+    await this.persist(debit);
     return { ok: false, failure: { agentId, tokens, error } };
   }
 
@@ -178,13 +219,14 @@ export class AgentBudgetService {
     const outstanding: UnpaidDebit[] = [];
     let settledTokens = 0;
 
+    await this.syncDurable();
     for (const debit of this.ledger.pending()) {
       let ownerId = debit.budgetOwnerId;
       if (debit.agentId !== agentId && ownerId === undefined) {
         try {
           const spender = await this.agentStore.getAgent(debit.agentId);
           if (!spender) {
-            this.ledger.remove(debit.id);
+            await this.forget(debit.id);
             continue;
           }
           ownerId = (await this.resolveBudgetOwner(spender)).id;
@@ -198,7 +240,7 @@ export class AgentBudgetService {
 
       try {
         await this.recordMeteredUsage(debit.agentId, debit.tokens);
-        this.ledger.remove(debit.id);
+        await this.forget(debit.id);
         settledTokens += debit.tokens;
       } catch (error) {
         this.ledger.noteFailure(debit.id, errorText(error));
@@ -207,6 +249,63 @@ export class AgentBudgetService {
     }
 
     return { settledTokens, outstanding };
+  }
+
+  /** Drop a paid (or never-owed) debit from the cache and, best-effort, from the durable copy. */
+  private async forget(id: string): Promise<void> {
+    this.ledger.remove(id);
+    if (!this.durable) return;
+    try {
+      await this.durable.update((current) => current.filter((debit) => debit.id !== id));
+    } catch (error) {
+      // Paid already; a surviving durable copy would be paid again after a restart, which
+      // over-counts. That is the safe direction for a budget, so it is logged, not thrown.
+      this.logger.warn(`Could not remove paid unpaid-debit ${id} from the registry branch`, error);
+    }
+  }
+
+  /** Best-effort write of a freshly parked debit to the durable copy. */
+  private async persist(debit: UnpaidDebit): Promise<void> {
+    if (!this.durable) return;
+    try {
+      await this.durable.update((current) =>
+        current.some((entry) => entry.id === debit.id)
+          ? current
+          : [...current, debit].slice(-MAX_DURABLE_DEBITS)
+      );
+      this.ledger.markDurable(debit.id);
+    } catch (error) {
+      this.logger.warn(
+        `Could not persist unpaid debit ${debit.id} (${debit.tokens} tokens, agent ${debit.agentId}) to the registry branch; it is held in memory only`,
+        error
+      );
+    }
+  }
+
+  /**
+   * Reconcile the in-process cache with the durable copy: adopt debits another
+   * process or an earlier run parked, drop ones another process already paid, and
+   * push up any this process could not write earlier. A durable store that cannot
+   * be reached leaves the cache as it is.
+   */
+  private async syncDurable(): Promise<void> {
+    if (!this.durable) return;
+    try {
+      const stored = await this.durable.load();
+      const storedIds = new Set(stored.map((debit) => debit.id));
+      for (const debit of stored) {
+        if (this.ledger.adopt(debit)) this.ledger.markDurable(debit.id);
+      }
+      const unsaved: UnpaidDebit[] = [];
+      for (const debit of this.ledger.pending()) {
+        if (storedIds.has(debit.id)) continue;
+        if (this.ledger.isDurable(debit.id)) this.ledger.remove(debit.id);
+        else unsaved.push(debit);
+      }
+      for (const debit of unsaved) await this.persist(debit);
+    } catch (error) {
+      this.logger.warn("Could not read unpaid debits from the registry branch", error);
+    }
   }
 
   /**

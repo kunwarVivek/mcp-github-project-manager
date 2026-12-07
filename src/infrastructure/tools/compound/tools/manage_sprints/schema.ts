@@ -2,7 +2,7 @@ import { z } from "zod";
 import { actionOutcomeSchema, listResultSchema } from "../../../../../domain/contract";
 import { nextAction, pagingInput } from "../../shared/contract";
 import { idempotencyKeySchema } from "../../shared/fragments";
-import { repoScopeInput } from "../../shared/repo-scope";
+import { type RepoScope, repoScopeArgs, repoScopeInput } from "../../shared/repo-scope";
 import { defineAction, defineSpecTool } from "../../shared/spec";
 
 const projectId = z
@@ -47,12 +47,16 @@ export const sprintSummarySchema = z.object({
 export const sprintSchema = z.object({
   id: z.string(),
   title: z.string(),
-  description: z.string(),
+  description: z.string().describe("The sprint's goal, read back from its project status update"),
   startDate: z.string(),
   endDate: z.string(),
   status: z.string(),
   issues: z.array(z.string()),
   projectId: z.string().optional(),
+  goalFailure: z
+    .string()
+    .optional()
+    .describe("Why the sprint's goal (`description`) could not be read; absent when it was"),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -121,7 +125,12 @@ const create = defineAction({
   input: z.strictObject({
     projectId,
     title: z.string().min(1).describe("Sprint title"),
-    description: z.string().optional().describe("What the sprint is for"),
+    description: z
+      .string()
+      .optional()
+      .describe(
+        "The sprint's goal: stored as a project status update dated to the sprint and read back by get_current"
+      ),
     startDate: isoDate("First day of the sprint"),
     endDate: isoDate("Last day of the sprint"),
     issueIds: issueNumbers.optional().describe("Issues of the repository named by owner/repo"),
@@ -142,6 +151,7 @@ const list = defineAction({
       .default("all")
       .describe("Only sprints in this state"),
     ...pagingInput({ defaultLimit: 30, maxLimit: 100 }),
+    ...repoScopeInput,
   }),
   output: listResultSchema(z.union([sprintSummarySchema, sprintSchema])),
 });
@@ -157,6 +167,7 @@ const getCurrent = defineAction({
       .boolean()
       .default(false)
       .describe("Also resolve the full issue of every assigned item (one request per issue)"),
+    ...repoScopeInput,
   }),
   output: actionOutcomeSchema(
     sprintSchema.extend({ issueDetails: z.array(z.unknown()).optional() })
@@ -167,15 +178,21 @@ const update = defineAction({
   name: "update",
   effect: "write",
   summary:
-    "Change a sprint's title, description, dates or status and return it; issue membership is changed with add_issues / remove_issues",
+    "Change a sprint's title, goal (`description`), dates or status and return it; the goal is stored as a project status update dated to the sprint, and one that cannot be saved is ok:false GOAL_NOT_SAVED; issue membership is changed with add_issues / remove_issues",
   input: z.strictObject({
     projectId,
     sprintId,
     title: z.string().min(1).optional(),
-    description: z.string().optional(),
+    description: z
+      .string()
+      .optional()
+      .describe(
+        "The sprint's goal; an empty string clears it. Read back as `description` by get_current"
+      ),
     startDate: isoDate("New first day").optional(),
     endDate: isoDate("New last day").optional(),
     status: z.enum(["planned", "active", "completed"]).optional(),
+    ...repoScopeInput,
   }),
   output: actionOutcomeSchema(sprintSchema),
 });
@@ -210,6 +227,7 @@ const getMetrics = defineAction({
       .boolean()
       .default(false)
       .describe("Also resolve the full issue of every assigned item (one request per issue)"),
+    ...repoScopeInput,
   }),
   output: sprintMetricsSchema,
 });
@@ -250,6 +268,7 @@ const del = defineAction({
       .boolean()
       .optional()
       .describe("Must be true to delete; the sprint's iteration is removed and cannot be restored"),
+    ...repoScopeInput,
   }),
   output: actionOutcomeSchema(deletionSchema),
 });
@@ -262,6 +281,7 @@ const listItems = defineAction({
     projectId,
     sprintId,
     ...pagingInput({ defaultLimit: 50, maxLimit: 100 }),
+    ...repoScopeInput,
   }),
   output: listResultSchema(z.union([sprintItemSummarySchema, sprintItemSchema])),
 });
@@ -326,9 +346,14 @@ export const manageSprintsSchema = manageSprintsTool.schema;
 export type ManageSprintsArgs = z.infer<typeof manageSprintsSchema>;
 
 /** The recommended `get_metrics` call for a sprint, used by the actions that change one. */
-export const sprintMetricsNextAction = (project: string, sprint: string, reason: string) =>
+export const sprintMetricsNextAction = (
+  project: string,
+  sprint: string,
+  reason: string,
+  scope: RepoScope = {}
+) =>
   nextAction(
     manageSprintsTool,
-    { action: "get_metrics", projectId: project, sprintId: sprint },
+    { action: "get_metrics", projectId: project, sprintId: sprint, ...repoScopeArgs(scope) },
     reason
   );

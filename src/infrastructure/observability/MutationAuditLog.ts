@@ -36,6 +36,8 @@ export interface MutationAuditRecord {
   correlationId: string;
   /** Agent id when the caller is a registered agent, else the token identity (login) when known, else "token". */
   actor: string;
+  /** Authenticated principal of a remote (`/mcp`) caller; absent on stdio. Recorded next to the agent id in `actor`. */
+  principal?: string;
   /** MCP tool name. */
   tool: string;
   /** Tool action (e.g. "create", "update"). */
@@ -64,6 +66,7 @@ export interface MutationAuditInput {
   durationMs: number;
   args?: unknown;
   actor?: string;
+  principal?: string;
   correlationId?: string;
   error?: unknown;
   idempotencyKey?: string;
@@ -273,6 +276,9 @@ export class MutationAuditLog {
         durationMs: input.durationMs,
         args: redactSecrets(input.args ?? {}),
       };
+      if (input.principal !== undefined) {
+        record.principal = redactSecretPatterns(input.principal);
+      }
       if (input.error !== undefined) {
         record.error = redactSecretPatterns(
           input.error instanceof Error ? input.error.message : String(input.error)

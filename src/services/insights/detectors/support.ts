@@ -111,6 +111,20 @@ export function isAwaitingReview(item: SnapshotItem): boolean {
   );
 }
 
+/** The registered reviewer agent a reviewer-side call should name: an idle one first, else any. */
+export function reviewerAgentId(snapshot: ProjectSnapshot): string | undefined {
+  const reviewers = snapshot.agents.filter((a) => a.role === "reviewer");
+  return (reviewers.find((a) => a.status === "idle") ?? reviewers[0])?.id;
+}
+
+/** Agent that holds (or is registered as holding) the issue: the board claim, else the registry. */
+export function claimHolder(snapshot: ProjectSnapshot, issueNumber: number): string | undefined {
+  return (
+    snapshot.items.find((i) => i.number === issueNumber)?.claimedBy ??
+    snapshot.agents.find((a) => a.currentTaskId === String(issueNumber))?.id
+  );
+}
+
 /** Confidence discount when the snapshot read hit a hard cap: rates and counts are lower bounds. */
 export function itemsCompleteness(snapshot: ProjectSnapshot): number {
   return snapshot.meta.truncation.items ? 0.7 : 1;
@@ -137,6 +151,8 @@ export interface InsightDraft {
   forecast?: InsightForecast;
   related?: InsightSubject[];
   roles: InsightRole[];
+  /** Agents the insight concerns; lets a worker's digest be scoped to the caller. */
+  agentIds?: string[];
   next: NextAction[];
 }
 
@@ -158,6 +174,7 @@ export function buildInsight(draft: InsightDraft, policy: InsightPolicy, now: Da
     subject: draft.subject,
     relatedSubjects: draft.related ?? [],
     roles: draft.roles,
+    ...(draft.agentIds && draft.agentIds.length > 0 ? { agentIds: draft.agentIds } : {}),
     next: draft.next,
     firstSeenAt: now.toISOString(),
   };

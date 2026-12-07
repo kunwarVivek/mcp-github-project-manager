@@ -1,10 +1,10 @@
-import type { SprintHealth } from "../../../src/domain/briefs";
 import type {
   DashboardAgents,
   DashboardBriefName,
   DashboardBriefs,
   DashboardAttention as RestAttention,
 } from "../../../src/domain/dashboard/api";
+import type { DashboardSprint } from "../../../src/domain/dashboard/state";
 import {
   type AttentionModel,
   attentionFromRest,
@@ -59,14 +59,15 @@ export function useFleet(role: UiRole): Resource<FleetModel> {
 }
 
 /** `null` data means no sprint is running, not a failed read. */
-export function useSprintHealth(role: UiRole): Resource<SprintHealth | null> {
+export function useSprintHealth(role: UiRole): Resource<DashboardSprint | null> {
   const { live } = useDashboard();
-  const rest = useResource<SprintHealth | null>(
-    `sprint:${role}`,
-    async (api, signal) =>
-      (await api.get<DashboardBriefs["sprint_health"]>(`${API}/briefs/sprint_health`, signal))
-        .health
-  );
+  const rest = useResource<DashboardSprint | null>(`sprint:${role}`, async (api, signal) => {
+    const brief = await api.get<DashboardBriefs["sprint_health"]>(
+      `${API}/briefs/sprint_health`,
+      signal
+    );
+    return { ...brief.health, nextActions: brief.nextActions };
+  });
   const state = liveStateFor(live.state, role);
   // State carries `sprint: null` when no sprint runs today; only a section error leaves it unknown.
   const liveSprint =

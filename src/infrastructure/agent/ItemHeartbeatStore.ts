@@ -21,6 +21,9 @@ export interface ItemHeartbeat {
   workBranch?: string;
 }
 
+/** The `agent_status` a heartbeat may set: working restores `in_progress`, blocked shows on the board. */
+export type HeartbeatBoardStatus = "in_progress" | "blocked";
+
 /** A claimed task whose item should be read: the issue and who may hold its claim. */
 export interface ItemClaim {
   issueNumber: number;
@@ -64,6 +67,8 @@ interface ItemTarget {
   itemId: string;
   /** Field ids by agent field name, as present on the project. */
   fieldIds: Map<string, string>;
+  /** Option ids of the `agent_status` field by option name. */
+  statusOptionIds: Map<string, string>;
   expiresAt: number;
 }
 
@@ -97,7 +102,7 @@ const LIST_FIELDS_QUERY = `
       ... on ProjectV2 {
         fields(first: 50) {
           nodes {
-            ${projectFieldUnionSelection()}
+            ${projectFieldUnionSelection({ singleSelect: "options { id name }" })}
           }
         }
       }
@@ -171,6 +176,8 @@ export class ItemHeartbeatStore {
     timestamp: string;
     progress?: number;
     workBranch?: string;
+    /** The item's `agent_status`, written in the same request; omit to leave it as it is. */
+    boardStatus?: HeartbeatBoardStatus;
   }): Promise<void> {
     assertIssueNumber(params.issueNumber);
 
@@ -276,17 +283,26 @@ export class ItemHeartbeatStore {
     if (!item) throw new ClaimNotHeldError(issueNumber, claimantIds);
 
     const fields = await this.factory.graphql<{
-      node: { fields: { nodes: Array<{ id: string; name: string }> } } | null;
+      node: {
+        fields: {
+          nodes: Array<{ id: string; name: string; options?: Array<{ id: string; name: string }> }>;
+        };
+      } | null;
     }>(LIST_FIELDS_QUERY, { projectId: item.project.id });
     const fieldIds = new Map<string, string>();
+    const statusOptionIds = new Map<string, string>();
     for (const field of fields.node?.fields.nodes ?? []) {
       fieldIds.set(field.name, field.id);
+      if (field.name === AGENT_FIELDS.STATUS) {
+        for (const option of field.options ?? []) statusOptionIds.set(option.name, option.id);
+      }
     }
 
     const target: ItemTarget = {
       projectId: item.project.id,
       itemId: item.id,
       fieldIds,
+      statusOptionIds,
       expiresAt: this.now() + TARGET_TTL_MS,
     };
     sharedTargets.set(this.cacheKey(issueNumber), target);
@@ -295,16 +311,41 @@ export class ItemHeartbeatStore {
 
   private async applyHeartbeat(
     target: ItemTarget,
-    params: { timestamp: string; progress?: number; workBranch?: string }
+    params: {
+      timestamp: string;
+      progress?: number;
+      workBranch?: string;
+      boardStatus?: HeartbeatBoardStatus;
+    }
   ): Promise<void> {
-    const updates: Array<{ field: string; type: "String" | "Float"; value: string | number }> = [
-      { field: AGENT_FIELDS.HEARTBEAT_AT, type: "String", value: params.timestamp },
-    ];
+    const updates: Array<{
+      field: string;
+      type: "String" | "Float";
+      value: string | number;
+      /** The value is a single-select option id (the update is not a text write). */
+      select?: boolean;
+    }> = [{ field: AGENT_FIELDS.HEARTBEAT_AT, type: "String", value: params.timestamp }];
     if (params.progress !== undefined) {
       updates.push({ field: AGENT_FIELDS.PROGRESS, type: "Float", value: params.progress });
     }
     if (params.workBranch) {
       updates.push({ field: AGENT_FIELDS.WORK_BRANCH, type: "String", value: params.workBranch });
+    }
+
+    if (params.boardStatus) {
+      const optionId = target.statusOptionIds.get(params.boardStatus);
+      // An absent status field is reported with the other missing fields below.
+      if (optionId === undefined && target.fieldIds.has(AGENT_FIELDS.STATUS)) {
+        throw new MissingAgentFieldError(target.projectId, [
+          `${AGENT_FIELDS.STATUS} option "${params.boardStatus}"`,
+        ]);
+      }
+      updates.push({
+        field: AGENT_FIELDS.STATUS,
+        type: "String",
+        value: optionId ?? params.boardStatus,
+        select: true,
+      });
     }
 
     const missing = updates.filter((u) => !target.fieldIds.has(u.field)).map((u) => u.field);
@@ -313,7 +354,7 @@ export class ItemHeartbeatStore {
     const declarations = updates.map((u, i) => `$f${i}: ID!, $v${i}: ${u.type}!`).join(", ");
     const mutations = updates
       .map((u, i) => {
-        const key = u.type === "Float" ? "number" : "text";
+        const key = u.select ? "singleSelectOptionId" : u.type === "Float" ? "number" : "text";
         return `u${i}: updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $f${i}, value: { ${key}: $v${i} } }) { projectV2Item { id } }`;
       })
       .join("\n");

@@ -162,6 +162,7 @@ describe("ack / snooze", () => {
     const ack = await service.ack({
       projectId: "PVT_1",
       insightId: RATE_ID,
+      role: "orchestrator",
       by: "alice",
       note: "known",
     });
@@ -185,7 +186,12 @@ describe("ack / snooze", () => {
   it("an acked insight that resolves and recurs is new again", async () => {
     const { service, holder } = setup(withRate(900));
     await service.list({ projectId: "PVT_1", role: "orchestrator" });
-    await service.ack({ projectId: "PVT_1", insightId: RATE_ID, by: "alice" });
+    await service.ack({
+      projectId: "PVT_1",
+      insightId: RATE_ID,
+      role: "orchestrator",
+      by: "alice",
+    });
 
     holder.snapshot = healthySnapshot(); // resolved
     await service.list({ projectId: "PVT_1", role: "orchestrator" });
@@ -199,10 +205,15 @@ describe("ack / snooze", () => {
   it("does not forget acks when a partial read (type filter) or a truncated snapshot omits the insight", async () => {
     const { service, state, holder } = setup(withRate(900));
     await service.list({ projectId: "PVT_1", role: "orchestrator" });
-    await service.ack({ projectId: "PVT_1", insightId: RATE_ID, by: "alice" });
+    await service.ack({
+      projectId: "PVT_1",
+      insightId: RATE_ID,
+      role: "orchestrator",
+      by: "alice",
+    });
 
     await service.list({ projectId: "PVT_1", role: "orchestrator", types: ["rejection_loop"] });
-    expect(state.doc.acks[RATE_ID]).toBeDefined();
+    expect(state.doc.acks[`orchestrator|${RATE_ID}`]).toBeDefined();
 
     const base = healthySnapshot();
     holder.snapshot = {
@@ -213,7 +224,7 @@ describe("ack / snooze", () => {
       },
     };
     await service.list({ projectId: "PVT_1", role: "orchestrator" });
-    expect(state.doc.acks[RATE_ID]).toBeDefined();
+    expect(state.doc.acks[`orchestrator|${RATE_ID}`]).toBeDefined();
   });
 
   it("snooze hides until the deadline, then the insight shows again", async () => {
@@ -222,6 +233,7 @@ describe("ack / snooze", () => {
     const snooze = await service.snooze({
       projectId: "PVT_1",
       insightId: RATE_ID,
+      role: "orchestrator",
       by: "bob",
       until,
     });
@@ -236,7 +248,13 @@ describe("ack / snooze", () => {
   it("unsnooze brings the insight back immediately", async () => {
     const { service } = setup(withRate(900));
     const until = new Date(NOW.getTime() + 24 * 60 * MIN).toISOString();
-    await service.snooze({ projectId: "PVT_1", insightId: RATE_ID, by: "bob", until });
+    await service.snooze({
+      projectId: "PVT_1",
+      insightId: RATE_ID,
+      role: "orchestrator",
+      by: "bob",
+      until,
+    });
     const out = await service.unsnooze({ insightId: RATE_ID });
     expect(out).toMatchObject({ ok: true, data: { removed: true } });
     expect((await service.list({ projectId: "PVT_1", role: "orchestrator" })).items).toHaveLength(
@@ -249,7 +267,12 @@ describe("ack / snooze", () => {
 
   it("refuses to ack or snooze an insight nothing raises, writing nothing", async () => {
     const { service, state } = setup(healthySnapshot());
-    const ack = await service.ack({ projectId: "PVT_1", insightId: "pr_ci_red:pr:#9", by: "a" });
+    const ack = await service.ack({
+      projectId: "PVT_1",
+      insightId: "pr_ci_red:pr:#9",
+      role: "orchestrator",
+      by: "a",
+    });
     expect(ack).toMatchObject({ ok: false, code: "INSIGHT_NOT_FOUND" });
     expect(state.writes).toBe(0);
   });
@@ -259,6 +282,7 @@ describe("ack / snooze", () => {
     const out = await service.snooze({
       projectId: "PVT_1",
       insightId: RATE_ID,
+      role: "orchestrator",
       by: "bob",
       until: new Date(NOW.getTime() - DAY).toISOString(),
     });
@@ -270,7 +294,7 @@ describe("ack / snooze", () => {
     const { service, state } = setup(withRate(900));
     state.failWrite = new Error("403 contents: write required");
     await expect(
-      service.ack({ projectId: "PVT_1", insightId: RATE_ID, by: "alice" })
+      service.ack({ projectId: "PVT_1", insightId: RATE_ID, role: "orchestrator", by: "alice" })
     ).rejects.toThrow(/403/);
   });
 });

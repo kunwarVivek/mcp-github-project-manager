@@ -11,6 +11,7 @@ import {
   isInsightSuppressed,
   pruneInsightState,
   recordFirstSeen,
+  stateKey,
 } from "../../domain/insights/state";
 import type {
   AttentionDigest,
@@ -64,6 +65,8 @@ export interface InsightListQuery {
   limit?: number;
   /** Bypass the snapshot memo. */
   fresh?: boolean;
+  /** With `role: "worker"`: only the insights that concern this agent. */
+  agentId?: string;
 }
 
 /** The digest plus what a reader needs to judge how complete it is. */
@@ -77,6 +80,8 @@ export interface InsightListResult extends AttentionDigest {
 export interface AckInput {
   projectId: string;
   insightId: string;
+  /** The role acknowledging: the insight is hidden for this role only. */
+  role: InsightRole;
   by: string;
   note?: string;
 }
@@ -96,7 +101,7 @@ function hasPrunable(state: InsightStateDocument, active: ReadonlySet<string>, n
   const stale = (id: string): boolean => !active.has(id);
   return (
     Object.keys(state.firstSeen).some(stale) ||
-    Object.keys(state.acks).some(stale) ||
+    Object.values(state.acks).some((a) => stale(a.insightId)) ||
     Object.values(state.snoozes).some(
       (s) => stale(s.insightId) || Date.parse(s.until) <= now.getTime()
     )
@@ -199,6 +204,7 @@ export class InsightService {
       ...(query.limit === undefined ? {} : { limit: query.limit }),
       ...(query.minSeverity === undefined ? {} : { minSeverity: query.minSeverity }),
       state: reconciled,
+      ...(query.agentId === undefined ? {} : { agentId: query.agentId }),
     });
     return {
       ...digest,
@@ -214,7 +220,7 @@ export class InsightService {
 
   /**
    * Every insight currently raised for the project, role-agnostic and unranked, minus the
-   * ones an ack or snooze still hides. Feeds the preventive push, which must see what any
+   * ones a role-less ack or snooze still hides (a role's own ack never hides it from the feed). Feeds the preventive push, which must see what any
    * role would. Read-only: it never writes state. An unreadable state shows everything.
    */
   async listAll(projectId: string, options: { fresh?: boolean } = {}): Promise<Insight[]> {
@@ -256,10 +262,21 @@ export class InsightService {
     });
   }
 
-  private async locate(input: AckInput): Promise<{ insight: Insight; now: Date } | undefined> {
+  /** The raised insight, or the outcome that says why it cannot be acknowledged by `input.role`. */
+  private async locate(
+    input: AckInput
+  ): Promise<{ insight: Insight; now: Date } | ActionOutcome<never>> {
     const { insights, now } = await this.detect(input.projectId);
     const insight = insights.find((i) => i.id === input.insightId);
-    return insight ? { insight, now } : undefined;
+    if (!insight) {
+      return failedOutcome("INSIGHT_NOT_FOUND", { state: { insightId: input.insightId } });
+    }
+    if (!insight.roles.includes(input.role)) {
+      return failedOutcome("INSIGHT_NOT_FOR_ROLE", {
+        state: { insightId: input.insightId, role: input.role, roles: insight.roles },
+      });
+    }
+    return { insight, now };
   }
 
   /**
@@ -268,8 +285,7 @@ export class InsightService {
    */
   async ack(input: AckInput): Promise<ActionOutcome<{ ack: InsightAck }>> {
     const found = await this.locate(input);
-    if (!found)
-      return failedOutcome("INSIGHT_NOT_FOUND", { state: { insightId: input.insightId } });
+    if ("ok" in found) return found;
     const { insight, now } = found;
     const written: { value?: InsightAck } = {};
     await this.store.update((fresh) => {
@@ -278,12 +294,13 @@ export class InsightService {
         {
           insightId: insight.id,
           by: input.by,
+          role: input.role,
           scoreAtAck: insight.score,
           ...(input.note === undefined ? {} : { note: input.note }),
         },
         now
       );
-      written.value = next.acks[insight.id];
+      written.value = next.acks[stateKey(insight.id, input.role)];
       return next;
     });
     if (!written.value) throw new Error("insight ack was not recorded");
@@ -296,8 +313,7 @@ export class InsightService {
   /** Hide an insight until `until` (or until it worsens by the resurface delta). */
   async snooze(input: SnoozeInput): Promise<ActionOutcome<{ snooze: InsightSnooze }>> {
     const found = await this.locate(input);
-    if (!found)
-      return failedOutcome("INSIGHT_NOT_FOUND", { state: { insightId: input.insightId } });
+    if ("ok" in found) return found;
     const { insight, now } = found;
     const until = Date.parse(input.until);
     if (Number.isNaN(until) || until <= now.getTime()) {
@@ -312,13 +328,14 @@ export class InsightService {
         {
           insightId: insight.id,
           by: input.by,
+          role: input.role,
           until: new Date(until).toISOString(),
           scoreAtSnooze: insight.score,
           ...(input.note === undefined ? {} : { note: input.note }),
         },
         now
       );
-      written.value = next.snoozes[insight.id];
+      written.value = next.snoozes[stateKey(insight.id, input.role)];
       return next;
     });
     if (!written.value) throw new Error("insight snooze was not recorded");
@@ -328,14 +345,31 @@ export class InsightService {
     );
   }
 
-  /** Remove a snooze; the insight shows again immediately. Idempotent. */
-  async unsnooze(input: { insightId: string }): Promise<ActionOutcome<{ removed: boolean }>> {
+  /**
+   * Remove a snooze; the insight shows again immediately. With a `role`, that role's snooze
+   * (and any legacy role-less one); without, every snooze on the insight. Idempotent.
+   */
+  async unsnooze(input: {
+    insightId: string;
+    role?: InsightRole;
+  }): Promise<ActionOutcome<{ removed: boolean }>> {
     const now = this.clock();
     const outcome = { removed: false };
     await this.store.update((fresh) => {
-      outcome.removed = fresh.snoozes[input.insightId] !== undefined;
+      const doomed = Object.entries(fresh.snoozes)
+        .filter(
+          ([key, s]) =>
+            s.insightId === input.insightId &&
+            (input.role === undefined ||
+              key === stateKey(input.insightId, input.role) ||
+              s.role === undefined)
+        )
+        .map(([key]) => key);
+      outcome.removed = doomed.length > 0;
       if (!outcome.removed) return fresh;
-      const { [input.insightId]: _gone, ...rest } = fresh.snoozes;
+      const rest = Object.fromEntries(
+        Object.entries(fresh.snoozes).filter(([key]) => !doomed.includes(key))
+      );
       return { ...fresh, updatedAt: now.toISOString(), snoozes: rest };
     });
     return okOutcome({ removed: outcome.removed }, { state: { insightId: input.insightId } });

@@ -17,6 +17,7 @@ import {
   getDoctorService,
   getEventStore,
   getInsightService,
+  getOpsPolicyProvider,
 } from "../tools/compound/shared/runtime";
 import { getBriefService, getPMS } from "../tools/compound/shared/services";
 import { getAgentQueryService } from "../tools/shared-services";
@@ -48,6 +49,7 @@ export function createDashboardApi(): DashboardApi {
     },
     briefs: getBriefService,
     insights: getInsightService,
+    opsPolicy: getOpsPolicyProvider,
     agents: getAgentQueryService,
     sprints: () => getPMS().sprints,
     milestones: () => getPMS().milestones,

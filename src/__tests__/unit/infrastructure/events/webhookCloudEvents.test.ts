@@ -47,7 +47,7 @@ describe("signed webhook -> CloudEvents 1.0", () => {
       source: "https://github.com/acme/api",
       subject: "acme/api#12",
       datacontenttype: "application/json",
-      data: { resourceId: "101", action: "created" },
+      data: { resourceId: "acme/api#12", action: "created" },
     });
     expect(cloudEvents[0].id).toEqual(expect.any(String));
     expect(Number.isNaN(Date.parse(cloudEvents[0].time))).toBe(false);

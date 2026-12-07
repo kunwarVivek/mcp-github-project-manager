@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, type Mocked, vi } from "vitest";
-import type { Agent } from "../../../domain/agent-orchestration-types";
+import {
+  type Agent,
+  WORK_PRODUCT_MARKER,
+  type WorkProduct,
+} from "../../../domain/agent-orchestration-types";
+import {
+  defaultOpsPolicyDocument,
+  type OpsPolicyProvider,
+  type StalePolicy,
+  type WorkLoopPolicy,
+} from "../../../domain/policy";
 import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
@@ -169,6 +179,13 @@ const LIST_FIELDS_RESPONSE = {
       ],
     },
   },
+};
+
+const gatesOff: OpsPolicyProvider = {
+  get: async () => ({
+    ...defaultOpsPolicyDocument(new Date()),
+    workLoop: { requireReview: false, requireLinkedPr: false },
+  }),
 };
 
 describe("TaskCheckoutService", () => {
@@ -475,10 +492,17 @@ describe("TaskCheckoutService", () => {
       })),
     };
 
+    // The lifecycle tests below cover the loop mechanics with the work-loop gates off;
+    // TaskCheckoutService.workloop.test.ts covers the gates themselves.
     service = new TaskCheckoutService(
       asFactory(mockFactory),
       mockAgentStore as unknown as AgentStore,
-      mockContextService as unknown as AgentContextService
+      mockContextService as unknown as AgentContextService,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      gatesOff
     );
 
     configureGraphqlMock();
@@ -1129,6 +1153,479 @@ describe("TaskCheckoutService", () => {
 
       expect(result.success).toBe(false);
       expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
+    });
+  });
+
+  describe("work-loop policy: review gate, linked PR, rework hand-back", () => {
+    const minutesAgo = (minutes: number): string =>
+      new Date(Date.now() - minutes * 60_000).toISOString();
+
+    function serviceWith(policy: {
+      workLoop?: Partial<WorkLoopPolicy>;
+      stale?: StalePolicy;
+    }): TaskCheckoutService {
+      return new TaskCheckoutService(
+        asFactory(mockFactory),
+        mockAgentStore as unknown as AgentStore,
+        mockContextService as unknown as AgentContextService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          get: async () => {
+            const base = defaultOpsPolicyDocument(new Date());
+            return {
+              ...base,
+              workLoop: { ...base.workLoop, ...policy.workLoop },
+              stale: policy.stale ?? base.stale,
+            };
+          },
+        }
+      );
+    }
+
+    /** The pull request GitHub returns; null = none. */
+    let pullRequest: { body: string; linked: number[] } | null;
+    /** Work-product comments on issue 42, as WorkProductStore wrote them. */
+    let issueComments: Array<{ body: string; created_at: string }>;
+
+    function workProductComment(over: Partial<WorkProduct>): { body: string; created_at: string } {
+      const product: WorkProduct = {
+        id: "wp-1",
+        agentId: "agent-1",
+        taskId: "42",
+        commitShas: [],
+        filesChanged: [],
+        summary: "done",
+        submittedAt: "2026-02-01T00:00:00Z",
+        ...over,
+      };
+      return {
+        body: `## Agent Work Product\n\n${WORK_PRODUCT_MARKER} ${JSON.stringify(product)} -->\n`,
+        created_at: product.submittedAt,
+      };
+    }
+
+    beforeEach(() => {
+      pullRequest = { body: "Closes #42", linked: [] };
+      issueComments = [];
+      Object.assign(octokit.rest.issues, {
+        listComments: vi.fn(async () => ({ data: issueComments })),
+      });
+      const base = graphqlMock.getMockImplementation() as (q: string, v: GraphqlVars) => unknown;
+      graphqlMock.mockImplementation(async (query: string, vars: GraphqlVars) =>
+        query.includes("pullRequest(number")
+          ? {
+              repository: {
+                pullRequest: pullRequest && {
+                  number: vars.number,
+                  url: "https://github.com/o/r/pull/9",
+                  body: pullRequest.body,
+                  closingIssuesReferences: {
+                    nodes: pullRequest.linked.map((number) => ({ number })),
+                  },
+                },
+              },
+            }
+          : base(query, vars)
+      );
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", { currentTaskId: "42", status: "working" })
+      );
+      mockAgentStore.agents.set("reviewer-1", makeAgent("reviewer-1", { role: "reviewer" }));
+    });
+
+    describe("complete_task needs an approved review", () => {
+      it("refuses REVIEW_REQUIRED by default, closes nothing, and the agent keeps the task", async () => {
+        const result = await serviceWith({}).completeTask("agent-1", "42", "done");
+
+        expect(result).toMatchObject({ success: false, code: "REVIEW_REQUIRED" });
+        expect(result.message).toContain("submit_for_review");
+        expect(octokit.rest.issues.update).not.toHaveBeenCalled();
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+      });
+
+      it("keeps the old behaviour when the policy turns the review off", async () => {
+        const result = await serviceWith({ workLoop: { requireReview: false } }).completeTask(
+          "agent-1",
+          "42",
+          "done",
+          { autoCheckoutNext: false }
+        );
+
+        expect(result.success).toBe(true);
+        expect(octokit.rest.issues.update).toHaveBeenCalledWith(
+          expect.objectContaining({ state: "closed" })
+        );
+      });
+
+      it("completes a task whose PR was merged on GitHub (the Copilot bridge) without a review", async () => {
+        const result = await serviceWith({}).completeTask("agent-1", "42", "merged", {
+          autoCheckoutNext: false,
+          reviewedByMerge: true,
+        });
+
+        expect(result.success).toBe(true);
+      });
+
+      it("the whole loop: submit with a linked PR, a different agent approves, the issue closes and the author is freed", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        const loop = serviceWith({});
+
+        const submitted = await loop.submitForReview("agent-1", "42", "ready");
+        expect(submitted.success).toBe(true);
+
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+        const merge = vi.fn();
+        Object.assign(octokit.rest.pulls, { merge });
+        const approved = await loop.approveTask("reviewer-1", "42", "LGTM");
+
+        expect(approved).toMatchObject({ success: true, releasedAgentIds: ["agent-1"] });
+        expect(octokit.rest.issues.update).toHaveBeenCalledWith(
+          expect.objectContaining({ state: "closed" })
+        );
+        // Approving closes the issue; merging the PR stays with its own process.
+        expect(merge).not.toHaveBeenCalled();
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({ status: "idle" });
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
+      });
+
+      it("rework needs a new review: after a rejection the author cannot complete the task either", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        const loop = serviceWith({});
+        await loop.submitForReview("agent-1", "42", "ready");
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+        await loop.rejectTask("reviewer-1", "42", "Add tests");
+
+        issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
+        const reclaimed = await loop.checkoutTask("agent-1", { issueNumber: 42 });
+        expect(reclaimed.success).toBe(true);
+
+        const result = await loop.completeTask("agent-1", "42", "fixed it");
+
+        expect(result).toMatchObject({ success: false, code: "REVIEW_REQUIRED" });
+      });
+    });
+
+    describe("submit_for_review needs a PR that closes the issue", () => {
+      it("refuses PR_REQUIRED when no work product names a PR, and the task stays claimed", async () => {
+        const result = await serviceWith({}).submitForReview("agent-1", "42", "ready");
+
+        expect(result).toMatchObject({ success: false, code: "PR_REQUIRED" });
+        expect(result.message).toContain("submit_work_product");
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("working");
+        expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
+      });
+
+      it("refuses PR_NOT_LINKED when the PR does not reference the issue", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        pullRequest = { body: "Unrelated change", linked: [7] };
+
+        const result = await serviceWith({}).submitForReview("agent-1", "42", "ready");
+
+        expect(result).toMatchObject({ success: false, code: "PR_NOT_LINKED" });
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("working");
+      });
+
+      it("judges the newest work product: an older PR does not cover a newer one without a PR", async () => {
+        issueComments = [
+          workProductComment({ id: "wp-1", prNumber: 9, submittedAt: "2026-02-01T00:00:00Z" }),
+          workProductComment({ id: "wp-2", submittedAt: "2026-02-02T00:00:00Z" }),
+        ];
+
+        const result = await serviceWith({}).submitForReview("agent-1", "42", "ready");
+
+        expect(result).toMatchObject({ success: false, code: "PR_REQUIRED" });
+      });
+
+      it("ignores a work product another agent recorded", async () => {
+        issueComments = [workProductComment({ agentId: "someone-else", prNumber: 9 })];
+
+        const result = await serviceWith({}).submitForReview("agent-1", "42", "ready");
+
+        expect(result).toMatchObject({ success: false, code: "PR_REQUIRED" });
+      });
+
+      it("submits when the PR closes the issue", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+
+        const result = await serviceWith({}).submitForReview("agent-1", "42", "ready");
+
+        expect(result.success).toBe(true);
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("needs_review");
+      });
+
+      it("keeps the old behaviour (no PR needed) when the policy turns the PR requirement off", async () => {
+        const result = await serviceWith({ workLoop: { requireLinkedPr: false } }).submitForReview(
+          "agent-1",
+          "42",
+          "ready"
+        );
+
+        expect(result.success).toBe(true);
+      });
+
+      it("refuses an agent that does not hold the task", async () => {
+        const result = await serviceWith({}).submitForReview("reviewer-1", "42", "ready");
+
+        expect(result).toMatchObject({ success: false, code: "NOT_TASK_OWNER" });
+      });
+    });
+
+    describe("a rejection is deterministic", () => {
+      const inReview = (): void => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
+        );
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+      };
+
+      it.each(["", "   "])("refuses feedback %j and changes nothing", async (feedback) => {
+        inReview();
+
+        const result = await serviceWith({}).rejectTask("reviewer-1", "42", feedback);
+
+        expect(result).toMatchObject({ success: false, code: "FEEDBACK_REQUIRED" });
+        expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+      });
+
+      it("holds the rejected task for its author: a competing worker is offered something else, or nothing", async () => {
+        inReview();
+        const loop = serviceWith({});
+        const rejected = await loop.rejectTask("reviewer-1", "42", "Add tests");
+        expect(rejected.reservedUntil).toBeDefined();
+
+        mockAgentStore.agents.set("rival", makeAgent("rival"));
+        issuesFixture = [
+          makeIssue({ number: 42, status: "unclaimed" }),
+          makeIssue({ number: 43, status: "unclaimed", createdAt: "2026-03-01T00:00:00Z" }),
+        ];
+        const rival = await loop.checkoutTask("rival");
+        expect(rival).toMatchObject({ success: true, issueNumber: 43 });
+
+        mockAgentStore.agents.set("rival-2", makeAgent("rival-2"));
+        issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
+        const nothingLeft = await loop.checkoutTask("rival-2");
+        expect(nothingLeft).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
+      });
+
+      it("the author claims exactly that task back, and the feedback comes with it", async () => {
+        inReview();
+        const loop = serviceWith({});
+        await loop.rejectTask("reviewer-1", "42", "Add tests");
+        issueComments = [
+          {
+            body: "## Agent Work Rejected\n**Feedback:** Add tests",
+            created_at: "2026-02-03T00:00:00Z",
+          },
+        ];
+        issuesFixture = [
+          makeIssue({ number: 7, status: "unclaimed", createdAt: "2025-01-01T00:00:00Z" }),
+          makeIssue({ number: 42, status: "unclaimed" }),
+        ];
+
+        const result = await loop.checkoutTask("agent-1", { issueNumber: 42 });
+
+        expect(result).toMatchObject({ success: true, issueNumber: 42 });
+        expect(result.reworkFeedback?.body).toContain("Add tests");
+        expect(mockAgentStore.agents.get("agent-1")?.reworkReservation).toBeUndefined();
+      });
+
+      it("offers the task to everyone again once the hold has run out", async () => {
+        inReview();
+        const loop = serviceWith({});
+        await loop.rejectTask("reviewer-1", "42", "Add tests");
+        const author = mockAgentStore.agents.get("agent-1") as Agent;
+        mockAgentStore.agents.set("agent-1", {
+          ...author,
+          reworkReservation: { taskId: "42", until: minutesAgo(1) },
+        });
+        mockAgentStore.agents.set("rival", makeAgent("rival"));
+        issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
+
+        const rival = await loop.checkoutTask("rival");
+
+        expect(rival).toMatchObject({ success: true, issueNumber: 42 });
+      });
+
+      it("does not hold the task for the reviewer that held it through the review queue", async () => {
+        inReview();
+        mockAgentStore.agents.set(
+          "reviewer-1",
+          makeAgent("reviewer-1", { role: "reviewer", currentTaskId: "42", status: "working" })
+        );
+
+        await serviceWith({}).rejectTask("reviewer-1", "42", "Add tests");
+
+        expect(mockAgentStore.agents.get("reviewer-1")?.reworkReservation).toBeUndefined();
+      });
+    });
+
+    describe("an exhausted budget survives the verdict and the reclaim", () => {
+      const exhaustedSubmitter = (): void => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
+        );
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+      };
+      const exhausted = (): void => {
+        const agent = mockAgentStore.agents.get("agent-1") as Agent;
+        // The submitter ran out while its work waited for review.
+        mockAgentStore.agents.set("agent-1", { ...agent, status: "budget_exhausted" });
+      };
+
+      it("approve", async () => {
+        exhaustedSubmitter();
+        // needs_review is what makes the task reviewable; the exhaustion lands before the verdict writes.
+        const original = mockAgentStore.updateAgent.getMockImplementation();
+        mockAgentStore.updateAgent.mockImplementation(async (id, mutator) => {
+          if (id === "agent-1") exhausted();
+          return (original as typeof mockAgentStore.updateAgent)(id, mutator);
+        });
+
+        await serviceWith({}).approveTask("reviewer-1", "42", "LGTM");
+
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("budget_exhausted");
+      });
+
+      it("reject", async () => {
+        exhaustedSubmitter();
+        const original = mockAgentStore.updateAgent.getMockImplementation();
+        mockAgentStore.updateAgent.mockImplementation(async (id, mutator) => {
+          if (id === "agent-1") exhausted();
+          return (original as typeof mockAgentStore.updateAgent)(id, mutator);
+        });
+
+        await serviceWith({}).rejectTask("reviewer-1", "42", "Add tests");
+
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("budget_exhausted");
+      });
+
+      it("reclaim", async () => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "budget_exhausted",
+            lastHeartbeat: minutesAgo(90),
+          })
+        );
+
+        const result = await serviceWith({}).reclaimStaleTasks();
+
+        expect(result.reclaimed).toBe(1);
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({ status: "budget_exhausted" });
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
+      });
+    });
+
+    describe("reclaim honours the per-role stale policy", () => {
+      const silentFor60 = (): void => {
+        mockAgentStore.agents.set(
+          "orch",
+          makeAgent("orch", {
+            role: "pm",
+            currentTaskId: "42",
+            status: "working",
+            lastHeartbeat: minutesAgo(60),
+          })
+        );
+        mockAgentStore.agents.set(
+          "eng",
+          makeAgent("eng", {
+            role: "engineer",
+            currentTaskId: "43",
+            status: "working",
+            lastHeartbeat: minutesAgo(60),
+          })
+        );
+        mockAgentStore.agents.delete("agent-1");
+        issuesFixture = [
+          makeIssue({ number: 42, claimedBy: "orch", status: "in_progress" }),
+          makeIssue({ number: 43, claimedBy: "eng", status: "in_progress" }),
+        ];
+      };
+      const policy = { stale: { defaultMinutes: 30, perRole: { pm: 120 } } };
+
+      it("without a flat limit reclaims only the agents past their own role's limit", async () => {
+        silentFor60();
+
+        const result = await serviceWith(policy).reclaimStaleTasks();
+
+        expect(result.details.map((d) => [d.agentId, d.staleAfterMinutes])).toEqual([["eng", 30]]);
+        expect(mockAgentStore.agents.get("orch")?.currentTaskId).toBe("42");
+      });
+
+      it("an explicit staleAfterMinutes overrides the policy for everyone", async () => {
+        silentFor60();
+
+        const result = await serviceWith(policy).reclaimStaleTasks(45);
+
+        expect(result.details.map((d) => d.agentId).sort()).toEqual(["eng", "orch"]);
+      });
+
+      it("agentIds reclaims only those agents, however stale the others are", async () => {
+        silentFor60();
+
+        const result = await serviceWith(policy).reclaimStaleTasks(45, { agentIds: ["orch"] });
+
+        expect(result.details.map((d) => d.agentId)).toEqual(["orch"]);
+        expect(mockAgentStore.agents.get("eng")?.currentTaskId).toBe("43");
+      });
+    });
+
+    describe("heartbeat", () => {
+      const statusWrites = (): string[] =>
+        graphqlMock.mock.calls.flatMap(([query, vars]) => {
+          if (!String(query).includes("u0: updateProjectV2Item")) return [];
+          const v = vars as Record<string, string>;
+          return Object.keys(v)
+            .filter((k) => /^f\d+$/.test(k) && v[k] === "f-status")
+            .map((k) => v[`v${k.slice(1)}`]);
+        });
+      const beat = (status: "working" | "blocked") =>
+        serviceWith({}).processHeartbeat({
+          agentId: "agent-1",
+          status,
+          taskId: "42",
+          timestamp: new Date().toISOString(),
+        });
+
+      it("refuses needs_review: handing work over is submit_for_review", async () => {
+        const result = await serviceWith({}).processHeartbeat({
+          agentId: "agent-1",
+          status: "needs_review",
+          timestamp: new Date().toISOString(),
+        });
+
+        expect(result).toMatchObject({ success: false, code: "INVALID_HEARTBEAT_STATUS" });
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("working");
+      });
+
+      it("a blocked beat shows blocked on the board and a working beat restores in_progress", async () => {
+        expect((await beat("blocked")).success).toBe(true);
+        expect(statusWrites()).toEqual(["opt-blocked"]);
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("blocked");
+
+        expect((await beat("blocked")).success).toBe(true);
+        expect(statusWrites()).toEqual(["opt-blocked"]); // already told: not rewritten
+
+        expect((await beat("working")).success).toBe(true);
+        expect(statusWrites()).toEqual(["opt-blocked", "opt-in-progress"]);
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("working");
+      });
+
+      it("a working beat of a working agent leaves the board status alone", async () => {
+        expect((await beat("working")).success).toBe(true);
+
+        expect(statusWrites()).toEqual([]);
+      });
     });
   });
 

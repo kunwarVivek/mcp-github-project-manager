@@ -33,6 +33,8 @@ export interface MilestoneHealthBrief extends BriefEnvelope {
 
 export interface SprintHealthBrief extends BriefEnvelope {
   health: SprintHealth;
+  /** The sprint's goal, read back from its project status update; absent when none was set. */
+  goal?: string;
 }
 
 export interface ReleaseReadinessBrief extends BriefEnvelope {

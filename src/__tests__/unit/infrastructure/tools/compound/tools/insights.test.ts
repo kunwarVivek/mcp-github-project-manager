@@ -135,6 +135,7 @@ describe("insights ack and snooze", () => {
       action: "ack",
       projectId: "PVT_1",
       insightId: id,
+      role: "orchestrator",
       note: "on it",
     } as never)) as { ok: boolean; data: { ack: { by: string } } };
 
@@ -151,6 +152,7 @@ describe("insights ack and snooze", () => {
       action: "ack",
       projectId: "PVT_1",
       insightId: id,
+      role: "orchestrator",
       agentId: "agent-7",
     } as never)) as { data: { ack: { by: string } } };
 
@@ -172,6 +174,7 @@ describe("insights ack and snooze", () => {
       action: "snooze",
       projectId: "PVT_1",
       insightId: await firstId(),
+      role: "orchestrator",
       until: "2020-01-01T00:00:00Z",
     } as never);
 
@@ -184,6 +187,7 @@ describe("insights ack and snooze", () => {
       action: "snooze",
       projectId: "PVT_1",
       insightId: id,
+      role: "orchestrator",
       until: "2026-03-20T00:00:00Z",
     } as never)) as { ok: boolean; nextActions: Array<{ tool: string; args: unknown }> };
 
@@ -218,9 +222,24 @@ describe("insights input contract", () => {
       explainInvalidCall(insightsTool, {
         action: "snooze",
         insightId: "a",
+        role: "pm",
         until: "next tuesday",
       })
     ).toBeDefined();
+  });
+
+  it("requires the acting role for ack and snooze, so one role's ack cannot silence another", () => {
+    expect(explainInvalidCall(insightsTool, { action: "ack", insightId: "a" })).toMatch(/role/);
+    expect(
+      explainInvalidCall(insightsTool, {
+        action: "snooze",
+        insightId: "a",
+        until: "2030-01-01T00:00:00Z",
+      })
+    ).toMatch(/role/);
+    expect(
+      explainInvalidCall(insightsTool, { action: "ack", insightId: "a", role: "pm" })
+    ).toBeUndefined();
   });
 
   it("declares reads as read and state changes as write", () => {

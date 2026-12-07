@@ -8,11 +8,23 @@ const UNCHANGED_REPORT_CAP = 20;
 const WORK_PRODUCT_LOOKUP_CONCURRENCY = 5;
 /** Board statuses that mean an agent holds the issue. */
 const CLAIMED_STATUSES = new Set(["in_progress", "review", "blocked"]);
+/** The only board status whose work product is a submission awaiting settlement. */
+const REVIEW_STATUS = "review";
 
 export interface ConvergenceError {
   issue?: number;
   step: string;
   message: string;
+}
+
+/** The "Fix:" subtask a failing issue was decomposed into. */
+export interface FixSubtask {
+  number: number;
+  nodeId: string;
+  /** An open Fix subtask for this parent already existed and was reused. */
+  reused?: boolean;
+  /** Why the parent could not be marked blocked by the subtask. */
+  linkError?: string;
 }
 
 /** The side effects `convergeProject` performs; supplied by the caller so the service stays testable. */
@@ -26,7 +38,7 @@ export interface ConvergeEffects {
   createFixSubtask(
     issue: { number: number; title: string; labels: string[] },
     findings: string[]
-  ): Promise<{ number: number; nodeId: string }>;
+  ): Promise<FixSubtask>;
   addToProject(projectId: string, nodeId: string): Promise<void>;
 }
 
@@ -84,6 +96,11 @@ export function validateWorkProduct(product: WorkProduct): string[] {
 
 function isClaimed(issue: ProjectIssueItem): boolean {
   return Boolean(issue.claimedBy) || CLAIMED_STATUSES.has(issue.agentStatus ?? "");
+}
+
+/** Whether the issue's latest work product is a submission awaiting settlement (board status `review`). */
+function isInReview(issue: ProjectIssueItem): boolean {
+  return issue.agentStatus === REVIEW_STATUS;
 }
 
 /**
@@ -161,7 +178,9 @@ export class ProjectConvergenceService {
     for (const issue of open) {
       const product = latest.get(issue.number);
       if (product === "error" || product === undefined) unknown++;
-      else if (product === null) {
+      else if (product === null || !isInReview(issue)) {
+        // A product on an issue that is not in review is a leftover (rework in progress, or
+        // released after a rejection): it is not a submission to settle.
         if (isClaimed(issue)) inProgress++;
         else unclaimed++;
       } else if ((product.testResults?.failed ?? 0) > 0) failing++;
@@ -250,6 +269,17 @@ export class ProjectConvergenceService {
         continue;
       }
 
+      // Only an issue in review has a submission to settle; an in-progress rework still
+      // carries its old (possibly passing) product, which must not close or reject it.
+      if (!isInReview(issue)) {
+        unchangedAll.push({
+          issue: issue.number,
+          title: issue.title,
+          reason: `Status is ${issue.agentStatus ?? "not set"}, not review — its latest work product predates the current work`,
+        });
+        continue;
+      }
+
       const findings = validateWorkProduct(product);
       if (findings.length === 0) {
         try {
@@ -287,7 +317,7 @@ export class ProjectConvergenceService {
         decomposed.push({ parent: issue.number, subtasks: [] });
         continue;
       }
-      let created: { number: number; nodeId: string };
+      let created: FixSubtask;
       try {
         created = await effects.createFixSubtask(
           { number: issue.number, title: issue.title, labels: issue.labels },
@@ -298,6 +328,11 @@ export class ProjectConvergenceService {
         continue;
       }
       decomposed.push({ parent: issue.number, subtasks: [created.number] });
+      if (created.linkError !== undefined) {
+        fail(issue.number, "link_fix_subtask_blocker", created.linkError);
+      }
+      // A reused Fix subtask is already on the board.
+      if (created.reused) continue;
       try {
         await effects.addToProject(params.projectId, created.nodeId);
       } catch (error) {

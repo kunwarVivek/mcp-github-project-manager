@@ -81,6 +81,14 @@ const checkoutTask = defineAction({
     strategy: CheckoutStrategySchema.default("highest_priority"),
     labels: z.array(z.string()).optional(),
     milestone: z.string().optional(),
+    issueNumber: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        "Claim exactly this issue instead of picking from the pool (assignment, or taking a rejected task back for rework)"
+      ),
     skipBlocked: z
       .boolean()
       .optional()
@@ -110,7 +118,8 @@ const releaseTask = defineAction({
 const completeTask = defineAction({
   name: "complete_task",
   effect: "write",
-  summary: "Close a held task with a summary and clear its claim; optionally claim the next task",
+  summary:
+    "Close a held task with a summary and clear its claim; optionally claim the next task. Refused with REVIEW_REQUIRED while the work-loop policy requires a review: submit_for_review, then a different agent approves",
   input: z.strictObject({
     agentId: agentIdSchema,
     taskId: taskIdSchema,
@@ -128,7 +137,11 @@ const heartbeat = defineAction({
   summary: "Report liveness and progress on the held task so it is not reclaimed as stale",
   input: z.strictObject({
     agentId: agentIdSchema,
-    status: z.enum(["working", "blocked", "needs_review"]),
+    status: z
+      .enum(["working", "blocked"])
+      .describe(
+        "working, or blocked (shown on the board; a working beat clears it). Hand work over with submit_for_review"
+      ),
     taskId: taskIdSchema.optional().describe("Defaults to the task the agent holds"),
     progress: z.number().min(0).max(100).optional(),
     progressSummary: z.string().optional(),
@@ -167,7 +180,8 @@ const getTaskContext = defineAction({
 const submitForReview = defineAction({
   name: "submit_for_review",
   effect: "write",
-  summary: "Move a held task into the review queue; the submitter then waits for a verdict",
+  summary:
+    "Move a held task into the review queue; the submitter then waits for a verdict. When the work-loop policy requires a linked PR, the newest work product must name a PR that exists and closes the issue (PR_REQUIRED / PR_NOT_LINKED otherwise)",
   input: z.strictObject({
     agentId: agentIdSchema,
     taskId: taskIdSchema,
@@ -193,11 +207,13 @@ const rejectTask = defineAction({
   name: "reject_task",
   effect: "write",
   summary:
-    "Reject a task awaiting review: record the feedback on the issue and return it to the pool for rework",
+    "Reject a task awaiting review: record the feedback on the issue and return it to the pool for rework, held for its author for a while",
   input: z.strictObject({
     reviewerId: reviewerIdSchema,
     taskId: taskIdSchema,
-    feedback: z.string().optional(),
+    feedback: z
+      .string()
+      .min(1, "Feedback is required: it is what the author reads to do the rework"),
   }),
   output: actionOutcomeSchema(payload),
 });

@@ -1,5 +1,10 @@
 import type { Agent } from "../../domain/agent-orchestration-types";
-import type { ProjectSnapshot, SnapshotAgent } from "../../domain/insights/snapshot";
+import type {
+  ProjectSnapshot,
+  SnapshotAgent,
+  SnapshotPlatform,
+  SnapshotPrd,
+} from "../../domain/insights/snapshot";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import type {
   GitHubProjectSnapshotRepository,
@@ -16,8 +21,15 @@ export interface SnapshotTakeOptions extends Omit<SnapshotReadOptions, "now"> {
   fresh?: boolean;
 }
 
+/** Where the repository's open PRD issues come from (`PrdIssueReader` satisfies it). */
+export interface PrdSource {
+  listOpenPrds(): Promise<SnapshotPrd[]>;
+}
+
 export interface ProjectSnapshotServiceOptions {
   ttlMs?: number;
+  /** Source of the open `prd` issues; without one the snapshot carries no `prds`. */
+  prds?: PrdSource;
   /** Clock, injectable for tests. */
   now?: () => Date;
 }
@@ -79,6 +91,7 @@ export class ProjectSnapshotService {
   private readonly memo = new Map<string, MemoEntry>();
   private readonly ttlMs: number;
   private readonly now: () => Date;
+  private readonly prds: PrdSource | undefined;
   private readonly logger = getLogger("ProjectSnapshotService");
 
   constructor(
@@ -89,6 +102,7 @@ export class ProjectSnapshotService {
   ) {
     this.ttlMs = options.ttlMs ?? SNAPSHOT_DEFAULT_TTL_MS;
     this.now = options.now ?? (() => new Date());
+    this.prds = options.prds;
   }
 
   take(projectId: string, options: SnapshotTakeOptions = {}): Promise<ProjectSnapshot> {
@@ -118,7 +132,7 @@ export class ProjectSnapshotService {
     projectId: string,
     caps: Omit<SnapshotReadOptions, "now">
   ): Promise<ProjectSnapshot> {
-    const [data, registry] = await Promise.all([
+    const [data, registry, prds] = await Promise.all([
       this.repository.read(projectId, { ...caps, now: this.now() }),
       this.agentStore.listAgents().then(
         (agents) => ({ agents }),
@@ -128,6 +142,12 @@ export class ProjectSnapshotService {
           return { error: message };
         }
       ),
+      this.prds?.listOpenPrds().catch((error: unknown) => {
+        this.logger.warn(
+          `PRD issues unreadable for snapshot: ${error instanceof Error ? error.message : String(error)}`
+        );
+        return undefined;
+      }),
     ]);
 
     const agents = "agents" in registry ? registry.agents : [];
@@ -154,6 +174,7 @@ export class ProjectSnapshotService {
       agents: agents.map((a) => toSnapshotAgent(a, byId)),
       platform: {
         unpaidDebitCount: this.ledger?.size,
+        unpaidDebits: this.unpaidDebits(),
         claimDrift: {
           registryClaims: agents.flatMap((a) =>
             a.currentTaskId ? [{ agentId: a.id, taskId: a.currentTaskId }] : []
@@ -164,6 +185,25 @@ export class ProjectSnapshotService {
         },
         registryError: "error" in registry ? registry.error : undefined,
       },
+      ...(prds === undefined ? {} : { prds }),
     };
+  }
+
+  /** The ledger's parked debits, one row per spending agent. */
+  private unpaidDebits(): SnapshotPlatform["unpaidDebits"] {
+    if (!this.ledger) return undefined;
+    const byAgent = new Map<string, NonNullable<SnapshotPlatform["unpaidDebits"]>[number]>();
+    for (const debit of this.ledger.pending()) {
+      const row = byAgent.get(debit.agentId);
+      if (row) row.tokens += debit.tokens;
+      else {
+        byAgent.set(debit.agentId, {
+          agentId: debit.agentId,
+          tokens: debit.tokens,
+          ...(debit.budgetOwnerId === undefined ? {} : { budgetOwnerId: debit.budgetOwnerId }),
+        });
+      }
+    }
+    return [...byAgent.values()];
   }
 }

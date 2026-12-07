@@ -4,6 +4,7 @@ import type { Issue, Sprint } from "../../../domain/types";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubIssueRepository } from "../../../infrastructure/github/repositories/GitHubIssueRepository";
 import type { GitHubSprintRepository } from "../../../infrastructure/github/repositories/GitHubSprintRepository";
+import type { GitHubStatusUpdateRepository } from "../../../infrastructure/github/repositories/GitHubStatusUpdateRepository";
 import { SprintPlanningService } from "../../../services/SprintPlanningService";
 
 // Mock tsyringe decorators
@@ -20,6 +21,12 @@ describe("SprintPlanningService", () => {
   let mockFactory: Mocked<GitHubRepositoryFactory>;
   let mockSprintRepo: Mocked<GitHubSprintRepository>;
   let mockIssueRepo: Mocked<GitHubIssueRepository>;
+  /** Project status updates as GitHub keeps them: newest first, append-only. */
+  let statusUpdates: Array<{
+    body: string;
+    startDate?: string;
+    targetDate?: string;
+  }>;
 
   const mockSprint: Sprint = {
     id: "sprint-1",
@@ -82,8 +89,28 @@ describe("SprintPlanningService", () => {
       delete: vi.fn(),
     } as unknown as Mocked<GitHubIssueRepository>;
 
+    statusUpdates = [];
+    const mockStatusRepo = {
+      createStatusUpdate: vi.fn(
+        async (
+          _project: string,
+          body: string,
+          options?: { startDate?: string; targetDate?: string }
+        ) => {
+          statusUpdates.unshift({ body, ...options });
+          return { id: `SU_${statusUpdates.length}` };
+        }
+      ),
+      listStatusUpdates: vi.fn(async () => ({
+        statusUpdates: [...statusUpdates],
+        pageInfo: { hasNextPage: false },
+        totalCount: statusUpdates.length,
+      })),
+    } as unknown as GitHubStatusUpdateRepository;
+
     // Create mock factory
     mockFactory = {
+      createStatusUpdateRepository: vi.fn().mockReturnValue(mockStatusRepo),
       createSprintRepository: vi.fn().mockReturnValue(mockSprintRepo),
       createIssueRepository: vi.fn().mockReturnValue(mockIssueRepo),
       getConfig: vi.fn().mockReturnValue({ owner: "test-owner", repo: "test-repo" }),
@@ -248,8 +275,101 @@ describe("SprintPlanningService", () => {
 
       const result = await service.getCurrentSprint(false);
 
-      expect(result).toEqual(mockSprint);
+      expect(result).toEqual({ ...mockSprint, description: "" });
       expect(mockSprintRepo.getIssues).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("sprint goals", () => {
+    const planned = { ...mockSprint, projectId: "PVT_1", issues: [] };
+    const plan = (description: string) => ({
+      sprint: {
+        title: "Sprint 1",
+        description,
+        startDate: "2024-01-01",
+        endDate: "2024-01-14",
+        status: ResourceStatus.PLANNED,
+        issues: [],
+      },
+      issueIds: [],
+      projectId: "PVT_1",
+    });
+
+    it("a goal given at plan time is stored as a status update dated to the sprint and shown by get_current", async () => {
+      mockSprintRepo.create.mockResolvedValue(planned);
+
+      const result = await service.planSprint(plan("Ship checkout\nHalve p95 latency"));
+      mockSprintRepo.findCurrent.mockResolvedValue(planned);
+      const current = await service.getCurrentSprint(false, "PVT_1");
+
+      expect(result.goalFailure).toBeUndefined();
+      expect(statusUpdates).toHaveLength(1);
+      expect(statusUpdates[0]).toMatchObject({ startDate: "2024-01-01", targetDate: "2024-01-14" });
+      expect(current?.description).toBe("Ship checkout\nHalve p95 latency");
+    });
+
+    it("update with a description never fails for the documented field: it saves a newer goal that wins", async () => {
+      mockSprintRepo.create.mockResolvedValue(planned);
+      await service.planSprint(plan("Old goal"));
+      mockSprintRepo.findById.mockResolvedValue(planned);
+
+      const updated = await service.updateSprint({
+        sprintId: "sprint-1",
+        description: "New goal",
+        projectId: "PVT_1",
+      });
+      mockSprintRepo.findCurrent.mockResolvedValue(planned);
+      const current = await service.getCurrentSprint(false, "PVT_1");
+
+      expect(updated.description).toBe("New goal");
+      expect(mockSprintRepo.update).not.toHaveBeenCalled();
+      expect(current?.description).toBe("New goal");
+    });
+
+    it("an empty description clears the goal", async () => {
+      mockSprintRepo.create.mockResolvedValue(planned);
+      await service.planSprint(plan("Old goal"));
+      mockSprintRepo.findById.mockResolvedValue(planned);
+
+      await service.updateSprint({ sprintId: "sprint-1", description: "", projectId: "PVT_1" });
+
+      expect(await service.getSprintGoal("sprint-1", "PVT_1")).toBeUndefined();
+    });
+
+    it("a goal belongs to its sprint only", async () => {
+      mockSprintRepo.create.mockResolvedValue(planned);
+      await service.planSprint(plan("Sprint 1 goal"));
+
+      expect(await service.getSprintGoal("sprint-2", "PVT_1")).toBeUndefined();
+      expect(await service.getSprintGoal("sprint-1", "PVT_1")).toBe("Sprint 1 goal");
+    });
+
+    it("update changes title and goal together and returns the failure instead of success when the goal cannot be written", async () => {
+      mockSprintRepo.update.mockResolvedValue({ ...planned, title: "Renamed" });
+      (await mockFactory.createStatusUpdateRepository()).createStatusUpdate = vi
+        .fn()
+        .mockRejectedValue(new Error("FORBIDDEN"));
+
+      const result = await service.updateSprint({
+        sprintId: "sprint-1",
+        title: "Renamed",
+        description: "Goal",
+        projectId: "PVT_1",
+      });
+
+      expect(result.title).toBe("Renamed");
+      expect(result.goalFailure).toContain("FORBIDDEN");
+    });
+
+    it("get_current reports a goal it cannot read instead of silently showing none", async () => {
+      mockSprintRepo.findCurrent.mockResolvedValue(planned);
+      (await mockFactory.createStatusUpdateRepository()).listStatusUpdates = vi
+        .fn()
+        .mockRejectedValue(new Error("rate limited"));
+
+      const current = await service.getCurrentSprint(false, "PVT_1");
+
+      expect(current?.goalFailure).toContain("rate limited");
     });
   });
 
@@ -331,7 +451,7 @@ describe("SprintPlanningService", () => {
         projectId: "PVT_1",
       });
 
-      expect(result).toEqual(mockSprint);
+      expect(result).toEqual({ ...mockSprint, description: "Test sprint" });
       expect(mockSprintRepo.create).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Sprint 1",

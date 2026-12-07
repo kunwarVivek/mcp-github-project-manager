@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
+import { OpsPolicyStore } from "../../../../../../infrastructure/agent/OpsPolicyStore";
 import {
   createMutationAuditLog,
   type MutationAuditLog,
@@ -10,20 +11,22 @@ import {
 } from "../../../../../../infrastructure/observability/MutationAuditLog";
 import { executeSystem } from "../../../../../../infrastructure/tools/compound/tools/system/executor";
 import { systemTool } from "../../../../../../infrastructure/tools/compound/tools/system/schema";
+import { FakeGitHub } from "../../../../../helpers/FakeGitHub";
 
 const runtime = vi.hoisted(() => ({
   audit: undefined as unknown,
   doctor: undefined as unknown,
+  policy: undefined as unknown,
 }));
 vi.mock("../../../../../../infrastructure/tools/compound/shared/runtime", () => ({
   getAuditLog: () => runtime.audit,
   getDoctorService: () => runtime.doctor,
+  getOpsPolicyProvider: () => runtime.policy,
 }));
 vi.mock("../../../../../../env", async (importActual) => ({
   ...(await importActual<object>()),
   MCP_READ_ONLY: true,
   MCP_DENY_ACTIONS: "manage_prs.merge,manage_releases.*",
-  AGENT_STALE_AFTER_MINUTES: 45,
 }));
 
 let dir: string;
@@ -33,6 +36,9 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "system-audit-"));
   audit = createMutationAuditLog({ enabled: true, path: join(dir, "audit.jsonl") });
   runtime.audit = audit;
+  const github = new FakeGitHub();
+  github.seedRegistry([]);
+  runtime.policy = new OpsPolicyStore(github.asFactory(), { sleep: async () => {} });
 });
 afterEach(async () => {
   await audit.close();
@@ -118,7 +124,44 @@ describe("system policy", () => {
     expect(policy.actions.readOnly).toBe(true);
     expect(policy.actions.deny).toEqual(["manage_prs.merge", "manage_releases.*"]);
     expect(policy.stale.insightsAndBriefs.defaultMinutes).toBe(30);
-    expect(policy.stale.reclaim.afterMinutes).toBe(45);
+    expect(policy.stale.reclaim.afterMinutes).toBe(30);
+  });
+
+  it("update_policy returns the effective policy and the next policy read shows it", async () => {
+    const outcome = (await executeSystem({
+      action: "update_policy",
+      stale: { defaultMinutes: 90, perRole: { reviewer: 240 } },
+      workLoop: { requireLinkedPr: false },
+    } as never)) as {
+      ok: boolean;
+      data: {
+        stale: { insightsAndBriefs: { defaultMinutes: number; perRole: Record<string, number> } };
+        team: { workLoop: { requireReview: boolean; requireLinkedPr: boolean } };
+      };
+    };
+    expect(outcome.ok).toBe(true);
+    expect(outcome.data.stale.insightsAndBriefs).toEqual({
+      defaultMinutes: 90,
+      perRole: { reviewer: 240 },
+    });
+    expect(outcome.data.team.workLoop).toEqual({ requireReview: true, requireLinkedPr: false });
+
+    const read = (await executeSystem({ action: "policy" } as never)) as typeof outcome.data;
+    expect(read.stale.insightsAndBriefs.defaultMinutes).toBe(90);
+    expect(read.team.workLoop.requireLinkedPr).toBe(false);
+  });
+
+  it("update_policy refuses an empty or invalid patch, naming the field, and changes nothing", async () => {
+    await expect(executeSystem({ action: "update_policy" } as never)).rejects.toThrow(
+      /changes nothing/
+    );
+    await expect(
+      executeSystem({ action: "update_policy", stale: { defaultMinutes: -1 } } as never)
+    ).rejects.toThrow(/stale\.defaultMinutes/);
+    const read = (await executeSystem({ action: "policy" } as never)) as {
+      stale: { insightsAndBriefs: { defaultMinutes: number } };
+    };
+    expect(read.stale.insightsAndBriefs.defaultMinutes).toBe(30);
   });
 });
 
@@ -145,6 +188,7 @@ describe("system input contract", () => {
       doctor: "read",
       audit_query: "read",
       policy: "read",
+      update_policy: "write",
     });
   });
 });

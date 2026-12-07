@@ -289,6 +289,49 @@ describe("agent_manage reclaim_stale and cleanup_registry", () => {
     expectCallable(outcome.nextActions);
   });
 
+  it("reclaim without a threshold leaves each agent's limit to the team policy, and agentIds narrows the sweep", async () => {
+    const reclaim = (holder.checkout as { reclaimStaleTasks: Mock }).reclaimStaleTasks;
+    reclaim.mockResolvedValue({ reclaimed: 0, dryRun: false, details: [], failures: [] });
+
+    await outcomeOf({ action: "reclaim_stale", agentIds: ["w1"] });
+
+    expect(reclaim).toHaveBeenCalledWith(undefined, { dryRun: undefined, agentIds: ["w1"] });
+  });
+
+  it("a reclaim preview of chosen agents recommends the real run for the same agents", async () => {
+    (holder.checkout as { reclaimStaleTasks: Mock }).reclaimStaleTasks.mockResolvedValue({
+      reclaimed: 0,
+      dryRun: true,
+      details: [{ agentId: "w1", taskId: "42", heartbeatAgeMinutes: 90, staleAfterMinutes: 30 }],
+      failures: [],
+    });
+
+    const outcome = await outcomeOf({ action: "reclaim_stale", agentIds: ["w1"], dryRun: true });
+
+    expect(outcome.nextActions.map((n) => n.args)).toEqual([
+      { action: "reclaim_stale", agentIds: ["w1"] },
+    ]);
+    expectCallable(outcome.nextActions);
+  });
+
+  it("a work product from an agent that does not hold the task is refused NOT_TASK_OWNER", async () => {
+    holder.store = registry([
+      agent("idler"),
+      agent("w1", { status: "working", currentTaskId: "42" }),
+    ]);
+
+    const outcome = await outcomeOf({
+      action: "submit_work_product",
+      agentId: "idler",
+      taskId: "42",
+      summary: "I did it",
+      commitShas: [],
+      filesChanged: [],
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "NOT_TASK_OWNER" });
+  });
+
   it("cleanup reports a record it could not remove as a failure and still lists what it removed", async () => {
     holder.store = registry(
       [

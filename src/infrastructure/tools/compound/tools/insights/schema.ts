@@ -26,6 +26,10 @@ const agentId = z
   .optional()
   .describe("Your registered agent id; recorded as who acted (default: the token's identity)");
 
+const actingRole = InsightRoleSchema.describe(
+  "The role you act as: exec, pm, em, orchestrator, worker or reviewer. The insight is hidden for this role only; other roles and the push feed still see it"
+);
+
 const insightId = z
   .string()
   .min(1)
@@ -62,6 +66,13 @@ const listInsights = defineAction({
       .min(1)
       .optional()
       .describe("Run only these detectors (default: all)"),
+    agentId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "With role worker: only the insights about this agent (its claim, PRs and budget); other roles ignore it"
+      ),
     limit: z.number().int().min(1).max(50).default(10).describe("Insights to return (1-50)"),
     fresh: z
       .boolean()
@@ -99,10 +110,11 @@ const ack = defineAction({
   name: "ack",
   effect: "write",
   summary:
-    "Acknowledge an insight so it stops showing until it gets worse; refuses with INSIGHT_NOT_FOUND when nothing raises it any more",
+    "Acknowledge an insight for your role so it stops showing in that role's digest until it gets worse; refuses with INSIGHT_NOT_FOUND when nothing raises it any more and INSIGHT_NOT_FOR_ROLE when it is not addressed to your role",
   input: z.strictObject({
     projectId,
     insightId,
+    role: actingRole,
     note: z.string().min(1).max(500).optional().describe("Why it is acknowledged"),
     agentId,
   }),
@@ -113,10 +125,11 @@ const snooze = defineAction({
   name: "snooze",
   effect: "write",
   summary:
-    "Hide an insight until a future time (or until it gets worse); refuses with INSIGHT_NOT_FOUND or INVALID_SNOOZE_UNTIL",
+    "Hide an insight from your role until a future time (or until it gets worse); refuses with INSIGHT_NOT_FOUND, INSIGHT_NOT_FOR_ROLE or INVALID_SNOOZE_UNTIL",
   input: z.strictObject({
     projectId,
     insightId,
+    role: actingRole,
     until: z.iso
       .datetime({ offset: true })
       .describe("ISO-8601 instant in the future, e.g. 2026-12-14T09:00:00Z"),
@@ -129,8 +142,9 @@ const snooze = defineAction({
 const unsnooze = defineAction({
   name: "unsnooze",
   effect: "write",
-  summary: "Remove a snooze so the insight shows again at once; succeeds when none was set",
-  input: z.strictObject({ insightId }),
+  summary:
+    "Remove a snooze so the insight shows again at once (your role's, or every role's when role is omitted); succeeds when none was set",
+  input: z.strictObject({ insightId, role: InsightRoleSchema.optional() }),
   output: actionOutcomeSchema(z.object({ removed: z.boolean() })),
 });
 

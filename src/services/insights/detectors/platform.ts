@@ -168,6 +168,23 @@ export const detectRegistryDrift: Detector = (snapshot, policy, now) => {
           "Release the registry claim so the board becomes the single truth"
         )
       );
+    } else if (d.number !== undefined && d.registryHolder === "none") {
+      // The board holds an issue no registered agent holds: an orphan claim
+      // that only release_claim can free (it refuses a claim a live agent holds).
+      next.push(
+        toolCall(
+          "agent_manage",
+          { action: "release_claim", taskId: d.taskId, dryRun: true },
+          "read",
+          "Preview freeing the orphan board claim (dry run)"
+        ),
+        toolCall(
+          "agent_manage",
+          { action: "release_claim", taskId: d.taskId },
+          "destructive",
+          "Free the orphan board claim so the issue returns to the pool"
+        )
+      );
     }
     return buildInsight(
       {
@@ -196,6 +213,40 @@ export const detectRegistryDrift: Detector = (snapshot, policy, now) => {
 export const detectUnpaidDebitPending: Detector = (snapshot, policy, now) => {
   const count = snapshot.platform.unpaidDebitCount;
   if (count === undefined || count <= 0) return [];
+  // The agent whose next checkout settles the debits is the one that spent the tokens;
+  // the budget they are owed to is its owner's (a subagent debits its root).
+  const [debtor] = [...(snapshot.platform.unpaidDebits ?? [])].sort(
+    (a, b) => b.tokens - a.tokens || a.agentId.localeCompare(b.agentId)
+  );
+  const owner = debtor === undefined ? undefined : (debtor.budgetOwnerId ?? debtor.agentId);
+  const next =
+    debtor === undefined || owner === undefined
+      ? [
+          toolCall(
+            "agent_manage",
+            { action: "list" },
+            "read",
+            "Identify agents whose next checkout_task will settle their pending debits"
+          ),
+        ]
+      : [
+          toolCall(
+            "agent_manage",
+            { action: "get_budget", agentId: owner },
+            "read",
+            `See the budget of ${owner}, which ${debtor.agentId}'s ${debtor.tokens} unwritten tokens are owed to`
+          ),
+          toolCall(
+            "agent_work",
+            {
+              action: "checkout_task",
+              agentId: debtor.agentId,
+              projectId: snapshot.meta.projectId,
+            },
+            "write",
+            `${debtor.agentId}'s next checkout settles its pending debits (it also claims that agent's next task)`
+          ),
+        ];
   return [
     buildInsight(
       {
@@ -204,17 +255,16 @@ export const detectUnpaidDebitPending: Detector = (snapshot, policy, now) => {
         impact: 0.5 + 0.5 * ratio(count, 10),
         urgency: 0.5,
         confidence: 0.9,
-        headline: `${count} token debit${count === 1 ? "" : "s"} not yet written to agent budgets`,
-        evidence: [{ metric: "unpaid_debits", value: count, threshold: 0 }],
-        roles: ["orchestrator", "em"],
-        next: [
-          toolCall(
-            "agent_manage",
-            { action: "list" },
-            "read",
-            "Identify agents whose next checkout_task will settle their pending debits"
-          ),
+        headline:
+          owner === undefined
+            ? `${count} token debit${count === 1 ? "" : "s"} not yet written to agent budgets`
+            : `${count} token debit${count === 1 ? "" : "s"} unwritten; ${owner}'s budget understates spend`,
+        evidence: [
+          { metric: "unpaid_debits", value: count, threshold: 0 },
+          ...(owner === undefined ? [] : [{ metric: "budget_owner", value: owner }]),
         ],
+        roles: ["orchestrator", "em"],
+        next,
       },
       policy,
       now

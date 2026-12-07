@@ -34,6 +34,11 @@ function fakeGitHub() {
   const listIssueBlockers = vi.fn(async (issueId: string) =>
     (edges.get(issueId) ?? []).map((n) => ({ blockingIssueNumber: n }))
   );
+  const subIssueLinks: Array<{ parent: number; child: number }> = [];
+  const addSubIssue = vi.fn(async (parent: number, child: number) => {
+    subIssueLinks.push({ parent, child });
+    return {};
+  });
   const labelNames: string[] = ["ai-generated"];
   const createLabel = vi.fn(async (d: { name: string }) => {
     labelNames.push(d.name);
@@ -57,6 +62,7 @@ function fakeGitHub() {
       addIssuesToSprint: vi.fn(async () => ({})),
     } as never,
     linking: { addProjectItem } as never,
+    subIssues: { addSubIssue } as never,
   });
   return {
     pms,
@@ -67,6 +73,8 @@ function fakeGitHub() {
     createMilestone,
     createSprint,
     addProjectItem,
+    addSubIssue,
+    subIssueLinks,
     issues,
   };
 }
@@ -178,5 +186,70 @@ describe("TaskMaterializationService", () => {
     expect(gh.createLabel.mock.invocationCallOrder[0]).toBeLessThan(
       gh.createIssue.mock.invocationCallOrder[0]
     );
+  });
+
+  describe("PRD linkage", () => {
+    const common = [{ id: "t", title: "Set up CI", description: "Pipeline" }];
+
+    it("two PRDs sharing a task title get two issues, each naming its own PRD", async () => {
+      const gh = fakeGitHub();
+      const service = new TaskMaterializationService(gh.pms);
+
+      await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+      await service.materialize({ tasks: common, projectId: "P1", prd: "20" });
+
+      expect(gh.createIssue).toHaveBeenCalledTimes(2);
+      expect(gh.issues[0]?.description).toContain("Part of PRD #10");
+      expect(gh.issues[1]?.description).toContain("Part of PRD #20");
+    });
+
+    it("re-running the same PRD's plan reuses its issues", async () => {
+      const gh = fakeGitHub();
+      const service = new TaskMaterializationService(gh.pms);
+
+      await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+      const again = await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+
+      expect(gh.createIssue).toHaveBeenCalledTimes(1);
+      expect(again.skipped).toHaveLength(1);
+    });
+
+    it("makes every created issue a sub-issue of its PRD, so the PRD lists its tasks", async () => {
+      const gh = fakeGitHub();
+
+      await new TaskMaterializationService(gh.pms).materialize({
+        tasks,
+        projectId: "P1",
+        prd: "10",
+      });
+
+      expect(gh.subIssueLinks).toEqual([
+        { parent: 10, child: 1 },
+        { parent: 10, child: 2 },
+      ]);
+    });
+
+    it("reports an issue that could not be linked to its PRD instead of staying silent", async () => {
+      const gh = fakeGitHub();
+      gh.addSubIssue.mockRejectedValue(new Error("sub-issues disabled"));
+
+      const result = await new TaskMaterializationService(gh.pms).materialize({
+        tasks: common,
+        projectId: "P1",
+        prd: "10",
+      });
+
+      expect(result.issues).toHaveLength(1);
+      expect(result.errors?.[0]?.error).toContain("sub-issue of PRD #10");
+    });
+
+    it("without a PRD nothing is linked and the issue body carries no PRD line", async () => {
+      const gh = fakeGitHub();
+
+      await new TaskMaterializationService(gh.pms).materialize({ tasks: common, projectId: "P1" });
+
+      expect(gh.addSubIssue).not.toHaveBeenCalled();
+      expect(gh.issues[0]?.description).not.toContain("Part of PRD");
+    });
   });
 });

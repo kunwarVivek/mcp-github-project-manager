@@ -65,13 +65,22 @@ export const detectAgentStale: Detector = (snapshot, policy, now) => {
           next: [
             toolCall(
               "agent_manage",
-              { action: "reclaim_stale", staleAfterMinutes: thresholdMinutes, dryRun: true },
+              {
+                action: "reclaim_stale",
+                agentIds: [agent.id],
+                staleAfterMinutes: thresholdMinutes,
+                dryRun: true,
+              },
               "read",
               "Preview which stale claims would be reclaimed (dry run)"
             ),
             toolCall(
               "agent_manage",
-              { action: "reclaim_stale", staleAfterMinutes: thresholdMinutes },
+              {
+                action: "reclaim_stale",
+                agentIds: [agent.id],
+                staleAfterMinutes: thresholdMinutes,
+              },
               "write",
               "Reclaim the stale claims so the work returns to the pool"
             ),
@@ -170,6 +179,13 @@ function budgetOwners(snapshot: ProjectSnapshot): SnapshotAgent[] {
   return [...seen.entries()].map(([key, agent]) => ({ ...agent, id: key }));
 }
 
+/** Every agent that draws on the budget `ownerId` owns (the owner and its subagents). */
+function agentsOnBudget(snapshot: ProjectSnapshot, ownerId: string): string[] {
+  return snapshot.agents
+    .filter((a) => a.id === ownerId || a.budget?.ownerId === ownerId)
+    .map((a) => a.id);
+}
+
 /** Budget close to its limit (at its own warning fraction) but not yet exhausted. */
 export const detectBudgetBurnRisk: Detector = (snapshot, policy, now) => {
   const out: Insight[] = [];
@@ -188,11 +204,12 @@ export const detectBudgetBurnRisk: Detector = (snapshot, policy, now) => {
           urgency: 0.5 + 0.5 * ratio(used - warn, 1 - warn),
           confidence: 0.9,
           headline: `Agent ${agent.id} has used ${Math.round(used * 100)}% of its token budget`,
+          agentIds: agentsOnBudget(snapshot, agent.id),
           evidence: [
             { metric: "used_fraction", value: round(used), threshold: warn },
             { metric: "tokens_used", value: budget.used, threshold: budget.total },
           ],
-          roles: ["orchestrator", "em"],
+          roles: ["orchestrator", "em", "worker"],
           next: [
             toolCall(
               "agent_manage",

@@ -95,7 +95,7 @@ export async function publishDomainEvent(
 
 const RESOURCE_TYPE_BY_SUBJECT: Record<InsightSubject["kind"], ResourceType> = {
   issue: ResourceType.ISSUE,
-  pr: ResourceType.ISSUE, // PR events are issue-typed everywhere in the stream
+  pr: ResourceType.PULL_REQUEST,
   milestone: ResourceType.MILESTONE,
   sprint: ResourceType.SPRINT,
   project: ResourceType.PROJECT,

@@ -224,11 +224,88 @@ describe("agent_work lifecycle outcomes", () => {
       feedback: "Tests are red",
     });
 
+    // The author is sent back to exactly the rejected task, not to whatever the pool offers next.
     expect(outcome.nextActions.map((n) => n.args)).toEqual([
-      { action: "checkout_task", agentId: "w1" },
+      { action: "checkout_task", agentId: "w1", issueNumber: 42 },
       { action: "checkout_task", agentId: "rev", reviewQueue: true },
     ]);
     expectCallable(outcome.nextActions);
+  });
+
+  it("a rejection without feedback never reaches the service", () => {
+    for (const feedback of [undefined, ""]) {
+      const parsed = agentWorkTool.schema.safeParse({
+        action: "reject_task",
+        reviewerId: "rev",
+        taskId: "42",
+        ...(feedback === undefined ? {} : { feedback }),
+      });
+      expect(parsed.success).toBe(false);
+    }
+    expect(checkout.rejectTask).not.toHaveBeenCalled();
+  });
+
+  it("a heartbeat cannot claim needs_review: the only way into review is submit_for_review", () => {
+    const parsed = agentWorkTool.schema.safeParse({
+      action: "heartbeat",
+      agentId: "w1",
+      status: "needs_review",
+    });
+
+    expect(parsed.success).toBe(false);
+    expect(
+      agentWorkTool.schema.safeParse({ action: "heartbeat", agentId: "w1", status: "blocked" })
+        .success
+    ).toBe(true);
+  });
+
+  it("completing before approval is refused REVIEW_REQUIRED and points at submit_for_review for that task", async () => {
+    checkout.completeTask.mockResolvedValue({
+      success: false,
+      code: "REVIEW_REQUIRED",
+      message: "Task 42 cannot be completed directly",
+    });
+
+    const outcome = await outcomeOf({
+      action: "complete_task",
+      agentId: "w1",
+      taskId: "42",
+      summary: "done",
+      closeIssue: true,
+      autoCheckoutNext: true,
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "REVIEW_REQUIRED" });
+    expect(outcome.nextActions.map((n) => n.args)).toEqual([
+      { action: "submit_for_review", agentId: "w1", taskId: "42" },
+    ]);
+    expectCallable(outcome.nextActions);
+  });
+
+  it("a submission whose PR does not close the issue is refused and points at submit_work_product for that task", async () => {
+    checkout.submitForReview.mockResolvedValue({
+      success: false,
+      code: "PR_NOT_LINKED",
+      message: "Pull request #9 does not reference issue #42",
+    });
+
+    const outcome = await outcomeOf({
+      action: "submit_for_review",
+      agentId: "w1",
+      taskId: "42",
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "PR_NOT_LINKED" });
+    expect(outcome.nextActions).toEqual([
+      expect.objectContaining({
+        tool: "agent_manage",
+        args: expect.objectContaining({
+          action: "submit_work_product",
+          agentId: "w1",
+          taskId: "42",
+        }),
+      }),
+    ]);
   });
 
   it("a reviewer approving its own submission is refused with SELF_REVIEW", async () => {

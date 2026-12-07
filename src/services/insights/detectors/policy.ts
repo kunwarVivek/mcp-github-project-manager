@@ -37,6 +37,8 @@ export interface InsightThresholds {
   stalledItemDays: number;
   /** Unowned ready work: age that matters even when no agent is idle. */
   unownedReadyMaxAgeDays: number;
+  /** An open `prd` issue with no tasks planned from it after this long is stuck. */
+  prdUnplannedDays: number;
   /** Claim older than this with no linked PR, while the agent is alive, is not progressing. */
   claimWithoutProgressMinutes: number;
   /** Used fraction of a budget at which burn risk fires when the budget has no warningFraction. */
@@ -72,6 +74,7 @@ export const DEFAULT_INSIGHT_THRESHOLDS: InsightThresholds = {
   wipLimit: 5,
   stalledItemDays: 5,
   unownedReadyMaxAgeDays: 3,
+  prdUnplannedDays: 2,
   claimWithoutProgressMinutes: 120,
   budgetWarnFraction: 0.8,
   agentBlockedFullUrgencyMinutes: 120,

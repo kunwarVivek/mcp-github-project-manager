@@ -365,6 +365,15 @@ export const detectCycleTimeOutlier: Detector = (snapshot, policy, now) => {
   );
 };
 
+/** The in-progress item an overloaded owner started last: the cheapest one to hand back. */
+function excessItem(items: readonly SnapshotItem[]): SnapshotItem {
+  return [...items].sort(
+    (a, b) =>
+      Date.parse(b.claimedAt ?? b.createdAt) - Date.parse(a.claimedAt ?? a.createdAt) ||
+      b.number - a.number
+  )[0] as SnapshotItem;
+}
+
 /** One owner carries more in-progress items than the WIP limit. */
 export const detectWipOverload: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
@@ -383,29 +392,37 @@ export const detectWipOverload: Detector = (snapshot, policy, now) => {
   const overloaded = [...byOwner.entries()].filter(([, items]) => items.length > t.wipLimit);
   return topBy(overloaded, ([, items]) => items.length, t.maxInsightsPerType).map(
     ([owner, items]) => {
-      const next = [
-        toolCall(
-          "manage_issues",
-          { action: "list", assignee: owner, status: "open" },
-          "read",
-          `List everything ${owner} has open`
-        ),
-      ];
-      if (knownAgents.has(owner)) {
-        next.push(
-          toolCall(
-            "agent_manage",
-            {
-              action: "rebalance_workload",
-              projectId: snapshot.meta.projectId,
-              agentIds: [owner],
-              dryRun: true,
-            },
-            "read",
-            "Preview moving work off the overloaded agent (dry run)"
-          )
-        );
-      }
+      // An agent owner is named by `claimedBy` (an agent id), which no assignee filter matches;
+      // the work comes off it by releasing an excess claim, which returns the task to the pool.
+      // A human owner is a GitHub login: the assignee list is the call that shows their load.
+      const next = knownAgents.has(owner)
+        ? [
+            toolCall(
+              "agent_work",
+              { action: "get_my_state", agentId: owner },
+              "read",
+              `See what ${owner} holds and whether it is moving`
+            ),
+            toolCall(
+              "agent_work",
+              {
+                action: "release_task",
+                agentId: owner,
+                taskId: String(excessItem(items).number),
+                reason: `WIP over the limit of ${t.wipLimit}: returned to the pool for another agent`,
+              },
+              "write",
+              `Return #${excessItem(items).number} (the most recently started) to the pool to get ${owner} under the limit`
+            ),
+          ]
+        : [
+            toolCall(
+              "manage_issues",
+              { action: "list", assignee: owner, status: "open" },
+              "read",
+              `List everything ${owner} has open`
+            ),
+          ];
       return buildInsight(
         {
           type: "wip_overload",

@@ -89,7 +89,11 @@ describe("ProjectConvergenceService.planIteration", () => {
 });
 
 describe("ProjectConvergenceService.convergeProject", () => {
-  const items = [issue(1), issue(2), issue(3)];
+  const items = [
+    issue(1, { agentStatus: "review" }),
+    issue(2, { agentStatus: "review" }),
+    issue(3),
+  ];
   const products = {
     1: [product(1)],
     2: [product(2, { testResults: { passed: 1, failed: 2, skipped: 0, total: 3 } })],
@@ -140,6 +144,66 @@ describe("ProjectConvergenceService.convergeProject", () => {
 
     expect(report.decomposed).toEqual([{ parent: 2, subtasks: [99] }]);
     expect(report.errors.map((e) => e.step)).toEqual(["add_fix_subtask_to_project"]);
+  });
+
+  it("leaves an in-progress rework alone even though its old work product passed", async () => {
+    const rework = [issue(1, { agentStatus: "in_progress", claimedBy: "agent-a" })];
+    const fx = effects();
+
+    const report = await service(rework, { 1: [product(1)] }).convergeProject(
+      { projectId: "p" },
+      fx
+    );
+
+    expect(fx.settle).not.toHaveBeenCalled();
+    expect(report.approved).toEqual([]);
+    expect(report.unchanged).toEqual([expect.objectContaining({ issue: 1 })]);
+    expect(report.unchanged[0]?.reason).toContain("in_progress");
+  });
+
+  it("settles only issues in review: a released (unclaimed) leftover product is not a submission", async () => {
+    const mixed = [
+      issue(1, { agentStatus: "review" }),
+      issue(2, { agentStatus: "unclaimed" }),
+      issue(3, { agentStatus: "in_progress", claimedBy: "a" }),
+    ];
+    const fx = effects();
+
+    const report = await service(mixed, {
+      1: [product(1)],
+      2: [product(2)],
+      3: [product(3)],
+    }).convergeProject({ projectId: "p" }, fx);
+
+    expect(report.approved.map((a) => a.issue)).toEqual([1]);
+    expect(fx.settle).toHaveBeenCalledTimes(1);
+    expect(report.unchangedCount).toBe(2);
+  });
+
+  it("does not add a reused Fix subtask to the board again and reports a failed blocker link", async () => {
+    const fx = effects();
+    (fx.createFixSubtask as ReturnType<typeof vi.fn>).mockResolvedValue({
+      number: 99,
+      nodeId: "node-99",
+      reused: true,
+      linkError: "dependencies API unavailable",
+    });
+
+    const report = await service(items, products).convergeProject({ projectId: "p" }, fx);
+
+    expect(fx.addToProject).not.toHaveBeenCalled();
+    expect(report.errors).toEqual([
+      expect.objectContaining({ issue: 2, step: "link_fix_subtask_blocker" }),
+    ]);
+  });
+
+  it("planIteration does not count a leftover product on an in-progress issue as a submission", async () => {
+    const plan = await service([issue(1, { agentStatus: "in_progress", claimedBy: "a" })], {
+      1: [product(1)],
+    }).planIteration("p", 1, 10);
+
+    expect(plan.progress).toMatchObject({ inProgress: 1, passing: 0, withWorkProduct: 0 });
+    expect(plan.nextActions?.join(" ")).not.toContain("auto-approve");
   });
 
   it("caps the unchanged list but keeps the full count", async () => {

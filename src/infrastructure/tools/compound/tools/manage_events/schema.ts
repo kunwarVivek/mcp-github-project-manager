@@ -52,7 +52,7 @@ const subscribe = defineAction({
   name: "subscribe",
   effect: "write",
   summary:
-    "Register a subscription that receives matching events over SSE, a webhook or internally, and return its id",
+    "Register a subscription that receives matching events over SSE (default; the client connects to GET /events/stream with the same clientId) or internally, and return its id",
   input: z.strictObject({
     clientId: z.string().min(1).describe("Stable id of the subscribing client"),
     filters: z
@@ -69,13 +69,11 @@ const subscribe = defineAction({
       .default([])
       .describe("Match any of these filters; none = every event"),
     transport: z
-      .enum(["sse", "webhook", "internal"])
-      .default("internal")
-      .describe("How events are delivered; webhook needs `endpoint`"),
-    endpoint: z
-      .url({ protocol: /^https?$/ })
-      .optional()
-      .describe("Webhook URL, http or https (transport webhook)"),
+      .enum(["sse", "internal"])
+      .default("sse")
+      .describe(
+        "How events are delivered: sse = the client's GET /events/stream connection with this clientId; internal = in-process cache invalidation only"
+      ),
     expiresAt: z.iso.datetime({ offset: true }).optional().describe("When the subscription ends"),
   }),
   output: actionOutcomeSchema(

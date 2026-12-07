@@ -62,6 +62,21 @@ export interface Agent {
   metadata?: Record<string, unknown>;
   parentAgentId?: string;
   budget?: AgentBudget;
+  /** Authenticated principal that registered the agent over `/mcp`; absent for stdio registrations. */
+  ownerPrincipal?: string;
+  /**
+   * A rejected task held for the agent that authored it: until `until`, the
+   * claiming pool does not offer `taskId` to anyone else, so the rework goes
+   * back to the author who has the context.
+   */
+  reworkReservation?: ReworkReservation;
+}
+
+/** The hold a rejection puts on a task for its author. */
+export interface ReworkReservation {
+  taskId: string;
+  /** ISO time the hold ends. */
+  until: string;
 }
 
 export const AgentSchema = z.object({
@@ -78,6 +93,8 @@ export const AgentSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
   parentAgentId: z.string().optional(),
   budget: z.lazy(() => AgentBudgetSchema).optional(),
+  ownerPrincipal: z.string().optional(),
+  reworkReservation: z.object({ taskId: z.string().min(1), until: z.string() }).optional(),
 });
 
 // ============================================================================
@@ -134,15 +151,23 @@ export type TaskRefusalCode =
   | "ISSUE_NOT_IN_PROJECT"
   | "NO_TASK_AVAILABLE"
   | "TASK_NOT_CLAIMABLE"
+  | "TASK_BLOCKED"
   | "PROJECT_FIELDS_MISSING"
   | "CLAIM_CONFLICT"
   | "CLAIM_LOST"
+  | "CLAIM_HELD"
   | "RELEASE_FAILED"
   | "CLOSE_FAILED"
   | "CLAIM_CLEAR_FAILED"
   | "FEEDBACK_NOT_RECORDED"
   | "SELF_REVIEW"
-  | "NOT_IN_REVIEW";
+  | "NOT_IN_REVIEW"
+  | "REVIEW_REQUIRED"
+  | "PR_REQUIRED"
+  | "PR_NOT_FOUND"
+  | "PR_NOT_LINKED"
+  | "FEEDBACK_REQUIRED"
+  | "INVALID_HEARTBEAT_STATUS";
 
 /** Result of a task checkout operation. */
 export interface TaskCheckoutResult {
@@ -225,6 +250,8 @@ export interface WorkProduct {
   filesChanged: string[];
   testResults?: TestResults;
   summary: string;
+  /** Why there is no PR; accepted only when the work-loop policy does not require a linked PR. */
+  noPrReason?: string;
   /** When the submitting agent claimed the task; stamped at submit so cycle time is claim → submission. */
   claimedAt?: string;
   submittedAt: string;
@@ -241,6 +268,7 @@ export const WorkProductSchema = z.object({
   filesChanged: z.array(z.string()),
   testResults: z.lazy(() => TestResultsSchema).optional(),
   summary: z.string(),
+  noPrReason: z.string().optional(),
   claimedAt: z.string().optional(),
   submittedAt: z.string(),
 });

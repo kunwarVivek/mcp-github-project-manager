@@ -23,6 +23,13 @@ export interface DashboardBriefs {
 /** Computes the dashboard state; the AG-UI stream depends only on this. */
 export interface DashboardStateSource {
   compute(projectId: string, role: InsightRole): Promise<DashboardState>;
+  /** The project changed on GitHub: the next `compute` must read it again, not reuse a recent read. */
+  invalidate?(projectId: string): void;
+}
+
+/** What the dashboard needs from `ProjectSnapshotService`. */
+export interface DashboardSnapshots {
+  invalidate(projectId?: string): void;
 }
 
 function messageOf(error: unknown): string {
@@ -37,9 +44,17 @@ function messageOf(error: unknown): string {
  */
 export class DashboardStateService implements DashboardStateSource {
   constructor(
-    private readonly deps: { insights: DashboardInsights; briefs: DashboardBriefs },
+    private readonly deps: {
+      insights: DashboardInsights;
+      briefs: DashboardBriefs;
+      snapshots?: DashboardSnapshots;
+    },
     private readonly now: () => Date = () => new Date()
   ) {}
+
+  invalidate(projectId: string): void {
+    this.deps.snapshots?.invalidate(projectId);
+  }
 
   async compute(projectId: string, role: InsightRole): Promise<DashboardState> {
     const { insights, briefs } = this.deps;
@@ -87,7 +102,9 @@ export class DashboardStateService implements DashboardStateSource {
     }
 
     let sprintState: DashboardState["sprint"] = null;
-    if (sprint.status === "fulfilled") sprintState = sprint.value.health;
+    if (sprint.status === "fulfilled") {
+      sprintState = { ...sprint.value.health, nextActions: sprint.value.nextActions };
+    }
     // No running sprint is a normal state, not an error.
     else if (!(sprint.reason instanceof ValidationError)) fail("sprint", sprint.reason);
 

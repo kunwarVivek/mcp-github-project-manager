@@ -50,7 +50,7 @@ function dashboardState(usedTokens: number, warnings: string[] = []): DashboardS
         agentsTotal: 1,
         healthy: 1,
         attention: [],
-        reviewQueue: { depth: 0 },
+        reviewQueue: { depth: 0, items: [] },
         unclaimedReady: 0,
       },
     },
@@ -228,6 +228,31 @@ describe("POST /agui", () => {
     expect(delta.type).toBe("STATE_DELTA");
     const patched = applyJsonPatch(snapshot.snapshot as unknown as JsonValue, delta.delta);
     expect(patched).toEqual(box.state);
+  });
+
+  it("recomputes from a fresh read after a mutation event instead of the memoized snapshot", async () => {
+    // Stands in for ProjectSnapshotService: compute serves the memoized state until invalidated.
+    const box = { github: dashboardState(10), memo: dashboardState(10) };
+    const invalidated: string[] = [];
+    const impl: DashboardStateSource = {
+      compute: vi.fn(async () => structuredClone(box.memo)),
+      invalidate: (projectId) => {
+        invalidated.push(projectId);
+        box.memo = box.github;
+      },
+    };
+    const { url, subscriptions } = await start(impl);
+    const events = await open(url);
+    await events.next();
+    await events.next();
+
+    box.github = dashboardState(95); // the mutation landed on GitHub; the memo still says 10
+    await publish(subscriptions, "evt-fresh");
+
+    expect(((await events.next()) as { type: string }).type).toBe("CUSTOM");
+    const delta = (await events.next()) as { type: string };
+    expect(delta.type).toBe("STATE_DELTA");
+    expect(invalidated).toEqual(["P1"]);
   });
 
   it("stays silent when a domain event changes nothing visible, then reports only the real change", async () => {

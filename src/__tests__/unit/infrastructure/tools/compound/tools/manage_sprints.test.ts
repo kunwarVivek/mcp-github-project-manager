@@ -7,9 +7,12 @@ import { IterationService } from "../../../../../../services/IterationService";
 import { SprintPlanningService } from "../../../../../../services/SprintPlanningService";
 import { asFactory } from "../../../../../helpers/mockTypes";
 
-const pms = vi.hoisted(() => ({ value: undefined as unknown }));
+const pms = vi.hoisted(() => ({ value: undefined as unknown, scopes: [] as unknown[] }));
 vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () => ({
-  getPMS: () => pms.value,
+  getPMS: (scope?: unknown) => {
+    pms.scopes.push(scope);
+    return pms.value;
+  },
 }));
 
 const PROJECT = "PVT_1";
@@ -50,11 +53,29 @@ function fakeSprintRepository(sprints = [1, 2, 3, 4, 5].map((n) => sprint(n))) {
 }
 
 let repo: ReturnType<typeof fakeSprintRepository>;
+/** Project status updates as GitHub keeps them: newest first; `failWrites` simulates a refused write. */
+const statusUpdates: Array<{ body: string }> = [];
+let failWrites = false;
+const statusRepository = {
+  createStatusUpdate: vi.fn(async (_project: string, body: string) => {
+    if (failWrites) throw new Error("Resource not accessible by integration");
+    statusUpdates.unshift({ body });
+    return { id: "SU_1" };
+  }),
+  listStatusUpdates: vi.fn(async () => ({
+    statusUpdates: [...statusUpdates],
+    pageInfo: { hasNextPage: false },
+    totalCount: statusUpdates.length,
+  })),
+};
 const fieldValues = { setFieldValue: vi.fn() };
 const templates = { listProjectFields: vi.fn() };
 
 beforeEach(() => {
   repo = fakeSprintRepository();
+  statusUpdates.length = 0;
+  failWrites = false;
+  pms.scopes.length = 0;
   fieldValues.setFieldValue.mockReset();
   templates.listProjectFields
     .mockReset()
@@ -63,7 +84,11 @@ beforeEach(() => {
     ]);
   pms.value = {
     sprints: new SprintPlanningService(
-      asFactory({ createSprintRepository: () => repo, createIssueRepository: () => ({}) })
+      asFactory({
+        createSprintRepository: () => repo,
+        createIssueRepository: () => ({}),
+        createStatusUpdateRepository: () => statusRepository,
+      })
     ),
     iterations: new IterationService(fieldValues as never, templates as never, {} as never),
   };
@@ -265,6 +290,112 @@ describe("manage_sprints update", () => {
 
     expect(outcome).toMatchObject({ ok: false, code: "NO_CHANGES" });
     expect(repo.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("manage_sprints goals", () => {
+  it("plan with goals, then get_current shows them", async () => {
+    repo.create.mockResolvedValueOnce({ ...sprint(9, "active"), title: "Launch" });
+    repo.findCurrent.mockResolvedValueOnce({ ...sprint(9, "active"), title: "Launch" });
+
+    await executeManageSprints({
+      action: "plan",
+      projectId: PROJECT,
+      sprint: {
+        title: "Launch",
+        startDate: "2026-01-01",
+        endDate: "2026-01-14",
+        goals: ["Ship checkout", "Fix login"],
+      },
+    });
+    const current = await executeManageSprints({
+      action: "get_current",
+      projectId: PROJECT,
+      includeIssues: false,
+    });
+
+    expect(current).toMatchObject({ ok: true, data: { description: "Ship checkout\nFix login" } });
+  });
+
+  it("update.description saves the goal instead of failing, and the sprint reads it back", async () => {
+    const outcome = await executeManageSprints({
+      action: "update",
+      projectId: PROJECT,
+      sprintId: "S_1",
+      description: "New goal",
+    });
+
+    expect(outcome).toMatchObject({ ok: true, data: { description: "New goal" } });
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(outputOf("update").safeParse(outcome).success).toBe(true);
+  });
+
+  it("is ok:false GOAL_NOT_SAVED with a retry call when the goal could not be written", async () => {
+    failWrites = true;
+
+    const outcome = await executeManageSprints({
+      action: "update",
+      projectId: PROJECT,
+      sprintId: "S_1",
+      description: "New goal",
+    });
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: "GOAL_NOT_SAVED",
+      failures: [{ target: "goal", reason: expect.stringContaining("not accessible") }],
+    });
+    expectValidNextActions(outcome);
+  });
+
+  it("create reports a goal that could not be stored as PARTIAL_FAILURE, not a clean create", async () => {
+    failWrites = true;
+
+    const outcome = await executeManageSprints({
+      action: "create",
+      projectId: PROJECT,
+      title: "Launch",
+      description: "Ship it",
+      startDate: "2026-01-01",
+      endDate: "2026-01-14",
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "PARTIAL_FAILURE" });
+    expect((outcome as { failures: Array<{ target: string }> }).failures[0]?.target).toBe("goal");
+    expectValidNextActions(outcome);
+  });
+});
+
+describe("manage_sprints repository scope", () => {
+  const scope = { owner: "other-org", repo: "other-repo" };
+
+  it.each([
+    ["get_current", { action: "get_current", projectId: PROJECT, includeIssues: false }],
+    ["update", { action: "update", projectId: PROJECT, sprintId: "S_1", title: "Renamed" }],
+    ["list", { action: "list", projectId: PROJECT }],
+    ["get_metrics", { action: "get_metrics", projectId: PROJECT, sprintId: "S_1" }],
+    ["delete", { action: "delete", projectId: PROJECT, sprintId: "S_1", dryRun: true }],
+    ["list_items", { action: "list_items", projectId: PROJECT, sprintId: "S_1" }],
+  ])("%s runs against the repository named by owner/repo", async (_name, args) => {
+    repo.findCurrent.mockResolvedValue(sprint(1, "active"));
+
+    await executeManageSprints({ ...args, ...scope } as never);
+
+    expect(pms.scopes).toContainEqual(scope);
+  });
+
+  it("keeps the repository in the calls it recommends next", async () => {
+    repo.findCurrent.mockResolvedValue(sprint(1, "active"));
+
+    const outcome = await executeManageSprints({
+      action: "get_current",
+      projectId: PROJECT,
+      includeIssues: false,
+      ...scope,
+    });
+
+    const [next] = (outcome as { nextActions: Array<{ args: unknown }> }).nextActions;
+    expect(next?.args).toMatchObject(scope);
   });
 });
 

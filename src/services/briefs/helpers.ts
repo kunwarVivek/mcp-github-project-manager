@@ -21,8 +21,9 @@ export function priorityRank(priority: string | undefined): number {
   return 4;
 }
 
+/** Submitted for review: the snapshot marks it `awaiting_review`, or the board status says review. */
 export function isInReview(item: SnapshotItem): boolean {
-  return (item.reviewState ?? "").toLowerCase() === "review";
+  return item.reviewState === "awaiting_review" || /review/i.test(item.status ?? "");
 }
 
 export function hasOpenBlocker(item: SnapshotItem): boolean {

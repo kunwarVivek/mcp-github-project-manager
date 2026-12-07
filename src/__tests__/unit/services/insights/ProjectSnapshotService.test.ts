@@ -69,7 +69,9 @@ function make(opts: {
   const svc = new ProjectSnapshotService(
     { read } as unknown as GitHubProjectSnapshotRepository,
     { listAgents } as unknown as AgentStore,
-    opts.ledgerSize === undefined ? undefined : ({ size: opts.ledgerSize } as never),
+    opts.ledgerSize === undefined
+      ? undefined
+      : ({ size: opts.ledgerSize, pending: () => [] } as never),
     { ttlMs: opts.ttlMs ?? 1000, now: () => new Date(clock.t) }
   );
   return { svc, read, listAgents, clock };
@@ -165,5 +167,62 @@ describe("ProjectSnapshotService", () => {
     expect(snap.agents).toEqual([]);
     expect(snap.platform.registryError).toBe("registry 502");
     expect(snap.items).toHaveLength(1);
+  });
+});
+
+describe("ProjectSnapshotService live state", () => {
+  it("invalidate makes the very next take re-read GitHub, so a mutation shows before the TTL ends", async () => {
+    let state = "Todo";
+    const { svc } = make({
+      ttlMs: 30_000,
+      read: async () => data({ items: [{ ...data().items[0], status: state }] } as never),
+    });
+    expect((await svc.take("PVT_1")).items[0]?.status).toBe("Todo");
+    state = "Done";
+    expect((await svc.take("PVT_1")).items[0]?.status).toBe("Todo"); // memoized
+    svc.invalidate("PVT_1");
+    expect((await svc.take("PVT_1")).items[0]?.status).toBe("Done");
+  });
+
+  it("names who owes the parked token debits, so the insight can say whose budget is short", async () => {
+    const pending = [
+      { id: 1, agentId: "sub1", budgetOwnerId: "root", tokens: 400 },
+      { id: 2, agentId: "sub1", budgetOwnerId: "root", tokens: 500 },
+      { id: 3, agentId: "other", tokens: 10 },
+    ];
+    const svc = new ProjectSnapshotService(
+      { read: async () => data() } as unknown as GitHubProjectSnapshotRepository,
+      { listAgents: async () => [] } as unknown as AgentStore,
+      { size: 3, pending: () => pending } as never
+    );
+    const { platform } = await svc.take("PVT_1");
+    expect(platform.unpaidDebits).toEqual([
+      { agentId: "sub1", budgetOwnerId: "root", tokens: 900 },
+      { agentId: "other", tokens: 10 },
+    ]);
+  });
+
+  it("carries the repository's open PRDs, and survives the PRD read failing", async () => {
+    const prd = {
+      number: 9,
+      title: "PRD",
+      url: "u",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      subIssueCount: 0,
+      referencingIssueCount: 0,
+    };
+    const build = (listOpenPrds: () => Promise<(typeof prd)[]>) =>
+      new ProjectSnapshotService(
+        { read: async () => data() } as unknown as GitHubProjectSnapshotRepository,
+        { listAgents: async () => [] } as unknown as AgentStore,
+        undefined,
+        { prds: { listOpenPrds } }
+      );
+    expect((await build(async () => [prd]).take("PVT_1")).prds).toEqual([prd]);
+    const failing = await build(async () => {
+      throw new Error("403");
+    }).take("PVT_1");
+    expect(failing.prds).toBeUndefined();
+    expect(failing.items).toBeDefined();
   });
 });

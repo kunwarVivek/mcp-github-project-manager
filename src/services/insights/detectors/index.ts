@@ -17,15 +17,18 @@ import {
 import {
   detectBlockedChain,
   detectDependencyCycle,
+  detectPrdUnplanned,
   detectStalledItem,
   detectUnownedReadyWork,
 } from "./flow-blockers";
 import { detectRateLimitPressure, detectRegistryDrift, detectUnpaidDebitPending } from "./platform";
 import type { Detector, InsightPolicy } from "./policy";
+import { detectPrMergedUnsettled } from "./pr-merged-unsettled";
 import {
   detectPrCiRed,
   detectPrStale,
   detectRejectionLoop,
+  detectReviewPending,
   detectReviewQueueAging,
   detectWorkProductFailing,
 } from "./review-quality";
@@ -43,13 +46,16 @@ export const DETECTORS: Record<InsightType, Detector> = {
   blocked_chain: detectBlockedChain,
   stalled_item: detectStalledItem,
   unowned_ready_work: detectUnownedReadyWork,
+  prd_unplanned: detectPrdUnplanned,
   dependency_cycle: detectDependencyCycle,
   agent_stale: detectAgentStale,
   claim_without_progress: detectClaimWithoutProgress,
   budget_burn_risk: detectBudgetBurnRisk,
   budget_exhausted: detectBudgetExhausted,
   agent_blocked: detectAgentBlocked,
+  review_pending: detectReviewPending,
   review_queue_aging: detectReviewQueueAging,
+  pr_merged_unsettled: detectPrMergedUnsettled,
   pr_ci_red: detectPrCiRed,
   pr_stale: detectPrStale,
   work_product_failing: detectWorkProductFailing,

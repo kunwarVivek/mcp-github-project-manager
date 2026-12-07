@@ -94,15 +94,19 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
     const body = await ctx.readBody();
     try {
       const data = JSON.parse(body);
-      if (!data.clientId || !data.transport) {
-        ctx.error(400, "Missing required fields: clientId, transport");
+      if (!data.clientId) {
+        ctx.error(400, "Missing required field: clientId");
+        return;
+      }
+      const transport = data.transport ?? "sse";
+      if (transport !== "sse" && transport !== "internal") {
+        ctx.error(400, "Unsupported transport: use 'sse' (default) or 'internal'");
         return;
       }
       const subscriptionId = subscriptionManager.subscribe({
         clientId: data.clientId,
         filters: data.filters || [],
-        transport: data.transport,
-        endpoint: data.endpoint,
+        transport,
         expiresAt: data.expiresAt,
         metadata: data.metadata,
       });

@@ -484,10 +484,18 @@ ignored when any credentials are configured.
 | `AUDIT_LOG_ENABLED` | `true` | Write a JSONL record of every mutating tool call (actor = agent id, token login or `token`); set `false` to turn it off |
 | `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work); a refused call returns a `PolicyDenied` error naming the policy |
 | `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*` |
+| `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
 | `AUDIT_LOG_PATH` | `.mcp-audit/mutations.jsonl` | Audit log file path |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP endpoint for trace export; export is active only when set |
 | `OTEL_SERVICE_NAME` | `mcp-github-project-manager` | Service name reported to OpenTelemetry |
 | `RATE_LIMIT_FLOOR` | `100` | Remaining GitHub GraphQL points below which callers back off |
+
+**Where decision state lives.** State that decides what an agent may do is on GitHub, not in the process: unpaid budget debits are in `unpaid-debits.json` on the `agent-registry` branch (sha compare-and-swap), so a restart or another replica still refuses `checkout_task` with `DEBITS_UNSETTLED` until they are paid; an `idempotencyKey` on `manage_issues` `create` is stamped as a hidden marker in the created issue body and looked up before creating, so a retry after a restart finds the existing issue (the in-memory key store is only a cache). The **audit log** (`AUDIT_LOG_PATH`) and the **event history** (`CACHE_DIRECTORY`) are per-instance files: run a single writer per deployment, or ship them to your log store; two replicas keep two separate histories.
+
+### Team process policy
+
+Not an environment variable: the stale-agent threshold (`stale.defaultMinutes`, `stale.perRole`) and the work-loop gates (`workLoop.requireReview`, `workLoop.requireLinkedPr`) live in `ops/policy.json` on the `agent-registry` branch. Read it with `system.policy`, change it with `system.update_policy` ([ADR-021](adr/021-team-process-policy-on-the-registry-branch.md)). Defaults: 30 minutes, review required, linked PR required. Operator security (`MCP_READ_ONLY`, `MCP_DENY_ACTIONS`) stays environment-only.
+
 ### Cache
 
 | Variable | Default | Description |
@@ -506,7 +514,6 @@ posts an audit comment on each reclaimed issue. One crash no longer blocks a tas
 |----------|---------|-------------|
 | `AGENT_RECLAIM_ENABLED` | `true` | Master switch for the auto-reclaim scheduler |
 | `AGENT_RECLAIM_INTERVAL_MS` | `300000` (5 min) | How often the reclaim sweep runs. `0` disables the loop. |
-| `AGENT_STALE_AFTER_MINUTES` | `30` | Heartbeat age after which a working agent is considered stale and its task reclaimed |
 | `COPILOT_AGENT_ENABLED` | `false` | Enables `agent_manage` `delegate_to_copilot` / `copilot_status` (GitHub Copilot coding agent as an external worker; needs a Copilot plan and a user token — see [Copilot worker](features/copilot-worker.md)). When off, both actions refuse with `COPILOT_DISABLED` |
 
 > **Note:** the sweep itself is read-only — a repository that has no agent registry (no
@@ -973,7 +980,6 @@ AI_BATCH_SIZE=10
 # ===========================
 AGENT_RECLAIM_ENABLED=true
 AGENT_RECLAIM_INTERVAL_MS=300000
-AGENT_STALE_AFTER_MINUTES=30
 
 # ===========================
 # Server Configuration

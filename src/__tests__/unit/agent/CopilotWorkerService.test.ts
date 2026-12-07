@@ -140,6 +140,7 @@ function setup(overrides: Partial<World> = {}, enabled = true) {
     listWorkProducts: vi.fn(async () => [...products]),
     submitWorkProduct: vi.fn(async (p: WorkProduct) => {
       products.push(p);
+      return { success: true as const, product: p };
     }),
   };
   const service = new CopilotWorkerService({
@@ -427,6 +428,22 @@ describe("CopilotWorkerService", () => {
       expect(agent42(ctx.store)?.currentTaskId).toBe("42");
     });
 
+    it("warns in the result when the synthetic agent cannot be removed after the task completed", async () => {
+      ctx.world.prs = [{ number: 7, state: "MERGED", title: "Fix login" }];
+      ctx.store.removeAgent.mockRejectedValueOnce(new Error("registry write lost the race"));
+
+      const result = await ctx.service.sync(42);
+
+      expect(result).toMatchObject({ ok: true, applied: ["work_product_recorded", "completed"] });
+      expect(result.ok && result.failures).toEqual([
+        {
+          target: "remove synthetic agent copilot-42",
+          reason: expect.stringContaining("registry write lost the race"),
+        },
+      ]);
+      expect(agent42(ctx.store)).toBeDefined();
+    });
+
     it("completes the task when the PR is merged and retires the synthetic agent", async () => {
       ctx.world.prs = [{ number: 7, state: "MERGED", title: "Fix login" }];
 
@@ -437,7 +454,7 @@ describe("CopilotWorkerService", () => {
         "copilot-42",
         "42",
         expect.stringContaining("#7"),
-        { prNumber: 7, autoCheckoutNext: false }
+        { prNumber: 7, autoCheckoutNext: false, reviewedByMerge: true }
       );
       expect(agent42(ctx.store)).toBeUndefined();
     });

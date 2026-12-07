@@ -17,7 +17,10 @@ import { AgentContextService } from "../../../../../services/agent/AgentContextS
 import { AgentMetricsService } from "../../../../../services/agent/AgentMetricsService";
 import type { SwarmAgentStatus } from "../../../../../services/agent/AgentQueryService";
 import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
-import { AgentRegistryCleanupService } from "../../../../../services/agent/AgentRegistryCleanupService";
+import {
+  AgentRegistryCleanupService,
+  restIssueStates,
+} from "../../../../../services/agent/AgentRegistryCleanupService";
 import { createConvergeEffects } from "../../../../../services/agent/ConvergenceEffects";
 import { ProjectConvergenceService } from "../../../../../services/agent/ProjectConvergenceService";
 import { TaskCheckoutService } from "../../../../../services/agent/TaskCheckoutService";
@@ -26,6 +29,7 @@ import {
   TaskDecompositionService,
 } from "../../../../../services/agent/TaskDecompositionService";
 import { WorkProductService } from "../../../../../services/agent/WorkProductService";
+import type { AgentStore } from "../../../../agent/AgentStore";
 import { ProjectFieldSetup } from "../../../../agent/ProjectFieldSetup";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
 import {
@@ -38,7 +42,8 @@ import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { getBriefService, getPMS } from "../../shared/services";
-import { getMyStateAction } from "../agent_work/next-actions";
+import { getMyStateAction, recoveryActions } from "../agent_work/next-actions";
+import { lazyOpsPolicy } from "../agent_work/ops-policy";
 import { agentWorkTool } from "../agent_work/schema";
 import { type AgentManageArgs, agentManageTool } from "./schema";
 
@@ -101,6 +106,20 @@ function reportOutcome<T>(
   return failures.length === 0
     ? okOutcome(data, { nextActions })
     : failedOutcome(partialCode, { data, failures, nextActions });
+}
+
+/** The lifecycle service on the shared registry, under the team's work-loop and stale policy. */
+function checkoutService(factory: ReturnType<typeof createGitHubFactory>, store: AgentStore) {
+  return new TaskCheckoutService(
+    factory,
+    store,
+    new AgentContextService(factory),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    lazyOpsPolicy
+  );
 }
 
 const agentNotFound = (agentId: string): ActionOutcome =>
@@ -208,6 +227,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
         taskId: args.taskId,
         branch: args.branch,
         prNumber: args.prNumber,
+        noPrReason: args.noPrReason,
         commitShas: args.commitShas,
         filesChanged: args.filesChanged,
         testResults:
@@ -222,10 +242,20 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
         summary: args.summary,
         submittedAt: new Date().toISOString(),
       };
-      await new WorkProductService(factory, new WorkProductStore(factory)).submitWorkProduct(
-        product
-      );
-      return okOutcome(product, {
+      const result = await new WorkProductService(
+        factory,
+        new WorkProductStore(factory),
+        getSharedAgentStore(),
+        lazyOpsPolicy
+      ).submitWorkProduct(product);
+      if (!result.success) {
+        return failedOutcome(result.code, {
+          data: { message: result.message },
+          nextActions: recoveryActions(result.code, args.agentId, undefined, args.taskId),
+        });
+      }
+      return okOutcome(result.product, {
+        ...(result.warnings ? { state: { warnings: result.warnings } } : {}),
         nextActions: [
           nextAction(
             agentWorkTool,
@@ -305,11 +335,10 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
 
     case "reclaim_stale": {
       const factory = createGitHubFactory();
-      const result = await new TaskCheckoutService(
-        factory,
-        getSharedAgentStore(),
-        new AgentContextService(factory)
-      ).reclaimStaleTasks(args.staleAfterMinutes, { dryRun: args.dryRun });
+      const result = await checkoutService(factory, getSharedAgentStore()).reclaimStaleTasks(
+        args.staleAfterMinutes,
+        { dryRun: args.dryRun, agentIds: args.agentIds }
+      );
       return reportOutcome(
         result,
         result.failures.map((f) => ({ target: `${f.agentId}/${f.taskId}`, reason: f.reason })),
@@ -318,7 +347,11 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
           ? [
               nextAction(
                 agentManageTool,
-                { action: "reclaim_stale", staleAfterMinutes: args.staleAfterMinutes },
+                {
+                  action: "reclaim_stale",
+                  ...(args.staleAfterMinutes ? { staleAfterMinutes: args.staleAfterMinutes } : {}),
+                  ...(args.agentIds ? { agentIds: args.agentIds } : {}),
+                },
                 `Free the ${result.details.length} stale claim(s) listed`
               ),
             ]
@@ -335,11 +368,14 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
 
     case "assign_task": {
       const factory = createGitHubFactory();
-      const result = await new TaskCheckoutService(
-        factory,
-        getSharedAgentStore(),
-        new AgentContextService(factory)
-      ).checkoutTask(args.agentId, { projectId: args.projectId, issueNumber: Number(args.taskId) });
+      const result = await checkoutService(factory, getSharedAgentStore()).checkoutTask(
+        args.agentId,
+        {
+          projectId: args.projectId,
+          issueNumber: Number(args.taskId),
+          skipBlocked: args.skipBlocked,
+        }
+      );
       return result.success
         ? okOutcome(result, {
             nextActions: [
@@ -378,12 +414,13 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     case "rebalance_workload": {
       const factory = createGitHubFactory();
       const store = getSharedAgentStore();
-      const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
+      const checkout = checkoutService(factory, store);
       const result = await new AgentAssignmentService(
         factory,
         store,
         new AgentBudgetService(store),
-        checkout
+        checkout,
+        lazyOpsPolicy
       ).rebalance(args);
       return reportOutcome(
         result,
@@ -416,12 +453,13 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     case "smart_assign": {
       const factory = createGitHubFactory();
       const store = getSharedAgentStore();
-      const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
+      const checkout = checkoutService(factory, store);
       const result = await new AgentAssignmentService(
         factory,
         store,
         new AgentBudgetService(store),
-        checkout
+        checkout,
+        lazyOpsPolicy
       ).smartAssign(args);
       return reportOutcome(
         result,
@@ -482,7 +520,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
       const effects = createConvergeEffects({
         factory,
         store,
-        checkoutService: new TaskCheckoutService(factory, store, new AgentContextService(factory)),
+        checkoutService: checkoutService(factory, store),
         reviewerId: args.reviewerId,
         addToProject: async (projectId, contentId) => {
           await getPMS().linking.addProjectItem({ projectId, contentId, contentType: "issue" });
@@ -561,7 +599,10 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "cleanup_registry": {
-      const result = await new AgentRegistryCleanupService(getSharedAgentStore()).cleanup({
+      const result = await new AgentRegistryCleanupService(
+        getSharedAgentStore(),
+        restIssueStates(createGitHubFactory())
+      ).cleanup({
         staleAfterMinutes: args.staleAfterMinutes,
         dryRun: args.dryRun,
       });
@@ -575,6 +616,34 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                 agentManageTool,
                 { action: "cleanup_registry", staleAfterMinutes: args.staleAfterMinutes },
                 `Remove the ${result.wouldRemove} stale registry record(s) listed`
+              ),
+            ]
+          : []
+      );
+    }
+
+    case "release_claim": {
+      const result = await checkoutService(
+        createGitHubFactory(),
+        getSharedAgentStore()
+      ).releaseOrphanClaim(args.taskId, { projectId: args.projectId, dryRun: args.dryRun });
+      if (!result.success && result.code === "CLAIM_HELD") {
+        return failedOutcome(result.code, { data: result });
+      }
+      return reportOutcome(
+        result,
+        result.failures,
+        "RELEASE_CLAIM_PARTIAL",
+        result.dryRun && result.released.length > 0
+          ? [
+              nextAction(
+                agentManageTool,
+                {
+                  action: "release_claim",
+                  taskId: args.taskId,
+                  ...(args.projectId ? { projectId: args.projectId } : {}),
+                },
+                `Free the ${result.released.length} orphan claim(s) listed`
               ),
             ]
           : []

@@ -32,3 +32,11 @@ Agents retry. A create call whose response was lost (timeout, crash, model retry
 
 ### Trade-offs
 - Fingerprinting rejects a changed request under a reused key rather than guessing intent — stricter, but it surfaces client bugs instead of hiding them.
+
+## Addendum: per-instance logs, single writer
+
+The audit log (`.mcp-audit/mutations.jsonl`) and the event history (`<cache>/events/events-<date>.jsonl`, written by `EventStore`) are per-instance, append-only files. They are the deliberate exception to "decision state lives on GitHub": both are high-volume streams of what already happened, not state anything decides on. Run **one server process per audit file and per event directory**:
+
+- `EventStore` serializes its appends within a process (no lost event under concurrent writers) but has no cross-process lock; two processes would interleave one day's file.
+- A second instance sees only the webhooks and mutations that reached it, so its `manage_events` history and audit replay are partial.
+- Decision state (claims, budgets, unpaid debits, the insight baseline, the agent registry) belongs on the registry branch and is safe to share between instances.

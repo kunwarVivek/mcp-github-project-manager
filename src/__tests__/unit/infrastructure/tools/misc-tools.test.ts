@@ -446,15 +446,18 @@ describe("Misc Tools - Event Tools", () => {
         expect(result.success).toBe(true);
       });
 
-      it("accepts all transport options", () => {
-        const transports = ["sse", "webhook", "internal"] as const;
-        for (const transport of transports) {
+      it("accepts the sse and internal transports and rejects the removed webhook transport", () => {
+        for (const transport of ["sse", "internal"] as const) {
           const result = subscribeToEventsSchema.safeParse({
             clientId: "test-client",
             transport,
           });
           expect(result.success).toBe(true);
         }
+        expect(
+          subscribeToEventsSchema.safeParse({ clientId: "test-client", transport: "webhook" })
+            .success
+        ).toBe(false);
       });
     });
 

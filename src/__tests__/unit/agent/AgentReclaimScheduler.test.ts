@@ -11,7 +11,6 @@ function makeConfig(
   return {
     enabled: true,
     intervalMs: 300000,
-    staleAfterMinutes: 30,
     ...overrides,
   };
 }
@@ -62,15 +61,16 @@ describe("AgentReclaimScheduler", () => {
     expect(mockCheckout.reclaimStaleTasks).not.toHaveBeenCalled();
   });
 
-  it("arms the interval and sweeps on each tick", async () => {
-    scheduler = create({ intervalMs: 300000, staleAfterMinutes: 15 });
+  it("arms the interval and sweeps on each tick, leaving each agent's limit to the team policy", async () => {
+    scheduler = create({ intervalMs: 300000 });
     scheduler.start();
 
     expect(scheduler.running).toBe(true);
 
     await vi.advanceTimersByTimeAsync(300000);
     expect(mockCheckout.reclaimStaleTasks).toHaveBeenCalledTimes(1);
-    expect(mockCheckout.reclaimStaleTasks).toHaveBeenCalledWith(15);
+    // No flat limit: the service judges every agent against its role's limit in the policy.
+    expect(mockCheckout.reclaimStaleTasks).toHaveBeenCalledWith();
 
     await vi.advanceTimersByTimeAsync(300000);
     expect(mockCheckout.reclaimStaleTasks).toHaveBeenCalledTimes(2);
@@ -99,11 +99,11 @@ describe("AgentReclaimScheduler", () => {
       reclaimed: 3,
       details: [{ agentId: "a1", taskId: "42" }],
     });
-    scheduler = create({ staleAfterMinutes: 20 });
+    scheduler = create();
 
     const result = await scheduler.runSweep();
 
-    expect(mockCheckout.reclaimStaleTasks).toHaveBeenCalledWith(20);
+    expect(mockCheckout.reclaimStaleTasks).toHaveBeenCalledWith();
     expect(result.reclaimed).toBe(3);
   });
 

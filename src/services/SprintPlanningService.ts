@@ -14,6 +14,8 @@ import { SprintMetrics as SprintMetricsVO } from "../domain/value-objects/Sprint
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubIssueRepository } from "../infrastructure/github/repositories/GitHubIssueRepository";
 import type { GitHubSprintRepository } from "../infrastructure/github/repositories/GitHubSprintRepository";
+import type { GitHubStatusUpdateRepository } from "../infrastructure/github/repositories/GitHubStatusUpdateRepository";
+import { Logger } from "../infrastructure/logger";
 import { safeCall } from "./utils/safeCall";
 
 /**
@@ -51,7 +53,26 @@ export interface SprintDeletion {
 }
 
 /** A planned sprint plus the issues that could not be assigned to it. */
-export type PlannedSprint = Sprint & { failedIssues: SprintIssueFailure[] };
+export type PlannedSprint = Sprint & { failedIssues: SprintIssueFailure[]; goalFailure?: string };
+
+/**
+ * A sprint's goal is stored as a project status update dated to the sprint
+ * (`startDate`/`targetDate` = the sprint's dates): GitHub iterations have no
+ * description of their own. The update's body ends with this marker, which ties
+ * it to the iteration; the newest marked update is the current goal, and one with
+ * no text clears it.
+ */
+const goalMarker = (sprintId: string): string => `<!-- sprint-goal:${sprintId} -->`;
+const GOAL_MARKER_PATTERN = /\n*<!-- sprint-goal:(\S+) -->\s*$/;
+const GOAL_HEADER_PATTERN = /^\*\*Sprint goal: [^\n]*\*\*(\n\n?|$)/;
+/** Status updates scanned (newest first) for a sprint's goal: 3 pages of 50. */
+const GOAL_SCAN_PAGES = 3;
+const GOAL_SCAN_PAGE_SIZE = 50;
+
+/** Result of changing a sprint: the sprint (with its goal as `description`) and why its goal could not be saved. */
+export type UpdatedSprint = Sprint & { goalFailure?: string };
+
+const dayOf = (iso: string): string => iso.slice(0, 10);
 
 /**
  * Metrics for a sprint including completion status and timeline
@@ -97,6 +118,98 @@ export class SprintPlanningService {
     return this.factory.createIssueRepository();
   }
 
+  private get statusRepo(): GitHubStatusUpdateRepository {
+    return this.factory.createStatusUpdateRepository();
+  }
+
+  /**
+   * Persist `goal` as the sprint's goal: a project status update dated to the sprint
+   * (its start and end dates), tagged so {@link getSprintGoal} finds it again. An empty
+   * goal clears it. Updates are append-only on GitHub, so the newest one wins.
+   */
+  async setSprintGoal(
+    sprint: Pick<Sprint, "id" | "title" | "startDate" | "endDate">,
+    goal: string,
+    projectId: string
+  ): Promise<void> {
+    return safeCall(async () => {
+      const text = goal.trim();
+      const body = `**Sprint goal: ${sprint.title}**\n\n${text}\n\n${goalMarker(sprint.id)}`;
+      await this.statusRepo.createStatusUpdate(projectId, body, {
+        startDate: dayOf(sprint.startDate),
+        targetDate: dayOf(sprint.endDate),
+      });
+    });
+  }
+
+  /**
+   * The sprint's goal as last saved with {@link setSprintGoal}, or undefined when none was
+   * set (or it was cleared). Reads the project's most recent status updates.
+   */
+  async getSprintGoal(sprintId: string, projectId: string): Promise<string | undefined> {
+    return safeCall(async () => {
+      let after: string | undefined;
+      for (let page = 0; page < GOAL_SCAN_PAGES; page++) {
+        const result = await this.statusRepo.listStatusUpdates(
+          projectId,
+          GOAL_SCAN_PAGE_SIZE,
+          after
+        );
+        for (const update of result.statusUpdates) {
+          const marker = GOAL_MARKER_PATTERN.exec(update.body);
+          if (marker?.[1] !== sprintId) continue;
+          const text = update.body
+            .replace(GOAL_MARKER_PATTERN, "")
+            .replace(GOAL_HEADER_PATTERN, "")
+            .trim();
+          return text.length > 0 ? text : undefined;
+        }
+        if (!result.pageInfo.hasNextPage) return undefined;
+        after = result.pageInfo.endCursor;
+      }
+      return undefined;
+    });
+  }
+
+  /** `sprint` with its stored goal as `description`; a goal that cannot be read is reported, not hidden. */
+  private async withGoal(sprint: Sprint, projectId: string | undefined): Promise<UpdatedSprint> {
+    const project = sprint.projectId ?? projectId;
+    if (!project) return { ...sprint, description: "" };
+    try {
+      return { ...sprint, description: (await this.getSprintGoal(sprint.id, project)) ?? "" };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      Logger.getInstance().warn(`Could not read the goal of sprint ${sprint.id}: ${reason}`);
+      return { ...sprint, description: "", goalFailure: reason };
+    }
+  }
+
+  /** Save `goal` for a just-created or just-changed sprint; a failure is returned, never thrown. */
+  private async saveGoal(
+    sprint: Sprint,
+    goal: string,
+    projectId: string | undefined
+  ): Promise<UpdatedSprint> {
+    const project = sprint.projectId ?? projectId;
+    if (!project) {
+      return {
+        ...sprint,
+        description: "",
+        goalFailure: "No project is known for this sprint, so its goal could not be stored.",
+      };
+    }
+    try {
+      await this.setSprintGoal(sprint, goal, project);
+      return { ...sprint, description: goal.trim() };
+    } catch (error) {
+      return {
+        ...sprint,
+        description: "",
+        goalFailure: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
   /**
    * Plan and create a sprint with associated issues.
    *
@@ -124,14 +237,19 @@ export class SprintPlanningService {
         projectId,
         status: validatedData.sprint.status || ResourceStatus.PLANNED,
       });
+      // The goal is persisted as a status update dated to the sprint; a failed write is
+      // reported on the result (the sprint itself exists) instead of vanishing.
+      const goal = validatedData.sprint.description.trim();
+      const withGoal: UpdatedSprint =
+        goal.length > 0 ? await this.saveGoal(created, goal, projectId) : created;
 
       // Sprint membership is the issue's value on the project's iteration
       // field (never a milestone); failures are reported per issue.
       if (stringIssueIds.length === 0) {
-        return { ...created, failedIssues: [] };
+        return { ...withGoal, failedIssues: [] };
       }
       const outcome = await this.sprintRepo.addIssues(created.id, stringIssueIds, projectId);
-      return { ...created, issues: outcome.succeeded, failedIssues: outcome.failed };
+      return { ...withGoal, issues: outcome.succeeded, failedIssues: outcome.failed };
     });
   }
 
@@ -164,6 +282,33 @@ export class SprintPlanningService {
     status?: "planned" | "active" | "completed";
     issues?: string[];
     projectId?: string;
+  }): Promise<UpdatedSprint> {
+    return safeCall(async () => {
+      // `description` is the sprint's goal: iterations cannot store it, so it is
+      // written as a status update dated to the sprint (see setSprintGoal).
+      const { description: goal, ...iterationFields } = data;
+      const hasIterationChange = Object.entries(iterationFields).some(
+        ([key, value]) => key !== "sprintId" && key !== "projectId" && value !== undefined
+      );
+      let updated: Sprint | null = null;
+      if (hasIterationChange || goal === undefined) {
+        updated = await this.updateIteration(iterationFields);
+      }
+      if (goal === undefined) return updated as Sprint;
+      const sprint = updated ?? (await this.sprintRepo.findById(data.sprintId, data.projectId));
+      if (!sprint) throw new ResourceNotFoundError(ResourceType.SPRINT, data.sprintId);
+      return this.saveGoal(sprint, goal, data.projectId);
+    });
+  }
+
+  private async updateIteration(data: {
+    sprintId: string;
+    title?: string;
+    startDate?: string;
+    endDate?: string;
+    status?: "planned" | "active" | "completed";
+    issues?: string[];
+    projectId?: string;
   }): Promise<Sprint> {
     return safeCall(async () => {
       // Convert status string to ResourceStatus enum if provided
@@ -175,7 +320,6 @@ export class SprintPlanningService {
       // Map input data to domain model
       const sprintData: Partial<Sprint> = {
         title: data.title,
-        description: data.description,
         startDate: data.startDate,
         endDate: data.endDate,
         status: resourceStatus,
@@ -349,7 +493,7 @@ export class SprintPlanningService {
     endDate: string;
     issueIds?: string[];
     projectId?: string;
-  }): Promise<Sprint> {
+  }): Promise<Sprint & { goalFailure?: string }> {
     return safeCall(async () => {
       const sprintData: CreateSprint = {
         title: data.title,
@@ -360,7 +504,10 @@ export class SprintPlanningService {
         projectId: data.projectId,
       };
 
-      const createdSprint = await this.sprintRepo.create(sprintData);
+      const created = await this.sprintRepo.create(sprintData);
+      const goal = data.description.trim();
+      const createdSprint: UpdatedSprint =
+        goal.length > 0 ? await this.saveGoal(created, goal, data.projectId) : created;
       // Optional initial membership; failures are returned, not swallowed.
       if (data.issueIds && data.issueIds.length > 0) {
         const outcome = await this.sprintRepo.addIssues(
@@ -372,7 +519,7 @@ export class SprintPlanningService {
           ...createdSprint,
           issues: outcome.succeeded,
           failedIssues: outcome.failed,
-        } as Sprint;
+        } as UpdatedSprint;
       }
       return createdSprint;
     });
@@ -505,7 +652,7 @@ export class SprintPlanningService {
   async getCurrentSprint(
     includeIssues: boolean = true,
     projectId?: string
-  ): Promise<Sprint | null> {
+  ): Promise<UpdatedSprint | null> {
     return safeCall(async () => {
       const currentSprintData = await this.sprintRepo.findCurrent(projectId);
 
@@ -513,18 +660,19 @@ export class SprintPlanningService {
         return null;
       }
 
+      const sprint = await this.withGoal(currentSprintData, projectId);
       if (includeIssues) {
         // `get_current_sprint` advertises includeIssues (default true), so the
         // resolved issues have to come back with the sprint.
         const issues = await this.sprintRepo.getIssues(currentSprintData.id, projectId);
         return {
-          ...currentSprintData,
+          ...sprint,
           issueDetails: issues,
-        } as Sprint & { issueDetails?: Issue[] };
+        } as UpdatedSprint & { issueDetails?: Issue[] };
       }
 
       // Return plain object for MCP compatibility
-      return currentSprintData;
+      return sprint;
     });
   }
 }

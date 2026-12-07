@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Agent, BudgetStatus } from "../../../domain/agent-orchestration-types";
+import { defaultOpsPolicyDocument } from "../../../domain/policy";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import type { ProjectIssueItem } from "../../../infrastructure/github/repositories/GitHubProjectItemRepository";
 import {
@@ -174,6 +175,49 @@ describe("AgentAssignmentService.rebalance", () => {
 
     expect(checkout.reclaimStaleTasks).toHaveBeenCalledWith(60, { dryRun: false });
     expect(result.assigned).toBe(1);
+  });
+
+  it("judges each idle agent by its role's limit in the team policy when no flat limit is given", async () => {
+    // Both agents were last heard from 45 min ago. The policy lets a pm be silent
+    // for 120 min; an engineer keeps the 30 min default.
+    const checkout: AssignmentCheckout = {
+      checkoutTask: vi.fn(async (_id, o) => ({
+        success: true,
+        message: "ok",
+        issueNumber: o.issueNumber,
+      })),
+      reclaimStaleTasks: vi.fn(async () => ({ reclaimed: 0, details: [] })),
+    };
+    const quiet = [
+      agent("orch", { role: "pm", lastHeartbeat: minutesAgo(45) }),
+      agent("eng", { role: "engineer", lastHeartbeat: minutesAgo(45) }),
+    ];
+    const policy = {
+      get: async () => ({
+        ...defaultOpsPolicyDocument(new Date()),
+        stale: { defaultMinutes: 30, perRole: { pm: 120 } },
+      }),
+    };
+    const service = new AgentAssignmentService(
+      {
+        createProjectItemRepository: () => ({
+          listAllIssueItems: async () => [issue(1), issue(2)],
+        }),
+      } as unknown as GitHubRepositoryFactory,
+      { listAgents: async () => quiet },
+      { getBudgetStatus: async () => ({ isExhausted: false, usagePercent: 0 }) as BudgetStatus },
+      checkout,
+      policy
+    );
+
+    const result = await service.rebalance({ projectId: "p", dryRun: true });
+
+    expect(result.assignments.map((a) => a.agentId)).toEqual(["orch"]);
+    expect(result.skippedAgents).toEqual([
+      expect.objectContaining({ agentId: "eng", reason: "stale" }),
+    ]);
+    // The reclaim stage is not handed a flat limit either: it resolves roles itself.
+    expect(checkout.reclaimStaleTasks).toHaveBeenCalledWith(undefined, { dryRun: true });
   });
 
   it("does not report success when the assignment stage failed", async () => {

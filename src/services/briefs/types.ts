@@ -11,6 +11,8 @@ export interface BriefServiceOptions {
   /** Stale threshold policy (30 min default, per-role override). Read per call so edits apply at once. */
   stalePolicy?: () => Promise<StalePolicy> | StalePolicy;
   now?: () => Date;
+  /** Reads a sprint's stored goal (a status update dated to the sprint); absent = goals are not read. */
+  sprintGoal?: (sprintId: string, projectId: string) => Promise<string | undefined>;
   /** Days of closed history behind throughput and recently-shipped lists. Default 14. */
   throughputWindowDays?: number;
 }

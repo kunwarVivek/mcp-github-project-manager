@@ -187,12 +187,12 @@ The layer is safe under concurrent use by multiple harnesses:
   ruleset. A repository that still has the old "Agent Registry" issue is
   migrated on first use: its agents are imported and the issue becomes a pointer.
 - **Stale recovery** — `agent_manage/reclaim_stale` returns tasks from agents
-  whose heartbeats have lapsed (default timeout 30 min) to the unclaimed pool
+  whose heartbeats have lapsed (the team policy's per-role limit, default 30 min) to the unclaimed pool
   and marks those agents offline.
 - **Automatic self-healing** — the server also runs the **auto-reclaim
   scheduler** in the background (every `AGENT_RECLAIM_INTERVAL_MS`, default 5
-  min): it detects agents whose heartbeat is older than `AGENT_STALE_AFTER_MINUTES`
-  (default 30), reclaims their tasks, flags them `offline`, and posts an audit
+  min): it detects agents whose heartbeat is older than their role's limit in the team
+  policy (`system update_policy`, `stale.defaultMinutes` / `stale.perRole`; default 30), reclaims their tasks, flags them `offline`, and posts an audit
   comment on each reclaimed issue. A crashed harness no longer blocks a task
   forever — the swarm heals itself without a human dispatcher.
 
@@ -201,7 +201,7 @@ The layer is safe under concurrent use by multiple harnesses:
 When a harness dies mid-task (laptop closed, process killed, context window
 hit), its heartbeats stop. Within one reclaim interval the scheduler:
 
-1. Detects the stale agent (no heartbeat for > `AGENT_STALE_AFTER_MINUTES`).
+1. Detects the stale agent (no heartbeat for longer than the team policy's stale limit for its role).
 2. Clears the issue's `agent_claimed_by` / `agent_claimed_at` fields and sets
    `agent_status` back to `unclaimed` — the task returns to the pool.
 3. Posts an `## Agent Task Auto-Reclaimed` comment on the issue so humans and
@@ -209,7 +209,7 @@ hit), its heartbeats stop. Within one reclaim interval the scheduler:
 4. Marks the agent `offline` in the registry (visible in `get_activity`).
 
 The task is then claimable by the next agent. Tune the loop via
-`AGENT_RECLAIM_ENABLED` / `AGENT_RECLAIM_INTERVAL_MS` / `AGENT_STALE_AFTER_MINUTES`
+`AGENT_RECLAIM_ENABLED` / `AGENT_RECLAIM_INTERVAL_MS`; the stale limit itself lives in the team policy (`system update_policy`)
 (see [docs/CONFIGURATION.md](CONFIGURATION.md#agent-orchestration)).
 
 ## Subagents

@@ -22,6 +22,11 @@ export interface BuildDigestOptions {
   limit?: number;
   minSeverity?: InsightSeverity;
   state?: InsightStateDocument;
+  /**
+   * Narrows a `worker` digest to the insights that name this agent (their claim, their
+   * PR, their budget). Ignored for other roles, whose insights are not about one agent.
+   */
+  agentId?: string;
 }
 
 /**
@@ -34,13 +39,18 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
   const { role, now } = options;
   const limit = options.limit ?? DEFAULT_DIGEST_LIMIT;
   const state = options.state ?? emptyInsightState(now);
-  const forRole = options.insights.filter((i) => i.roles.includes(role));
+  const scopeToAgent = role === "worker" ? options.agentId : undefined;
+  const forRole = options.insights.filter(
+    (i) =>
+      i.roles.includes(role) &&
+      (scopeToAgent === undefined || (i.agentIds?.includes(scopeToAgent) ?? false))
+  );
 
   const visible: Insight[] = [];
   const dropped: Insight[] = [];
   for (const insight of forRole) {
     const hidden =
-      isInsightSuppressed(insight, state, now) ||
+      isInsightSuppressed(insight, state, now, role) ||
       (options.minSeverity !== undefined &&
         !meetsMinSeverity(insight.severity, options.minSeverity));
     (hidden ? dropped : visible).push(insight);
@@ -55,7 +65,7 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
   return {
     role,
     generatedAt: now.toISOString(),
-    items: kept.map((i) => annotateInsight(i, state)),
+    items: kept.map((i) => annotateInsight(i, state, role)),
     suppressed: { count: dropped.length, byType },
   };
 }

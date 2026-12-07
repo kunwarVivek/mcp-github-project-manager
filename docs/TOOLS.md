@@ -1,6 +1,6 @@
 # MCP Tools Reference
 
-This document provides comprehensive documentation for the <!-- count:tools -->21<!-- /count --> compound MCP tools exposed by the MCP GitHub Project Manager. Each compound tool groups related actions behind a single `action` parameter, reducing tool-selection overhead for AI agents while preserving full access to all <!-- count:actions -->193<!-- /count --> underlying operations.
+This document provides comprehensive documentation for the <!-- count:tools -->21<!-- /count --> compound MCP tools exposed by the MCP GitHub Project Manager. Each compound tool groups related actions behind a single `action` parameter, reducing tool-selection overhead for AI agents while preserving full access to all <!-- count:actions -->195<!-- /count --> underlying operations.
 
 > This file is the **reference** for the tool surface. The README links here rather
 > than duplicating it.
@@ -16,7 +16,7 @@ This document provides comprehensive documentation for the <!-- count:tools -->2
 | Metric | Value |
 |--------|-------|
 | Compound Tools | <!-- count:tools -->21<!-- /count --> |
-| Total Actions | <!-- count:actions -->193<!-- /count --> |
+| Total Actions | <!-- count:actions -->195<!-- /count --> |
 | MCP SDK | `@modelcontextprotocol/server` v2 (2026-07-28 spec) |
 | All tools have | Behavior annotations, an `action` parameter, and a JSON Schema input |
 
@@ -52,9 +52,9 @@ business logic.
 
 | Parameter | Where | Behaviour |
 |-----------|-------|-----------|
-| `idempotencyKey` | create actions: `manage_issues` (`create`, `add_sub_issue`, `create_draft`, `create_comment`), `manage_milestones` (`create`), `manage_project` (`create_field`), `manage_sprints` (`create`) | A repeat with the same key and the same arguments within 24 h returns the original result flagged `replayed: true` instead of creating a duplicate. The same key with different arguments is rejected. A result that has aged out of memory is recovered from the mutation audit log as a summary. Ignored by every other action. |
+| `idempotencyKey` | create actions: `manage_issues` (`create`, `add_sub_issue`, `create_draft`, `create_comment`), `manage_milestones` (`create`), `manage_project` (`create_field`), `manage_sprints` (`create`) | A repeat with the same key and the same arguments within 24 h returns the original result flagged `replayed: true` instead of creating a duplicate. The same key with different arguments is rejected. `manage_issues` `create` stamps a hidden marker for the key into the issue body and looks it up before creating, so a replay after a restart (or on another replica) finds the existing issue (`replayed: true`); the in-memory store is only a cache. Other creates recover a summary from the mutation audit log. Ignored by every other action. |
 | `limit` / `cursor` / `view` | every list action | One paging vocabulary: `pageInfo.nextCursor` of a `ListResult` goes back as `cursor`; see the response contract. |
-| `owner` / `repo` | repository-scoped actions of `manage_issues`, `manage_prs`, `manage_milestones`, `manage_labels`, `manage_branches`, `manage_releases`, `manage_workflows`, `manage_sprints` (`create`, `add_issues`, `remove_issues`, `plan`), `ai_analyze` (`enrich_issue`, `enrich_bulk`, `triage_issue`, `triage_all`), `manage_project` (`link_to_repo`, `unlink_from_repo`) | Target a repository other than the configured `GITHUB_OWNER`/`GITHUB_REPO`. A missing `owner` defaults to `GITHUB_OWNER`, a missing `repo` to `GITHUB_REPO`. The repository must be the configured one or match `GITHUB_REPO_ALLOWLIST` (`owner/repo`, `owner/*`); otherwise the call is refused before any request with `isError` and `_meta.error.code` `REPO_NOT_ALLOWED` (plus `repo` and the `allowed` list). One client per repository keeps its own rate-limit budget. `agent_work` / `agent_manage` and `ai_generate` / `ai_plan` stay single-repository (registry, claims, budgets and stored PRDs live on the configured repository) and reject `owner`/`repo`. |
+| `owner` / `repo` | repository-scoped actions of `manage_issues`, `manage_prs`, `manage_milestones`, `manage_labels`, `manage_branches`, `manage_releases`, `manage_workflows`, `manage_sprints` (`create`, `list`, `get_current`, `update`, `add_issues`, `remove_issues`, `get_metrics`, `plan`, `delete`, `list_items`), `ai_analyze` (`enrich_issue`, `enrich_bulk`, `triage_issue`, `triage_all`), `manage_project` (`link_to_repo`, `unlink_from_repo`) | Target a repository other than the configured `GITHUB_OWNER`/`GITHUB_REPO`. A missing `owner` defaults to `GITHUB_OWNER`, a missing `repo` to `GITHUB_REPO`. The repository must be the configured one or match `GITHUB_REPO_ALLOWLIST` (`owner/repo`, `owner/*`); otherwise the call is refused before any request with `isError` and `_meta.error.code` `REPO_NOT_ALLOWED` (plus `repo` and the `allowed` list). One client per repository keeps its own rate-limit budget. `agent_work` / `agent_manage` and `ai_generate` / `ai_plan` stay single-repository (registry, claims, budgets and stored PRDs live on the configured repository) and reject `owner`/`repo`. |
 | `confirm` | `manage_sprints` `delete` | Required to be `true`; without it the delete is refused with an explanatory error. |
 | `_meta.schemaVersion` | every tool in `tools/list` | Semver of the tool's input contract (per tool, `schema-version.ts`). Pinned by a snapshot test, so a schema change must bump the version. |
 
@@ -103,8 +103,8 @@ tool — including the `system` tool — is subject to the filter.
 11. [ai_analyze](#ai_analyze) (8 actions)
 12. [ai_plan](#ai_plan) (7 actions)
 13. [agent_work](#agent_work) (13 actions)
-14. [agent_manage](#agent_manage) (23 actions)
-15. [system](#system) (4 actions)
+14. [agent_manage](#agent_manage) (24 actions)
+15. [system](#system) (5 actions)
 16. [discover_tools](#discover_tools) (meta-tool)
 17. [manage_workflows](#manage_workflows) (6 actions)
 18. [manage_releases](#manage_releases) (6 actions)
@@ -391,10 +391,10 @@ Every action requires `projectId`: a sprint is an iteration of that project's it
 
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
-| `create` | write | `projectId`, `title`, `startDate`, `endDate` (all req), `description`, `issueIds` (1-200 issue numbers), `owner`, `repo`, `idempotencyKey` | `ActionOutcome` with the sprint; issues that could not be assigned make it `ok:false` `PARTIAL_FAILURE`, one failure per issue (the sprint exists) |
+| `create` | write | `projectId`, `title`, `startDate`, `endDate` (all req), `description` (the sprint goal), `issueIds` (1-200 issue numbers), `owner`, `repo`, `idempotencyKey` | `ActionOutcome` with the sprint; issues that could not be assigned, or a goal that could not be saved, make it `ok:false` `PARTIAL_FAILURE`, one failure per issue / per target `goal` (the sprint exists) |
 | `list` | read | `projectId`, `status` (`planned` \| `active` \| `completed` \| `all`, default `all`), `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of sprints (`{id, title, startDate, endDate, status, issueCount}`; `detail` = full sprint) |
-| `get_current` | read | `projectId`, `includeIssues` (default `false`) | `ActionOutcome`; no running sprint is `ok:false` `NO_ACTIVE_SPRINT` with a `list` next action |
-| `update` | write | `projectId`, `sprintId` (req), `title`, `description`, `startDate`, `endDate`, `status` (`planned` \| `active` \| `completed`) | `ActionOutcome` with the sprint; no field given is `ok:false` `NO_CHANGES`. Rejects overlapping dates and a `status` that contradicts the dates |
+| `get_current` | read | `projectId`, `includeIssues` (default `false`), `owner`, `repo` | `ActionOutcome` with the sprint and its goal as `description` (`goalFailure` when the goal could not be read); no running sprint is `ok:false` `NO_ACTIVE_SPRINT` with a `list` next action |
+| `update` | write | `projectId`, `sprintId` (req), `title`, `description`, `startDate`, `endDate`, `status` (`planned` \| `active` \| `completed`), `owner`, `repo` | `ActionOutcome` with the sprint; no field given is `ok:false` `NO_CHANGES`; `description: ""` clears the goal; a goal that cannot be saved is `ok:false` `GOAL_NOT_SAVED` (the other fields were saved) with a retry call. Rejects overlapping dates and a `status` that contradicts the dates |
 | `add_issues` | write | `projectId`, `sprintId`, `issueIds` (req, 1-200 issue numbers), `owner`, `repo` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per issue |
 | `remove_issues` | write | as `add_issues` | as `add_issues` |
 | `get_metrics` | read | `projectId`, `sprintId` (req), `includeIssues` (default `false`) | Totals, completed, remaining, completion percentage, days remaining |
@@ -404,6 +404,8 @@ Every action requires `projectId`: a sprint is an iteration of that project's it
 | `get_config` | read | `projectId` (req), `fieldName` | Iteration field: `fieldId`, `duration`, `startDay`, `iterations` |
 | `find_by_date` | read | `projectId`, `date` (req), `fieldName` | `ActionOutcome` with the iteration containing the date; none is `ok:false` `NO_ITERATION_FOR_DATE` |
 | `assign_items` | write | `projectId`, `sprintId`, `itemIds` (req, 1-200 project item IDs `PVTI_…`), `fieldName` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per item |
+
+**Sprint goal.** GitHub iterations have no description, so `description` (for `plan`: `sprint.goals` joined, or `description`) is stored as a project status update dated to the sprint (start and target date = the sprint's dates) and read back by `get_current`. A newer goal wins. `list`, `get_current`, `update`, `get_metrics`, `delete` and `list_items` accept `owner` / `repo` and keep the repository in their next calls.
 
 Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is opaque and only valid for the action that produced it.
 
@@ -488,7 +490,7 @@ deletion - they are authored in the GitHub UI - so there is no create, update, e
 
 ## manage_events
 
-Subscribe to events and read the event stream: GitHub webhook events, the server's own `mutation.completed` events and pushed insights. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. Events are CloudEvents 1.0.
+Subscribe to events and read the event stream: GitHub webhook events, the server's own `mutation.completed` and `pool.*` events and pushed insights. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict. Events are CloudEvents 1.0.
 
 **Action enum:** `subscribe` | `get_recent` | `replay`
 
@@ -496,11 +498,11 @@ Subscribe to events and read the event stream: GitHub webhook events, the server
 
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
-| `subscribe` | write | `clientId` (req), `filters[]` (`resourceType`, `eventType`, `kind`, `resourceId`, `source`, `tags`), `transport` (`internal` default \| `sse` \| `webhook`), `endpoint` (http(s) URL, req for `webhook`), `expiresAt` | `ActionOutcome`: `{ok, data: {subscriptionId, clientId, transport}, nextActions}`; `webhook` without `endpoint` is `ok:false`, `ENDPOINT_REQUIRED` |
+| `subscribe` | write | `clientId` (req), `filters[]` (`resourceType`, `eventType`, `kind`, `resourceId`, `source`, `tags`), `transport` (`sse` default \| `internal`), `expiresAt` | `ActionOutcome`: `{ok, data: {subscriptionId, clientId, transport}, nextActions}`. `sse` events are pushed to the connection the same `clientId` opened on `GET /events/stream`; there is no outbound webhook transport (`webhook` and `endpoint` are rejected) |
 | `get_recent` | read | `resourceType`, `resourceId`, `eventType`, `kind`, `limit` (1-1000, default 50), `cursor`, `view` | `ListResult` of events, newest first. `summary`: `{id, type, time, subject, resourceType, resourceId, action}`; `detail`: the CloudEvent |
 | `replay` | read | `fromTimestamp` (req, ISO-8601), `toTimestamp`, `resourceType`, `resourceId`, `kind`, `limit` (1-1000, default 100), `cursor`, `view` | `ListResult` of the events in the range, newest first: page to the end and reverse to replay in order |
 
-`resourceType` takes the values events carry: `issue`, `pull_request`, `milestone`, `sprint`, `project`, ... (lower case). A cursor is opaque and only valid for the action that produced it.
+`resourceType` takes the values events carry: `issue`, `pull_request`, `milestone`, `sprint`, `project`, ... (lower case). Issue and pull request events (webhook events and `pool.*`) carry the stable ref `owner/repo#N` as `resourceId` and `subject`; the numeric GitHub id is in `metadata.githubId`. `projects_v2_item` events name the issue the same way and carry `metadata.field`, `from` and `to` for a field change (e.g. `agent_status`). `pool.pr_merged`, `pool.pr_closed`, `pool.pr_reviewed` and `pool.checks_completed` announce GitHub-side PR / CI changes that can move a task. A cursor is opaque and only valid for the action that produced it. The event log is a per-instance file log: run a single writer (see [persistence and events](features/persistence-and-events.md)).
 
 ### Examples
 
@@ -556,15 +558,15 @@ AI-powered generation. Built from per-action specs ([ADR-015](adr/015-per-action
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
 | `draft_prd` | write | `projectIdea` (req, min 20), `projectName` (req), `author` (req), `targetUsers`, `timeline`, `complexity`, `stakeholders`, `apply`, `agentId` | `ActionOutcome`: `data {mode, prd, markdown, changes, meta, issueNumber?, url?}`. Preview by default (a draft grounded on the real backlog and sprint); `apply: true` stores it as a `prd` issue and returns `issueNumber`. `nextActions`: `get_prd`, `generate_tasks` |
-| `get_prd` | read | `prd` (req, issue number as digit string) | `ActionOutcome`: `data {issueNumber, url, title, markdown, state, updatedAt}` |
+| `get_prd` | read | `prd` (req, issue number as digit string) | `ActionOutcome`: `data {issueNumber, url, title, markdown, state, updatedAt, tasks[{issueNumber, title, state, url}], taskSummary}` (the PRD's sub-issues) |
 | `revise_prd` | write | `prd` (req), `enhancementType` (default `comprehensive`), `focusAreas`, `apply`, `agentId` | `ActionOutcome`: `data {source, prd, markdown, changes, meta}`; `apply: true` writes the revision back to the PRD issue |
-| `generate_tasks` | read | `prd` (req), `maxTasks` (1-50), `includeSubtasks`, `agentId` | `{source {issueNumber, url, title, state, updatedAt}, tasks[], meta}`; the `tasks` can be passed unchanged to `materialize_tasks` |
+| `generate_tasks` | read | `prd` (req), `maxTasks` (1-50), `includeSubtasks`, `projectId`, `agentId` | `{source {issueNumber, url, title, state, updatedAt}, tasks[], meta, nextActions}`; the `tasks` can be passed unchanged to `materialize_tasks`; `nextActions` holds that call (`dryRun: true`), with the placeholder `<PROJECT_NODE_ID>` (its reason says to fill it in) when `projectId` was not given |
 | `add_feature` | read | `featureIdea` (req, min 10), `description` (req, min 20), `requestedBy` (req), `targetProject`, `businessJustification`, `targetUsers`, `autoApprove`, `expandToTasks`, `createLifecycle`, `agentId` | Analysis and in-memory task plan with `meta`; nothing is written to GitHub |
 | `get_next_task` | read | `projectId`, `featureId`, `assignee`, `teamSkills`, `currentPhase`, `excludeBlocked` (default true), `maxComplexity` (1-10), `limit` (1-20, default 5), `view` (`summary` default \| `detail`) | `ListResult` of ranked recommendations (`total` = eligible candidates, `truncated` when more exist) plus `candidateCount`, `blockedCount`, `source`; deterministic, no AI |
 | `analyze_complexity` | read | `taskTitle` (req), `taskDescription` (req), `currentEstimate`, `teamExperience`, `projectContext`, `includeBreakdown`, `includeRisks`, `includeRecommendations`, `agentId` | Analysis with `meta` |
 | `expand_task` | read | `taskTitle` (req), `taskDescription` (req), `currentComplexity` (req, 1-10), `maxSubtasks`, `maxDepth`, `targetComplexity`, `includeEstimates`, `includeDependencies`, `includeAcceptanceCriteria`, `projectType`, `teamSkills`, `agentId` | Subtasks with `meta` |
 | `create_traceability_matrix` | read | `projectId` (req), `prdContent` (req, min 100), `features` (req), `tasks` (req), `includeUseCases`, `includeTraceabilityLinks`, `includeCoverageAnalysis`, `validateCompleteness` | Matrix, coverage and validation with `meta` (no model involved); a failure is `ok:false` `ACTION_FAILED` |
-| `materialize_tasks` | write | `projectId` (req), `tasks` (req, non-empty `{id, title, description, complexity, estimatedHours, priority, dependencies, acceptanceCriteria, tags}`), `labelPrefix`, `addToProject`, `prd` (stored PRD whose sections go into the bodies), `prdContent`, `dryRun` | `ActionOutcome`: `data` is the materialization (`plan`, `issues`, `milestones`, `sprints`, `skipped`, `dependencies`, `labels`); every failed task, dependency edge or label is in `failures` (`ok:false` `PARTIAL_FAILURE`). Re-running the same input reuses existing issues, milestones and sprints; `dryRun` returns the plan and writes nothing |
+| `materialize_tasks` | write | `projectId` (req), `tasks` (req, non-empty `{id, title, description, complexity, estimatedHours, priority, dependencies, acceptanceCriteria, tags}`), `labelPrefix`, `addToProject`, `prd` (stored PRD whose sections go into the bodies), `prdContent`, `dryRun` | `ActionOutcome`: `data` is the materialization (`plan`, `issues`, `milestones`, `sprints`, `skipped`, `dependencies`, `labels`); every failed task, dependency edge or label is in `failures` (`ok:false` `PARTIAL_FAILURE`). With `prd`, every created issue names the PRD ("Part of PRD #N"), becomes its sub-issue, and the idempotency key is scoped to the PRD (the same task title under another PRD is a separate issue). Re-running the same input reuses existing issues, milestones and sprints; `dryRun` returns the plan and writes nothing |
 
 Removed: `generate_prd` (now `draft_prd`), `enhance_prd` (now `revise_prd`), `parse_prd` (now `generate_tasks` over a stored PRD). `get_next_task` no longer takes `sprintCapacity` / `includeAnalysis`.
 
@@ -663,6 +665,10 @@ Agent task lifecycle: register, see your own state, check out tasks, report prog
 
 **`taskId`** is the GitHub issue number as a digit string (`"42"`). `"issue-42"`, `"#42"` and `"042"` are rejected with an error naming the expected format.
 
+**Remote identity:** a remote `/mcp` caller may act only as an agent its principal registered (`ownerPrincipal` on the agent record); principals listed in `REMOTE_ORCHESTRATOR_PRINCIPALS` may act as any agent. Anything else is `PolicyDenied` (`policy: "agent-ownership"`). Audit rows carry the `principal` and the agent id (`actor`). stdio is unchanged; see [CONFIGURATION](CONFIGURATION.md).
+
+**Work-loop policy:** `workLoop.requireReview` and `workLoop.requireLinkedPr` (both default true) live in the team policy (`system policy` / `update_policy`). With both off, `complete_task` closes directly and no PR is needed.
+
 **Result:** every action returns an `ActionOutcome` `{ok, code?, data, nextActions}`. A business refusal (no task available, not the owner, budget exhausted, lost claim, self-review, ...) is `ok: false` with a stable `code` and the explanation in `data.message`; the dispatcher marks it `isError`. `nextActions` are ready-to-send calls (`{tool, args, effect, reason}`) for the obvious next step.
 
 ### Per-Action Parameters
@@ -671,15 +677,15 @@ Agent task lifecycle: register, see your own state, check out tasks, report prog
 |--------|--------|------------|---------------------------------|
 | `register` | write | `name` (req), `role`, `runtime`, `capabilities`, `budgetTokens`, `metadata`, `parentAgentId` | The agent record. Refusals: `PARENT_NOT_FOUND`, `HIERARCHY_TOO_DEEP`, `TOO_MANY_SUBAGENTS`. Next: `checkout_task` |
 | `get_my_state` | read | `agentId` (req), `staleAfterMinutes` (default 30) | `{agent, task \| null (taskId, issueNumber, title, url, issueState, progress, branch), budget \| null, heartbeat {lastHeartbeat, source, ageMinutes, isStale}, reworkFeedback?, caveats}`. Next: claim when idle; heartbeat / submit / release when working; release when the budget is exhausted; check the verdict when in review. `AGENT_NOT_FOUND` for an unknown agent |
-| `checkout_task` | write | `agentId` (req), `strategy` (`highest_priority` default, `oldest_first`, `skills_match`, `milestone_deadline`, `ai`), `labels`, `milestone`, `projectId`, `view`, `skipBlocked`, `reviewQueue` | The claimed issue, suggested branch and `reworkFeedback`. Refusals: `NO_TASK_AVAILABLE`, `TASK_ALREADY_HELD`, `BUDGET_EXHAUSTED`, `CLAIM_CONFLICT`, `SUBAGENT_CANNOT_CHECKOUT`, `ISSUE_NOT_IN_PROJECT`, `PROJECT_FIELDS_MISSING`, `VIEW_UNUSABLE`, `DEBITS_UNSETTLED`, `AGENT_NOT_FOUND`. Next: `get_handoff_context` + `heartbeat` for the claimed task |
+| `checkout_task` | write | `agentId` (req), `strategy` (`highest_priority` default, `oldest_first`, `skills_match`, `milestone_deadline`, `ai`), `labels`, `milestone`, `projectId`, `view`, `skipBlocked`, `reviewQueue`, `issueNumber` (claim exactly this issue: an assignment, or taking a rejected task back; the pool skips a task held for another agent's rework) | The claimed issue, suggested branch and `reworkFeedback`. Refusals: `NO_TASK_AVAILABLE`, `TASK_ALREADY_HELD`, `BUDGET_EXHAUSTED`, `CLAIM_CONFLICT`, `SUBAGENT_CANNOT_CHECKOUT`, `ISSUE_NOT_IN_PROJECT`, `PROJECT_FIELDS_MISSING`, `VIEW_UNUSABLE`, `DEBITS_UNSETTLED`, `AGENT_NOT_FOUND`. Next: `get_handoff_context` + `heartbeat` for the claimed task |
 | `release_task` | write | `agentId` (req), `taskId` (req), `reason` | `{message, warnings?}`. Refusals: `NOT_TASK_OWNER`, `RELEASE_FAILED`, `AGENT_NOT_FOUND`. Next: `checkout_task` |
-| `complete_task` | write | `agentId` (req), `taskId` (req), `summary` (req), `closeIssue` (default true), `prNumber`, `autoCheckoutNext` (default true) | `{message, nextTask?, nextTaskUnavailable?, warnings?}`. Refusals: `NOT_TASK_OWNER`, `CLOSE_FAILED`, `CLAIM_CLEAR_FAILED` (the agent still holds the task; retry). Next: start the auto-claimed task, else `checkout_task` |
-| `heartbeat` | write | `agentId` (req), `status` (req: `working` \| `blocked` \| `needs_review`), `taskId`, `progress`, `progressSummary`, `currentBranch`, `estimatedCompletionMinutes`, `blockerDescription` | `{message}`. Written to the claimed project item (`agent_heartbeat_at`, `agent_progress`, `agent_work_branch`), not committed to the registry; a project missing an `agent_*` field is provisioned additively on first use. Refusals: `CLAIM_LOST`, `NOT_HOLDING_TASK`, `PROJECT_FIELDS_MISSING`, `AGENT_NOT_FOUND`. Next: `submit_for_review` / `release_task` |
+| `complete_task` | write | `agentId` (req), `taskId` (req), `summary` (req), `closeIssue` (default true), `prNumber`, `autoCheckoutNext` (default true) | `{message, nextTask?, nextTaskUnavailable?, warnings?}`. Refusals: `REVIEW_REQUIRED` (policy `workLoop.requireReview`, default true: `submit_for_review`, then a different agent's `approve_task` closes it; next: `submit_for_review`), `NOT_TASK_OWNER`, `CLOSE_FAILED`, `CLAIM_CLEAR_FAILED` (the agent still holds the task; retry). Next: start the auto-claimed task, else `checkout_task` |
+| `heartbeat` | write | `agentId` (req), `status` (req: `working` \| `blocked`), `taskId`, `progress`, `progressSummary`, `currentBranch`, `estimatedCompletionMinutes`, `blockerDescription` | `{message}`. `blocked` is written to the board (`agent_status=blocked`; A2A shows `input_required`) and the next `working` beat restores `in_progress`; hand work over with `submit_for_review` (`INVALID_HEARTBEAT_STATUS` otherwise). Written to the claimed project item (`agent_heartbeat_at`, `agent_progress`, `agent_work_branch`), not committed to the registry; a project missing an `agent_*` field is provisioned additively on first use. Refusals: `CLAIM_LOST`, `NOT_HOLDING_TASK`, `PROJECT_FIELDS_MISSING`, `AGENT_NOT_FOUND`. Next: `submit_for_review` / `release_task` |
 | `check_work_status` | read | `taskId` (req), `prNumber` | `{taskId, prState, reviewStatus, reviewComments, actionRequired}`. Next: `get_handoff_context` when changes were requested |
 | `get_task_context` | read | `taskId` (req) | Enriched task context (issue, parent, milestone, related issues, acceptance criteria, suggested branch). Next: `get_handoff_context` |
-| `submit_for_review` | write | `agentId` (req), `taskId` (req), `summary` | `{message}`. Refusals: `NOT_TASK_OWNER`, `AGENT_NOT_FOUND`. Next: `check_work_status`, `get_my_state` |
-| `approve_task` | write | `reviewerId` (req), `taskId` (req), `summary` | `{message, releasedAgentIds, warnings?}`. Refusals: `SELF_REVIEW`, `NOT_IN_REVIEW`, `CLOSE_FAILED`, `CLAIM_CLEAR_FAILED`. Next: `checkout_task` from the review queue |
-| `reject_task` | write | `reviewerId` (req), `taskId` (req), `feedback` | `{message, releasedAgentIds}`. Refusals: `SELF_REVIEW`, `NOT_IN_REVIEW`, `FEEDBACK_NOT_RECORDED`, `CLAIM_CLEAR_FAILED`. Next: `checkout_task` for the submitter (the feedback returns as `reworkFeedback`) and for the reviewer from the queue |
+| `submit_for_review` | write | `agentId` (req), `taskId` (req), `summary` | `{message}`. When `workLoop.requireLinkedPr` (default true) the agent's newest work product must name a PR that exists and closes the issue (`closingIssuesReferences` or a closing keyword in the PR description). Refusals: `PR_REQUIRED`, `PR_NOT_FOUND`, `PR_NOT_LINKED` (next: `agent_manage submit_work_product` for that task), `NOT_TASK_OWNER`, `AGENT_NOT_FOUND`. Next: `check_work_status`, `get_my_state` |
+| `approve_task` | write | `reviewerId` (req), `taskId` (req), `summary` | `{message, releasedAgentIds, warnings?}`. Closes the issue; does NOT merge the PR. Refusals: `SELF_REVIEW`, `NOT_IN_REVIEW`, `CLOSE_FAILED`, `CLAIM_CLEAR_FAILED`. Next: `checkout_task` from the review queue |
+| `reject_task` | write | `reviewerId` (req), `taskId` (req), `feedback` (req) | `{message, releasedAgentIds, reservedUntil}`: the rejected task is held 30 min for its author and the pool offers it to nobody else. Refusals: `FEEDBACK_REQUIRED`, `SELF_REVIEW`, `NOT_IN_REVIEW`, `FEEDBACK_NOT_RECORDED`, `CLAIM_CLEAR_FAILED`. Next: `checkout_task {agentId: <author>, issueNumber: N}` for the submitter (the feedback returns as `reworkFeedback`) and for the reviewer from the queue |
 | `validate_work_product` | read | `taskId` (req) | `{valid, findings, recommendation (approve \| reject \| needs_work), workProduct {id, agentId, files, tests, branch, summary}, acceptanceCriteria}` |
 | `get_handoff_context` | read | `taskId` (req) | `{issue, acceptanceCriteria, isSubtask, parentContext, reworkFeedback}`: the parent's prior work product and rejection feedback (newest `## Agent Work Rejected` comment across all pages) and the task's own rework feedback |
 
@@ -708,7 +714,7 @@ Agent task lifecycle: register, see your own state, check out tasks, report prog
 
 Agent administration: list agents, budgets, activity and work products, attention and fleet budget briefs, redistribute work and drive PM convergence. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)).
 
-**Action enum:** `list` | `deregister` | `get_activity` | `list_work_products` | `submit_work_product` | `get_budget` | `set_budget` | `reclaim_stale` | `record_usage` | `get_metrics` | `setup_fields` | `assign_task` | `get_swarm_status` | `rebalance_workload` | `decompose_task` | `smart_assign` | `converge_project` | `converge_until_done` | `cleanup_registry` | `attention` | `fleet_budget` | `delegate_to_copilot` | `copilot_status`
+**Action enum:** `list` | `deregister` | `get_activity` | `list_work_products` | `submit_work_product` | `get_budget` | `set_budget` | `reclaim_stale` | `release_claim` | `record_usage` | `get_metrics` | `setup_fields` | `assign_task` | `get_swarm_status` | `rebalance_workload` | `decompose_task` | `smart_assign` | `converge_project` | `converge_until_done` | `cleanup_registry` | `attention` | `fleet_budget` | `delegate_to_copilot` | `copilot_status`
 
 **Lists** (`list`, `get_activity`, `list_work_products`) take `limit` (1-100, default 30), `cursor` and `view` (`summary` default \| `detail`) and return a `ListResult` `{items, total?, pageInfo {hasMore, nextCursor?}, truncated, view}`; pass `pageInfo.nextCursor` back as `cursor` with the same `limit`. **Stateful actions** return an `ActionOutcome` `{ok, code?, data, failures?, nextActions}`: an expected refusal is `ok: false` with a stable `code`, and a batch that partly failed is `ok: false` (`RECLAIM_PARTIAL`, `REBALANCE_PARTIAL`, `ASSIGN_PARTIAL`, `DECOMPOSE_PARTIAL`, `CONVERGE_PARTIAL`, `CLEANUP_PARTIAL`) with one `failures[{target, reason}]` entry per failed target and `data` still reporting what was done. Destructive and bulk actions take `dryRun`; `taskId` is the issue number as a digit string.
 
@@ -720,30 +726,31 @@ Agent administration: list agents, budgets, activity and work products, attentio
 | `deregister` | destructive | `agentId` (req), `dryRun` | `{dryRun, removed[], message}` (cascades to subagents). Refused (`ok: false`) with `AGENT_HOLDS_CLAIM` or `BUDGET_EXHAUSTED` while a root agent in the subtree holds a claim or has an exhausted budget; `failures` names the blockers. `AGENT_NOT_FOUND` for an unknown agent |
 | `get_activity` | read | `includeOffline`, `staleAfterMinutes` (default 30), paging | `ListResult` of activity rows: current task, `lastHeartbeat` (newer of the claimed item's `agent_heartbeat_at` and the registry beat), `heartbeatSource`, `isStale`, budget, `completedToday` (since 00:00 UTC). Heartbeats are resolved only for the agents on the page |
 | `list_work_products` | read | `taskId` (req), paging | `ListResult` of the task's work products, newest first |
-| `submit_work_product` | write | `agentId` (req), `taskId` (req), `branch`, `prNumber`, `commitShas`, `filesChanged`, `testsPassed`, `testsFailed`, `testsTotal`, `summary` (req) | The recorded work product. Next: `submit_for_review` |
+| `submit_work_product` | write | `agentId` (req), `taskId` (req), `branch`, `prNumber`, `noPrReason`, `commitShas`, `filesChanged`, `testsPassed`, `testsFailed`, `testsTotal`, `summary` (req) | The recorded work product. Only the agent holding the task (or one of its subagents) may submit: `NOT_TASK_OWNER`, `AGENT_NOT_FOUND`, `INVALID_TASK_ID`. Under `workLoop.requireLinkedPr` (default true) a PR that exists and closes the issue is required (`PR_REQUIRED`, `PR_NOT_FOUND`, `PR_NOT_LINKED`); `noPrReason` is accepted only when the policy turns `requireLinkedPr` off. It does not move the board status (`submit_for_review` does); a board-field write failure comes back as `state.warnings`. Next: `submit_for_review` |
 | `get_budget` | read | `agentId` (req) | Budget status (a subagent shows its root's). `AGENT_NOT_FOUND` for an unknown agent |
 | `set_budget` | write | `agentId` (req), `totalTokens` (req), `warningFraction`, `hardStop`, `resetPeriod` | New budget status. `warningFraction`, `hardStop` and `resetPeriod` keep their value unless given |
-| `reclaim_stale` | write | `staleAfterMinutes` (default 30), `dryRun` | `{reclaimed, dryRun, details[], failures[]}`. A claim whose board claim could not be cleared is a `failures` entry (`RECLAIM_PARTIAL`). Also run automatically by the **auto-reclaim scheduler** (see below). Next (after a preview): the real run |
+| `reclaim_stale` | write | `staleAfterMinutes`, `agentIds`, `dryRun` | `{reclaimed, dryRun, details[{..., staleAfterMinutes}], failures[]}`. `staleAfterMinutes` has no default: omitted, each agent is judged against its role's limit in the team policy (`stale.perRole`, else `stale.defaultMinutes`); given, it is a flat limit for every agent. `agentIds` reclaims only those agents (the `agent_stale` insight uses it). A `budget_exhausted` agent keeps that status after a reclaim. A claim whose board claim could not be cleared is a `failures` entry (`RECLAIM_PARTIAL`). Also run automatically by the **auto-reclaim scheduler** (see below). Next (after a preview): the real run |
+| `release_claim` | destructive | `taskId` (req), `projectId`, `dryRun` | Frees an ORPHAN claim: a registry claim (`claims.json` on the `agent-registry` branch) and/or a board `agent_claimed_by` whose holder no longer holds the task (deregistered, or a checkout that died between its board write and its agent update). Refuses (`CLAIM_HELD`) a claim a registered agent still holds: that holder uses `agent_work release_task`, or `reclaim_stale` frees it once stale. `dryRun` lists what would be freed. Partial failure is `ok:false` `RELEASE_CLAIM_PARTIAL` with per-target `failures`. The `registry_drift` insight offers it |
 | `record_usage` | write | `agentId` (req), `tokensUsed` (req) | New budget status. Next: `release_task` when the budget is now exhausted |
 | `get_metrics` | read | `staleAfterMinutes` | Aggregate + per-agent metrics (throughput, cycle time, budget burn, staleness) |
 | `setup_fields` | write | `projectId` (req) | `{created[], existing[], optionsAdded[]}`: idempotently provisions the agent orchestration fields (`agent_claimed_by`, `agent_claimed_at`, `agent_status`, `agent_work_branch`, `agent_pr_number`, `agent_heartbeat_at`, `agent_progress`) |
-| `assign_task` | write | `agentId` (req), `projectId` (req), `taskId` (req) | The claim, or the refusal code (`TASK_ALREADY_HELD`, `BUDGET_EXHAUSTED`, `ISSUE_NOT_IN_PROJECT`, ...). A PM claim that bypasses self-service checkout |
+| `assign_task` | write | `agentId` (req), `projectId` (req), `taskId` (req), `skipBlocked` (default true) | The claim, or the refusal code (`TASK_BLOCKED` for an open blocker, `TASK_NOT_CLAIMABLE` for a task not free on the board, `TASK_ALREADY_HELD`, `BUDGET_EXHAUSTED`, `ISSUE_NOT_IN_PROJECT`, ...). `skipBlocked: false` assigns a blocked task anyway. A PM claim that bypasses self-service checkout |
 | `get_swarm_status` | read | `staleAfterMinutes`, paging | `{totalAgents, working, idle, blocked, stale, exhausted, agents: ListResult}`: totals over the whole registry, agent rows one page at a time |
-| `rebalance_workload` | write | `projectId` (req), `staleAfterMinutes`, `agentIds`, `roleFilter`, `maxAssignments`, `dryRun` | Reclaim stale work, then redistribute project tasks to eligible idle agents. Result keeps `reclaimed`, `reclaimedTasks`, `assigned`, `assignments`, `skippedAgents`, `stageErrors`; a failed stage or checkout is a `failures` entry |
+| `rebalance_workload` | write | `projectId` (req), `staleAfterMinutes` (optional, role-aware), `agentIds`, `roleFilter`, `maxAssignments`, `dryRun` | Reclaim stale work, then redistribute project tasks to eligible idle agents. Result keeps `reclaimed`, `reclaimedTasks`, `assigned`, `assignments`, `skippedAgents`, `stageErrors`; a failed stage or checkout is a `failures` entry |
 | `decompose_task` | write | `projectId` (req), `taskId` (req), `subtasks` (req: array of {title, description, acceptanceCriteria?}), `dryRun` | `{parentIssue, created[{number, title, linkedAsSubIssue, addedToProject}], failures[]}`: a subtask that could not be created, linked, added to the project, or the parent comment, is a `failures` entry; the other subtasks are still created |
-| `smart_assign` | write | `projectId` (req), `agentIds`, `roleFilter`, `maxAssignments`, `staleAfterMinutes`, `dryRun` | Capability-matched, budget-aware assignment over the whole board. Claimed issues are never offered; stale, busy or exhausted agents are in `skippedAgents[{agentId, agentName, reason, detail}]`. A failed checkout is a `failures` entry |
+| `smart_assign` | write | `projectId` (req), `agentIds`, `roleFilter`, `maxAssignments`, `staleAfterMinutes` (optional, role-aware), `dryRun` | Capability-matched, budget-aware assignment over the whole board. Claimed issues are never offered; blocked and not-free tasks come back in `skippedIssues[{issueNumber, issueTitle, reason: blocked \| not_claimable, detail}]`; stale, busy or exhausted agents are in `skippedAgents[{agentId, agentName, reason, detail}]`. A failed checkout is a `failures` entry |
 | `converge_project` | write | `projectId` (req), `reviewerId`, `dryRun` | Auto-approve passing and auto-reject failing work through normal lifecycle cleanup (with `reviewerId`) or equivalent claim cleanup. Report: `approved`, `rejected`, `decomposed`, `unchanged` (first 20) with `unchangedCount`; every failed step is a `failures` entry (`CONVERGE_PARTIAL`) |
 | `converge_until_done` | read | `projectId` (req), `iteration`, `maxIterations` | One iteration's plan: `progress {total, closed, open, withWorkProduct, passing, failing, unclaimed, inProgress, unknown}`, `errors[]` for unreadable work products. Next: `smart_assign` (preview) for unclaimed work, `converge_project` (preview), the next iteration |
 | `cleanup_registry` | destructive | `staleAfterMinutes` (default 30), `dryRun` | `{dryRun, cleaned, wouldRemove, remaining, removed[], skipped[], failed[], summary}`. Agents holding a task or with an exhausted budget are never removed; removal cascades like `deregister`; a record that could not be removed is a `failures` entry (`CLEANUP_PARTIAL`) |
-| `attention` | read | `projectId` (req) | Brief of the agents that need attention now (`budget_exhausted`, `budget_warning`, `blocked`, `stale`, `idle_with_work_available`), the review queue depth and unclaimed ready work, with `snapshot` completeness, `caveats` and `nextActions` |
+| `attention` | read | `projectId` (req) | Brief of the agents that need attention now (`budget_exhausted`, `budget_warning`, `blocked`, `stale`, `idle_with_work_available`), the review queue (`swarm.reviewQueue.items[{taskId, number, title, url, waitingMinutes, submittedBy?, next[]}]`) and unclaimed ready work, with `snapshot` completeness, `caveats` and `nextActions` |
 | `fleet_budget` | read | `projectId` (req) | Brief of token burn per budget owner (root ancestor), most urgent first, with `caveats` and `nextActions` |
 | `delegate_to_copilot` | write | `taskId` (req), `projectId`, `baseRef`, `customInstructions`, `dryRun` | Claims the issue for the synthetic agent `copilot-<taskId>` and assigns it to the GitHub Copilot coding agent. Refused while `COPILOT_AGENT_ENABLED` is off (`COPILOT_DISABLED`), when Copilot is not assignable in the repository (`COPILOT_UNAVAILABLE`, nothing is claimed or assigned), or when the claim is refused (its code, e.g. `CLAIM_CONFLICT`); a failed assignment releases the claim (`ASSIGN_FAILED`). On an issue already delegated it syncs instead: records Copilot's PR as a work product and moves the task (ready PR → review queue, merged → completed, closed unmerged → back to the pool); a failed step is a `failures` entry (`COPILOT_SYNC_PARTIAL`). See [Copilot worker](features/copilot-worker.md) |
 | `copilot_status` | read | `taskId` (req) | `{phase (not_delegated\|assigned\|working\|ready_for_review\|merged\|closed), claimed, assignedToCopilot, pullRequest?, pendingTransition?}`. Changes nothing; `pendingTransition` is what `delegate_to_copilot` would apply. `COPILOT_DISABLED` while the flag is off |
 
 > **Auto-reclaim scheduler:** the server runs a background sweep every
 > `AGENT_RECLAIM_INTERVAL_MS` (default 5 min, enabled by default) that reclaims
-> tasks from agents whose heartbeat is older than `AGENT_STALE_AFTER_MINUTES`
-> (default 30) and marks those agents `offline`. Each reclamation is recorded as
+> tasks from agents whose heartbeat is older than their role's limit in the team
+> policy (`system update_policy`: `stale.defaultMinutes` / `stale.perRole`, default 30) and marks those agents `offline`. Each reclamation is recorded as
 > an audit comment on the issue. Disable with `AGENT_RECLAIM_ENABLED=false` or
 > `AGENT_RECLAIM_INTERVAL_MS=0`. This is what makes the swarm self-healing — a
 > crashed harness no longer blocks a task forever.
@@ -956,14 +963,15 @@ An `ok:false` result carries GitHub's explanation in `state.message`; `PLAN_REQU
 
 Operations on the server itself. Built from per-action specs ([ADR-015](adr/015-per-action-tool-specs.md)): inputs are strict.
 
-**Action enum:** `health_check` | `doctor` | `audit_query` | `policy`
+**Action enum:** `health_check` | `doctor` | `audit_query` | `policy` | `update_policy`
 
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
 | `health_check` | read | none | GitHub connectivity, AI providers, cache, rate limits |
 | `doctor` | read | `projectId` (agent-field check is skipped without it) | Report `{status: ok\|degraded\|broken, checks, findings[]}`; each finding carries severity, area and its fix (a ready tool call, an env variable or a command) |
 | `audit_query` | read | `actor`, `tool`, `toolAction`, `outcome` (`success` \| `error`), `since`, `until`, `limit` (1-500, default 50), `cursor`, `view` | `ListResult` of recorded mutations, newest first. `summary`: `{ts, actor, tool, action, target, outcome, durationMs, error?}`; `detail` adds the redacted args, correlation id and result summary. A refused call (`ok: false`) is recorded as `error` with its code. Errors when the audit log is disabled |
-| `policy` | read | none | `{actions: {readOnly, deny[]}, stale: {insightsAndBriefs, reclaim: {enabled, afterMinutes}}, audit}`: what the server refuses and the stale-agent thresholds in force |
+| `policy` | read | none | `{actions: {readOnly, deny[]}, stale: {insightsAndBriefs, reclaim: {enabled, afterMinutes}}, team: {source, updatedAt, workLoop: {requireReview, requireLinkedPr}}, audit}`: what the server refuses (env) and the team policy in force (stored on the registry branch, ADR-021) |
+| `update_policy` | write | `stale: {defaultMinutes?, perRole? {role: minutes \| null}}`, `workLoop: {requireReview?, requireLinkedPr?}` (at least one field) | `ActionOutcome` whose `data` is the same report as `policy`. Only passed fields change; `perRole` merges by role and `null` removes an override; numbers must be > 0. A patch that changes nothing writes nothing. Refused with the field named when invalid |
 
 ```json
 // Diagnose the setup
@@ -981,15 +989,15 @@ What needs attention, ranked for a role. Detectors read one snapshot of the proj
 
 **Action enum:** `list` | `list_all` | `ack` | `snooze` | `unsnooze`
 
-`projectId` defaults to the server's `INSIGHT_PROJECT_ID`; one of the two is required. Roles: `exec`, `pm`, `em`, `orchestrator`, `worker`, `reviewer`. The same digest is readable as the resource `github://attention/{role}`; the prompts `pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage` and `review_queue` walk a role through its ritual.
+`projectId` defaults to the server's `INSIGHT_PROJECT_ID`; one of the two is required. Roles: `exec`, `pm`, `em`, `orchestrator`, `worker`, `reviewer`. The same digest is readable as the resource `github://attention/{role}`; the prompts `pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage`, `review_queue` and `worker_loop` (args `projectId`, `agentId`) walk a role through its ritual. `github://attention/{role}` is subscribable (`resources/subscribe`): the server sends `notifications/resources/updated` when the push scheduler raises or worsens an insight for the role.
 
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
-| `list` | read | `role` (req), `projectId`, `minSeverity`, `types[]`, `limit` (1-50, default 10), `fresh` | Digest `{role, generatedAt, items[] (full insights), suppressed {count, byType}, projectId, snapshot {takenAt, truncated, truncationNotes}, warnings[]}`. What `limit`, ack/snooze or `minSeverity` hid is counted in `suppressed` |
+| `list` | read | `role` (req), `projectId`, `minSeverity`, `types[]`, `limit` (1-50, default 10), `fresh`, `agentId` (with role `worker`: only insights about this agent) | Digest `{role, generatedAt, items[] (full insights), suppressed {count, byType}, projectId, snapshot {takenAt, truncated, truncationNotes}, warnings[]}`. What `limit`, ack/snooze or `minSeverity` hid is counted in `suppressed` |
 | `list_all` | read | `projectId`, `limit` (1-100, default 30), `cursor`, `view`, `fresh` | `ListResult` of every raised insight for any role, strongest first. `summary`: `{id, type, severity, score, headline, subject, roles}`; `detail`: the full insight |
-| `ack` | write | `insightId` (req), `projectId`, `note`, `agentId` | `ActionOutcome`; hides the insight until it worsens. `ok:false`: `INSIGHT_NOT_FOUND` |
-| `snooze` | write | `insightId` (req), `until` (req, future ISO-8601), `projectId`, `note`, `agentId` | `ActionOutcome` (next: `unsnooze`); `ok:false`: `INSIGHT_NOT_FOUND`, `INVALID_SNOOZE_UNTIL` |
-| `unsnooze` | write | `insightId` (req) | `ActionOutcome`; `{removed}`; succeeds when nothing was snoozed |
+| `ack` | write | `insightId` (req), `role` (req), `projectId`, `note`, `agentId` | `ActionOutcome`; hides the insight for that role only until it worsens. `ok:false`: `INSIGHT_NOT_FOUND`, `INSIGHT_NOT_FOR_ROLE` |
+| `snooze` | write | `insightId` (req), `until` (req, future ISO-8601), `role` (req), `projectId`, `note`, `agentId` | `ActionOutcome` (next: `unsnooze`); `ok:false`: `INSIGHT_NOT_FOUND`, `INSIGHT_NOT_FOR_ROLE`, `INVALID_SNOOZE_UNTIL` |
+| `unsnooze` | write | `insightId` (req), `role` (omitted = frees every role's snooze) | `ActionOutcome`; `{removed}`; succeeds when nothing was snoozed |
 
 `ack` and `snooze` record who acted: `agentId` when given, else the token's login.
 
@@ -1009,7 +1017,7 @@ What needs attention, ranked for a role. Detectors read one snapshot of the proj
 ## Granular Tools (Internal)
 
 The compound API is the recommended interface for MCP clients:
-- **Fewer tools** — <!-- count:tools -->21<!-- /count --> tools covering <!-- count:actions -->193<!-- /count --> actions, instead of one tool per operation
+- **Fewer tools** — <!-- count:tools -->21<!-- /count --> tools covering <!-- count:actions -->195<!-- /count --> actions, instead of one tool per operation
 - **Progressive disclosure** — `discover_tools` lets agents explore capabilities at runtime
 - **Same underlying operations** — compound tools delegate directly to the same internal executors
 - **Configurable exposure** — `MCP_TOOL_GROUPS` (group names: `core`, `ai`, `agents`, `events`, `system`) lets you limit which tool groups are visible

@@ -1,8 +1,9 @@
 import { useSprintHealth } from "../app/data";
 import { Figure, Meter } from "../atoms";
+import { toolCallModel } from "../lib/digest";
 import { formatDate } from "../lib/format";
 import type { UiRole } from "../lib/roles";
-import { PanelHeader, RegionState, VerdictBadge } from "../molecules";
+import { PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
 
 export function SprintPanel({ role }: { role: UiRole }) {
   const resource = useSprintHealth(role);
@@ -69,6 +70,12 @@ export function SprintPanel({ role }: { role: UiRole }) {
                   label="Scope change"
                 />
               </dl>
+              {health.verdict !== "on_track" && health.verdict !== "done"
+                ? health.nextActions.map((next) => {
+                    const call = toolCallModel(next);
+                    return <ToolCallBlock key={call.text} call={call} />;
+                  })
+                : null}
             </>
           );
         }}

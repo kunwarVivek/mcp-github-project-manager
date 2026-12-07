@@ -170,11 +170,34 @@ export type SnapshotClaimDriftInput = z.infer<typeof SnapshotClaimDriftInputSche
 export const SnapshotPlatformSchema = z.object({
   /** Budget debits that failed to persist and wait for the next checkout; undefined when the ledger is unreachable. */
   unpaidDebitCount: z.number().int().nonnegative().optional(),
+  /** The parked debits, one row per spending agent: who spent, whose budget owes it, how much. */
+  unpaidDebits: z
+    .array(
+      z.object({
+        agentId: z.string().min(1),
+        budgetOwnerId: z.string().min(1).optional(),
+        tokens: z.number().nonnegative(),
+      })
+    )
+    .optional(),
   claimDrift: SnapshotClaimDriftInputSchema,
   /** Registry could not be read: agents is empty because of this, not because there are none. */
   registryError: z.string().optional(),
 });
 export type SnapshotPlatform = z.infer<typeof SnapshotPlatformSchema>;
+
+/** An open `prd` issue and whether work was broken out of it (sub-issues). */
+export const SnapshotPrdSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  url: z.string(),
+  createdAt: isoDate,
+  /** Sub-issues GitHub reports under the PRD issue. */
+  subIssueCount: z.number().int().nonnegative().default(0),
+  /** Other issues whose body says "Part of PRD #N" (what `materialize_tasks` stamps), read when there are no sub-issues. */
+  referencingIssueCount: z.number().int().nonnegative().default(0),
+});
+export type SnapshotPrd = z.infer<typeof SnapshotPrdSchema>;
 
 /** One bounded read of everything the insight detectors and briefs consume. */
 export const ProjectSnapshotSchema = z.object({
@@ -185,5 +208,7 @@ export const ProjectSnapshotSchema = z.object({
   pullRequests: z.array(SnapshotPullRequestSchema),
   agents: z.array(SnapshotAgentSchema),
   platform: SnapshotPlatformSchema,
+  /** Open `prd` issues of the repository; absent when the read was not attempted or failed. */
+  prds: z.array(SnapshotPrdSchema).optional(),
 });
 export type ProjectSnapshot = z.infer<typeof ProjectSnapshotSchema>;

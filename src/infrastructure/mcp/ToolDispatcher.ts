@@ -6,6 +6,7 @@ import { ResourceType } from "../../domain/resource-types";
 import {
   GITHUB_OWNER,
   GITHUB_REPO,
+  getRemoteOrchestratorPrincipals,
   getRepoAllowList,
   MCP_DENY_ACTIONS,
   MCP_READ_ONLY,
@@ -31,6 +32,7 @@ import { ToolResultFormatter } from "../tools/ToolResultFormatter";
 import { ToolTelemetry } from "../tools/ToolTelemetry";
 import { type ToolDefinition, ToolValidator } from "../tools/ToolValidator";
 import { withBudgetDebitFailure } from "./budget-debit-meta";
+import { currentPrincipal } from "./caller-context";
 import type { TraceParent } from "./traceparent";
 
 /** Error code reported when a hard-stop agent budget refuses an AI tool call. */
@@ -156,6 +158,46 @@ export interface ToolDispatcherDeps {
   rateLimit?: () => RateLimitReading | undefined;
   /** Login of the authenticated token, recorded as audit actor when no agent id is given. */
   tokenIdentity?: () => string | undefined;
+  /**
+   * Registered owner of an agent: `found: false` when no such agent exists,
+   * `ownerPrincipal` undefined when it was registered over stdio. Consulted only
+   * for remote calls; defaults to the agent registry of the DI container.
+   */
+  agentOwner?: (agentId: string) => Promise<{ found: boolean; ownerPrincipal?: string }>;
+  /** Remote principals allowed to act as any agent; defaults to `REMOTE_ORCHESTRATOR_PRINCIPALS`. Read on every call. */
+  orchestratorPrincipals?: () => readonly string[];
+}
+
+/** Argument keys that name an agent the call acts as or on behalf of. */
+const AGENT_ID_KEYS = ["agentId", "reviewerId", "parentAgentId"] as const;
+
+/** Every agent id a call names (single ids and the `agentIds` list), each once. */
+function agentIdsOf(args: unknown): string[] {
+  const bag = asArgs(args);
+  const ids = new Set<string>();
+  for (const key of AGENT_ID_KEYS) {
+    const value = bag[key];
+    if (typeof value === "string" && value.length > 0) ids.add(value);
+  }
+  if (Array.isArray(bag.agentIds)) {
+    for (const value of bag.agentIds) {
+      if (typeof value === "string" && value.length > 0) ids.add(value);
+    }
+  }
+  return [...ids];
+}
+
+/** Resolves agent ownership from the DI registry; imported lazily so the dispatcher stays free of the container graph. */
+async function registryAgentOwner(
+  agentId: string
+): Promise<{ found: boolean; ownerPrincipal?: string }> {
+  const { container } = await import("../../container");
+  const agent = await container
+    .resolve<{ getAgent(id: string): Promise<{ ownerPrincipal?: string } | undefined> }>(
+      "AgentStore"
+    )
+    .getAgent(agentId);
+  return agent ? { found: true, ownerPrincipal: agent.ownerPrincipal } : { found: false };
 }
 
 /**
@@ -247,7 +289,9 @@ export class ToolDispatcher {
     // the acting agent; `agentId` is present only on tools that declare one.
     const agentId = agentIdOf(validatedArgs);
 
-    const denied = this.policyGate(toolName, tool, validatedArgs, agentId);
+    const denied =
+      this.policyGate(toolName, tool, validatedArgs, agentId) ??
+      (await this.principalGate(toolName, tool, validatedArgs));
     if (denied) {
       ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
       return denied;
@@ -282,6 +326,7 @@ export class ToolDispatcher {
             target: targetOf(toolName, validatedArgs),
             args: validatedArgs,
             actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
+            principal: currentPrincipal(),
           },
           execute,
           // A refusal (`ok: false`) returns instead of throwing; it is still not a success.
@@ -428,6 +473,7 @@ export class ToolDispatcher {
         durationMs: 0,
         args,
         actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
+        principal: currentPrincipal(),
         error: `PolicyDenied: ${reason}`,
       });
     }
@@ -443,6 +489,82 @@ export class ToolDispatcher {
           action,
           effect,
           howToChange,
+        },
+      },
+    };
+  }
+
+  /**
+   * Remote (`/mcp`) calls act only as agents their principal registered, unless the
+   * principal is listed in `REMOTE_ORCHESTRATOR_PRINCIPALS`. Every agent id the call
+   * names (`agentId`, `reviewerId`, `parentAgentId`, `agentIds`) is checked against the
+   * owner stored on the agent record; an agent registered over stdio has no owner and
+   * is reachable only by an orchestrator principal. stdio calls carry no principal and
+   * are not gated. Fails closed: when ownership cannot be read the call is refused.
+   * A refused write is audited with the principal and the agent id.
+   */
+  private async principalGate(
+    toolName: string,
+    tool: ToolDefinition<unknown>,
+    args: unknown
+  ): Promise<CallToolResult | undefined> {
+    const principal = currentPrincipal();
+    if (principal === undefined) return undefined;
+    const ids = agentIdsOf(args);
+    if (ids.length === 0) return undefined;
+    const orchestrators = (this.deps.orchestratorPrincipals ?? getRemoteOrchestratorPrincipals)();
+    if (orchestrators.includes(principal)) return undefined;
+
+    const lookup = this.deps.agentOwner ?? registryAgentOwner;
+    let refusedId: string | undefined;
+    let reason: string | undefined;
+    for (const id of ids) {
+      let owner: { found: boolean; ownerPrincipal?: string };
+      try {
+        owner = await lookup(id);
+      } catch (error) {
+        refusedId = id;
+        reason = `Could not verify who owns agent ${id} (${error instanceof Error ? error.message : String(error)}); the call is refused rather than assumed safe`;
+        break;
+      }
+      if (!owner.found || owner.ownerPrincipal === principal) continue;
+      refusedId = id;
+      reason =
+        owner.ownerPrincipal === undefined
+          ? `Agent ${id} was not registered by a remote principal; only principals in REMOTE_ORCHESTRATOR_PRINCIPALS may act as it`
+          : `Agent ${id} belongs to another principal; a remote caller may act only as agents it registered itself`;
+      break;
+    }
+    if (refusedId === undefined || reason === undefined) return undefined;
+
+    const action = actionOf(args);
+    const effect = classifyActionEffect(tool, action === "call" ? undefined : action);
+    if (effect !== "read") {
+      this.deps.audit.recordMutation({
+        tool: toolName,
+        action,
+        target: targetOf(toolName, args),
+        outcome: "error",
+        durationMs: 0,
+        args,
+        actor: refusedId,
+        principal,
+        error: `PolicyDenied: ${reason}`,
+      });
+    }
+    return {
+      content: [
+        { type: "text", text: `${reason}. Register your own agent with agent_work register.` },
+      ],
+      isError: true,
+      _meta: {
+        error: {
+          code: POLICY_DENIED_CODE,
+          policy: "agent-ownership",
+          tool: toolName,
+          action,
+          agentId: refusedId,
+          principal,
         },
       },
     };

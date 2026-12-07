@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { listResultSchema } from "../../../../../domain/contract";
+import { StalePolicyPatchSchema, WorkLoopPolicyPatchSchema } from "../../../../../domain/policy";
 import { pagingInput } from "../../shared/contract";
 import { defineAction, defineSpecTool } from "../../shared/spec";
 
@@ -65,8 +66,23 @@ const policy = defineAction({
   name: "policy",
   effect: "read",
   summary:
-    "Show what the server refuses (read-only mode, deny-list) and the stale-agent thresholds in force",
+    "Show what the server refuses (read-only mode, deny-list), the stored team policy (stale thresholds, review and linked-PR gates) and the reclaim sweep",
   input: z.strictObject({}),
+});
+
+const updatePolicy = defineAction({
+  name: "update_policy",
+  effect: "write",
+  summary:
+    "Change the team policy stored on the registry branch (stale thresholds, review and linked-PR gates); only the fields you pass change, and the effective policy comes back",
+  input: z.strictObject({
+    stale: StalePolicyPatchSchema.optional().describe(
+      "defaultMinutes: minutes without a heartbeat before an agent is stale; perRole: minutes per agent role (null removes that role's override)"
+    ),
+    workLoop: WorkLoopPolicyPatchSchema.optional().describe(
+      "requireReview: a task completes only through an approved review; requireLinkedPr: a work product must link a PR that closes the issue"
+    ),
+  }),
 });
 
 export const systemTool = defineSpecTool("system", [
@@ -74,6 +90,7 @@ export const systemTool = defineSpecTool("system", [
   doctor,
   auditQuery,
   policy,
+  updatePolicy,
 ] as const);
 
 export const systemSchema = systemTool.schema;

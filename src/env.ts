@@ -297,7 +297,6 @@ export const SYNC_RESOURCES = getOptionalConfigValue(
 // entirely with AGENT_RECLAIM_ENABLED=false or AGENT_RECLAIM_INTERVAL_MS=0.
 export const AGENT_RECLAIM_ENABLED = getBooleanConfigValue("AGENT_RECLAIM_ENABLED", true);
 export const AGENT_RECLAIM_INTERVAL_MS = getNumericConfigValue("AGENT_RECLAIM_INTERVAL_MS", 300000); // 5 min; 0 = disabled
-export const AGENT_STALE_AFTER_MINUTES = getNumericConfigValue("AGENT_STALE_AFTER_MINUTES", 30);
 // Copilot coding agent as an external worker: agent_manage delegate_to_copilot / copilot_status.
 // Off by default; when off both actions refuse with COPILOT_DISABLED.
 export const COPILOT_AGENT_ENABLED = getBooleanConfigValue("COPILOT_AGENT_ENABLED", false);
@@ -392,6 +391,16 @@ export const AUDIT_LOG_PATH = getOptionalConfigValue("AUDIT_LOG_PATH", DEFAULT_A
 //   MCP_DENY_ACTIONS="a.b,c.*"    refuse named actions ("tool.action" or "tool.*"), comma-separated
 export const MCP_READ_ONLY = getBooleanConfigValue("MCP_READ_ONLY", false);
 export const MCP_DENY_ACTIONS = getOptionalConfigValue("MCP_DENY_ACTIONS", "");
+
+// Principals (authenticated `sub`s of remote `/mcp` callers) that may act as ANY agent.
+// Every other remote caller may act only as agents it registered itself. Comma-separated;
+// read fresh on each call. stdio is a single trusted caller and is unaffected.
+export function getRemoteOrchestratorPrincipals(): string[] {
+  return getOptionalConfigValue("REMOTE_ORCHESTRATOR_PRINCIPALS", "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
 
 // OpenTelemetry export. Tracing export is active only when an endpoint is set.
 export const OTEL_EXPORTER_OTLP_ENDPOINT = getOptionalConfigValue(

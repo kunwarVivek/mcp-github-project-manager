@@ -14,6 +14,9 @@ import { BaseGitHubRepository } from "./BaseRepository";
 export const SNAPSHOT_DEFAULT_MAX_ITEMS = 2000;
 export const SNAPSHOT_DEFAULT_MAX_PULL_REQUESTS = 500;
 export const SNAPSHOT_DEFAULT_MAX_MILESTONES = 200;
+/** Recently merged PRs feed `pr_merged_unsettled`: a short window and one page, never a history. */
+export const SNAPSHOT_DEFAULT_MERGED_PR_DAYS = 7;
+export const SNAPSHOT_DEFAULT_MAX_MERGED_PULL_REQUESTS = 50;
 const PAGE_SIZE = 100;
 
 /** Marker written by `TaskCheckoutService.rejectTask` on the issue. */
@@ -132,6 +135,31 @@ const PULL_REQUESTS_QUERY = `
   }
 `;
 
+const MERGED_PULL_REQUESTS_QUERY = `
+  query SnapshotMergedPullRequests($owner: String!, $repo: String!, $first: Int!, $after: String) {
+    ${RATE_LIMIT}
+    repository(owner: $owner, name: $repo) {
+      pullRequests(first: $first, after: $after, states: [MERGED], orderBy: { field: UPDATED_AT, direction: DESC }) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          number
+          title
+          url
+          state
+          isDraft
+          author { login }
+          createdAt
+          updatedAt
+          mergedAt
+          reviewDecision
+          closingIssuesReferences(first: 10) { nodes { number } }
+        }
+      }
+    }
+  }
+`;
+
 interface RateLimitNode {
   cost: number;
   remaining: number;
@@ -232,6 +260,7 @@ interface PullRequestNode {
   author?: { login: string } | null;
   createdAt: string;
   updatedAt: string;
+  mergedAt?: string | null;
   reviewDecision?: string | null;
   commits?: {
     nodes: Array<{ commit?: { statusCheckRollup?: { state: string } | null } | null } | null>;
@@ -248,6 +277,9 @@ export interface SnapshotReadOptions {
   maxItems?: number;
   maxPullRequests?: number;
   maxMilestones?: number;
+  /** Merged PRs newer than this many days are read (default 7). */
+  mergedPullRequestDays?: number;
+  maxMergedPullRequests?: number;
   now?: Date;
 }
 
@@ -477,6 +509,24 @@ export class GitHubProjectSnapshotRepository extends BaseGitHubRepository {
       note
     );
     const pullRequests = prPage.nodes.map(toSnapshotPullRequest);
+
+    // Merged PRs of the last N days: the only way to see "PR merged, task still in review".
+    const mergedSinceMs =
+      Date.parse(takenAt) -
+      (options.mergedPullRequestDays ?? SNAPSHOT_DEFAULT_MERGED_PR_DAYS) * 86_400_000;
+    const mergedPage = await this.paginate<PullRequestNode, PullRequestsResponse>(
+      MERGED_PULL_REQUESTS_QUERY,
+      {},
+      options.maxMergedPullRequests ?? SNAPSHOT_DEFAULT_MAX_MERGED_PULL_REQUESTS,
+      (r) => r.repository?.pullRequests,
+      note
+    );
+    const open = new Set(pullRequests.map((p) => p.number));
+    for (const node of mergedPage.nodes) {
+      const mergedAt = Date.parse(node.mergedAt ?? node.updatedAt);
+      if (Number.isNaN(mergedAt) || mergedAt < mergedSinceMs || open.has(node.number)) continue;
+      pullRequests.push(toSnapshotPullRequest({ ...node, state: "MERGED" }));
+    }
 
     const notes: string[] = [];
     if (items$.truncated) {

@@ -149,7 +149,7 @@ External integrations and technical concerns. 15 subdirectories:
 | Directory | Purpose |
 |-----------|---------|
 | `github/` | GitHub REST/GraphQL API integration — repositories, `GitHubRepositoryFactory` (`fromAuth`), `auth/` (`GitHubAuth`, `resolveGitHubAuth`: six-tier chain, App outranks tokens; OAuth device flow), `GitHubRequestExecutor` (the one retry + rate-limit path), `RateLimitManager` (proactive budgeting against `RATE_LIMIT_FLOOR`), error handling |
-| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->193<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
+| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->195<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
 | `cache/` | In-memory caching with TTL and LRU eviction (`ResourceCache`), persistence adapter |
 | `resilience/` | `CircuitBreakerService` and `AIResiliencePolicy` (circuit breaker, timeout and retry around AI provider calls) — GitHub calls are retried by `GitHubRequestExecutor`, not here |
 | `events/` | Webhook handling (`GitHubWebhookHandler`), `EventStore` with persistence, `EventSubscriptionManager` |
@@ -161,7 +161,7 @@ External integrations and technical concerns. 15 subdirectories:
 | `mcp/` | `ToolDispatcher` (argument validation → budget gate → audited execution in an OTel span → budget debit → result formatting), `MCPResponseFormatter`, `resources.ts`, `prompts.ts`, budget-debit metadata |
 | `observability/` | `CorrelationContext` (AsyncLocalStorage trace context), `MutationAuditLog` (append-only redacted JSONL of state-changing calls), `SecurityAuditLog`, `otel.ts` (opt-in OTLP tracing) |
 | `http/` | `HttpServer` — the one HTTP listener (shared auth, CORS, rate limit, 404/405); features mount as route modules in `http/routes/` (`webhooks`, `events`, `health`, `oauth-metadata`) |
-| `agent/` | `AgentStore` (agent registry: `registry.json` on the `agent-registry` branch, Contents API with sha compare-and-swap), `LegacyAgentRegistry` (one-time import of the old registry issue), `WorkProductStore` (structured issue comments), `ProjectFieldSetup` (custom field provisioning for agent claims) |
+| `agent/` | `AgentStore` (agent registry: `registry.json` on the `agent-registry` branch, Contents API with sha compare-and-swap), `LegacyAgentRegistry` (one-time import of the old registry issue), `OpsPolicyStore` (team process policy: `ops/policy.json` on the `agent-registry` branch, sha CAS, short read cache; ADR-021), `WorkProductStore` (structured issue comments), `ProjectFieldSetup` (custom field provisioning for agent claims) |
 | `idempotency/` | `IdempotencyStore` — `idempotencyKey` replay for create actions (24 h TTL, request fingerprint, audit-log recovery) |
 
 ### Service Layer (`src/services/`)
@@ -280,7 +280,7 @@ console.log(issue.labels);       // string[]
 Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 (2026-07-28 spec):
 
-- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->193<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
+- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->195<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
 - **Progressive disclosure** — `discover_tools` meta-tool lets agents explore available actions and schemas at runtime
 - **Capability profiles** — the `MCP_TOOL_GROUPS` env var selects which compound tool **groups** are exposed (default: `all`); only `discover_tools` is always exposed
 - **Resources** — 6 registered resources (github://config, github://projects, github://sprints/current, github://milestones, github://agents, github://tools)
@@ -716,7 +716,7 @@ See [CONFIGURATION.md](CONFIGURATION.md) for full details.
 ## Compound Tool Architecture
 
 The MCP server uses progressive disclosure to reduce tool-selection overhead
-for AI agents: <!-- count:actions -->193<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
+for AI agents: <!-- count:actions -->195<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
 an `action` parameter.
 
 ```
@@ -894,6 +894,27 @@ branch `agent-registry` (`AGENT_REGISTRY_BRANCH` / `AGENT_REGISTRY_FILE`),
 written through the GitHub Contents API. Work products are stored as structured
 issue comments with a `<!-- agent-work-product: -->` HTML comment marker for
 machine-parseable retrieval.
+
+### State-of-record map
+
+One home per fact. Decision state lives on GitHub and is safe to share between server instances; two kinds of per-instance log stay local on purpose.
+
+| State | Where it lives | Written with |
+|-------|----------------|--------------|
+| Agents, budgets, heartbeats of record | `registry.json` on the `agent-registry` branch | Contents API, blob-sha compare-and-swap |
+| Task claims (the arbiter; the board is its projection) | `claims.json` on the `agent-registry` branch | sha CAS |
+| Unpaid budget debits | `unpaid-debits.json` on the `agent-registry` branch | sha CAS |
+| Insight ack / snooze / first-seen | `insights/state.json` on the `agent-registry` branch | sha CAS |
+| Insight push baseline (what was last pushed per role) | `insights/push-baseline.json` on the `agent-registry` branch | sha CAS |
+| Team policy: stale thresholds, work-loop gates ([ADR-021](adr/021-team-process-policy-on-the-registry-branch.md)) | `ops/policy.json` on the `agent-registry` branch | sha CAS (`system update_policy`) |
+| Task status, claim fields, heartbeat, progress | Project item fields (`agent_*`) | GraphQL |
+| Work products, rejection feedback, audit comments | Structured issue comments | REST |
+| Idempotency keys of `manage_issues create` | Hidden marker in the created issue body, looked up before create | REST |
+| Sprint goals | Project status update dated to the sprint | GraphQL |
+| Event history | Per-instance `events-<date>.jsonl` files | Single serialized writer |
+| Mutation audit log | Per-instance JSONL file | Single serialized writer |
+
+**Single-writer deployment.** The event history and the audit log are per-instance logs, not GitHub state: events are a high-volume stream and the audit log records what this process did. Run one server process per event/audit directory; a second instance sees only its own webhooks and audit rows. Everything above them in the table is shared safely through GitHub.
 
 **Why a file on a branch, not an issue body.** An issue body is last-write-wins:
 two writers could both read the registry, both write, and both succeed while one

@@ -126,6 +126,17 @@ describe("ai_generate", () => {
         makeIssue(7, { title: "A bug", labels: ["bug"] }),
       ],
     });
+    // A PRD with no materialized tasks yet has no sub-issues.
+    Object.assign(fake.pms, {
+      subIssues: {
+        listSubIssues: vi.fn(async () => ({
+          subIssues: [],
+          summary: { total: 0, completed: 0, percentCompleted: 0 },
+          pageInfo: { hasNextPage: false },
+          totalCount: 0,
+        })),
+      },
+    });
     state.pms = fake.pms;
     useProvider(true);
   });
@@ -310,6 +321,73 @@ describe("ai_generate", () => {
           tasks: result.tasks,
         }).success
       ).toBe(true);
+    });
+
+    describe("PRD linkage", () => {
+      const listSubIssues = vi.fn();
+      beforeEach(() => {
+        listSubIssues.mockReset();
+        Object.assign(fake.pms, { subIssues: { listSubIssues } });
+      });
+
+      it("generate_tasks returns a materialize_tasks call, valid for the tool, carrying the PRD and the plan", async () => {
+        vi.spyOn(TaskGenerationService.prototype, "generateTasksFromPRD").mockResolvedValue([
+          task,
+        ] as never);
+
+        const result = (await executeAiGenerate(
+          aiGenerateTool.schema.parse({ action: "generate_tasks", prd: "42", projectId: "PVT_1" })
+        )) as {
+          tasks: unknown[];
+          nextActions: Array<{ tool: string; args: Record<string, unknown>; effect: string }>;
+        };
+
+        const next = result.nextActions.find(
+          (n) => (n.args as { action: string }).action === "materialize_tasks"
+        );
+        expect(next?.tool).toBe("ai_generate");
+        expect(next?.args).toMatchObject({ projectId: "PVT_1", prd: "42", dryRun: true });
+        expect(next?.args.tasks).toEqual(result.tasks);
+        expect(aiGenerateTool.schema.safeParse(next?.args).success).toBe(true);
+      });
+
+      it("without a project id the recommended call says what to fill in instead of omitting the step", async () => {
+        vi.spyOn(TaskGenerationService.prototype, "generateTasksFromPRD").mockResolvedValue([
+          task,
+        ] as never);
+
+        const result = (await executeAiGenerate(
+          aiGenerateTool.schema.parse({ action: "generate_tasks", prd: "42" })
+        )) as { nextActions: Array<{ reason: string; args: Record<string, unknown> }> };
+
+        expect(result.nextActions[0]?.reason).toContain("project");
+        expect(result.nextActions[0]?.args.prd).toBe("42");
+      });
+
+      it("get_prd lists the tasks materialized from the PRD", async () => {
+        listSubIssues.mockResolvedValue({
+          subIssues: [
+            { id: "I_1", number: 101, title: "Build API", state: "OPEN", url: "https://x/101" },
+            { id: "I_2", number: 102, title: "Build form", state: "CLOSED", url: "https://x/102" },
+          ],
+          summary: { total: 2, completed: 1, percentCompleted: 50 },
+          pageInfo: { hasNextPage: false },
+          totalCount: 2,
+        });
+
+        const outcome = await call({ action: "get_prd", prd: "42" });
+
+        expect(listSubIssues).toHaveBeenCalledWith(42, 100);
+        expect(outcome.ok).toBe(true);
+        expect(outcome.data).toMatchObject({
+          issueNumber: "42",
+          tasks: [
+            { issueNumber: "101", title: "Build API", state: "OPEN" },
+            { issueNumber: "102", title: "Build form", state: "CLOSED" },
+          ],
+          taskSummary: { total: 2, completed: 1 },
+        });
+      });
     });
 
     it("materialize_tasks with dryRun returns the plan, writes nothing and offers the real run", async () => {

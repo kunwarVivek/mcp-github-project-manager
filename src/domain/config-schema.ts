@@ -75,7 +75,6 @@ export const WebhookConfigSchema = z.object({
 export const AgentConfigSchema = z.object({
   AGENT_RECLAIM_ENABLED: booleanFlag(true),
   AGENT_RECLAIM_INTERVAL_MS: z.coerce.number().int().nonnegative().default(300000),
-  AGENT_STALE_AFTER_MINUTES: z.coerce.number().int().positive().default(30),
 });
 
 /** Logging configuration. Unknown values fall back at runtime (see logger parseLevel/parseFormat). */
@@ -187,7 +186,6 @@ export function validateConfig(rawEnv: Record<string, string | undefined>): Serv
     agent: {
       AGENT_RECLAIM_ENABLED: env.AGENT_RECLAIM_ENABLED,
       AGENT_RECLAIM_INTERVAL_MS: env.AGENT_RECLAIM_INTERVAL_MS,
-      AGENT_STALE_AFTER_MINUTES: env.AGENT_STALE_AFTER_MINUTES,
     },
     logging: {
       LOG_FORMAT: env.LOG_FORMAT,

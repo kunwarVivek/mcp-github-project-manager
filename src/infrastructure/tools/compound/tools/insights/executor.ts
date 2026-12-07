@@ -39,6 +39,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
         types: args.types,
         limit: args.limit,
         fresh: args.fresh,
+        agentId: args.agentId,
       });
 
     case "list_all": {
@@ -54,6 +55,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
       return insights.ack({
         projectId: resolveProjectId(args.projectId),
         insightId: args.insightId,
+        role: args.role,
         by: callerIdentity(args.agentId),
         note: args.note,
       });
@@ -62,6 +64,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
       const outcome = await insights.snooze({
         projectId: resolveProjectId(args.projectId),
         insightId: args.insightId,
+        role: args.role,
         until: args.until,
         by: callerIdentity(args.agentId),
         note: args.note,
@@ -72,7 +75,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
         nextActions: [
           nextAction(
             insightsTool,
-            { action: "unsnooze", insightId: args.insightId },
+            { action: "unsnooze", insightId: args.insightId, role: args.role },
             "Undo the snooze if the insight should show again before it ends"
           ),
         ],
@@ -80,7 +83,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
     }
 
     case "unsnooze":
-      return insights.unsnooze({ insightId: args.insightId });
+      return insights.unsnooze({ insightId: args.insightId, role: args.role });
 
     default:
       return unknownAction("insights", (args as { action: string }).action);

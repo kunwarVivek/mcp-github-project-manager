@@ -16,6 +16,7 @@ const ROLE_PROMPTS = [
   "exec_status",
   "fleet_triage",
   "review_queue",
+  "worker_loop",
 ];
 
 async function connect(register: (server: McpServer) => void) {
@@ -147,5 +148,39 @@ describe("attention resource", () => {
       /INSIGHT_PROJECT_ID/
     );
     expect(list).not.toHaveBeenCalled();
+  });
+});
+
+describe("worker and reviewer rituals", () => {
+  it("worker_loop walks get_my_state -> checkout -> heartbeat -> submit with the caller's agent id", async () => {
+    const client = await connect(registerPrompts);
+    const text = textOf(
+      await client.getPrompt({
+        name: "worker_loop",
+        arguments: { projectId: "PVT_abc-1", agentId: "agent-7" },
+      })
+    );
+    const order = ["get_my_state", "checkout_task", "heartbeat", "submit_for_review"].map((a) =>
+      text.indexOf(`"action":"${a}"`)
+    );
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    for (const [, json] of text.matchAll(/agent_work (\{.*?\})[ .,]/g)) {
+      expect(JSON.parse(json as string).agentId).toBe("agent-7");
+    }
+    // its own attention list is scoped to the caller
+    const insights = JSON.parse(/Call insights (\{.*?\}) /.exec(text)?.[1] as string);
+    expect(insights).toMatchObject({ role: "worker", agentId: "agent-7" });
+  });
+
+  it("review_queue names only insight types a reviewer can actually receive", async () => {
+    const client = await connect(registerPrompts);
+    const text = textOf(await client.getPrompt({ name: "review_queue", arguments: {} }));
+    const named = [...text.matchAll(/\(([a-z_]+)\)/g)].map((m) => m[1] as string);
+    expect(named).toEqual(
+      expect.arrayContaining(["review_pending", "review_queue_aging", "pr_stale", "pr_ci_red"])
+    );
+    expect(text).not.toContain("rejection_loop");
+    expect(text).toContain("reviewQueue");
   });
 });

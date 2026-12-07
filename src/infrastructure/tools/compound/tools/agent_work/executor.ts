@@ -15,8 +15,10 @@ import {
   getMyStateAction,
   nextActionsForState,
   recoveryActions,
+  reworkCheckoutAction,
   startWorkActions,
 } from "./next-actions";
+import { lazyOpsPolicy } from "./ops-policy";
 import { type AgentWorkArgs, agentWorkTool } from "./schema";
 
 /** A lifecycle result as the services report it: a refusal always carries a stable `code`. */
@@ -30,19 +32,29 @@ function lifecycleOutcome<R extends LifecycleResult>(
   result: R,
   onSuccess: () => ActionOutcome["nextActions"],
   agentId: string | undefined,
-  projectId?: string
+  projectId?: string,
+  taskId?: string
 ): ActionOutcome<R> {
   return result.success
     ? okOutcome(result, { nextActions: onSuccess() })
     : failedOutcome(result.code ?? "REFUSED", {
         data: result,
-        nextActions: recoveryActions(result.code ?? "REFUSED", agentId, projectId),
+        nextActions: recoveryActions(result.code ?? "REFUSED", agentId, projectId, taskId),
       });
 }
 
 function checkoutService(): TaskCheckoutService {
   const factory = createGitHubFactory();
-  return new TaskCheckoutService(factory, getSharedAgentStore(), new AgentContextService(factory));
+  return new TaskCheckoutService(
+    factory,
+    getSharedAgentStore(),
+    new AgentContextService(factory),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    lazyOpsPolicy
+  );
 }
 
 export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
@@ -108,7 +120,9 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
           result.nextTask?.success && result.nextTask.issueNumber !== undefined
             ? startWorkActions(args.agentId, String(result.nextTask.issueNumber))
             : [checkoutAction(args.agentId, "Claim the next task")],
-        args.agentId
+        args.agentId,
+        undefined,
+        args.taskId
       );
     }
 
@@ -196,7 +210,9 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
             "Confirm the task is in review and see what to do while waiting"
           ),
         ],
-        args.agentId
+        args.agentId,
+        undefined,
+        args.taskId
       );
     }
 
@@ -225,9 +241,10 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
           ...(result.releasedAgentIds ?? [])
             .filter((id) => id !== args.reviewerId)
             .map((id) =>
-              checkoutAction(
+              reworkCheckoutAction(
                 id,
-                `Pick task ${args.taskId} up again: the rejection feedback comes back as reworkFeedback`
+                Number(args.taskId),
+                `Take task ${args.taskId} back for rework: the rejection feedback comes back as reworkFeedback, and the task is held for you`
               )
             ),
           checkoutAction(args.reviewerId, "Take the next task awaiting review", true),

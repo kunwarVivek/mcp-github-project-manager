@@ -6,11 +6,16 @@
  * original outcome instead of creating a duplicate. The same key with a
  * different request is a client bug and raises IdempotencyConflictError.
  *
- * State is in memory. After a restart `hydrateFromAuditLog` replays recent
- * successful audit records that carry `idempotencyKey` + `fingerprint`, so
- * duplicates are still refused; such replays have a `summary` but no `value`.
+ * The in-memory state is a cache, not the source of truth. A create that can
+ * stamp GitHub itself (an issue) writes a hidden marker for the key into the
+ * object it creates and looks that marker up before creating
+ * ({@link currentIdempotencyScope}), so duplicates are refused after a restart
+ * or on another replica too. After a restart `hydrateFromAuditLog` additionally
+ * replays recent successful audit records that carry `idempotencyKey` +
+ * `fingerprint`; such replays have a `summary` but no `value`.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { MutationAuditLog } from "../observability/MutationAuditLog";
@@ -35,6 +40,40 @@ export interface IdempotencyOutcome<T> {
   replayed: boolean;
   /** Description of the original result (from `describe` or the audit log). */
   summary?: unknown;
+}
+
+/** The key (and request fingerprint) of the idempotent create in flight. */
+export interface IdempotencyScope {
+  key: string;
+  fingerprint: string;
+  /** Set by the create when it found the object an earlier call made instead of creating one. */
+  recovered?: boolean;
+}
+
+const scopeStorage = new AsyncLocalStorage<IdempotencyScope>();
+
+/** The idempotent create running on this async path, if any. */
+export function currentIdempotencyScope(): IdempotencyScope | undefined {
+  return scopeStorage.getStore();
+}
+
+const MARKER_PATTERN = /<!-- mcp-idempotency:v1 key=([0-9a-f]{32}) fp=([0-9a-f]{16}) -->/;
+
+/** Hidden marker appended to a created object's body; the key is hashed so it never leaks. */
+export function idempotencyMarker(scope: Pick<IdempotencyScope, "key" | "fingerprint">): string {
+  const keyHash = createHash("sha256").update(scope.key).digest("hex").slice(0, 32);
+  return `<!-- mcp-idempotency:v1 key=${keyHash} fp=${scope.fingerprint.slice(0, 16)} -->`;
+}
+
+/** Whether `body` carries the marker of `scope.key`, and whether it was made by the same request. */
+export function matchIdempotencyMarker(
+  body: string | null | undefined,
+  scope: Pick<IdempotencyScope, "key" | "fingerprint">
+): "none" | "same" | "different" {
+  const found = MARKER_PATTERN.exec(body ?? "");
+  const expected = MARKER_PATTERN.exec(idempotencyMarker(scope));
+  if (!found || !expected || found[1] !== expected[1]) return "none";
+  return found[2] === expected[2] ? "same" : "different";
 }
 
 /** Create actions that accept an idempotency key, per compound tool. */
@@ -141,8 +180,9 @@ export class IdempotencyStore {
       done: false,
       hasValue: false,
     };
+    const scope: IdempotencyScope = { key, fingerprint };
     const pending = (async () => {
-      const value = await fn();
+      const value = await scopeStorage.run(scope, fn);
       let summary: unknown;
       try {
         summary = describe?.(value);
@@ -163,7 +203,7 @@ export class IdempotencyStore {
 
     try {
       const value = await pending;
-      return { value, replayed: false, summary: entry.summary };
+      return { value, replayed: scope.recovered === true, summary: entry.summary };
     } catch (error) {
       // Failures are not cached so the caller may retry with the same key.
       if (this.entries.get(key) === entry) {

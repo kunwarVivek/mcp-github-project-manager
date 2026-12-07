@@ -29,6 +29,15 @@ export function checkoutAction(agentId: string, reason: string, reviewQueue = fa
   );
 }
 
+/** Claim exactly `issueNumber`: the rework of a rejected task goes back to its author, not to whoever polls next. */
+export function reworkCheckoutAction(
+  agentId: string,
+  issueNumber: number,
+  reason: string
+): NextAction {
+  return nextAction(agentWorkTool, { action: "checkout_task", agentId, issueNumber }, reason);
+}
+
 export function getMyStateAction(agentId: string, reason: string): NextAction {
   return nextAction(agentWorkTool, { action: "get_my_state", agentId }, reason);
 }
@@ -37,10 +46,42 @@ export function getMyStateAction(agentId: string, reason: string): NextAction {
 export function recoveryActions(
   code: string,
   agentId: string | undefined,
-  projectId?: string
+  projectId?: string,
+  taskId?: string
 ): NextAction[] {
   if (agentId === undefined) return [];
   switch (code) {
+    case "REVIEW_REQUIRED":
+      return taskId === undefined
+        ? []
+        : [
+            nextAction(
+              agentWorkTool,
+              { action: "submit_for_review", agentId, taskId },
+              "The policy requires a review: hand the work to a reviewer; a different agent closes it with approve_task"
+            ),
+          ];
+    case "PR_REQUIRED":
+    case "PR_NOT_FOUND":
+    case "PR_NOT_LINKED":
+      return taskId === undefined
+        ? []
+        : [
+            nextAction(
+              agentManageTool,
+              {
+                action: "submit_work_product",
+                agentId,
+                taskId,
+                summary: `Work for #${taskId}`,
+              },
+              `Record the work product with prNumber set to a PR whose description says "Closes #${taskId}", then submit for review again`
+            ),
+          ];
+    case "SELF_REVIEW":
+      return [
+        checkoutAction(agentId, "Take a task awaiting review that someone else submitted", true),
+      ];
     case "NOT_TASK_OWNER":
     case "NOT_HOLDING_TASK":
     case "TASK_ALREADY_HELD":

@@ -75,7 +75,8 @@ const draftPrd = defineAction({
 const getPrd = defineAction({
   name: "get_prd",
   effect: "read",
-  summary: "Read a stored PRD (its markdown, title, state and URL) by issue number",
+  summary:
+    "Read a stored PRD (its markdown, title, state and URL) by issue number, with the tasks materialized from it (its sub-issues)",
   input: z.strictObject({ prd: prdReference }),
   output: outcomeSchema,
 });
@@ -101,11 +102,18 @@ const generateTasks = defineAction({
   name: "generate_tasks",
   effect: "read",
   summary:
-    "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; materialize_tasks creates the issues)",
+    "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; the result's nextActions carry the materialize_tasks call that creates the issues)",
   input: z.strictObject({
     prd: prdReference,
     maxTasks: z.number().int().min(1).max(50).optional().describe("Upper bound on the task count"),
     includeSubtasks: z.boolean().optional(),
+    projectId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "GitHub Project (v2) node id the plan will be materialized into; fills the recommended materialize_tasks call"
+      ),
     ...agentIdInput,
   }),
   output: analysisSchema,
@@ -263,7 +271,9 @@ const materializeTasks = defineAction({
       .describe("Add the created issues to the project (default true)"),
     prd: prdReference
       .optional()
-      .describe("Stored PRD whose sections go into the issue bodies; wins over prdContent"),
+      .describe(
+        "Stored PRD the tasks belong to: its sections go into the issue bodies (wins over prdContent), every issue names it and becomes its sub-issue, and the same task title under another PRD is a separate issue"
+      ),
     prdContent: z.string().optional().describe("PRD text whose sections go into the issue bodies"),
     dryRun: z.boolean().optional().describe("Return the plan and write nothing"),
   }),

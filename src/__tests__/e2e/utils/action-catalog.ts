@@ -65,7 +65,7 @@ export function getToolCatalog(): ToolEntry[] {
  */
 export const PUBLISHED_SURFACE = {
   tools: 21,
-  actions: 193,
+  actions: 195,
 } as const;
 
 type JsonSchema = {

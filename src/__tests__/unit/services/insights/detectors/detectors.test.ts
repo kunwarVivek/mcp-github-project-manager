@@ -193,6 +193,31 @@ const FIRING: Record<InsightType, () => ProjectSnapshot> = {
         }),
       ],
     }),
+  review_pending: () =>
+    withHealthy({
+      items: [
+        ...healthySnapshot().items,
+        item({
+          number: 451,
+          status: "Review",
+          reviewState: "awaiting_review",
+          updatedAt: ago(2 * 60 * MIN),
+        }),
+      ],
+    }),
+  prd_unplanned: () =>
+    withHealthy({
+      prds: [
+        {
+          number: 90,
+          title: "Checkout PRD",
+          url: "https://github.com/o/r/issues/90",
+          createdAt: ago(10 * DAY),
+          subIssueCount: 0,
+          referencingIssueCount: 0,
+        },
+      ],
+    }),
   pr_ci_red: () =>
     withHealthy({
       pullRequests: [pr({ number: 8, ciState: "failure" })],
@@ -240,6 +265,25 @@ const FIRING: Record<InsightType, () => ProjectSnapshot> = {
           boardClaims: [{ number: 50, claimedBy: "a1" }],
         },
       },
+    }),
+  pr_merged_unsettled: () =>
+    withHealthy({
+      items: [
+        ...healthySnapshot().items,
+        item({ number: 460, status: "In Review", agentStatus: "review", claimedBy: "a1" }),
+      ],
+      pullRequests: [
+        pr({
+          number: 461,
+          state: "merged",
+          linkedIssueNumbers: [460],
+          updatedAt: ago(3 * 60 * MIN),
+        }),
+      ],
+      agents: [
+        ...healthySnapshot().agents,
+        agent({ id: "rev1", role: "reviewer", status: "idle" }),
+      ],
     }),
   unpaid_debit_pending: () =>
     withHealthy({ platform: { ...healthySnapshot().platform, unpaidDebitCount: 3 } }),
@@ -526,5 +570,157 @@ describe("detectors", () => {
     const run = runDetectors(broken, DEFAULT_INSIGHT_POLICY, NOW);
     expect(run.failures.length).toBeGreaterThan(0);
     expect(run.failures[0]?.error).toBeTruthy();
+  });
+});
+
+/**
+ * An insight that only sends the reader off to inspect leaves the problem standing. For
+ * every type: the call that resolves it, or an explicit marker that resolving needs a human
+ * decision (descope, change code, wait) that no tool call can make.
+ */
+const HUMAN_DECISION = "human_decision" as const;
+const RESOLVING_CALL: Record<InsightType, readonly string[] | typeof HUMAN_DECISION> = {
+  milestone_at_risk: HUMAN_DECISION, // re-baseline the date or cut scope: a call can record it, not decide it
+  sprint_off_track: HUMAN_DECISION,
+  throughput_drop: HUMAN_DECISION,
+  cycle_time_outlier: HUMAN_DECISION,
+  wip_overload: ["agent_work.release_task"],
+  blocked_chain: HUMAN_DECISION,
+  stalled_item: ["manage_issues.create_comment"],
+  unowned_ready_work: ["agent_manage.smart_assign"],
+  prd_unplanned: ["ai_generate.generate_tasks"],
+  dependency_cycle: ["manage_issues.remove_blocker"],
+  agent_stale: ["agent_manage.reclaim_stale"],
+  claim_without_progress: ["agent_work.release_task"],
+  budget_burn_risk: ["agent_manage.set_budget"],
+  budget_exhausted: ["agent_manage.set_budget"],
+  agent_blocked: HUMAN_DECISION,
+  review_pending: ["agent_work.checkout_task"],
+  review_queue_aging: ["agent_work.checkout_task"],
+  pr_ci_red: HUMAN_DECISION,
+  pr_stale: HUMAN_DECISION,
+  pr_merged_unsettled: ["agent_work.approve_task"],
+  work_product_failing: HUMAN_DECISION,
+  rejection_loop: ["agent_manage.decompose_task"],
+  rate_limit_pressure: HUMAN_DECISION,
+  registry_drift: ["agent_manage.release_claim", "agent_work.release_task"],
+  unpaid_debit_pending: ["agent_work.checkout_task"],
+};
+
+/** Scenarios that differ from the generic firing one because the resolving call depends on them. */
+const RESOLVING_SCENARIO: Partial<Record<InsightType, () => ProjectSnapshot>> = {
+  review_pending: () => {
+    const base = FIRING.review_pending();
+    return {
+      ...base,
+      agents: [...base.agents, agent({ id: "rev1", role: "reviewer", status: "idle" })],
+    };
+  },
+  review_queue_aging: () => {
+    const base = FIRING.review_queue_aging();
+    return {
+      ...base,
+      agents: [...base.agents, agent({ id: "rev1", role: "reviewer", status: "idle" })],
+    };
+  },
+  wip_overload: () =>
+    withHealthy({
+      agents: [agent({ id: "a9", status: "working", lastHeartbeat: ago(5 * MIN) })],
+      items: Array.from({ length: 6 }, (_, i) =>
+        item({
+          number: 520 + i,
+          status: "In Progress",
+          claimedBy: "a9",
+          claimedAt: ago((10 - i) * MIN),
+        })
+      ),
+    }),
+  registry_drift: () =>
+    withHealthy({
+      platform: {
+        ...healthySnapshot().platform,
+        claimDrift: { registryClaims: [], boardClaims: [{ number: 51, claimedBy: "ghost" }] },
+      },
+    }),
+  unpaid_debit_pending: () =>
+    withHealthy({
+      platform: {
+        ...healthySnapshot().platform,
+        unpaidDebitCount: 2,
+        unpaidDebits: [{ agentId: "sub1", budgetOwnerId: "a1", tokens: 900 }],
+      },
+    }),
+};
+
+describe("every insight names the call that resolves it", () => {
+  it("has an entry for every insight type", () => {
+    expect(Object.keys(RESOLVING_CALL).sort()).toEqual([...INSIGHT_TYPES].sort());
+  });
+
+  describe.each(INSIGHT_TYPES)("%s", (type) => {
+    it("offers its resolving call (or is marked as a human decision)", () => {
+      const resolving = RESOLVING_CALL[type];
+      const found = detect((RESOLVING_SCENARIO[type] ?? FIRING[type])(), type);
+      expect(found.length).toBeGreaterThanOrEqual(1);
+      if (resolving === HUMAN_DECISION) return;
+      for (const insight of found) {
+        const offered = insight.next.map(
+          (n) => `${n.tool}.${(n.args as { action?: string }).action}`
+        );
+        expect(
+          offered.some((o) => resolving.includes(o)),
+          `${type} offers ${offered.join(", ")} but none of ${resolving.join(" | ")}`
+        ).toBe(true);
+      }
+    });
+  });
+
+  it("wip_overload takes work off an agent by releasing a claim, never by rebalancing onto idle agents", () => {
+    const [insight] = detect(
+      RESOLVING_SCENARIO.wip_overload?.() as ProjectSnapshot,
+      "wip_overload"
+    );
+    const actions = (insight?.next ?? []).map((n) => (n.args as { action: string }).action);
+    expect(actions).toEqual(["get_my_state", "release_task"]);
+    const release = insight?.next.find(
+      (n) => (n.args as { action: string }).action === "release_task"
+    );
+    // the most recently claimed item (#525) is the cheapest to hand back
+    expect(release?.args).toMatchObject({ agentId: "a9", taskId: "525" });
+    expect(release?.effect).toBe("write");
+  });
+
+  it("wip_overload on a human assignee lists their issues by login", () => {
+    const [insight] = detect(FIRING.wip_overload(), "wip_overload");
+    expect(insight?.next[0]?.args).toMatchObject({ action: "list", assignee: "bob" });
+  });
+
+  it("unowned_ready_work offers a real assignment when agents are idle, and a worker when none is", () => {
+    const [idle] = detect(FIRING.unowned_ready_work(), "unowned_ready_work");
+    expect(idle?.next.map((n) => [n.args, n.effect])).toEqual([
+      [{ action: "smart_assign", projectId: "PVT_1", dryRun: true }, "read"],
+      [{ action: "smart_assign", projectId: "PVT_1" }, "write"],
+    ]);
+    const none = withHealthy({
+      items: [
+        ...healthySnapshot().items,
+        item({ number: 440, status: "Todo", createdAt: ago(9 * DAY) }),
+      ],
+      agents: [],
+    });
+    const [stuck] = detect(none, "unowned_ready_work");
+    expect(stuck?.next[0]?.args).toMatchObject({ action: "register" });
+  });
+
+  it("unpaid_debit_pending names the budget owner and the checkout that settles it", () => {
+    const [insight] = detect(
+      RESOLVING_SCENARIO.unpaid_debit_pending?.() as ProjectSnapshot,
+      "unpaid_debit_pending"
+    );
+    expect(insight?.headline).toContain("a1");
+    const settle = insight?.next.find(
+      (n) => (n.args as { action: string }).action === "checkout_task"
+    );
+    expect(settle?.args).toMatchObject({ agentId: "sub1" });
   });
 });

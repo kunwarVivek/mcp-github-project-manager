@@ -1,3 +1,4 @@
+import type { OpsPolicyProvider } from "../../domain/policy";
 import { COPILOT_AGENT_ENABLED } from "../../env";
 import { AgentBudgetService } from "../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../services/agent/AgentContextService";
@@ -33,13 +34,23 @@ export function buildAgentQueryService(
 /** The Copilot worker bridge; `COPILOT_AGENT_ENABLED` gates every call. */
 export function buildCopilotWorkerService(
   factory: GitHubRepositoryFactory,
-  store: AgentStore
+  store: AgentStore,
+  policy?: OpsPolicyProvider
 ): CopilotWorkerService {
   return new CopilotWorkerService({
     factory,
     store,
-    checkout: new TaskCheckoutService(factory, store, new AgentContextService(factory)),
-    workProducts: new WorkProductService(factory, new WorkProductStore(factory)),
+    checkout: new TaskCheckoutService(
+      factory,
+      store,
+      new AgentContextService(factory),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      policy
+    ),
+    workProducts: new WorkProductService(factory, new WorkProductStore(factory), store, policy),
     enabled: COPILOT_AGENT_ENABLED,
   });
 }

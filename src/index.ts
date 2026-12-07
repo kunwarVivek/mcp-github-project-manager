@@ -15,7 +15,6 @@ import {
   A2A_TASK_LABEL,
   AGENT_RECLAIM_ENABLED,
   AGENT_RECLAIM_INTERVAL_MS,
-  AGENT_STALE_AFTER_MINUTES,
   AGUI_DEBOUNCE_MS,
   AGUI_ENABLED,
   AGUI_KEEPALIVE_MS,
@@ -49,6 +48,7 @@ import { createA2aConfig } from "./infrastructure/a2a/create-a2a-config";
 import { registerCopilotWebhookSync } from "./infrastructure/agent/CopilotWebhookSync";
 import type { ResourceCache } from "./infrastructure/cache/ResourceCache";
 import { createDashboardApi } from "./infrastructure/dashboard/createDashboardApi";
+import { createContentRefResolver } from "./infrastructure/events/ContentRefResolver";
 import {
   DomainEventPublisher,
   insightPushToDomainEvent,
@@ -60,6 +60,7 @@ import type {
   GitHubWebhookHandler,
   ResourceEvent,
 } from "./infrastructure/events/GitHubWebhookHandler";
+import { registerPoolWebhookSync } from "./infrastructure/events/PoolWebhookSync";
 import { GitHubAuthUnavailableError } from "./infrastructure/github/auth/GitHubAuth";
 import { warnOnMissingGhScopes } from "./infrastructure/github/auth/gh/ghScopeWarning";
 import { resolveGitHubAuth } from "./infrastructure/github/auth/resolveGitHubAuth";
@@ -69,8 +70,10 @@ import { HttpServer } from "./infrastructure/http/HttpServer";
 import type { A2aConfig } from "./infrastructure/http/routes/a2a";
 import type { AguiConfig } from "./infrastructure/http/routes/agui-hub";
 import { getIdempotencyStore } from "./infrastructure/idempotency/IdempotencyStore";
+import type { InsightPushBaselineStore } from "./infrastructure/insights/InsightPushBaselineStore";
 import type { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, logger, redactSecretPatterns } from "./infrastructure/logger/index";
+import { AttentionNotifier } from "./infrastructure/mcp/attention-notifier";
 import { currentPrincipal } from "./infrastructure/mcp/caller-context";
 import { createMcpServer } from "./infrastructure/mcp/create-mcp-server";
 import { ToolDispatcher } from "./infrastructure/mcp/ToolDispatcher";
@@ -97,7 +100,7 @@ import {
   clientSupportsSampling,
   createClientSamplingFn,
 } from "./services/ai/SamplingLanguageModel";
-import { BriefService } from "./services/briefs/BriefService";
+import type { BriefService } from "./services/briefs/BriefService";
 import { DashboardStateService } from "./services/dashboard/DashboardStateService";
 import { GitHubStateSyncService } from "./services/GitHubStateSyncService";
 import { InsightScheduler } from "./services/insights/InsightScheduler";
@@ -109,6 +112,8 @@ import { PACKAGE_VERSION } from "./version";
 class GitHubProjectManagerServer {
   /** The most recently built MCP server; set by `createServer`, which `run()` drives. */
   private server?: McpServer;
+  /** Pushes `resources/updated` for the attention digests to subscribed stdio clients. */
+  private readonly attentionNotifier = new AttentionNotifier();
   /** Handle from serveStdio; kept so shutdown can close the transport. */
   private stdioHandle?: ReturnType<typeof serveStdio>;
   private di: DependencyContainer;
@@ -133,6 +138,7 @@ class GitHubProjectManagerServer {
   private eventStore: EventStore;
   private httpServer?: HttpServer;
   private unsubscribeCopilotSync?: () => void;
+  private unsubscribePoolSync?: () => void;
   private gracefulShutdown: GracefulShutdown;
 
   // Observability
@@ -324,6 +330,7 @@ class GitHubProjectManagerServer {
    */
   private createServer(): McpServer {
     this.server = this.buildMcpServer();
+    this.attentionNotifier.attach(this.server);
     return this.server;
   }
 
@@ -417,7 +424,12 @@ class GitHubProjectManagerServer {
     this.insightScheduler = new InsightScheduler({
       intervalMs: INSIGHT_PUSH_INTERVAL_MS,
       run: () => insights.listAll(INSIGHT_PROJECT_ID),
-      publish: (push) => publisher.publish(insightPushToDomainEvent(push)),
+      baseline: this.di.resolve<InsightPushBaselineStore>("InsightPushBaselineStore"),
+      publish: async (push) => {
+        await publisher.publish(insightPushToDomainEvent(push));
+        // MCP clients subscribed to github://attention/{role} learn of it within this tick.
+        void this.attentionNotifier.notify(push.insight.roles);
+      },
       logger: this.logger,
     });
     this.insightScheduler.start();
@@ -565,6 +577,17 @@ class GitHubProjectManagerServer {
       });
     }
 
+    // Projects v2 item webhooks name the issue/PR (owner/repo#N), not a node id.
+    const repoFactory = this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
+    this.webhookHandler.setContentRefResolver(
+      createContentRefResolver((query, variables) => repoFactory.graphql(query, variables))
+    );
+    // Merged / closed / reviewed PRs and finished checks refresh live state and are announced.
+    this.unsubscribePoolSync = registerPoolWebhookSync({
+      snapshots: this.di.resolve<ProjectSnapshotService>("ProjectSnapshotService"),
+      logger: this.logger,
+    });
+
     try {
       await this.httpServer.start();
       this.logger.info(`HTTP server started on port ${HTTP_PORT}`);
@@ -588,11 +611,11 @@ class GitHubProjectManagerServer {
 
   /** AG-UI stream config: state from the shared snapshot service, tunables from env. */
   private buildAguiConfig(): AguiConfig {
-    const snapshots = this.di.resolve<ProjectSnapshotService>("ProjectSnapshotService");
     return {
       source: new DashboardStateService({
         insights: this.di.resolve<InsightService>("InsightService"),
-        briefs: new BriefService({ snapshots }),
+        briefs: this.di.resolve<BriefService>("BriefService"),
+        snapshots: this.di.resolve<ProjectSnapshotService>("ProjectSnapshotService"),
       }),
       defaultProjectId: INSIGHT_PROJECT_ID || undefined,
       debounceMs: AGUI_DEBOUNCE_MS,
@@ -613,6 +636,7 @@ class GitHubProjectManagerServer {
       this.reclaimScheduler.stop();
       this.insightScheduler?.stop();
       this.unsubscribeCopilotSync?.();
+      this.unsubscribePoolSync?.();
       setDomainEventPublisher(undefined);
 
       // Stop HTTP server
@@ -693,7 +717,7 @@ class GitHubProjectManagerServer {
         process.stderr.write(`- HTTP port: ${HTTP_PORT}\n`);
         process.stderr.write(`- SSE enabled: ${SSE_ENABLED}\n`);
         process.stderr.write(
-          `- Agent auto-reclaim: ${AGENT_RECLAIM_ENABLED ? `enabled (every ${AGENT_RECLAIM_INTERVAL_MS}ms, stale after ${AGENT_STALE_AFTER_MINUTES}min)` : "disabled"}\n`
+          `- Agent auto-reclaim: ${AGENT_RECLAIM_ENABLED ? `enabled (every ${AGENT_RECLAIM_INTERVAL_MS}ms, thresholds from the team policy)` : "disabled"}\n`
         );
       }
 

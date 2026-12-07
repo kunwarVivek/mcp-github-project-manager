@@ -16,8 +16,8 @@
     "hash": "3f02cf5143cda3513b4b1fee20ed38dca8a0f5afd5f879de23d824875e3f23eb"
   },
   "manage_sprints": {
-    "version": "3.1.0",
-    "hash": "d3b9122aa99b6c4eea943271e8b39baaee5350e62532c199c1421e59a9a94e5f"
+    "version": "3.2.0",
+    "hash": "055e5e402aec7ac330180670834e4f47d25b01ae964228ee7a0ec5233c7fedab"
   },
   "manage_labels": {
     "version": "2.1.0",
@@ -28,16 +28,16 @@
     "hash": "04f73892dac5f21a385579b08412d4a70b298d132790ffccb5930a6b0bdd32e0"
   },
   "manage_events": {
-    "version": "2.0.0",
-    "hash": "12a6d05bfb399d621bd731a590e848f2b997e7823ebfb96fc8f71ad7eebb43bb"
+    "version": "3.0.0",
+    "hash": "f97a0e38f201d2a3fdc445938542dd839a2ec64dffc884e8dd4ab28ec9694ce4"
   },
   "manage_status_updates": {
     "version": "2.0.0",
     "hash": "78f6cafd623901ba0d4c619f5e5b44c85f74dc155fcd88b5a11b33e4461e48aa"
   },
   "ai_generate": {
-    "version": "2.0.0",
-    "hash": "640aa08740d08843d3d2458e95292772e35097d2e72c7dc824b985d763f151a2"
+    "version": "2.1.0",
+    "hash": "921d9c755fa7d04270d28ab9a52b8c39243cd80a7afd6373fa2f84b4399b7f73"
   },
   "ai_analyze": {
     "version": "3.1.0",
@@ -48,24 +48,24 @@
     "hash": "c102def279b2ef513bd2ebc376dfe21348584aa2766a365a3ac426c1b79c9d79"
   },
   "agent_work": {
-    "version": "3.0.1",
-    "hash": "84517411700be2d8b30cb69cea91c1091d292ec2fceeeec6bdeee8cff90aec0e"
+    "version": "4.0.0",
+    "hash": "905b28e5695768d03bd32c88c508ba081c87903e0927873bd4971281579b1da5"
   },
   "agent_manage": {
-    "version": "3.1.0",
-    "hash": "c9549c215fade2e8ecb37bafca258d7842b7b2e0b9aaa139519edd8688714b2d"
+    "version": "3.2.0",
+    "hash": "601bd42b8fd51fe75f8090258b1919be0cd65224a8366c366b20ff89ae484f58"
   },
   "system": {
-    "version": "3.0.0",
-    "hash": "7979c2abdfb133eb075085f7a3cce28f70f62382dea7da47ee120e934551967d"
+    "version": "3.1.0",
+    "hash": "c7f973465957e897910b22184673a0dc6ff647dc2ff88ccfb0a80788046f89ba"
   },
   "discover_tools": {
     "version": "1.1.0",
     "hash": "dd32fe7809463537627e74c1301253211b19820314e7b2a62b5ac073f1181081"
   },
   "insights": {
-    "version": "1.0.0",
-    "hash": "bd52231c101fed671e4dfcb50a3f008586c414f40d8a49b0faa9f788272e2297"
+    "version": "2.0.0",
+    "hash": "2812450f19833474ab64ce120576e5acb49876be9f64c1703e640ff1d94f8efa"
   },
   "manage_branches": {
     "version": "2.1.0",

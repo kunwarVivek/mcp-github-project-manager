@@ -26,6 +26,15 @@ const staleAfterMinutes = z
   .default(30)
   .describe("Silence (minutes) after which an agent counts as stale");
 
+/** No default: omitted, each agent is judged against its role's limit in the team policy. */
+const roleAwareStaleAfterMinutes = z
+  .number()
+  .positive()
+  .optional()
+  .describe(
+    "A flat silence limit (minutes) for every agent; omitted, each agent is judged against its role's limit in the team policy"
+  );
+
 const dryRun = (what: string) => z.boolean().optional().describe(`Preview ${what} without writing`);
 
 /** The `data` of an action whose payload is a loose record (report, status, counts). */
@@ -118,12 +127,18 @@ const listWorkProducts = defineAction({
 const submitWorkProduct = defineAction({
   name: "submit_work_product",
   effect: "write",
-  summary: "Record a work product (branch, PR, files, test results) on a task's issue for review",
+  summary:
+    "Record a work product (branch, PR, files, test results) on a task's issue for review; only the agent holding the task may submit, and when the work-loop policy requires a linked PR it must name a PR that exists and closes the issue",
   input: z.strictObject({
     agentId: agentIdSchema,
     taskId: taskIdSchema,
     branch: z.string().optional(),
     prNumber: positiveIntSchema.optional(),
+    noPrReason: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Why there is no PR; accepted only when the policy does not require a linked PR"),
     commitShas: z.array(z.string()).default([]),
     filesChanged: z.array(z.string()).default([]),
     testsPassed: z.number().nonnegative().optional(),
@@ -167,8 +182,16 @@ const reclaimStale = defineAction({
   name: "reclaim_stale",
   effect: "write",
   summary:
-    "Free the task claims of agents silent past the stale threshold (dryRun lists them first)",
-  input: z.strictObject({ staleAfterMinutes, dryRun: dryRun("the reclaim") }),
+    "Free the task claims of agents silent past their stale limit (each role's limit in the team policy unless a flat staleAfterMinutes is given; agentIds narrows the sweep; dryRun lists them first)",
+  input: z.strictObject({
+    staleAfterMinutes: roleAwareStaleAfterMinutes,
+    agentIds: z
+      .array(z.string().min(1))
+      .min(1)
+      .optional()
+      .describe("Reclaim only from these agents"),
+    dryRun: dryRun("the reclaim"),
+  }),
   output: actionOutcomeSchema(payload),
 });
 
@@ -208,6 +231,12 @@ const assignTask = defineAction({
     agentId: agentIdSchema,
     projectId: projectIdSchema,
     taskId: taskIdSchema,
+    skipBlocked: z
+      .boolean()
+      .optional()
+      .describe(
+        "Default true: a task with an open blocker, or one that is not free on the board (in progress, in review, blocked, done), is refused. Pass false to assign a blocked task anyway"
+      ),
   }),
   output: actionOutcomeSchema(payload),
 });
@@ -238,7 +267,7 @@ const rebalanceWorkload = defineAction({
     "Reclaim stale claims, then hand the freed and unclaimed tasks to idle agents (dryRun previews both)",
   input: z.strictObject({
     projectId: projectIdSchema,
-    staleAfterMinutes,
+    staleAfterMinutes: roleAwareStaleAfterMinutes,
     maxAssignments: positiveIntSchema.optional(),
     agentIds: z.array(z.string()).optional().describe("Reassign only to these agents"),
     roleFilter: z.string().optional().describe("Reassign only to agents with this role"),
@@ -280,7 +309,7 @@ const smartAssign = defineAction({
     maxAssignments: positiveIntSchema.optional(),
     agentIds: z.array(z.string()).optional().describe("Assign only to these agents"),
     roleFilter: z.string().optional().describe("Assign only to agents with this role"),
-    staleAfterMinutes,
+    staleAfterMinutes: roleAwareStaleAfterMinutes,
     dryRun: dryRun("the assignments"),
   }),
   output: actionOutcomeSchema(payload),
@@ -320,6 +349,21 @@ const cleanupRegistry = defineAction({
   summary:
     "Remove stale agents from the registry; never one that holds a claim or an exhausted budget (dryRun lists them first)",
   input: z.strictObject({ staleAfterMinutes, dryRun: dryRun("the removals") }),
+  output: actionOutcomeSchema(payload),
+});
+
+const releaseClaim = defineAction({
+  name: "release_claim",
+  effect: "destructive",
+  summary:
+    "Free an orphan claim on a task: a registry claim or board claim whose holder no longer holds the task (deregistered, or a checkout that died half-way). Refuses a claim a registered agent still holds (that one is released by its holder or reclaimed when stale). dryRun lists what would be freed",
+  input: z.strictObject({
+    taskId: taskIdSchema,
+    projectId: projectIdSchema
+      .optional()
+      .describe("Free the board claim on this project only (default: every board of the issue)"),
+    dryRun: dryRun("the release"),
+  }),
   output: actionOutcomeSchema(payload),
 });
 
@@ -390,6 +434,7 @@ export const agentManageTool = defineSpecTool("agent_manage", [
   convergeProject,
   convergeUntilDone,
   cleanupRegistry,
+  releaseClaim,
   attention,
   fleetBudget,
   delegateToCopilot,

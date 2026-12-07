@@ -1,4 +1,9 @@
-import { type ActionPolicy, DEFAULT_STALE_POLICY, type StalePolicy } from "../../domain/policy";
+import type {
+  ActionPolicy,
+  OpsPolicyDocument,
+  StalePolicy,
+  WorkLoopPolicy,
+} from "../../domain/policy";
 
 /** What the server is currently allowed to do and when it treats an agent as stale. */
 export interface PolicyReport {
@@ -14,8 +19,15 @@ export interface PolicyReport {
   stale: {
     /** Insight detectors and briefs: the default plus per-role overrides. */
     insightsAndBriefs: StalePolicy;
-    /** The auto-reclaim sweep: one threshold for every role. */
+    /** The auto-reclaim sweep: the team policy's default (per-role overrides apply). */
     reclaim: { enabled: boolean; afterMinutes: number };
+  };
+  /** Team process policy: stored on the registry branch, changed with `system.update_policy`. */
+  team: {
+    source: "ops/policy.json on the agent-registry branch";
+    /** When the stored document last changed; the defaults' creation time when none is stored. */
+    updatedAt: string;
+    workLoop: WorkLoopPolicy;
   };
   audit: { enabled: boolean };
 }
@@ -23,10 +35,9 @@ export interface PolicyReport {
 export interface PolicyReportInput {
   actionPolicy: ActionPolicy;
   reclaimEnabled: boolean;
-  reclaimAfterMinutes: number;
   auditEnabled: boolean;
-  /** Stale policy the insight detectors run with; defaults to the built-in one. */
-  stalePolicy?: StalePolicy;
+  /** The stored team policy (stale thresholds, work-loop gates). */
+  opsPolicy: OpsPolicyDocument;
 }
 
 /** The effective permission and staleness policy, built from the same values the server enforces. */
@@ -38,8 +49,16 @@ export function describePolicy(input: PolicyReportInput): PolicyReport {
       source: "MCP_READ_ONLY / MCP_DENY_ACTIONS",
     },
     stale: {
-      insightsAndBriefs: input.stalePolicy ?? DEFAULT_STALE_POLICY,
-      reclaim: { enabled: input.reclaimEnabled, afterMinutes: input.reclaimAfterMinutes },
+      insightsAndBriefs: input.opsPolicy.stale,
+      reclaim: {
+        enabled: input.reclaimEnabled,
+        afterMinutes: input.opsPolicy.stale.defaultMinutes,
+      },
+    },
+    team: {
+      source: "ops/policy.json on the agent-registry branch",
+      updatedAt: input.opsPolicy.updatedAt,
+      workLoop: input.opsPolicy.workLoop,
     },
     audit: { enabled: input.auditEnabled },
   };

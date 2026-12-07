@@ -54,14 +54,15 @@
 import "reflect-metadata";
 import { container, type DependencyContainer, instanceCachingFactory } from "tsyringe";
 import { domainEventBus } from "./domain/events/DomainEventBus";
+import type { OpsPolicyProvider } from "./domain/policy";
 import {
   AGENT_RECLAIM_ENABLED,
   AGENT_RECLAIM_INTERVAL_MS,
-  AGENT_STALE_AFTER_MINUTES,
   CACHE_DIRECTORY,
   WEBHOOK_SECRET,
 } from "./env";
 import { AgentStore } from "./infrastructure/agent/AgentStore";
+import { OpsPolicyStore } from "./infrastructure/agent/OpsPolicyStore";
 import { ProjectFieldSetup } from "./infrastructure/agent/ProjectFieldSetup";
 import { WorkProductStore } from "./infrastructure/agent/WorkProductStore";
 import { ResourceCache } from "./infrastructure/cache/ResourceCache";
@@ -73,7 +74,9 @@ import { GitHubRepositoryFactory } from "./infrastructure/github/GitHubRepositor
 import { GitHubProjectSnapshotRepository } from "./infrastructure/github/repositories/GitHubProjectSnapshotRepository";
 import { createDoctorService } from "./infrastructure/health/createDoctorService";
 import { HealthService } from "./infrastructure/health/HealthService";
+import { InsightPushBaselineStore } from "./infrastructure/insights/InsightPushBaselineStore";
 import { InsightStateStore } from "./infrastructure/insights/InsightStateStore";
+import { PrdIssueReader } from "./infrastructure/insights/PrdIssueReader";
 import { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, Logger, logger } from "./infrastructure/logger";
 import {
@@ -90,6 +93,7 @@ import { TaskCheckoutService } from "./services/agent/TaskCheckoutService";
 import { UnpaidDebitLedger } from "./services/agent/UnpaidDebitLedger";
 import { WorkProductService } from "./services/agent/WorkProductService";
 import { AIServiceFactory } from "./services/ai/AIServiceFactory";
+import { BriefService } from "./services/briefs/BriefService";
 import { FeatureManagementService } from "./services/FeatureManagementService";
 import { FieldValueService } from "./services/FieldValueService";
 import { FeatureAnalysisService } from "./services/feature/FeatureAnalysisService";
@@ -100,6 +104,7 @@ import { IssueEnrichmentService } from "./services/IssueEnrichmentService";
 import { IssueService } from "./services/IssueService";
 import { IssueTriagingService } from "./services/IssueTriagingService";
 import { IterationService } from "./services/IterationService";
+import { resolveInsightPolicy } from "./services/insights/detectors/policy";
 import { InsightService } from "./services/insights/InsightService";
 import { ProjectSnapshotService } from "./services/insights/ProjectSnapshotService";
 import { LabelService } from "./services/LabelService";
@@ -335,16 +340,56 @@ export function configureContainer(
       return new ProjectSnapshotService(
         new GitHubProjectSnapshotRepository(factory.getOctokit(), factory.getConfig()),
         c.resolve("AgentStore"),
-        c.resolve("UnpaidDebitLedger")
+        c.resolve("UnpaidDebitLedger"),
+        { prds: new PrdIssueReader(factory) }
       );
+    }),
+  });
+
+  // The role briefs share the snapshot service above, so a brief and a detector in one request
+  // cost one read and an invalidation reaches both. The tool layer resolves this same instance.
+  container.register("BriefService", {
+    useFactory: instanceCachingFactory((c) => {
+      const policy = c.resolve<OpsPolicyProvider>("OpsPolicyProvider");
+      return new BriefService({
+        snapshots: c.resolve("ProjectSnapshotService"),
+        stalePolicy: async () => (await policy.get()).stale,
+        sprintGoal: (sprintId, projectId) =>
+          c
+            .resolve<SprintPlanningService>("SprintPlanningService")
+            .getSprintGoal(sprintId, projectId),
+      });
+    }),
+  });
+
+  // Where the insight push scheduler remembers what it already announced.
+  container.register("InsightPushBaselineStore", {
+    useFactory: instanceCachingFactory((c) => {
+      const agentStore = c.resolve<AgentStore>("AgentStore");
+      return new InsightPushBaselineStore(c.resolve("GitHubRepositoryFactory"), {
+        ensureBranch: () => agentStore.listAgents(),
+      });
+    }),
+  });
+
+  // The team process policy (ops/policy.json on the registry branch). One instance per process:
+  // it holds the short read cache that `update_policy` invalidates.
+  container.register("OpsPolicyProvider", {
+    useFactory: instanceCachingFactory((c) => {
+      const agentStore = c.resolve<AgentStore>("AgentStore");
+      return new OpsPolicyStore(c.resolve("GitHubRepositoryFactory"), {
+        ensureBranch: () => agentStore.listAgents(),
+      });
     }),
   });
 
   container.register("InsightService", {
     useFactory: instanceCachingFactory((c) => {
       const agentStore = c.resolve<AgentStore>("AgentStore");
+      const policy = c.resolve<OpsPolicyProvider>("OpsPolicyProvider");
       return new InsightService({
         snapshots: c.resolve("ProjectSnapshotService"),
+        getPolicy: async () => resolveInsightPolicy({ stale: (await policy.get()).stale }),
         state: new InsightStateStore(c.resolve("GitHubRepositoryFactory"), {
           ensureBranch: () => agentStore.listAgents(),
         }),
@@ -385,7 +430,10 @@ export function configureContainer(
         c.resolve("AgentStore"),
         c.resolve("AgentContextService"),
         c.resolve("AIServiceFactory"),
-        c.resolve("AgentBudgetService")
+        c.resolve("AgentBudgetService"),
+        undefined,
+        undefined,
+        c.resolve("OpsPolicyProvider")
       ),
   });
 
@@ -394,13 +442,17 @@ export function configureContainer(
       new AgentReclaimScheduler(c.resolve("TaskCheckoutService"), {
         enabled: AGENT_RECLAIM_ENABLED,
         intervalMs: AGENT_RECLAIM_INTERVAL_MS,
-        staleAfterMinutes: AGENT_STALE_AFTER_MINUTES,
       }),
   });
 
   container.register("WorkProductService", {
     useFactory: (c) =>
-      new WorkProductService(c.resolve("GitHubRepositoryFactory"), c.resolve("WorkProductStore")),
+      new WorkProductService(
+        c.resolve("GitHubRepositoryFactory"),
+        c.resolve("WorkProductStore"),
+        c.resolve("AgentStore"),
+        c.resolve("OpsPolicyProvider")
+      ),
   });
 
   // One ledger per process: tool executors build their services per call and

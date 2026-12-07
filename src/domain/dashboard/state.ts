@@ -1,4 +1,5 @@
 import type { FleetBudget, SprintHealth, SwarmAttention } from "../briefs";
+import type { NextAction } from "../contract/actions";
 import type { Insight, InsightRole, SuppressedSummary } from "../insights/types";
 
 /**
@@ -23,7 +24,7 @@ export interface DashboardState {
   /** Agent fleet: budget roll-up and who needs a decision. `null` when it could not be computed. */
   fleet: DashboardFleet | null;
   /** Health of the sprint running now; `null` when no sprint is current. */
-  sprint: SprintHealth | null;
+  sprint: DashboardSprint | null;
   /** Section name -> why it is `null`. Empty when every section was computed. */
   errors: Partial<Record<DashboardSection, string>>;
 }
@@ -31,6 +32,11 @@ export interface DashboardState {
 export type DashboardSection = "attention" | "fleet" | "sprint";
 
 export const DASHBOARD_SECTIONS: readonly DashboardSection[] = ["attention", "fleet", "sprint"];
+
+/** The running sprint's health and the calls the sprint brief recommends (copyable on the dashboard). */
+export interface DashboardSprint extends SprintHealth {
+  nextActions: NextAction[];
+}
 
 export interface DashboardAttention {
   items: Insight[];

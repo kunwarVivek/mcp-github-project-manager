@@ -176,14 +176,32 @@ export const detectUnownedReadyWork: Detector = (snapshot, policy, now) => {
     : snapshot.agents.filter((a) => a.status === "idle").length;
   if (idleAgents === 0 && oldestDays < t.unownedReadyMaxAgeDays) return [];
 
-  const next = [
-    toolCall(
-      "agent_manage",
-      { action: "smart_assign", projectId: snapshot.meta.projectId, dryRun: true },
-      "read",
-      "Preview which idle agents would take which ready items (dry run)"
-    ),
-  ];
+  // With idle agents, assigning is the fix (preview, then do it). Without any, assigning can
+  // match nothing: the fix is a worker to take the work.
+  const next =
+    idleAgents > 0
+      ? [
+          toolCall(
+            "agent_manage",
+            { action: "smart_assign", projectId: snapshot.meta.projectId, dryRun: true },
+            "read",
+            "Preview which idle agents would take which ready items (dry run)"
+          ),
+          toolCall(
+            "agent_manage",
+            { action: "smart_assign", projectId: snapshot.meta.projectId },
+            "write",
+            "Hand the ready items to the idle agents"
+          ),
+        ]
+      : [
+          toolCall(
+            "agent_work",
+            { action: "register", name: "worker", role: "engineer" },
+            "write",
+            "No agent is idle: register a worker, then it can check out the ready items"
+          ),
+        ];
   return [
     buildInsight(
       {
@@ -213,6 +231,63 @@ export const detectUnownedReadyWork: Detector = (snapshot, policy, now) => {
       now
     ),
   ];
+};
+
+/**
+ * An open `prd` issue nobody has broken into tasks: no sub-issues, no issue whose body says
+ * "Part of PRD #N" (how `materialize_tasks` stamps its tasks), no board item under it and no
+ * `prd:<n>` label. Waiting this long means the PRD stalled between "approved" and "planned",
+ * which is the head of the loop.
+ */
+export const detectPrdUnplanned: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const unplanned = (snapshot.prds ?? [])
+    .filter((prd) => daysSince(prd.createdAt, now) > t.prdUnplannedDays)
+    .filter(
+      (prd) =>
+        prd.subIssueCount === 0 &&
+        prd.referencingIssueCount === 0 &&
+        !snapshot.items.some(
+          (i) =>
+            i.parentNumber === prd.number ||
+            i.labels.some((l) => l.toLowerCase() === `prd:${prd.number}`)
+        )
+    )
+    .map((prd) => ({ prd, ageDays: daysSince(prd.createdAt, now) }));
+
+  return topBy(unplanned, (u) => u.ageDays, t.maxInsightsPerType).map(({ prd, ageDays }) =>
+    buildInsight(
+      {
+        type: "prd_unplanned",
+        subject: { kind: "issue", ref: issueRef(prd.number), title: prd.title, url: prd.url },
+        impact: 0.6,
+        urgency: 0.4 + 0.6 * ratio(ageDays / t.prdUnplannedDays - 1, 3),
+        confidence: 0.75,
+        headline: `PRD #${prd.number} is ${Math.floor(ageDays)}d old with no tasks planned from it`,
+        evidence: [
+          { metric: "age_days", value: round(ageDays, 1), threshold: t.prdUnplannedDays },
+          { metric: "linked_tasks", value: 0 },
+        ],
+        roles: ["pm"],
+        next: [
+          toolCall(
+            "ai_generate",
+            { action: "generate_tasks", prd: String(prd.number) },
+            "read",
+            "Break the PRD into a task plan, then create the issues with materialize_tasks"
+          ),
+          toolCall(
+            "manage_issues",
+            { action: "get", issueId: String(prd.number) },
+            "read",
+            "Re-read the PRD before planning (or close it if it was dropped)"
+          ),
+        ],
+      },
+      policy,
+      now
+    )
+  );
 };
 
 /** Strongly connected components of size > 1 (or a self-loop) in the open-blocker graph. */

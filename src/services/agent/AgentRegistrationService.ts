@@ -8,6 +8,7 @@ import {
 import { AgentDeregisteredEvent, AgentRegisteredEvent } from "../../domain/events/AgentEvents";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
+import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
 import { isBudgetExhausted } from "./AgentStaleness";
 
 /** Why a registration or deregistration was refused. */
@@ -105,6 +106,8 @@ export class AgentRegistrationService {
       registeredAt: this.now().toISOString(),
       metadata: input.metadata,
       parentAgentId: input.parentAgentId,
+      // The remote principal that registered the agent owns it; stdio registrations have none.
+      ...(currentPrincipal() !== undefined ? { ownerPrincipal: currentPrincipal() } : {}),
       budget: input.budgetTokens
         ? {
             totalTokens: input.budgetTokens,

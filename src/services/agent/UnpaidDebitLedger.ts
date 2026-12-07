@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { type ILogger, Logger } from "../../infrastructure/logger";
 
 const DEFAULT_MAX_ENTRIES = 1000;
@@ -12,8 +13,8 @@ export interface UnpaidDebitLedgerOptions {
 
 /** A metered token debit that could not be written to the registry. */
 export interface UnpaidDebit {
-  /** Ledger-local id. */
-  id: number;
+  /** Globally unique id: the same debit keeps it across processes and restarts. */
+  id: string;
   /** The agent whose tool call spent the tokens. */
   agentId: string;
   /**
@@ -31,14 +32,24 @@ export interface UnpaidDebit {
 }
 
 /**
- * In-memory record of metered debits the registry refused.
+ * Durable home of the unpaid debits (the registry branch), shared by every
+ * process and surviving restarts. The ledger itself stays the in-process cache.
+ */
+export interface UnpaidDebitStorage {
+  load(): Promise<UnpaidDebit[]>;
+  update(mutator: (current: UnpaidDebit[]) => UnpaidDebit[]): Promise<UnpaidDebit[]>;
+}
+
+/**
+ * Record of metered debits the registry refused.
  *
  * A tool call that already ran cannot be failed because its debit could not be
  * written, so the debit is parked here and settled before the agent's next
- * `checkout_task`. It is deliberately NOT persisted: persisting it would need
- * the very registry write that just failed. The cost is that a process restart
- * forgets what it was holding; the debit is also surfaced in the failed call's
- * `_meta.budgetDebitFailed` and the error log, so the loss is never silent.
+ * `checkout_task`. This class is the per-process cache; the decision state
+ * lives in {@link UnpaidDebitStorage} (a file on the registry branch, written
+ * best-effort by `AgentBudgetService`), so a restart or another replica still
+ * refuses checkout until the debit is paid. When even that write fails the debit
+ * is surfaced in the failed call's `_meta.budgetDebitFailed` and the error log.
  *
  * One ledger per process: tool executors build their services per call, so the
  * services default to {@link UnpaidDebitLedger.shared}, which the DI container
@@ -46,8 +57,11 @@ export interface UnpaidDebit {
  */
 export class UnpaidDebitLedger {
   private static instance: UnpaidDebitLedger | undefined;
-  private readonly entries = new Map<number, UnpaidDebit>();
-  private nextId = 1;
+  private readonly entries = new Map<string, UnpaidDebit>();
+  /** Ids paid in this process, so a durable copy that could not be deleted is not re-adopted. */
+  private readonly settled = new Set<string>();
+  /** Ids whose durable copy was written or read, so one that vanished there was paid elsewhere. */
+  private readonly durableIds = new Set<string>();
   private readonly maxEntries: number;
   private readonly ttlMs: number;
   private readonly logger: ILogger;
@@ -71,7 +85,7 @@ export class UnpaidDebitLedger {
     error: string;
   }): UnpaidDebit {
     const debit: UnpaidDebit = {
-      id: this.nextId++,
+      id: randomUUID(),
       agentId: entry.agentId,
       budgetOwnerId: entry.budgetOwnerId,
       tokens: entry.tokens,
@@ -84,13 +98,30 @@ export class UnpaidDebitLedger {
     return debit;
   }
 
+  /** Take over a debit another process (or an earlier run) recorded durably. */
+  adopt(debit: UnpaidDebit): boolean {
+    if (this.entries.has(debit.id) || this.settled.has(debit.id)) return false;
+    this.entries.set(debit.id, { ...debit });
+    this.evict(Date.now());
+    return this.entries.has(debit.id);
+  }
+
+  /** The debit is known to be stored durably (see {@link UnpaidDebitStorage}). */
+  markDurable(id: string): void {
+    this.durableIds.add(id);
+  }
+
+  isDurable(id: string): boolean {
+    return this.durableIds.has(id);
+  }
+
   /** Every unpaid debit, oldest first. */
   pending(): UnpaidDebit[] {
     return [...this.entries.values()];
   }
 
   /** A settlement attempt failed again. */
-  noteFailure(id: number, error: string): void {
+  noteFailure(id: string, error: string): void {
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.attempts += 1;
@@ -98,8 +129,8 @@ export class UnpaidDebitLedger {
   }
 
   /** The debit was written (or can never be owed): drop it. */
-  remove(id: number): void {
-    this.entries.delete(id);
+  remove(id: string): void {
+    if (this.entries.delete(id)) this.settled.add(id);
   }
 
   get size(): number {

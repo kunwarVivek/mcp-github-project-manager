@@ -5,7 +5,14 @@ import {
   AgentSchema,
 } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
+import {
+  type ClaimAcquisition,
+  type IssueClaim,
+  IssueClaimStore,
+  issueClaimsFileOptions,
+} from "./IssueClaimStore.js";
 import { LegacyAgentRegistry } from "./LegacyAgentRegistry.js";
+import { RegistryBranchFile, type RegistryBranchFileOptions } from "./RegistryBranchFile.js";
 
 const AgentRegistrySchema = AgentSchema.array();
 
@@ -333,6 +340,22 @@ export class AgentStore {
     return error instanceof Error ? error : new Error(message);
   }
 
+  /**
+   * A JSON document next to `registry.json` on the registry branch, written
+   * with the same sha compare-and-swap. Durable decision state other than the
+   * agent records (unpaid budget debits, ...) lives in such files; the branch is
+   * bootstrapped through this store when it does not exist yet.
+   */
+  branchFile<T>(
+    options: Omit<RegistryBranchFileOptions<T>, "ensureBranch">
+  ): RegistryBranchFile<T> {
+    return new RegistryBranchFile(this.factory, {
+      ...options,
+      sleep: options.sleep ?? this.sleep,
+      ensureBranch: () => this.readRegistry(),
+    });
+  }
+
   /** Read all agents from the registry. */
   async listAgents(): Promise<Agent[]> {
     return (await this.readRegistry()).agents;
@@ -342,6 +365,45 @@ export class AgentStore {
   async getAgent(agentId: string): Promise<Agent | undefined> {
     const agents = await this.listAgents();
     return agents.find((a) => a.id === agentId);
+  }
+
+  private issueClaims?: IssueClaimStore;
+
+  private claimStore(): IssueClaimStore {
+    this.issueClaims ??= new IssueClaimStore(
+      this.branchFile({ ...issueClaimsFileOptions, maxWriteAttempts: this.maxWriteAttempts })
+    );
+    return this.issueClaims;
+  }
+
+  /** Every issue-level claim: the registry's record of who holds which issue. */
+  async listIssueClaims(): Promise<IssueClaim[]> {
+    return this.claimStore().list();
+  }
+
+  /** The claim on one issue, if any. */
+  async getIssueClaim(issueNumber: number): Promise<IssueClaim | undefined> {
+    return this.claimStore().get(issueNumber);
+  }
+
+  /**
+   * Take an issue for an agent, arbitrated by the registry's compare-and-swap:
+   * of several concurrent callers exactly one is `acquired`, the rest get the
+   * holder back. Idempotent for the holder.
+   */
+  async acquireIssueClaim(claim: IssueClaim): Promise<ClaimAcquisition> {
+    return this.claimStore().acquire(claim);
+  }
+
+  /**
+   * Drop an issue claim; with `holders`, only when one of them holds it.
+   * @returns the claim that was dropped, or `undefined` when none was.
+   */
+  async releaseIssueClaim(
+    issueNumber: number,
+    holders?: readonly string[]
+  ): Promise<IssueClaim | undefined> {
+    return this.claimStore().release(issueNumber, holders);
   }
 
   /**

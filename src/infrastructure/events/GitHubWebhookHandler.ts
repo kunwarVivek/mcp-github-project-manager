@@ -19,6 +19,8 @@ export interface GitHubWebhookPayload {
     project_node_id?: string;
     [key: string]: unknown;
   };
+  /** `projects_v2_item.edited`: which field changed, from what to what. */
+  changes?: { field_value?: Record<string, unknown>; [key: string]: unknown };
   milestone?: WebhookResource;
   issue?: WebhookResource;
   pull_request?: WebhookResource;
@@ -64,6 +66,11 @@ export interface ResourceEvent {
   repo?: string;
 }
 
+/**
+ * `success` is false only when conversion threw (`errors` says why). A delivery that
+ * maps to no resource event (`ping`, `push`, an unhandled type) is a successful
+ * no-op: `success: true, skipped: true, reason`.
+ */
 export interface WebhookProcessingResult {
   success: boolean;
   events: ResourceEvent[];
@@ -72,10 +79,43 @@ export interface WebhookProcessingResult {
   reason?: string;
 }
 
+/** The repository issue or pull request behind a Projects v2 content node. */
+export interface ContentRef {
+  /** `owner/repo` */
+  repo: string;
+  number: number;
+  kind: "issue" | "pull_request";
+}
+
+/** Resolves a Projects v2 `content_node_id` to its issue/PR; `undefined` when unknown (a draft issue). */
+export type ContentRefResolver = (nodeId: string) => Promise<ContentRef | undefined>;
+
+/** `{ field, from, to }` of a `projects_v2_item.edited` payload's `changes.field_value`. */
+function fieldChangeOf(
+  changes: GitHubWebhookPayload["changes"]
+): { field: string; type?: string; from?: unknown; to?: unknown } | undefined {
+  const value = changes?.field_value;
+  if (!value || typeof value.field_name !== "string") return undefined;
+  const shown = (v: unknown): unknown => {
+    if (v && typeof v === "object") {
+      const named = v as { name?: unknown; title?: unknown };
+      return named.name ?? named.title ?? v;
+    }
+    return v;
+  };
+  return {
+    field: value.field_name,
+    ...(typeof value.field_type === "string" ? { type: value.field_type } : {}),
+    ...("from" in value ? { from: shown(value.from) } : {}),
+    ...("to" in value ? { to: shown(value.to) } : {}),
+  };
+}
+
 export class GitHubWebhookHandler {
   private readonly logger: ILogger;
   private readonly webhookSecret: string;
   private readonly allowUnsigned: boolean;
+  private contentResolver?: ContentRefResolver;
 
   constructor(
     webhookSecret?: string,
@@ -85,6 +125,11 @@ export class GitHubWebhookHandler {
     this.webhookSecret = webhookSecret || WEBHOOK_SECRET;
     this.allowUnsigned = allowUnsigned;
     this.logger = logger ?? Logger.getInstance();
+  }
+
+  /** Lets Projects v2 item events name the issue/PR (`owner/repo#N`) instead of a node id. */
+  setContentRefResolver(resolver: ContentRefResolver | undefined): void {
+    this.contentResolver = resolver;
   }
 
   /**
@@ -159,7 +204,11 @@ export class GitHubWebhookHandler {
 
       if (resourceEvents.length === 0) {
         result.skipped = true;
-        result.reason = `No relevant resource events found for webhook type: ${event.type}`;
+        result.success = true;
+        result.reason =
+          event.type === "ping"
+            ? "ping acknowledged"
+            : `No relevant resource events found for webhook type: ${event.type}`;
         this.logger.debug(result.reason);
         return result;
       }
@@ -238,9 +287,10 @@ export class GitHubWebhookHandler {
    */
   private envelope(
     webhook: WebhookEvent,
-    subject: string | undefined
+    subject: string | undefined,
+    repoOverride?: string
   ): Pick<ResourceEvent, "kind" | "subject" | "repo"> {
-    const repo = webhook.payload.repository?.full_name;
+    const repo = repoOverride ?? webhook.payload.repository?.full_name;
     const out: Pick<ResourceEvent, "kind" | "subject" | "repo"> = {
       kind: `${webhook.type}.${webhook.payload.action ?? "unknown"}`,
     };
@@ -258,6 +308,30 @@ export class GitHubWebhookHandler {
 
   private numberOf(resource: WebhookResource | undefined): unknown {
     return resource?.number;
+  }
+
+  /**
+   * Stable resource id of an issue or pull request: `owner/repo#12`, the same ref
+   * `subject` and the insight layer use. The numeric GitHub id (unstable across
+   * transfers, unknown to agents) rides in metadata. Falls back to the GitHub id
+   * when the payload names no repository or number.
+   */
+  private resourceRef(webhook: WebhookEvent, resource: WebhookResource): string {
+    const repo = webhook.payload.repository?.full_name;
+    const number = resource.number;
+    return repo && (typeof number === "number" || typeof number === "string")
+      ? `${repo}#${number}`
+      : resource.id.toString();
+  }
+
+  private async resolveContent(nodeId: string): Promise<ContentRef | undefined> {
+    if (!this.contentResolver) return undefined;
+    try {
+      return await this.contentResolver(nodeId);
+    } catch (error) {
+      this.logger.warn(`Could not resolve project item content ${nodeId}:`, error);
+      return undefined;
+    }
   }
 
   /**
@@ -309,23 +383,38 @@ export class GitHubWebhookHandler {
       return [];
     }
 
+    const ref = await this.resolveContent(item.content_node_id);
+    const refText = ref ? `${ref.repo}#${ref.number}` : undefined;
+    const isPullRequest = ref ? ref.kind === "pull_request" : item.content_type === "PullRequest";
+    const change = fieldChangeOf(webhook.payload.changes);
+
     return [
       {
         id: `${webhook.id}-issue-${item.content_node_id}`,
         type: eventType,
-        resourceType: ResourceType.ISSUE,
-        resourceId: item.content_node_id,
+        resourceType: isPullRequest ? ResourceType.PULL_REQUEST : ResourceType.ISSUE,
+        resourceId: refText ?? item.content_node_id,
         timestamp: webhook.timestamp,
         data: item,
         source: "github",
         ...this.envelope(
           webhook,
-          `project/${item.project_node_id ?? "unknown"}/${item.content_node_id}`
+          refText ?? `project/${item.project_node_id ?? "unknown"}/${item.content_node_id}`,
+          ref?.repo
         ),
         metadata: {
           action,
           contentType: item.content_type,
           projectId: item.project_node_id,
+          contentNodeId: item.content_node_id,
+          ...(change
+            ? {
+                field: change.field,
+                ...(change.type ? { fieldType: change.type } : {}),
+                ...("from" in change ? { from: change.from } : {}),
+                ...("to" in change ? { to: change.to } : {}),
+              }
+            : {}),
           webhookId: webhook.id,
           delivery: webhook.delivery,
         },
@@ -391,13 +480,14 @@ export class GitHubWebhookHandler {
         id: `${webhook.id}-issue-${issue.id}`,
         type: eventType,
         resourceType: ResourceType.ISSUE,
-        resourceId: issue.id.toString(),
+        resourceId: this.resourceRef(webhook, issue),
         timestamp: webhook.timestamp,
         data: issue,
         source: "github",
         ...this.envelope(webhook, this.issueSubject(webhook, issue.number)),
         metadata: {
           action,
+          githubId: issue.id,
           webhookId: webhook.id,
           delivery: webhook.delivery,
         },
@@ -424,8 +514,8 @@ export class GitHubWebhookHandler {
       {
         id: `${webhook.id}-pr-${pull_request.id}`,
         type: eventType,
-        resourceType: ResourceType.ISSUE, // PRs are treated as issues in project management
-        resourceId: pull_request.id.toString(),
+        resourceType: ResourceType.PULL_REQUEST,
+        resourceId: this.resourceRef(webhook, pull_request),
         timestamp: webhook.timestamp,
         data: pull_request,
         source: "github",
@@ -433,6 +523,8 @@ export class GitHubWebhookHandler {
         metadata: {
           action,
           isPullRequest: true,
+          githubId: pull_request.id,
+          ...(typeof pull_request.merged === "boolean" ? { merged: pull_request.merged } : {}),
           webhookId: webhook.id,
           delivery: webhook.delivery,
         },
@@ -453,8 +545,8 @@ export class GitHubWebhookHandler {
       {
         id: `${webhook.id}-review-${review.id}`,
         type: eventType,
-        resourceType: ResourceType.ISSUE,
-        resourceId: pull_request.id.toString(),
+        resourceType: ResourceType.PULL_REQUEST,
+        resourceId: this.resourceRef(webhook, pull_request),
         timestamp: webhook.timestamp,
         data: review,
         source: "github",
@@ -462,6 +554,7 @@ export class GitHubWebhookHandler {
         metadata: {
           action,
           isPullRequest: true,
+          githubId: pull_request.id,
           reviewState: review.state,
           webhookId: webhook.id,
           delivery: webhook.delivery,
@@ -526,7 +619,7 @@ export class GitHubWebhookHandler {
         id: `${webhook.id}-sub-issues-${anchor.id}-${sub_issue?.id ?? ""}`,
         type: "updated",
         resourceType: ResourceType.ISSUE,
-        resourceId: anchor.id.toString(),
+        resourceId: this.resourceRef(webhook, anchor),
         timestamp: webhook.timestamp,
         data: { parent_issue, sub_issue },
         source: "github",
@@ -549,7 +642,7 @@ export class GitHubWebhookHandler {
         id: `${webhook.id}-issue-dependencies-${blocked.id}-${blocking_issue?.id ?? ""}`,
         type: "updated",
         resourceType: ResourceType.RELATIONSHIP,
-        resourceId: blocked.id.toString(),
+        resourceId: this.resourceRef(webhook, blocked),
         timestamp: webhook.timestamp,
         data: { blocked_issue: blocked, blocking_issue },
         source: "github",
@@ -610,7 +703,11 @@ export class GitHubWebhookHandler {
     delivery: string
   ): WebhookEvent {
     return {
-      id: `webhook-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+      // One delivery, one id: a redelivery (same X-GitHub-Delivery) produces the same event ids,
+      // which the store treats as already stored.
+      id: delivery
+        ? `webhook-${delivery}`
+        : `webhook-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
       type: eventType,
       timestamp: new Date().toISOString(),
       payload,

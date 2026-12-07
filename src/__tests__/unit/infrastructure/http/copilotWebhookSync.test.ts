@@ -42,9 +42,12 @@ const pullRequest = (
 describe("Copilot webhook-driven sync", () => {
   beforeAll(() => {
     nock.enableNetConnect((host) => host.startsWith("127.0.0.1:") || host.startsWith("localhost:"));
+    // The webhook route admits only the configured repository and the allow-list.
+    vi.stubEnv("GITHUB_REPO_ALLOWLIST", "acme/*");
   });
   afterAll(() => {
     nock.disableNetConnect();
+    vi.unstubAllEnvs();
   });
 
   const servers: HttpServer[] = [];

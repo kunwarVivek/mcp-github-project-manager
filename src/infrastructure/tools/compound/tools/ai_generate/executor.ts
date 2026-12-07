@@ -29,6 +29,7 @@ import { type AiGenerateArgs, aiGenerateTool } from "./schema";
 
 const getMaterializationService = memoOnPMS((pms) => new TaskMaterializationService(pms));
 const getPRDStore = memoOnPMS((pms) => new PRDStore(pms));
+const getSubIssues = memoOnPMS((pms) => pms.subIssues);
 const getPRDService = memoOnPMS(
   (pms) => new PRDGenerationService(AIServiceFactory.getInstance(), pms)
 );
@@ -113,15 +114,26 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
     case "get_prd":
       return guarded(`prd:${args.prd}`, async (): Promise<ActionOutcome<StoredPRD>> => {
         const stored = await getPRDStore().read(args.prd);
-        return okOutcome(stored, {
-          nextActions: [
-            nextAction(
-              aiGenerateTool,
-              { action: "generate_tasks", prd: stored.issueNumber },
-              `Plan the tasks of PRD #${stored.issueNumber}`
-            ),
-          ],
-        });
+        // The PRD's tasks are its sub-issues (materialize_tasks links each one).
+        const subIssues = await getSubIssues().listSubIssues(Number(stored.issueNumber), 100);
+        const tasks = subIssues.subIssues.map(({ number, title, state, url }) => ({
+          issueNumber: String(number),
+          title,
+          state,
+          url,
+        }));
+        return okOutcome(
+          { ...stored, tasks, taskSummary: subIssues.summary },
+          {
+            nextActions: [
+              nextAction(
+                aiGenerateTool,
+                { action: "generate_tasks", prd: stored.issueNumber },
+                `Plan the tasks of PRD #${stored.issueNumber}`
+              ),
+            ],
+          }
+        );
       });
 
     case "revise_prd":
@@ -165,7 +177,28 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
           maxTasks: args.maxTasks,
           includeSubtasks: args.includeSubtasks,
         });
-        return { source: prdHeader(source), tasks, meta };
+        // The plan is not stored anywhere: the next step is materializing exactly these tasks.
+        const projectId = args.projectId;
+        return {
+          source: prdHeader(source),
+          tasks,
+          meta,
+          nextActions: [
+            nextAction(
+              aiGenerateTool,
+              {
+                action: "materialize_tasks",
+                projectId: projectId ?? "<PROJECT_NODE_ID>",
+                prd: source.issueNumber,
+                tasks: tasks as never,
+                dryRun: true,
+              },
+              projectId
+                ? `Preview the issues, milestones and sprints for PRD #${source.issueNumber}'s plan, then repeat with dryRun: false to create them`
+                : `Preview the issues for PRD #${source.issueNumber}'s plan: replace <PROJECT_NODE_ID> with the project's node id (manage_project list), then repeat with dryRun: false to create them`
+            ),
+          ],
+        };
       });
 
     case "add_feature": {
@@ -233,6 +266,7 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
           labelPrefix: args.labelPrefix,
           addToProject: args.addToProject,
           prdContent,
+          prd: args.prd,
           dryRun: args.dryRun,
         });
         const failures: ActionFailure[] = [

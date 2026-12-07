@@ -10,7 +10,7 @@ import type { Sprint, SprintIssueFailure, SprintItem } from "../../../../../doma
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
-import { repoScopeOf } from "../../shared/repo-scope";
+import { type RepoScope, repoScopeArgs, repoScopeOf } from "../../shared/repo-scope";
 import { getPMS } from "../../shared/services";
 import { type ManageSprintsArgs, manageSprintsTool, sprintMetricsNextAction } from "./schema";
 
@@ -38,7 +38,7 @@ export function executeManageSprints(args: ManageSprintsArgs): Promise<unknown> 
 }
 
 async function dispatchManageSprints(args: ManageSprintsArgs): Promise<unknown> {
-  const svc = getPMS().sprints;
+  const svc = getPMS(repoScopeOf(args)).sprints;
 
   switch (args.action) {
     case "create":
@@ -93,20 +93,41 @@ async function dispatchManageSprints(args: ManageSprintsArgs): Promise<unknown> 
 
 /** A sprint that was created, with the issues that could not be assigned to it (if any). */
 function createdSprintOutcome(
-  created: Sprint & { failedIssues?: SprintIssueFailure[] },
-  projectId: string
+  created: Sprint & { failedIssues?: SprintIssueFailure[]; goalFailure?: string },
+  projectId: string,
+  goal?: string,
+  scope: RepoScope = {}
 ): ActionOutcome<Sprint> {
   const { failedIssues = [], ...sprint } = created;
   const metrics = sprintMetricsNextAction(
     projectId,
     sprint.id,
-    `Check progress of the new sprint '${sprint.title}'`
+    `Check progress of the new sprint '${sprint.title}'`,
+    scope
   );
-  if (failedIssues.length === 0) return okOutcome(sprint, { nextActions: [metrics] });
-  return failedOutcome("PARTIAL_FAILURE", {
-    data: sprint,
-    failures: toFailures(failedIssues),
-    nextActions: [
+  if (failedIssues.length === 0 && sprint.goalFailure === undefined) {
+    return okOutcome(sprint, { nextActions: [metrics] });
+  }
+  const failures = toFailures(failedIssues);
+  const nextActions = [];
+  if (sprint.goalFailure !== undefined) {
+    failures.push({ target: "goal", reason: sprint.goalFailure });
+    nextActions.push(
+      nextAction(
+        manageSprintsTool,
+        {
+          action: "update",
+          projectId,
+          sprintId: sprint.id,
+          description: goal ?? "",
+          ...repoScopeArgs(scope),
+        },
+        `Sprint '${sprint.title}' was created but its goal was not saved; save the goal again`
+      )
+    );
+  }
+  if (failedIssues.length > 0) {
+    nextActions.push(
       nextAction(
         manageSprintsTool,
         {
@@ -114,11 +135,13 @@ function createdSprintOutcome(
           projectId,
           sprintId: sprint.id,
           issueIds: failedIssues.map((f) => f.issue),
+          ...repoScopeArgs(scope),
         },
         `Sprint '${sprint.title}' was created; retry the ${failedIssues.length} issue(s) that could not be assigned`
-      ),
-    ],
-  });
+      )
+    );
+  }
+  return failedOutcome("PARTIAL_FAILURE", { data: sprint, failures, nextActions });
 }
 
 async function createSprint(
@@ -132,15 +155,16 @@ async function createSprint(
     issueIds: args.issueIds,
     projectId: args.projectId,
   });
-  return createdSprintOutcome(created, args.projectId);
+  return createdSprintOutcome(created, args.projectId, args.description, repoScopeOf(args));
 }
 
 async function planSprint(args: Args<"plan">): Promise<ActionOutcome<Sprint>> {
   const { sprint } = args;
+  const goal = args.description ?? sprint.goals.join("\n");
   const planned = await getPMS(repoScopeOf(args)).sprints.planSprint({
     sprint: {
       title: sprint.title,
-      description: args.description ?? sprint.goals.join("\n"),
+      description: goal,
       startDate: sprint.startDate,
       endDate: sprint.endDate,
       status: ResourceStatus.PLANNED,
@@ -149,11 +173,14 @@ async function planSprint(args: Args<"plan">): Promise<ActionOutcome<Sprint>> {
     issueIds: (args.issueIds ?? []).map(Number),
     projectId: args.projectId,
   });
-  return createdSprintOutcome(planned, args.projectId);
+  return createdSprintOutcome(planned, args.projectId, goal, repoScopeOf(args));
 }
 
 async function currentSprint(args: Args<"get_current">): Promise<ActionOutcome<Sprint>> {
-  const current = await getPMS().sprints.getCurrentSprint(args.includeIssues, args.projectId);
+  const current = await getPMS(repoScopeOf(args)).sprints.getCurrentSprint(
+    args.includeIssues,
+    args.projectId
+  );
   if (current === null) {
     return failedOutcome("NO_ACTIVE_SPRINT", {
       nextActions: [
@@ -167,25 +194,32 @@ async function currentSprint(args: Args<"get_current">): Promise<ActionOutcome<S
   }
   return okOutcome(current, {
     nextActions: [
-      sprintMetricsNextAction(args.projectId, current.id, `Progress of '${current.title}'`),
+      sprintMetricsNextAction(
+        args.projectId,
+        current.id,
+        `Progress of '${current.title}'`,
+        repoScopeOf(args)
+      ),
     ],
   });
 }
 
 async function updateSprint(args: Args<"update">): Promise<ActionOutcome<Sprint>> {
   const { title, description, startDate, endDate, status } = args;
+  const scope = repoScopeOf(args);
   if ([title, description, startDate, endDate, status].every((v) => v === undefined)) {
     return failedOutcome("NO_CHANGES", {
       nextActions: [
         sprintMetricsNextAction(
           args.projectId,
           args.sprintId,
-          "Nothing to change; read the sprint"
+          "Nothing to change; read the sprint",
+          scope
         ),
       ],
     });
   }
-  const updated = await getPMS().sprints.updateSprint({
+  const updated = await getPMS(scope).sprints.updateSprint({
     sprintId: args.sprintId,
     title,
     description,
@@ -194,11 +228,30 @@ async function updateSprint(args: Args<"update">): Promise<ActionOutcome<Sprint>
     status,
     projectId: args.projectId,
   });
-  return okOutcome(updated, {
-    nextActions: [
-      sprintMetricsNextAction(args.projectId, args.sprintId, "Confirm the updated sprint"),
-    ],
-  });
+  const nextActions = [
+    sprintMetricsNextAction(args.projectId, args.sprintId, "Confirm the updated sprint", scope),
+  ];
+  const { goalFailure, ...sprint } = updated;
+  if (goalFailure !== undefined) {
+    return failedOutcome("GOAL_NOT_SAVED", {
+      data: sprint,
+      failures: [{ target: "goal", reason: goalFailure }],
+      nextActions: [
+        nextAction(
+          manageSprintsTool,
+          {
+            action: "update",
+            projectId: args.projectId,
+            sprintId: args.sprintId,
+            description: description ?? "",
+            ...repoScopeArgs(scope),
+          },
+          "The sprint's other fields were saved but its goal was not; save the goal again"
+        ),
+      ],
+    });
+  }
+  return okOutcome(sprint, { nextActions });
 }
 
 async function assignIssues(
@@ -219,7 +272,8 @@ async function assignIssues(
       sprintMetricsNextAction(
         args.projectId,
         args.sprintId,
-        mode === "add" ? "See the sprint's new totals" : "See the sprint's remaining scope"
+        mode === "add" ? "See the sprint's new totals" : "See the sprint's remaining scope",
+        repoScopeOf(args)
       ),
     ]
   );
@@ -227,18 +281,19 @@ async function assignIssues(
 
 async function deleteSprint(args: Args<"delete">) {
   const { projectId, sprintId } = args;
-  const svc = getPMS().sprints;
+  const scope = repoScopeArgs(repoScopeOf(args));
+  const svc = getPMS(repoScopeOf(args)).sprints;
   if (args.dryRun !== true && args.confirm !== true) {
     return failedOutcome("CONFIRMATION_REQUIRED", {
       nextActions: [
         nextAction(
           manageSprintsTool,
-          { action: "delete", projectId, sprintId, dryRun: true },
+          { action: "delete", projectId, sprintId, dryRun: true, ...scope },
           "Preview which items would lose the sprint"
         ),
         nextAction(
           manageSprintsTool,
-          { action: "delete", projectId, sprintId, confirm: true },
+          { action: "delete", projectId, sprintId, confirm: true, ...scope },
           "Delete the sprint for good (irreversible)"
         ),
       ],
@@ -250,14 +305,14 @@ async function deleteSprint(args: Args<"delete">) {
       ? [
           nextAction(
             manageSprintsTool,
-            { action: "delete", projectId, sprintId, confirm: true },
+            { action: "delete", projectId, sprintId, confirm: true, ...scope },
             `Delete '${deletion.title}' (clears ${deletion.assignedItems} item(s))`
           ),
         ]
       : [
           nextAction(
             manageSprintsTool,
-            { action: "list", projectId },
+            { action: "list", projectId, ...scope },
             "List the remaining sprints"
           ),
         ],

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { ActionEffect } from "./contract/actions";
-import { RepoAllowListSchema } from "./repo-ref";
 
 /** `tool.action` or `tool.*`. */
 const DenyPatternSchema = z
@@ -60,13 +59,33 @@ export function staleMinutesFor(policy: StalePolicy, role: string | undefined): 
   return policy.perRole[role] ?? policy.defaultMinutes;
 }
 
-/** Persisted as JSON on the `agent-registry` orphan branch (sha compare-and-swap). */
+/**
+ * Work-loop gates. `requireReview`: a task completes only through an approved
+ * review. `requireLinkedPr`: a work product must reference a PR that links the
+ * issue (closing keyword), unless the submitter states why there is no PR.
+ */
+export const WorkLoopPolicySchema = z.object({
+  requireReview: z.boolean().default(true),
+  requireLinkedPr: z.boolean().default(true),
+});
+export type WorkLoopPolicy = z.infer<typeof WorkLoopPolicySchema>;
+
+export const DEFAULT_WORK_LOOP_POLICY: WorkLoopPolicy = {
+  requireReview: true,
+  requireLinkedPr: true,
+};
+
+/**
+ * Team process policy, persisted as JSON on the `agent-registry` orphan branch
+ * (sha compare-and-swap) and editable through the tool surface. Operator
+ * security settings (read-only mode, deny-list, repo allow-list) are NOT here:
+ * they come from the environment so no caller can widen them.
+ */
 export const OpsPolicyDocumentSchema = z.object({
   version: z.literal(1),
   updatedAt: z.iso.datetime({ offset: true }),
-  actionPolicy: ActionPolicySchema,
   stale: StalePolicySchema,
-  repoAllowList: RepoAllowListSchema.default([]),
+  workLoop: WorkLoopPolicySchema.default(DEFAULT_WORK_LOOP_POLICY),
 });
 export type OpsPolicyDocument = z.infer<typeof OpsPolicyDocumentSchema>;
 
@@ -74,8 +93,68 @@ export function defaultOpsPolicyDocument(now: Date): OpsPolicyDocument {
   return {
     version: 1,
     updatedAt: now.toISOString(),
-    actionPolicy: { ...DEFAULT_ACTION_POLICY },
     stale: { ...DEFAULT_STALE_POLICY },
-    repoAllowList: [],
+    workLoop: { ...DEFAULT_WORK_LOOP_POLICY },
   };
+}
+
+/** The effective team policy: the registry document, or the defaults when none is stored. */
+export interface OpsPolicyProvider {
+  get(): Promise<OpsPolicyDocument>;
+}
+
+/**
+ * A partial change to the team policy. Only the named fields change: omitted
+ * fields keep their stored value. `stale.perRole` merges by role; a role set to
+ * `null` drops its override (it falls back to `defaultMinutes`).
+ */
+export const StalePolicyPatchSchema = z.strictObject({
+  defaultMinutes: z.number().positive().optional(),
+  perRole: z.record(z.string().min(1), z.number().positive().nullable()).optional(),
+});
+export const WorkLoopPolicyPatchSchema = z.strictObject({
+  requireReview: z.boolean().optional(),
+  requireLinkedPr: z.boolean().optional(),
+});
+export const OpsPolicyPatchSchema = z
+  .strictObject({
+    stale: StalePolicyPatchSchema.optional(),
+    workLoop: WorkLoopPolicyPatchSchema.optional(),
+  })
+  .refine(
+    (patch) =>
+      patch.stale?.defaultMinutes !== undefined ||
+      Object.keys(patch.stale?.perRole ?? {}).length > 0 ||
+      patch.workLoop?.requireReview !== undefined ||
+      patch.workLoop?.requireLinkedPr !== undefined,
+    { message: "the patch changes nothing: set at least one of stale.* or workLoop.*" }
+  );
+export type OpsPolicyPatch = z.infer<typeof OpsPolicyPatchSchema>;
+
+/** The document with `patch` applied; pure. `updatedAt` moves only when something changed. */
+export function applyOpsPolicyPatch(
+  document: OpsPolicyDocument,
+  patch: OpsPolicyPatch,
+  now: Date
+): OpsPolicyDocument {
+  const perRole = { ...document.stale.perRole };
+  for (const [role, minutes] of Object.entries(patch.stale?.perRole ?? {})) {
+    if (minutes === null) delete perRole[role];
+    else perRole[role] = minutes;
+  }
+  const next: OpsPolicyDocument = {
+    version: 1,
+    updatedAt: document.updatedAt,
+    stale: {
+      defaultMinutes: patch.stale?.defaultMinutes ?? document.stale.defaultMinutes,
+      perRole,
+    },
+    workLoop: {
+      requireReview: patch.workLoop?.requireReview ?? document.workLoop.requireReview,
+      requireLinkedPr: patch.workLoop?.requireLinkedPr ?? document.workLoop.requireLinkedPr,
+    },
+  };
+  const changed =
+    JSON.stringify({ ...next, updatedAt: "" }) !== JSON.stringify({ ...document, updatedAt: "" });
+  return changed ? { ...next, updatedAt: now.toISOString() } : document;
 }

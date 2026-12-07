@@ -17,8 +17,8 @@ export interface EventSubscription {
   id: string;
   clientId: string;
   filters: EventFilter[];
-  transport: "sse" | "webhook" | "internal";
-  endpoint?: string;
+  /** `sse`: pushed to the client's /events/stream connection (matched by clientId). `internal`: in-process only. */
+  transport: "sse" | "internal";
   lastEventId?: string;
   createdAt: string;
   expiresAt?: string;
@@ -459,9 +459,6 @@ export class EventSubscriptionManager extends EventEmitter {
     switch (transport) {
       case "sse":
         this.emit("sseEvent", { subscriptions, event });
-        break;
-      case "webhook":
-        this.emit("webhookEvent", { subscriptions, event });
         break;
       case "internal":
         this.emit("internalEvent", { subscriptions, event });

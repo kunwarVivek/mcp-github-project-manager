@@ -23,13 +23,16 @@ export const INSIGHT_FAMILY_BY_TYPE = {
   blocked_chain: "flow_blockers",
   stalled_item: "flow_blockers",
   unowned_ready_work: "flow_blockers",
+  prd_unplanned: "flow_blockers",
   dependency_cycle: "flow_blockers",
   agent_stale: "agent_health",
   claim_without_progress: "agent_health",
   budget_burn_risk: "agent_health",
   budget_exhausted: "agent_health",
   agent_blocked: "agent_health",
+  review_pending: "review_quality",
   review_queue_aging: "review_quality",
+  pr_merged_unsettled: "review_quality",
   pr_ci_red: "review_quality",
   pr_stale: "review_quality",
   work_product_failing: "review_quality",
@@ -80,6 +83,11 @@ export type InsightForecast = z.infer<typeof InsightForecastSchema>;
 export const InsightAckSchema = z.object({
   insightId: z.string().min(1),
   by: z.string().min(1),
+  /**
+   * The role that acknowledged. An ack hides the insight for that role only; an entry
+   * without a role (state written before roles existed) still hides it for every role.
+   */
+  role: InsightRoleSchema.optional(),
   at: z.iso.datetime({ offset: true }),
   note: z.string().optional(),
   /** Score when acknowledged: the insight resurfaces if it worsens past this by the resurface delta. */
@@ -90,6 +98,8 @@ export type InsightAck = z.infer<typeof InsightAckSchema>;
 export const InsightSnoozeSchema = z.object({
   insightId: z.string().min(1),
   by: z.string().min(1),
+  /** The role that snoozed; see {@link InsightAckSchema}. Absent = hides for every role. */
+  role: InsightRoleSchema.optional(),
   at: z.iso.datetime({ offset: true }),
   until: z.iso.datetime({ offset: true }),
   note: z.string().optional(),
@@ -112,6 +122,11 @@ export const InsightSchema = z
     /** Other subjects collapsed into this insight by root-cause grouping. */
     relatedSubjects: z.array(InsightSubjectSchema).default([]),
     roles: z.array(InsightRoleSchema).min(1),
+    /**
+     * Registered agents this insight concerns (the claim holder, the agents drawing on an
+     * exhausted budget). A worker's digest is narrowed to the insights naming that worker.
+     */
+    agentIds: z.array(z.string().min(1)).optional(),
     /** Ranked, >= 1; each is a ready-to-send tool call. Insights never act on their own. */
     next: z.array(NextActionSchema).min(1),
     firstSeenAt: z.iso.datetime({ offset: true }),

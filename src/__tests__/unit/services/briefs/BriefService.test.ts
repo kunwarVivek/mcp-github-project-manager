@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SwarmAttentionBrief } from "../../../../domain/briefs";
 import { NextActionSchema } from "../../../../domain/contract/actions";
 import { ValidationError } from "../../../../domain/errors";
@@ -223,6 +223,23 @@ describe("BriefService.sprintHealth", () => {
     const behind = await service(sprintSnap(1)).sprintHealth("PVT_1");
     expect(behind.health.verdict).toBe("off_track");
     expect(behind.health.projectedSpill).toBeGreaterThan(0);
+  });
+
+  it("shows the sprint's stored goal, and says so when it cannot be read", async () => {
+    const goal = vi.fn(async (sprintId: string) =>
+      sprintId === "IT_1" ? "Ship checkout" : undefined
+    );
+    const withGoal = await service(sprintSnap(6), { sprintGoal: goal }).sprintHealth("PVT_1");
+    expect(goal).toHaveBeenCalledWith("IT_1", "PVT_1");
+    expect(withGoal.goal).toBe("Ship checkout");
+
+    const broken = await service(sprintSnap(6), {
+      sprintGoal: async () => {
+        throw new Error("rate limited");
+      },
+    }).sprintHealth("PVT_1");
+    expect(broken.goal).toBeUndefined();
+    expect(broken.caveats.join(" ")).toContain("sprint goal could not be read");
   });
 
   it("recommends cutting the lowest-priority unclaimed item when work will spill", async () => {
@@ -567,12 +584,13 @@ describe("BriefService.swarmAttention", () => {
   it("flags idle agents only while ready work waits, and counts the review queue", async () => {
     const withWork = snap({
       agents: [agent("idle", { lastHeartbeat: ago(60_000) })],
-      items: [item(1), item(2, { reviewState: "review", updatedAt: ago(90 * 60_000) })],
+      items: [item(1), item(2, { reviewState: "awaiting_review", updatedAt: ago(90 * 60_000) })],
     });
     const brief = await service(withWork).swarmAttention("PVT_1");
     expect(reasons(brief)).toEqual(["idle:idle_with_work_available"]);
     expect(brief.swarm.unclaimedReady).toBe(1);
-    expect(brief.swarm.reviewQueue).toEqual({ depth: 1, oldestMinutes: 90 });
+    expect(brief.swarm.reviewQueue).toMatchObject({ depth: 1, oldestMinutes: 90 });
+    expect(brief.swarm.reviewQueue.items.map((i) => i.taskId)).toEqual(["2"]);
     expectValidActions(brief.nextActions);
 
     const noWork = snap({ agents: [agent("idle", { lastHeartbeat: ago(60_000) })] });
@@ -627,5 +645,59 @@ describe("BriefService.fleetBudget", () => {
   it("recommends nothing when every budget is healthy", async () => {
     const s = snap({ agents: [agent("a", { budget: { used: 1, total: 100 } })] });
     expect((await service(s).fleetBudget("PVT_1")).nextActions).toEqual([]);
+  });
+});
+
+describe("swarm review queue", () => {
+  const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
+    id,
+    name: id,
+    status: "idle",
+    ...over,
+  });
+  it("lists every task awaiting review, longest wait first, each with a reviewer call that is valid against the tool schema", async () => {
+    const s = snap({
+      agents: [
+        agent("rev1", { role: "reviewer", status: "idle", lastHeartbeat: ago(60_000) }),
+        agent("w1", { status: "working", lastHeartbeat: ago(60_000) }),
+      ],
+      items: [
+        item(5, {
+          reviewState: "awaiting_review",
+          status: "In Review",
+          claimedBy: "w1",
+          updatedAt: ago(30 * 60_000),
+        }),
+        item(6, { reviewState: "awaiting_review", updatedAt: ago(5 * 60 * 60_000) }),
+        item(7, { status: "In Progress" }),
+      ],
+    });
+    const { swarm } = await service(s).swarmAttention("PVT_1");
+    expect(swarm.reviewQueue.depth).toBe(2);
+    expect(swarm.reviewQueue.items.map((i) => i.taskId)).toEqual(["6", "5"]);
+    const first = swarm.reviewQueue.items[0];
+    expect(first?.next.map((n) => (n.args as { action: string }).action)).toEqual([
+      "checkout_task",
+      "validate_work_product",
+      "approve_task",
+    ]);
+    expect(first?.next[2]?.args).toEqual({
+      action: "approve_task",
+      reviewerId: "rev1",
+      taskId: "6",
+    });
+    expectValidActions(swarm.reviewQueue.items.flatMap((i) => i.next));
+  });
+
+  it("never names the submitter as the reviewer, and asks to register one when nobody else can review", async () => {
+    const s = snap({
+      agents: [agent("rev1", { role: "reviewer", currentTaskId: "5", status: "working" })],
+      items: [item(5, { reviewState: "awaiting_review", claimedBy: "rev1" })],
+    });
+    const { swarm } = await service(s).swarmAttention("PVT_1");
+    const [only] = swarm.reviewQueue.items;
+    expect(only?.submittedBy).toBe("rev1");
+    expect(only?.next[0]?.args).toMatchObject({ action: "register", role: "reviewer" });
+    expectValidActions(only?.next ?? []);
   });
 });

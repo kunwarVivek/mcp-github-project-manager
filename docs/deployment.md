@@ -396,6 +396,10 @@ Required scopes if you use a Personal Access Token (one option among several):
 
 ## Production Considerations
 
+### Single-writer deployment
+
+Decision state (agent registry, claims, budgets, unpaid debits, insight state, team policy) lives on the `agent-registry` branch and in GitHub issues and project fields, so several server instances may share it. The **event history** and the **mutation audit log** are per-instance files (under the events storage directory): run one process per directory, because two writers would interleave a day's file and each instance sees only its own webhooks. See the [state-of-record map](architecture.md#state-of-record-map).
+
 ### Resource Limits
 
 The server is designed for single-user operation. For multi-user scenarios:

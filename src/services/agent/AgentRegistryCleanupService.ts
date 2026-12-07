@@ -9,6 +9,46 @@ import {
   staleThresholdMs,
 } from "./AgentStaleness";
 
+/** Issue state per number, for the numbers GitHub could resolve. */
+export type IssueStateLookup = (issueNumbers: number[]) => Promise<Map<number, "open" | "closed">>;
+
+/** `copilot-<issue number>`: the synthetic agent that holds a delegated issue's claim. */
+const COPILOT_AGENT_ID = /^copilot-(\d+)$/;
+
+/** Reads issue states through the REST API, a few at a time; an issue that cannot be read is left out. */
+export function restIssueStates(factory: {
+  getOctokit(): {
+    rest: {
+      issues: {
+        get(params: { owner: string; repo: string; issue_number: number }): Promise<{
+          data: { state: string };
+        }>;
+      };
+    };
+  };
+  getConfig(): { owner: string; repo: string };
+}): IssueStateLookup {
+  return async (issueNumbers) => {
+    const octokit = factory.getOctokit();
+    const { owner, repo } = factory.getConfig();
+    const states = new Map<number, "open" | "closed">();
+    await Promise.all(
+      issueNumbers.map(async (issue_number) => {
+        try {
+          const { data } = await octokit.rest.issues.get({ owner, repo, issue_number });
+          states.set(issue_number, data.state === "closed" ? "closed" : "open");
+        } catch (error) {
+          Logger.getInstance().warn("cleanup_registry: could not read issue state", {
+            issue: issue_number,
+            error,
+          });
+        }
+      })
+    );
+    return states;
+  };
+}
+
 export type CleanupSkipReason =
   /** The agent still holds a task claim: reclaim it first, or the board keeps a ghost claim. */
   | "holds_claim"
@@ -60,7 +100,9 @@ export interface CleanupRegistryResult {
  */
 export class AgentRegistryCleanupService {
   constructor(
-    private readonly store: Pick<AgentStore, "listAgents" | "getAgent" | "removeAgentCascade">
+    private readonly store: Pick<AgentStore, "listAgents" | "getAgent" | "removeAgentCascade">,
+    /** When given, `copilot-<n>` agents whose issue #n is closed are removed even if not stale. */
+    private readonly issueStates?: IssueStateLookup
   ) {}
 
   async cleanup(
@@ -80,7 +122,24 @@ export class AgentRegistryCleanupService {
       children.set(a.parentAgentId, list);
     }
 
-    const stale = (a: Agent) => isAgentStale(a, now, staleMs);
+    // A synthetic Copilot agent outlives its task when its removal failed: once its issue is
+    // closed it is dead whatever its heartbeat says.
+    const closedCopilot = new Set<string>();
+    if (this.issueStates) {
+      const numbers = agents
+        .map((a) => COPILOT_AGENT_ID.exec(a.id)?.[1])
+        .filter((n): n is string => n !== undefined)
+        .map(Number);
+      if (numbers.length > 0) {
+        const states = await this.issueStates(numbers);
+        for (const a of agents) {
+          const n = COPILOT_AGENT_ID.exec(a.id)?.[1];
+          if (n !== undefined && states.get(Number(n)) === "closed") closedCopilot.add(a.id);
+        }
+      }
+    }
+
+    const stale = (a: Agent) => isAgentStale(a, now, staleMs) || closedCopilot.has(a.id);
     const ownBlocker = (a: Agent): CleanupSkipReason | undefined => {
       if (a.currentTaskId) return "holds_claim";
       if (isBudgetExhausted(a)) return "budget_exhausted";

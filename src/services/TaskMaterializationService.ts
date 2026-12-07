@@ -21,6 +21,12 @@ export interface MaterializeTasksParams {
   labelPrefix?: string;
   addToProject?: boolean;
   prdContent?: string;
+  /**
+   * The stored PRD (issue number, digit string) these tasks come from. Every created issue
+   * names it in its body and becomes its sub-issue, and it scopes the idempotency key: two PRDs
+   * that share a task title get two issues, one each.
+   */
+  prd?: string;
   /** Return the plan (phases, issues that would be created or reused) and write nothing. */
   dryRun?: boolean;
 }
@@ -84,12 +90,20 @@ const PHASE_NAMES = [
 
 /**
  * Idempotency marker embedded in every materialized issue body. It is derived
- * from project + label prefix + normalized title, so re-running the same plan
- * finds the issue it created before and reuses it.
+ * from project + label prefix + normalized title (+ the PRD when the tasks belong to one),
+ * so re-running the same plan finds the issue it created before and reuses it, while the
+ * same title under another PRD is a different task.
  */
-export function materializeKey(projectId: string, labelPrefix: string, title: string): string {
+export function materializeKey(
+  projectId: string,
+  labelPrefix: string,
+  title: string,
+  prd?: string
+): string {
   return createHash("sha1")
-    .update(`${projectId}\n${labelPrefix}\n${title.trim().toLowerCase()}`)
+    .update(
+      `${projectId}\n${labelPrefix}\n${title.trim().toLowerCase()}${prd ? `\nprd:${prd}` : ""}`
+    )
     .digest("hex")
     .slice(0, 16);
 }
@@ -124,7 +138,7 @@ export class TaskMaterializationService {
   constructor(private readonly pms: ProjectManagementService) {}
 
   async materialize(args: MaterializeTasksParams): Promise<MaterializeResult> {
-    const { tasks, projectId, labelPrefix = "ai-generated", prdContent } = args;
+    const { tasks, projectId, labelPrefix = "ai-generated", prdContent, prd } = args;
     const dryRun = args.dryRun === true;
 
     if (!projectId) {
@@ -202,7 +216,7 @@ export class TaskMaterializationService {
       for (const taskId of phaseTaskIds) {
         const task = taskMap.get(taskId);
         if (!task) continue;
-        const existing = existingByKey.get(materializeKey(projectId, labelPrefix, task.title));
+        const existing = existingByKey.get(materializeKey(projectId, labelPrefix, task.title, prd));
         plan.push({
           taskId,
           title: task.title,
@@ -348,7 +362,7 @@ export class TaskMaterializationService {
         const task = taskMap.get(taskId);
         if (!task) continue;
 
-        const key = materializeKey(projectId, labelPrefix, task.title);
+        const key = materializeKey(projectId, labelPrefix, task.title, prd);
         const existing = existingByKey.get(key);
         if (existing) {
           skipped.push({ title: task.title, issueNumber: existing.number });
@@ -365,6 +379,7 @@ export class TaskMaterializationService {
             prdSections,
             labelPrefix,
             key,
+            prd,
           });
 
           const labels = labelsForTask(task, labelPrefix, phaseIdx);
@@ -390,6 +405,18 @@ export class TaskMaterializationService {
               errors.push({
                 title: task.title,
                 error: `Issue #${issue.number} created but project-add failed: ${addErr instanceof Error ? addErr.message : String(addErr)}`,
+              });
+            }
+          }
+
+          // The PRD owns its tasks: link the issue as its sub-issue so the PRD lists them.
+          if (prd) {
+            try {
+              await svc.subIssues.addSubIssue(Number(prd), issue.number);
+            } catch (linkErr) {
+              errors.push({
+                title: task.title,
+                error: `Issue #${issue.number} created but linking it as a sub-issue of PRD #${prd} failed: ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`,
               });
             }
           }
@@ -428,6 +455,7 @@ export class TaskMaterializationService {
       existingByKey,
       projectId,
       labelPrefix,
+      prd,
       hasCycles: analysis.cycles.length > 0,
     });
 
@@ -455,13 +483,14 @@ export class TaskMaterializationService {
     existingByKey: Map<string, { id: string; number: number }>;
     projectId: string;
     labelPrefix: string;
+    prd?: string;
     hasCycles: boolean;
   }): Promise<MaterializeResult["dependencies"]> {
     const report = emptyDependencies();
     const issueOf = (taskId: string) => {
       const t = p.tasks.get(taskId);
       return t
-        ? p.existingByKey.get(materializeKey(p.projectId, p.labelPrefix, t.title))
+        ? p.existingByKey.get(materializeKey(p.projectId, p.labelPrefix, t.title, p.prd))
         : undefined;
     };
 
@@ -544,8 +573,10 @@ export class TaskMaterializationService {
     prdSections: Map<string, string> | null;
     labelPrefix: string;
     key: string;
+    prd?: string;
   }): string {
-    const { task, taskMap, phaseIdx, phaseName, phaseCount, prdSections, labelPrefix, key } = p;
+    const { task, taskMap, phaseIdx, phaseName, phaseCount, prdSections, labelPrefix, key, prd } =
+      p;
     const deps = (task.dependencies || []).map((d) => {
       const depTask = taskMap.get(d.id);
       return depTask
@@ -568,6 +599,7 @@ export class TaskMaterializationService {
           ];
 
     return [
+      ...(prd ? [`> Part of PRD #${prd}`, ""] : []),
       "## Deliverable",
       "",
       task.description,

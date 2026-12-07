@@ -2,6 +2,7 @@ import type { Insight } from "../../../domain/insights/types";
 import type { Detector } from "./policy";
 import {
   buildInsight,
+  claimHolder,
   daysSince,
   isAwaitingReview,
   isOpen,
@@ -11,12 +12,26 @@ import {
   minutesSince,
   prSubject,
   ratio,
+  reviewerAgentId,
   round,
   toolCall,
   topBy,
 } from "./support";
 
 const CI_RED = new Set(["failure", "error"]);
+
+/** The agents holding the issues a PR links: the workers this PR is about. */
+function prAgents(
+  snapshot: Parameters<Detector>[0],
+  pr: { linkedIssueNumbers: readonly number[] }
+): { agentIds?: string[] } {
+  const holders = new Set<string>();
+  for (const n of pr.linkedIssueNumbers) {
+    const holder = claimHolder(snapshot, n);
+    if (holder !== undefined) holders.add(holder);
+  }
+  return holders.size === 0 ? {} : { agentIds: [...holders] };
+}
 
 /** Items awaiting review whose linked PR has red CI: the submitted work does not validate. */
 function failingWorkItemNumbers(snapshot: Parameters<Detector>[0]): Set<number> {
@@ -32,6 +47,84 @@ function failingWorkItemNumbers(snapshot: Parameters<Detector>[0]): Set<number> 
   return out;
 }
 
+/**
+ * Work is waiting for a reviewer, however fresh: the reviewer's own entry point. The calls are
+ * the reviewer's (take the queue, judge the work, approve), unlike `review_queue_aging`, which
+ * speaks to whoever must staff the queue once the SLA is missed.
+ */
+export const detectReviewPending: Detector = (snapshot, policy, now) => {
+  const t = policy.thresholds;
+  const waiting = snapshot.items
+    .filter(isAwaitingReview)
+    .map((item) => ({ item, hours: minutesSince(item.updatedAt, now) / 60 }))
+    .sort((a, b) => b.hours - a.hours);
+  const [oldest] = waiting;
+  if (!oldest) return [];
+  const reviewer = reviewerAgentId(snapshot);
+  const taskId = String(oldest.item.number);
+  const next = [
+    reviewer === undefined
+      ? toolCall(
+          "agent_work",
+          { action: "register", name: "reviewer", role: "reviewer" },
+          "write",
+          "No reviewer agent is registered: register one, then check out the review queue with it"
+        )
+      : toolCall(
+          "agent_work",
+          {
+            action: "checkout_task",
+            agentId: reviewer,
+            projectId: snapshot.meta.projectId,
+            reviewQueue: true,
+          },
+          "write",
+          "Take the oldest submitted task from the review queue"
+        ),
+    toolCall(
+      "agent_work",
+      { action: "validate_work_product", taskId },
+      "read",
+      `Judge the work submitted for #${taskId} before deciding`
+    ),
+  ];
+  if (reviewer !== undefined) {
+    next.push(
+      toolCall(
+        "agent_work",
+        { action: "approve_task", reviewerId: reviewer, taskId },
+        "write",
+        `Approve #${taskId} once validation passes (reject_task with feedback otherwise)`
+      )
+    );
+  }
+  return [
+    buildInsight(
+      {
+        type: "review_pending",
+        subject: { kind: "project", ref: snapshot.meta.projectId, title: snapshot.meta.title },
+        impact: 0.4 + 0.6 * ratio(waiting.length, 5),
+        urgency: 0.4 + 0.6 * ratio(oldest.hours, t.reviewQueueHours),
+        confidence: 0.9 * itemsCompleteness(snapshot),
+        headline: `${waiting.length} task${waiting.length === 1 ? "" : "s"} awaiting review, oldest ${Math.floor(oldest.hours)}h`,
+        evidence: [
+          { metric: "awaiting_review", value: waiting.length },
+          {
+            metric: "oldest_wait_hours",
+            value: round(oldest.hours, 1),
+            threshold: t.reviewQueueHours,
+          },
+        ],
+        related: waiting.slice(0, 5).map((w) => issueSubject(w.item)),
+        roles: ["reviewer"],
+        next,
+      },
+      policy,
+      now
+    ),
+  ];
+};
+
 /** Work submitted for review has waited past the review SLA. */
 export const detectReviewQueueAging: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
@@ -44,6 +137,7 @@ export const detectReviewQueueAging: Detector = (snapshot, policy, now) => {
   const idleReviewers = snapshot.agents.filter(
     (a) => a.role === "reviewer" && a.status === "idle"
   ).length;
+  const reviewer = reviewerAgentId(snapshot);
   return [
     buildInsight(
       {
@@ -61,6 +155,24 @@ export const detectReviewQueueAging: Detector = (snapshot, policy, now) => {
         related: topBy(waiting, (w) => w.hours, 5).map((w) => issueSubject(w.item)),
         roles: ["reviewer", "em", "orchestrator"],
         next: [
+          reviewer === undefined
+            ? toolCall(
+                "agent_work",
+                { action: "register", name: "reviewer", role: "reviewer" },
+                "write",
+                "No reviewer agent is registered: register one to staff the queue"
+              )
+            : toolCall(
+                "agent_work",
+                {
+                  action: "checkout_task",
+                  agentId: reviewer,
+                  projectId: snapshot.meta.projectId,
+                  reviewQueue: true,
+                },
+                "write",
+                `Have ${reviewer} take the oldest submitted task from the review queue`
+              ),
           toolCall(
             "agent_manage",
             { action: "list", role: "reviewer", status: "idle" },
@@ -109,6 +221,7 @@ export const detectPrCiRed: Detector = (snapshot, policy, now) => {
           { metric: "hours_since_update", value: round(Math.max(0, ageHours), 1) },
         ],
         roles: ["worker", "reviewer", "em"],
+        ...prAgents(snapshot, pr),
         next: [
           toolCall(
             "manage_prs",
@@ -146,6 +259,7 @@ export const detectPrStale: Detector = (snapshot, policy, now) => {
           { metric: "review_decision", value: pr.reviewDecision },
         ],
         roles: ["reviewer", "worker", "em"],
+        ...prAgents(snapshot, pr),
         next: [
           toolCall(
             "manage_prs",
@@ -208,6 +322,7 @@ export const detectWorkProductFailing: Detector = (snapshot, policy, now) => {
         ],
         related: pr ? [prSubject(pr)] : [],
         roles: ["reviewer", "orchestrator", "worker"],
+        ...(agentId === undefined ? {} : { agentIds: [agentId] }),
         next,
       },
       policy,
@@ -246,7 +361,28 @@ export const detectRejectionLoop: Detector = (snapshot, policy, now) => {
             "manage_issues",
             { action: "list_comments", issueNumber: item.number },
             "read",
-            "Read the review comments; consider splitting the task (agent_manage decompose_task)"
+            "Read the review comments to see what keeps failing"
+          ),
+          toolCall(
+            "agent_manage",
+            {
+              action: "decompose_task",
+              projectId: snapshot.meta.projectId,
+              taskId: String(item.number),
+              subtasks: [
+                {
+                  title: `Core of #${item.number}: ${item.title}`,
+                  description: `The part of #${item.number} that already passes review.`,
+                },
+                {
+                  title: `Remainder of #${item.number}: ${item.title}`,
+                  description: `What reviewers keep rejecting in #${item.number}; address the review feedback.`,
+                },
+              ],
+              dryRun: true,
+            },
+            "read",
+            "Preview splitting the task into smaller pieces (edit the subtasks, then rerun without dryRun)"
           ),
         ],
       },

@@ -20,6 +20,7 @@ import { RateLimitError } from "../../../../../domain/errors";
 import type { ProjectSnapshot } from "../../../../../domain/insights/snapshot";
 import { emptyInsightState } from "../../../../../domain/insights/state";
 import type { InsightStateDocument } from "../../../../../domain/insights/types";
+import { defaultOpsPolicyDocument } from "../../../../../domain/policy";
 import { ResourceStatus } from "../../../../../domain/resource-types";
 import type { Milestone, Sprint } from "../../../../../domain/types";
 import { DashboardApi } from "../../../../../infrastructure/dashboard/DashboardApi";
@@ -226,6 +227,7 @@ describe("dashboard JSON API (/api/v1)", () => {
       },
       briefs: () => briefs,
       insights: () => insights,
+      opsPolicy: () => ({ get: async () => defaultOpsPolicyDocument(NOW) }),
       agents: () => queries,
       sprints: () => ({
         listSprintsPage: async ({ cursor, limit }) => {

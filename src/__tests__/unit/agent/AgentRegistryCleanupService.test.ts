@@ -43,6 +43,52 @@ function fakeStore(initial: Agent[]) {
   };
 }
 
+describe("AgentRegistryCleanupService: leaked Copilot agents", () => {
+  const fresh = { lastHeartbeat: undefined, registeredAt: new Date().toISOString() };
+  const states =
+    (closed: number[], open: number[] = []) =>
+    async () =>
+      new Map<number, "open" | "closed">([
+        ...closed.map((n) => [n, "closed"] as const),
+        ...open.map((n) => [n, "open"] as const),
+      ]);
+
+  it("removes copilot-<n> agents whose issue is closed, even though they never heartbeat", async () => {
+    const store = fakeStore([
+      agent("copilot-42", fresh),
+      agent("copilot-43", fresh),
+      agent("copilot-pr-7", fresh),
+    ]);
+
+    const result = await new AgentRegistryCleanupService(store, states([42], [43])).cleanup({
+      staleAfterMinutes: 30,
+    });
+
+    expect(result.removed.map((r) => r.id)).toEqual(["copilot-42"]);
+    expect([...store.agents.keys()].sort()).toEqual(["copilot-43", "copilot-pr-7"]);
+  });
+
+  it("keeps a copilot agent that still holds a claim on the closed issue", async () => {
+    const store = fakeStore([agent("copilot-42", { ...fresh, currentTaskId: "42" })]);
+
+    const result = await new AgentRegistryCleanupService(store, states([42])).cleanup({});
+
+    expect(store.agents.has("copilot-42")).toBe(true);
+    expect(result.skipped).toEqual([expect.objectContaining({ reason: "holds_claim" })]);
+  });
+
+  it("a dry run lists the leaked agent and removes nothing", async () => {
+    const store = fakeStore([agent("copilot-42", fresh)]);
+
+    const result = await new AgentRegistryCleanupService(store, states([42])).cleanup({
+      dryRun: true,
+    });
+
+    expect(result.wouldRemove).toBe(1);
+    expect(store.agents.has("copilot-42")).toBe(true);
+  });
+});
+
 describe("AgentRegistryCleanupService", () => {
   it("never removes an agent that still holds a claim, whatever its status", async () => {
     const store = fakeStore([

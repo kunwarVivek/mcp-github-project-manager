@@ -296,6 +296,11 @@ export class AguiHub {
       name: "domain_event",
       value: toCloudEvent(event),
     };
+    // The event says something changed on GitHub: the memoized snapshot predates it, so drop it
+    // before the debounced recompute, or the viewer would see the old state until the memo expires.
+    for (const projectId of new Set([...this.channels.values()].map((c) => c.projectId))) {
+      this.config.source.invalidate?.(projectId);
+    }
     for (const channel of this.channels.values()) {
       for (const connection of channel.connections) connection.send(custom);
       this.schedule(channel);

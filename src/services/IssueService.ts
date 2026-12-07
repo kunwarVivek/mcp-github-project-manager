@@ -26,6 +26,13 @@ import type {
   IssueComment,
 } from "../infrastructure/github/repositories/GitHubIssueCommentRepository";
 import type { GitHubIssueRepository } from "../infrastructure/github/repositories/GitHubIssueRepository";
+import {
+  currentIdempotencyScope,
+  IdempotencyConflictError,
+  type IdempotencyScope,
+  idempotencyMarker,
+  matchIdempotencyMarker,
+} from "../infrastructure/idempotency/IdempotencyStore";
 import { safeCall } from "./utils/safeCall";
 
 export type { DraftIssue, IssueComment };
@@ -99,13 +106,28 @@ export class IssueService {
     priority?: string;
     type?: string;
   }): Promise<{ issue: Issue; typeFailure?: string }> {
+    // An idempotent create (see IdempotencyStore) first looks for the issue an earlier call
+    // with this key made, so a retry after a restart or on another replica does not duplicate
+    // it; otherwise the issue is stamped with the key's hidden marker.
+    const scope = currentIdempotencyScope();
+    if (scope) {
+      const existing = await safeCall(() => this.findIssueByIdempotencyKey(scope));
+      // Outside safeCall: a key reused with other arguments is the caller's error, not a GitHub one.
+      if (existing === "conflict") throw new IdempotencyConflictError(scope.key);
+      if (existing) {
+        scope.recovered = true;
+        return { issue: existing };
+      }
+    }
     return safeCall(async () => {
       const labels = [...(data.labels ?? [])];
       if (data.priority) labels.push(`priority:${data.priority}`);
 
       const issueData: CreateIssue = {
         title: data.title,
-        description: data.description,
+        description: scope
+          ? `${data.description}\n\n${idempotencyMarker(scope)}`
+          : data.description,
         assignees: data.assignees || [],
         labels,
         milestoneId: data.milestoneId,
@@ -131,6 +153,39 @@ export class IssueService {
             : { ...issue, issueTypeName: applied.name, issueTypeId: applied.id },
       };
     });
+  }
+
+  /**
+   * The issue an earlier create with `scope.key` made, found by its hidden body marker among
+   * the repository's 200 most recently created issues. The same key on a different request
+   * is a conflict, exactly as for the in-memory store.
+   */
+  private async findIssueByIdempotencyKey(
+    scope: IdempotencyScope
+  ): Promise<Issue | "conflict" | undefined> {
+    const octokit = this.factory.getOctokit();
+    const { owner, repo } = this.factory.getConfig();
+    for (let page = 1; page <= 2; page++) {
+      const { data } = await octokit.rest.issues.listForRepo({
+        owner,
+        repo,
+        state: "all",
+        sort: "created",
+        direction: "desc",
+        per_page: 100,
+        page,
+      });
+      for (const item of data) {
+        if (item.pull_request) continue;
+        const match = matchIdempotencyMarker(item.body, scope);
+        if (match === "none") continue;
+        if (match === "different") return "conflict";
+        const issue = await this.issueRepo.findById(String(item.number));
+        if (issue) return issue;
+      }
+      if (data.length < 100) break;
+    }
+    return undefined;
   }
 
   /**

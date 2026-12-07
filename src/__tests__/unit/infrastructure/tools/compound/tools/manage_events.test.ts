@@ -166,15 +166,36 @@ describe("manage_events subscribe", () => {
     }
   });
 
-  it("refuses a webhook subscription that has nowhere to deliver", async () => {
-    const outcome = await executeManageEvents({
-      action: "subscribe",
-      clientId: "c1",
-      filters: [],
-      transport: "webhook",
-    } as never);
+  it("has no outbound webhook transport: the value and its endpoint are rejected by the schema", () => {
+    expect(
+      explainInvalidCall(manageEventsTool, {
+        action: "subscribe",
+        clientId: "c1",
+        transport: "webhook",
+        endpoint: "https://example.com/hook",
+      })
+    ).toBeDefined();
+    expect(
+      explainInvalidCall(manageEventsTool, {
+        action: "subscribe",
+        clientId: "c1",
+        endpoint: "https://example.com/hook",
+      })
+    ).toMatch(/'endpoint'/);
+  });
 
-    expect(outcome).toMatchObject({ ok: false, code: "ENDPOINT_REQUIRED" });
+  it("defaults to SSE, so a default subscription reaches the client's event stream", async () => {
+    const args = manageEventsTool.schema.parse({ action: "subscribe", clientId: "stream-client" });
+    const outcome = (await executeManageEvents(args)) as { data: { transport: string } };
+    expect(outcome.data.transport).toBe("sse");
+
+    const delivered: Array<{ subscriptions: Array<{ clientId: string }> }> = [];
+    (runtime.subs as EventSubscriptionManager).on("sseEvent", (e) => delivered.push(e));
+    await (runtime.subs as EventSubscriptionManager).notifySubscribers(event(1));
+
+    expect(delivered.map((d) => d.subscriptions.map((s) => s.clientId))).toEqual([
+      ["stream-client"],
+    ]);
   });
 });
 

@@ -31,7 +31,7 @@ const swarm = {
   agentsTotal: 3,
   healthy: 3,
   attention: [],
-  reviewQueue: { depth: 0 },
+  reviewQueue: { depth: 0, items: [] },
   unclaimedReady: 0,
 };
 const health = { sprint: { id: "s1" }, verdict: "at_risk" };
@@ -104,5 +104,43 @@ describe("DashboardStateService", () => {
         briefs: { fleetBudget: boom, swarmAttention: boom, sprintHealth: boom },
       }).compute("P1", "pm")
     ).rejects.toThrow(/GitHub down/);
+  });
+});
+
+describe("DashboardStateService live-state contract", () => {
+  const call = {
+    tool: "manage_sprints",
+    args: { action: "remove_issues", projectId: "P1", sprintId: "s1", issueIds: ["9"] },
+    effect: "write" as const,
+    reason: "~3 points will spill",
+  };
+
+  it("carries the sprint brief's recommended calls so an at-risk sprint is actionable on the dashboard", async () => {
+    const insights = { list: vi.fn(async () => digest) } as unknown as DashboardInsights;
+    const briefs = {
+      fleetBudget: vi.fn(async () => ({ fleet })),
+      swarmAttention: vi.fn(async () => ({ swarm })),
+      sprintHealth: vi.fn(async () => ({ health, nextActions: [call] })),
+    } as unknown as DashboardBriefs;
+    const state = await new DashboardStateService({ insights, briefs }, () => NOW).compute(
+      "P1",
+      "pm"
+    );
+    expect(state.sprint?.verdict).toBe("at_risk");
+    expect(state.sprint?.nextActions).toEqual([call]);
+  });
+
+  it("invalidate drops the shared project snapshot so the next compute re-reads GitHub", () => {
+    const snapshots = { invalidate: vi.fn() };
+    const service = new DashboardStateService(
+      {
+        insights: { list: vi.fn() } as unknown as DashboardInsights,
+        briefs: {} as unknown as DashboardBriefs,
+        snapshots,
+      },
+      () => NOW
+    );
+    service.invalidate("P1");
+    expect(snapshots.invalidate).toHaveBeenCalledWith("P1");
   });
 });

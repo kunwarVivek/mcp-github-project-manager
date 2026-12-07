@@ -12,7 +12,7 @@ The platform collects rich signals (heartbeats, claims, budgets, velocity, depen
 
 Introduce one concept, the **Insight** (`src/domain/insights/`): a single, deduplicated, ranked statement that something needs a decision, why, and the exact call that handles it.
 
-- **Closed type set** (22 types in five families: delivery risk, flow blockers, agent health, review/quality, platform). Adding a type means adding a detector, a family mapping and a test; the schema rejects a family that does not match the type.
+- **Closed type set** (25 types in five families: delivery risk, flow blockers, agent health, review/quality, platform). Adding a type means adding a detector, a family mapping and a test; the schema rejects a family that does not match the type.
 - **Stable id** from `type:subjectKind:subjectRef` (lower-cased), independent of score, wording and time — the key for dedupe, ack, snooze and first-seen.
 - **Deterministic scoring**: `score = 100 · impact · urgency · confidence` (each clamped to [0,1]); bands critical ≥ 75, high ≥ 50, medium ≥ 25 are configurable. No model in the core, so a score is explainable from its `evidence`.
 - **Recommend-only.** Every insight carries ≥ 1 `NextAction` (ADR-013) and nothing acts automatically. Each action's `effect` lets read-only policy and approval prompts apply.

@@ -96,7 +96,7 @@ export type GetTaskContextArgs = z.infer<typeof getTaskContextSchema>;
 
 export const agentHeartbeatSchema = z.object({
   agentId: z.string().min(1),
-  status: z.enum(["working", "blocked", "needs_review"]),
+  status: z.enum(["working", "blocked"]),
   taskId: z.string().optional(),
   progress: z.number().min(0).max(100).optional(),
   progressSummary: z.string().optional(),
@@ -203,7 +203,7 @@ export type ApproveTaskArgs = z.infer<typeof approveTaskSchema>;
 export const rejectTaskSchema = z.object({
   reviewerId: z.string().min(1),
   taskId: z.string().min(1),
-  feedback: z.string().optional(),
+  feedback: z.string().min(1),
 });
 export type RejectTaskArgs = z.infer<typeof rejectTaskSchema>;
 

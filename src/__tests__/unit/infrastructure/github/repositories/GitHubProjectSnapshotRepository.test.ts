@@ -45,6 +45,7 @@ const text = (name: string, value: string) => ({
 function harness(handlers: {
   items: Array<{ nodes: unknown[]; hasNext: boolean; total?: number }>;
   prs?: unknown[];
+  mergedPrs?: unknown[];
   prTotal?: number;
 }) {
   let itemPage = 0;
@@ -112,6 +113,18 @@ function harness(handlers: {
         },
       };
     }
+    if (query.includes("query SnapshotMergedPullRequests")) {
+      return {
+        rateLimit: rate(1, 4890),
+        repository: {
+          pullRequests: {
+            totalCount: (handlers.mergedPrs ?? []).length,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: handlers.mergedPrs ?? [],
+          },
+        },
+      };
+    }
     return {
       rateLimit: rate(2, 4891),
       repository: {
@@ -143,10 +156,10 @@ describe("GitHubProjectSnapshotRepository", () => {
     expect(data.items.map((i) => i.number)).toEqual([1, 2, 3]);
     const itemCalls = graphql.mock.calls.filter(([q]) => q.includes("query SnapshotItems"));
     expect(itemCalls[1][1]).toMatchObject({ after: "c1" });
-    // meta 1 + items 5+5 + milestones 1 + prs 2
-    expect(data.graphqlCost).toBe(14);
-    expect(data.pages).toBe(5);
-    expect(data.rateLimitRemaining).toBe(4891);
+    // meta 1 + items 5+5 + milestones 1 + prs 2 + merged prs 1
+    expect(data.graphqlCost).toBe(15);
+    expect(data.pages).toBe(6);
+    expect(data.rateLimitRemaining).toBe(4890);
     expect(data.truncation).toMatchObject({ items: false, pullRequests: false, notes: [] });
   });
 
@@ -277,6 +290,30 @@ describe("GitHubProjectSnapshotRepository", () => {
     expect(prs[1]).toMatchObject({ ciState: "success", reviewDecision: "approved" });
     expect(prs[2]).toMatchObject({ ciState: "none", reviewDecision: "none", isDraft: true });
     expect(prs[2].author).toBeUndefined();
+  });
+
+  it("reads recently merged PRs (bounded by days) so a merged PR with a task still in review is visible", async () => {
+    const merged = (n: number, mergedAt: string) => ({
+      number: n,
+      title: `PR ${n}`,
+      url: `https://github.com/o/r/pull/${n}`,
+      state: "MERGED",
+      isDraft: false,
+      author: { login: "bob" },
+      createdAt: "2026-11-01T00:00:00Z",
+      updatedAt: mergedAt,
+      mergedAt,
+      reviewDecision: "APPROVED",
+      closingIssuesReferences: { nodes: [{ number: 7 }] },
+    });
+    const { repo } = harness({
+      items: [{ nodes: [], hasNext: false }],
+      mergedPrs: [merged(20, "2026-12-06T00:00:00Z"), merged(21, "2026-11-01T00:00:00Z")],
+    });
+    const prs = (await repo.read("PVT_1", { now: new Date("2026-12-07T00:00:00Z") })).pullRequests;
+
+    expect(prs.map((p) => p.number)).toEqual([20]);
+    expect(prs[0]).toMatchObject({ state: "merged", linkedIssueNumbers: [7] });
   });
 
   it("marks iterations done from the completed list or by end date, and milestones carry counts", async () => {
