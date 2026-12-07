@@ -147,7 +147,13 @@ describe("ProjectSnapshotService", () => {
     const snap = await svc.take("PVT_1");
 
     const c = snap.agents.find((a) => a.id === "child");
-    expect(c?.budget).toEqual({ used: 900, total: 1000, warningFraction: 0.8, ownerId: "root" });
+    expect(c?.budget).toEqual({
+      used: 900,
+      total: 1000,
+      warningFraction: 0.8,
+      hardStop: true,
+      ownerId: "root",
+    });
     expect(snap.platform.unpaidDebitCount).toBe(2);
     expect(snap.platform.claimDrift.registryClaims).toEqual([{ agentId: "child", taskId: "42" }]);
     // the board says "ghost" holds #42 while the registry says "child": drift is visible

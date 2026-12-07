@@ -65,12 +65,12 @@ describe("remote MCP over Streamable HTTP (POST /mcp)", () => {
         allowedOrigins,
         credentialsConfigured: true,
         mcpServerFactory: withMcp
-          ? () => {
+          ? (preset) => {
               serversBuilt++;
               return createMcpServer({
                 name: "github-project-manager",
                 version: "9.9.9",
-                tools,
+                tools: ToolRegistry.getInstance().getToolsForMCP(preset),
                 dispatch: async (name, args) => {
                   // The delay lets requests from different clients overlap in time.
                   await new Promise((r) => setTimeout(r, 40));
@@ -107,10 +107,10 @@ describe("remote MCP over Streamable HTTP (POST /mcp)", () => {
     return `http://127.0.0.1:${server.getStatus().port}`;
   }
 
-  async function connect(baseUrl: string, token: string): Promise<Client> {
+  async function connect(baseUrl: string, token: string, query = ""): Promise<Client> {
     const client = new Client({ name: "remote-test", version: "0" });
     await client.connect(
-      new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+      new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp${query}`), {
         requestInit: { headers: { Authorization: `Bearer ${token}` } },
       })
     );
@@ -136,6 +136,55 @@ describe("remote MCP over Streamable HTTP (POST /mcp)", () => {
 
     expect(listed).toHaveLength(PUBLISHED_SURFACE.tools);
     expect(listed.map((t) => t.name).sort()).toEqual(tools.map((t) => t.name).sort());
+  });
+
+  it("lists only the tools of the role preset a session asks for", async () => {
+    const url = await start();
+    const worker = await connect(url, "alice", "?preset=worker");
+    const everyone = await connect(url, "bob");
+
+    const workerTools = (await worker.listTools()).tools.map((t) => t.name).sort();
+
+    expect(workerTools).toEqual(
+      ["agent_work", "discover_tools", "insights", "manage_issues", "manage_prs"].sort()
+    );
+    expect((await everyone.listTools()).tools).toHaveLength(PUBLISHED_SURFACE.tools);
+  });
+
+  it("refuses a tool outside the session's preset as unknown", async () => {
+    const worker = await connect(await start(), "alice", "?preset=reviewer");
+
+    const outcome = await worker
+      .callTool({ name: "manage_sprints", arguments: { action: "list" } })
+      .then(
+        (r) => JSON.stringify(r),
+        (e: Error) => e.message
+      );
+
+    expect(outcome).toMatch(/unknown|not found/i);
+    expect(calls).toEqual([]);
+  });
+
+  it("answers an unknown preset with 400 naming the valid ones, running nothing", async () => {
+    const url = await start();
+
+    const res = await fetch(`${url}/mcp?preset=intern`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: "Bearer alice",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("intern");
+    for (const name of ["worker", "reviewer", "orchestrator", "pm", "exec", "all"]) {
+      expect(body.error).toContain(name);
+    }
+    expect(serversBuilt).toBe(0);
   });
 
   it("runs a tool call and attributes it to the authenticated principal", async () => {

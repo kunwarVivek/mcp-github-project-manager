@@ -10,12 +10,13 @@ import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { withoutAction } from "../../shared/routing";
+import { agentManageTool } from "../agent_manage/schema";
 import {
-  checkoutAction,
+  checkoutActions,
   getMyStateAction,
   nextActionsForState,
   recoveryActions,
-  reworkCheckoutAction,
+  reworkCheckoutActions,
   startWorkActions,
 } from "./next-actions";
 import { lazyOpsPolicy } from "./ops-policy";
@@ -33,13 +34,20 @@ function lifecycleOutcome<R extends LifecycleResult>(
   onSuccess: () => ActionOutcome["nextActions"],
   agentId: string | undefined,
   projectId?: string,
-  taskId?: string
+  taskId?: string,
+  reviewQueue?: boolean
 ): ActionOutcome<R> {
   return result.success
     ? okOutcome(result, { nextActions: onSuccess() })
     : failedOutcome(result.code ?? "REFUSED", {
         data: result,
-        nextActions: recoveryActions(result.code ?? "REFUSED", agentId, projectId, taskId),
+        nextActions: recoveryActions(
+          result.code ?? "REFUSED",
+          agentId,
+          projectId,
+          taskId,
+          reviewQueue
+        ),
       });
 }
 
@@ -57,6 +65,27 @@ function checkoutService(): TaskCheckoutService {
   );
 }
 
+/**
+ * The way out of "no PR recorded for this task": the holder submits its work product.
+ * Without a holder there is no agent to submit as, so nothing is offered.
+ */
+async function submitWorkProductActions(taskId: string): Promise<ActionOutcome["nextActions"]> {
+  const holder = (await getSharedAgentStore().listAgents()).find((a) => a.currentTaskId === taskId);
+  if (!holder) return [];
+  return [
+    nextAction(
+      agentManageTool,
+      {
+        action: "submit_work_product",
+        agentId: holder.id,
+        taskId,
+        summary: `Work for #${taskId}`,
+      },
+      `Record the work product for task ${taskId} with prNumber set to the PR whose description says "Closes #${taskId}", then submit it for review`
+    ),
+  ];
+}
+
 export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
   switch (args.action) {
     case "register": {
@@ -65,12 +94,11 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
       );
       if (!result.ok) return failedOutcome(result.code, { data: { message: result.message } });
       return okOutcome(result.agent, {
-        nextActions: [
-          checkoutAction(
-            result.agent.id,
-            `Claim the first task for ${result.agent.name} (${result.agent.id})`
-          ),
-        ],
+        nextActions: checkoutActions(
+          result.agent.id,
+          `Claim the first task for ${result.agent.name} (${result.agent.id})`,
+          undefined
+        ),
       });
     }
 
@@ -95,7 +123,9 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
             ? []
             : startWorkActions(args.agentId, String(result.issueNumber)),
         args.agentId,
-        args.projectId
+        args.projectId,
+        undefined,
+        args.reviewQueue === true
       );
     }
 
@@ -103,7 +133,12 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
       const result = await checkoutService().releaseTask(args.agentId, args.taskId, args.reason);
       return lifecycleOutcome(
         result,
-        () => [checkoutAction(args.agentId, "The task is back in the pool: claim another one")],
+        () =>
+          checkoutActions(
+            args.agentId,
+            "The task is back in the pool: claim another one",
+            result.projectId
+          ),
         args.agentId
       );
     }
@@ -119,7 +154,7 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
         () =>
           result.nextTask?.success && result.nextTask.issueNumber !== undefined
             ? startWorkActions(args.agentId, String(result.nextTask.issueNumber))
-            : [checkoutAction(args.agentId, "Claim the next task")],
+            : checkoutActions(args.agentId, "Claim the next task", result.projectId),
         args.agentId,
         undefined,
         args.taskId
@@ -159,18 +194,31 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
 
     case "check_work_status": {
       const { structuredContent: status } = await executeCheckWorkStatus(withoutAction(args));
-      return okOutcome(status, {
-        nextActions:
-          status.reviewStatus === "changes_requested"
-            ? [
-                nextAction(
-                  agentWorkTool,
-                  { action: "get_handoff_context", taskId: args.taskId },
-                  "Read the reviewers' feedback before pushing fixes"
-                ),
-              ]
-            : [],
-      });
+      if (status.reviewStatus === "changes_requested") {
+        return okOutcome(status, {
+          nextActions: [
+            nextAction(
+              agentWorkTool,
+              { action: "get_handoff_context", taskId: args.taskId },
+              "Read the reviewers' feedback before pushing fixes"
+            ),
+          ],
+        });
+      }
+      if (status.prState !== "none") return okOutcome(status, { nextActions: [] });
+      // No PR is recorded: the holder submits its work product. With no holder the
+      // status says so explicitly: there is nothing for anyone to call.
+      const nextActions = await submitWorkProductActions(args.taskId);
+      return okOutcome(
+        nextActions.length > 0
+          ? status
+          : {
+              ...status,
+              actionRequired:
+                `${status.actionRequired ?? ""} No agent currently holds task ${args.taskId}, so there is nothing to submit: claim it first.`.trim(),
+            },
+        { nextActions }
+      );
     }
 
     case "get_task_context": {
@@ -224,7 +272,13 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
       );
       return lifecycleOutcome(
         result,
-        () => [checkoutAction(args.reviewerId, "Take the next task awaiting review", true)],
+        () =>
+          checkoutActions(
+            args.reviewerId,
+            "Take the next task awaiting review",
+            result.projectId,
+            true
+          ),
         args.reviewerId
       );
     }
@@ -240,14 +294,20 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
         () => [
           ...(result.releasedAgentIds ?? [])
             .filter((id) => id !== args.reviewerId)
-            .map((id) =>
-              reworkCheckoutAction(
+            .flatMap((id) =>
+              reworkCheckoutActions(
                 id,
                 Number(args.taskId),
-                `Take task ${args.taskId} back for rework: the rejection feedback comes back as reworkFeedback, and the task is held for you`
+                `Take task ${args.taskId} back for rework: the rejection feedback comes back as reworkFeedback, and the task is held for you`,
+                result.projectId
               )
             ),
-          checkoutAction(args.reviewerId, "Take the next task awaiting review", true),
+          ...checkoutActions(
+            args.reviewerId,
+            "Take the next task awaiting review",
+            result.projectId,
+            true
+          ),
         ],
         args.reviewerId
       );

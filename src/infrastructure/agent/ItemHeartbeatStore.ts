@@ -161,6 +161,39 @@ export class ItemHeartbeatStore {
   }
 
   /**
+   * Cache the board item a checkout just claimed, with the project's field ids, so the
+   * task's first heartbeat is a single write instead of an item read plus a field read.
+   */
+  remember(
+    issueNumber: number,
+    target: {
+      projectId: string;
+      itemId: string;
+      fields: ReadonlyArray<{
+        id: string;
+        name: string;
+        options?: ReadonlyArray<{ id: string; name: string }>;
+      }>;
+    }
+  ): void {
+    const fieldIds = new Map<string, string>();
+    const statusOptionIds = new Map<string, string>();
+    for (const field of target.fields) {
+      fieldIds.set(field.name, field.id);
+      if (field.name === AGENT_FIELDS.STATUS) {
+        for (const option of field.options ?? []) statusOptionIds.set(option.name, option.id);
+      }
+    }
+    sharedTargets.set(this.cacheKey(issueNumber), {
+      projectId: target.projectId,
+      itemId: target.itemId,
+      fieldIds,
+      statusOptionIds,
+      expiresAt: this.now() + TARGET_TTL_MS,
+    });
+  }
+
+  /**
    * Write the heartbeat onto the item claimed for `issueNumber`.
    *
    * One GraphQL request when the item is already resolved: every field update

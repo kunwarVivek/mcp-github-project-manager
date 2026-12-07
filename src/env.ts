@@ -15,6 +15,12 @@ import {
   readSecretFromTier,
   resolveSecretWithSource,
 } from "./infrastructure/secrets/SecretProvider";
+import {
+  DEFAULT_TOOL_PRESET,
+  parseToolPreset,
+  TOOL_PRESETS,
+  type ToolPreset,
+} from "./infrastructure/tools/compound/tool-presets";
 
 // Parse command line arguments only if not in test environment
 const cliOptions =
@@ -340,9 +346,9 @@ export const MAX_EVENTS_IN_MEMORY = getNumericConfigValue("MAX_EVENTS_IN_MEMORY"
 // Preventive push: every INSIGHT_PUSH_INTERVAL_MS the server recomputes insights and publishes
 // `insight.raised` / `insight.worsened` events for new or worsened ones. 0 = off (default).
 export const INSIGHT_PUSH_INTERVAL_MS = getNumericConfigValue("INSIGHT_PUSH_INTERVAL_MS", 0);
-// The GitHub Project (v2 node id, `PVT_...`) whose insights the preventive push watches.
-// Without it the push stays off even when INSIGHT_PUSH_INTERVAL_MS > 0.
-export const INSIGHT_PROJECT_ID = getOptionalConfigValue("INSIGHT_PROJECT_ID", "");
+// The default GitHub Project (v2 node id, `PVT_...`): every project-scoped action uses it when
+// `projectId` is omitted, and the preventive push watches it (the push stays off without it).
+export const PROJECT_ID = getOptionalConfigValue("PROJECT_ID", "");
 export const HTTP_TIMEOUT_MS = getNumericConfigValue("HTTP_TIMEOUT_MS", 5000);
 export const HTTP_ALLOWED_ORIGINS = getOptionalConfigValue("HTTP_ALLOWED_ORIGINS", "");
 export const HTTP_RATE_LIMIT = getNumericConfigValue("HTTP_RATE_LIMIT", 100);
@@ -500,3 +506,15 @@ export const CLI_OPTIONS = cliOptions;
 // Controls which compound tool groups are exposed to MCP clients.
 // Values: 'all' (default) or comma-separated list of: core, ai, agents, events, system
 export const MCP_TOOL_GROUPS = getOptionalConfigValue("MCP_TOOL_GROUPS", "all");
+
+// Role preset: which tools a connection lists (stdio, and the default for a remote
+// session that sends no `?preset=`). Values: worker | reviewer | orchestrator | pm | exec | all.
+// Combines with MCP_TOOL_GROUPS by intersection. See ADR-022.
+const rawToolPreset = getOptionalConfigValue("MCP_TOOL_PRESET", DEFAULT_TOOL_PRESET);
+const parsedToolPreset = parseToolPreset(rawToolPreset);
+if (!parsedToolPreset) {
+  throw new Error(
+    `MCP_TOOL_PRESET="${rawToolPreset}" is not a preset. Valid presets: ${TOOL_PRESETS.join(", ")}.`
+  );
+}
+export const MCP_TOOL_PRESET: ToolPreset = parsedToolPreset;

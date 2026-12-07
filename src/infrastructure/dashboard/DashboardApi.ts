@@ -33,7 +33,7 @@ export interface DashboardApiDeps {
   config: {
     owner: string;
     repo: string;
-    /** The server's default project (`INSIGHT_PROJECT_ID`); empty when unset. */
+    /** The server's default project (`PROJECT_ID`); empty when unset. */
     defaultProjectId: string;
     version: string;
     features: Record<string, boolean>;
@@ -92,7 +92,7 @@ export class DashboardApi {
     const projectId = requested || this.deps.config.defaultProjectId;
     if (!projectId) {
       throw new ValidationError(
-        "projectId is required: pass ?projectId=<GitHub Project node id>, or set INSIGHT_PROJECT_ID on the server."
+        "projectId is required: pass ?projectId=<GitHub Project node id>, or set PROJECT_ID on the server."
       );
     }
     return projectId;

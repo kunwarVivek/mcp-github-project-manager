@@ -11,7 +11,7 @@ multi-stage Docker image built on `node:24-slim`.
 npm install -g mcp-github-project-manager
 ```
 
-Requires **Node.js 22.12+**; Node 24 is the supported target (`.node-version`).
+Requires **Node.js 22.15+**; Node 24 is the supported target (`.node-version`).
 
 ### From Source
 
@@ -237,7 +237,7 @@ for per-provider overrides.
 
 One listener (`HTTP_PORT`, default `3001`, bound to `HTTP_HOST`, loopback by default) serves every
 HTTP feature. It starts when any of the flags below is on. Every `inbound` route needs
-`Authorization: Bearer` (`EVENTS_AUTH_TOKEN` or OAuth 2.1); with no authenticator configured it answers
+`Authorization: Bearer` (`EVENTS_AUTH_TOKEN`, whose callers share the principal `shared-token`, or OAuth 2.1); with no authenticator configured it answers
 `503` "API disabled: no inbound authentication is configured". `HTTP_ALLOWED_ORIGINS`, `HTTP_RATE_LIMIT` /
 `HTTP_RATE_WINDOW_MS`, `HTTP_TIMEOUT_MS` and `HTTP_TRUSTED_PROXIES` apply to all of them.
 
@@ -304,6 +304,8 @@ Client configuration (Claude Code `.mcp.json`; any Streamable HTTP client works 
 |----------|-------------|
 | `GITHUB_OWNER` | GitHub username or organization |
 | `GITHUB_REPO` | Repository name |
+
+Optional: `PROJECT_ID` (a GitHub Project v2 node id, `PVT_...`) is the default project for every call that omits `projectId`.
 
 `GITHUB_TOKEN` is **not** required. Credentials resolve per tool call, first hit
 wins: GitHub App installation (`GITHUB_APP_*`) → `--token` CLI flag →

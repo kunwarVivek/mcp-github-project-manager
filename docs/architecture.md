@@ -777,7 +777,7 @@ The one home for how every compound tool is called and what it answers
 
 | Compound Tool | Actions | Group | Domain |
 |---------------|---------|-------|--------|
-| `manage_project` | 38 | `core` | Project CRUD (incl. close/reopen), fields, views, items, templates, linking, collaborators |
+| `manage_project` | 37 | `core` | Project CRUD (incl. close/reopen), fields, views, items, templates, linking, collaborators |
 | `manage_issues` | 22 | `core` | Issue CRUD, comments, drafts, search, sub-issues, blockers, issue types |
 | `manage_prs` | 7 | `core` | PR CRUD, merge, reviews |
 | `manage_milestones` | 7 | `core` | Milestone CRUD, metrics, deadlines |
@@ -789,14 +789,15 @@ The one home for how every compound tool is called and what it answers
 | `manage_releases` | 6 | `core` | Release CRUD, latest release |
 | `manage_workflows` | 6 | `core` | GitHub Actions workflows and runs |
 | `manage_events` | 3 | `events` | Event subscription, replay |
-| `ai_generate` | 9 | `ai` | PRD generation, task breakdown, traceability, task materialization |
+| `ai_generate` | 10 | `ai` | PRDs as issues (draft, get, revise), task breakdown, traceability, task materialization |
 | `ai_analyze` | 8 | `ai` | Issue enrichment, triage, duplicates, label suggestions |
-| `ai_plan` | 6 | `ai` | Capacity, backlog, risk, roadmap |
-| `agent_work` | 12 | `agents` | Agent registration, task lifecycle, review workflow |
-| `agent_manage` | 18 | `agents` | Agent admin, budgets, work products, reclaim, metrics, PM coordination |
-| `system` | 2 | `system` | Health check, agent field provisioning |
+| `ai_plan` | 7 | `ai` | Capacity, backlog, risk, roadmap |
+| `agent_work` | 13 | `agents` | Agent registration, task lifecycle, review workflow, own state |
+| `agent_manage` | 24 | `agents` | Agent admin, budgets, work products, claims, reclaim, assignment, convergence, Copilot worker |
+| `system` | 5 | `system` | Health check, doctor, audit query, team policy (read and update) |
 | `discover_tools` | — | `system` | Runtime tool/action/schema discovery (meta-tool) |
 | `analytics` | 10 | `core` | Read-only velocity, burndown, cycle time, throughput, project summary and role briefs (milestone / sprint health, release readiness, status draft, sprint plan preview) |
+| `insights` | 5 | `core` | Ranked attention per role with evidence and ready-to-send next calls; role-scoped ack/snooze |
 
 ### Capability Profiles
 

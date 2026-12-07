@@ -473,7 +473,7 @@ function budgetSummary() {
 
 function swarmSummary() {
   const agents = registry();
-  const attention: SwarmAttention["attention"] = [];
+  const attention: SwarmAttention["attention"]["items"] = [];
   for (const a of agents) {
     if (isStale(a) && a.task !== undefined) {
       attention.push({
@@ -543,7 +543,22 @@ function swarmSummary() {
   return {
     agentsTotal: agents.length,
     healthy: agents.filter((a) => !flagged.has(a.id)).length,
-    attention,
+    fleet: {
+      exhausted: agents.filter((a) => isExhausted(a)).length,
+      stale: agents.filter((a) => !isExhausted(a) && isStale(a) && a.task !== undefined).length,
+      blocked: agents.filter((a) => !isExhausted(a) && a.status === "blocked").length,
+      working: agents.filter((a) => !isExhausted(a) && a.status === "working").length,
+      idle: agents.filter((a) => !isExhausted(a) && a.status === "idle").length,
+      offline: 0,
+    },
+    groups: [],
+    attention: {
+      items: attention,
+      total: attention.length,
+      pageInfo: { hasMore: false },
+      truncated: false,
+      view: "summary" as const,
+    },
     reviewQueue: {
       depth: queue.length,
       ...(queue.length > 0

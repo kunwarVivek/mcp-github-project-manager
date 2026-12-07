@@ -69,6 +69,8 @@ const LIST_PROJECT_ISSUE_ITEMS_QUERY = `
                 body
                 labels(first: 20) { nodes { name } }
                 blockedBy(first: 20) { nodes { number state } }
+                issueType { name }
+                subIssuesSummary { total completed }
               }
             }
             fieldValues(first: 30) {
@@ -102,6 +104,10 @@ export interface ProjectIssueItem {
   agentStatus?: string;
   /** Native `blockedBy` edges (`add_blocker`), with each blocker's state. */
   blockedBy?: { nodes: Array<{ number: number; state?: string }> };
+  /** Native issue type name (`Epic`, `PRD`, `Task`, ...), when the issue has one. */
+  issueType?: string;
+  /** Sub-issues that are still open: an issue with any is a container, not claimable work. */
+  openSubIssues?: number;
 }
 
 interface ListProjectIssueItemsResponse {
@@ -117,6 +123,8 @@ interface ListProjectIssueItemsResponse {
           body: string | null;
           labels: { nodes: Array<{ name: string }> };
           blockedBy?: { nodes: Array<{ number: number; state?: string }> };
+          issueType?: { name: string } | null;
+          subIssuesSummary?: { total: number; completed: number } | null;
         } | null;
         fieldValues: {
           nodes: Array<{
@@ -272,6 +280,10 @@ export class GitHubProjectItemRepository extends BaseGitHubRepository {
           claimedBy,
           agentStatus,
           ...(content.blockedBy ? { blockedBy: content.blockedBy } : {}),
+          ...(content.issueType ? { issueType: content.issueType.name } : {}),
+          ...(content.subIssuesSummary
+            ? { openSubIssues: content.subIssuesSummary.total - content.subIssuesSummary.completed }
+            : {}),
         });
       }
 

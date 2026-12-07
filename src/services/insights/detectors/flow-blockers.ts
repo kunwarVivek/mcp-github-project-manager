@@ -1,3 +1,4 @@
+import { classifySnapshotFleet } from "../../../domain/insights/fleet-health";
 import { resolveRootCause } from "../../../domain/insights/grouping";
 import type { ProjectSnapshot, SnapshotItem } from "../../../domain/insights/snapshot";
 import type { Insight, InsightSubject } from "../../../domain/insights/types";
@@ -171,9 +172,13 @@ export const detectUnownedReadyWork: Detector = (snapshot, policy, now) => {
   );
   if (ready.length === 0) return [];
   const oldestDays = Math.max(...ready.map((i) => daysSince(i.createdAt, now)));
-  const idleAgents = snapshot.platform.registryError
-    ? 0
-    : snapshot.agents.filter((a) => a.status === "idle").length;
+  // Idle by the shared health rule: a silent (stale) or offline agent cannot take work.
+  const idle = snapshot.platform.registryError
+    ? []
+    : classifySnapshotFleet(snapshot, policy.stale, now).agents.filter(
+        (a) => a.health.state === "idle"
+      );
+  const idleAgents = idle.length;
   if (idleAgents === 0 && oldestDays < t.unownedReadyMaxAgeDays) return [];
 
   // With idle agents, assigning is the fix (preview, then do it). Without any, assigning can
@@ -224,6 +229,7 @@ export const detectUnownedReadyWork: Detector = (snapshot, policy, now) => {
           { metric: "idle_agents", value: idleAgents },
         ],
         related: topBy(ready, (i) => daysSince(i.createdAt, now), 5).map(issueSubject),
+        agentIds: idle.map((a) => a.agent.id),
         roles: ["orchestrator", "em", "pm"],
         next,
       },

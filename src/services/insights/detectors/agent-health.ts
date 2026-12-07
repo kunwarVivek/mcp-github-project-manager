@@ -1,3 +1,8 @@
+import { isBudgetSpent, staleBulkNext } from "../../../domain/agent-health";
+import {
+  classifySnapshotAgent,
+  classifySnapshotFleet,
+} from "../../../domain/insights/fleet-health";
 import type { ProjectSnapshot, SnapshotAgent } from "../../../domain/insights/snapshot";
 import type { Insight } from "../../../domain/insights/types";
 import { staleMinutesFor } from "../../../domain/policy";
@@ -9,6 +14,7 @@ import {
   issueRef,
   issueSubject,
   minutesSince,
+  projectSubject,
   ratio,
   round,
   taskIssueNumber,
@@ -16,82 +22,82 @@ import {
   topBy,
 } from "./support";
 
-/** Most recent of the registry heartbeat and the claimed item's own heartbeat field. */
-function lastBeat(agent: SnapshotAgent, snapshot: ProjectSnapshot): string | undefined {
-  const task = taskIssueNumber(agent.currentTaskId);
-  const itemBeat =
-    task === undefined ? undefined : snapshot.items.find((i) => i.number === task)?.heartbeat;
-  const beats = [agent.lastHeartbeat, itemBeat].filter((b): b is string => b !== undefined);
-  return beats.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-}
-
-const ACTIVE_STATUSES = new Set(["working", "blocked"]);
-
-/** Agents that are supposed to be working but stopped heartbeating past their role's threshold. */
+/**
+ * Agents silent past their role's stale limit, by the one health rule the attention brief and
+ * swarm status share (so the counts agree): ONE insight for the whole fleet, naming the agent
+ * when there is one and counting them when there are many, with the bulk calls that clear them.
+ */
 export const detectAgentStale: Detector = (snapshot, policy, now) => {
   if (snapshot.platform.registryError) return [];
-  const out: Insight[] = [];
-  for (const agent of snapshot.agents) {
-    if (!ACTIVE_STATUSES.has(agent.status)) continue;
-    const thresholdMinutes = staleMinutesFor(policy.stale, agent.role);
-    const beat = lastBeat(agent, snapshot);
-    const silentMinutes = beat === undefined ? undefined : minutesSince(beat, now);
-    if (silentMinutes !== undefined && silentMinutes <= thresholdMinutes) continue;
+  const stale = classifySnapshotFleet(snapshot, policy.stale, now)
+    .agents.filter((a) => a.health.state === "stale")
+    .sort(
+      (a, b) =>
+        Number(b.health.holdsClaim) - Number(a.health.holdsClaim) ||
+        (b.health.silentMinutes ?? Number.POSITIVE_INFINITY) -
+          (a.health.silentMinutes ?? Number.POSITIVE_INFINITY) ||
+        a.agent.id.localeCompare(b.agent.id)
+    );
+  const lead = stale[0];
+  if (lead === undefined) return [];
 
-    const overBy =
-      silentMinutes === undefined ? thresholdMinutes * 3 : silentMinutes - thresholdMinutes;
-    const task = taskIssueNumber(agent.currentTaskId);
-    out.push(
-      buildInsight(
+  const holders = stale.filter((a) => a.health.holdsClaim);
+  const longest = Math.max(...stale.map((a) => a.health.silentMinutes ?? 0));
+  const neverHeard = stale.some((a) => a.health.silentMinutes === undefined);
+  const limit = Math.max(...stale.map((a) => a.health.staleLimitMinutes));
+  const overBy = neverHeard ? limit * 3 : longest - lead.health.staleLimitMinutes;
+  const task = taskIssueNumber(lead.agent.currentTaskId);
+  const classified = stale.map((a) => ({ id: a.agent.id, health: a.health }));
+  const headline =
+    stale.length === 1
+      ? lead.health.silentMinutes === undefined
+        ? `Agent ${lead.agent.name} never heartbeated${task ? ` on #${task}` : ""}`
+        : `Agent ${lead.agent.name} silent for ${lead.health.silentMinutes}m${task ? ` on #${task}` : ""}`
+      : `${stale.length} agents silent past their stale limit${neverHeard ? "" : ` (longest ${longest}m)`}`;
+  const next = staleBulkNext(classified);
+  if (holders.length > 0) {
+    next.push(
+      toolCall(
+        "agent_manage",
         {
-          type: "agent_stale",
-          subject: { kind: "agent", ref: agent.id, title: agent.name },
-          impact: agent.currentTaskId ? 0.8 : 0.5,
-          urgency: 0.5 + 0.5 * ratio(overBy, thresholdMinutes * 3),
-          confidence: 0.9,
-          headline:
-            silentMinutes === undefined
-              ? `Agent ${agent.name} never heartbeated${task ? ` on #${task}` : ""}`
-              : `Agent ${agent.name} silent for ${Math.round(silentMinutes)}m${task ? ` on #${task}` : ""}`,
-          evidence: [
-            {
-              metric: "minutes_since_heartbeat",
-              value: silentMinutes === undefined ? "never" : round(silentMinutes, 0),
-              threshold: thresholdMinutes,
-            },
-            ...(agent.currentTaskId ? [{ metric: "task", value: agent.currentTaskId }] : []),
-          ],
-          roles: ["orchestrator", "em"],
-          next: [
-            toolCall(
-              "agent_manage",
-              {
-                action: "reclaim_stale",
-                agentIds: [agent.id],
-                staleAfterMinutes: thresholdMinutes,
-                dryRun: true,
-              },
-              "read",
-              "Preview which stale claims would be reclaimed (dry run)"
-            ),
-            toolCall(
-              "agent_manage",
-              {
-                action: "reclaim_stale",
-                agentIds: [agent.id],
-                staleAfterMinutes: thresholdMinutes,
-              },
-              "write",
-              "Reclaim the stale claims so the work returns to the pool"
-            ),
-          ],
+          action: "reclaim_stale",
+          // Without ids the sweep judges every agent by its role's limit: the same set.
+          ...(stale.length === 1 ? { agentIds: [lead.agent.id] } : {}),
         },
-        policy,
-        now
+        "write",
+        "Reclaim the stale claims so the work returns to the pool"
       )
     );
   }
-  return out;
+  return [
+    buildInsight(
+      {
+        type: "agent_stale",
+        subject: projectSubject(snapshot),
+        impact: holders.length > 0 ? 0.8 : 0.5,
+        urgency: 0.5 + 0.5 * ratio(overBy, limit * 3),
+        confidence: 0.9,
+        headline,
+        evidence: [
+          { metric: "stale_agents", value: stale.length },
+          {
+            metric: "longest_silent_minutes",
+            value: neverHeard ? "never" : longest,
+            threshold: limit,
+          },
+          { metric: "holding_claims", value: holders.length },
+        ],
+        related: stale
+          .slice(0, 3)
+          .map((a) => ({ kind: "agent" as const, ref: a.agent.id, title: a.agent.name })),
+        agentIds: stale.map((a) => a.agent.id),
+        roles: ["orchestrator", "em"],
+        next,
+      },
+      policy,
+      now
+    ),
+  ];
 };
 
 /** A live agent holds a claim past the threshold yet nothing (no PR) shows for it. */
@@ -111,9 +117,11 @@ export const detectClaimWithoutProgress: Detector = (snapshot, policy, now) => {
     .filter((i) => {
       // A silent agent is `agent_stale`'s finding, not this one.
       const agent = agentsById.get(i.claimedBy as string);
-      const beat = i.heartbeat ?? agent?.lastHeartbeat;
+      if (agent !== undefined)
+        return classifySnapshotAgent(agent, snapshot, policy.stale, now).state !== "stale";
       return (
-        beat !== undefined && minutesSince(beat, now) <= staleMinutesFor(policy.stale, agent?.role)
+        i.heartbeat !== undefined &&
+        minutesSince(i.heartbeat, now) <= staleMinutesFor(policy.stale, undefined)
       );
     })
     .map((item) => ({ item, ageMinutes: minutesSince(item.claimedAt as string, now) }));
@@ -194,7 +202,15 @@ export const detectBudgetBurnRisk: Detector = (snapshot, policy, now) => {
     if (!budget) continue;
     const warn = budget.warningFraction ?? policy.thresholds.budgetWarnFraction;
     const used = budget.used / budget.total;
-    if (used < warn || used >= 1) continue;
+    if (
+      used < warn ||
+      isBudgetSpent({
+        usedTokens: budget.used,
+        totalTokens: budget.total,
+        hardStop: budget.hardStop,
+      })
+    )
+      continue;
     out.push(
       buildInsight(
         {
@@ -242,7 +258,16 @@ export const detectBudgetExhausted: Detector = (snapshot, policy, now) => {
   const out: Insight[] = [];
   for (const agent of budgetOwners(snapshot)) {
     const budget = agent.budget;
-    if (!budget || budget.used < budget.total) continue;
+    if (
+      !budget ||
+      !isBudgetSpent({
+        usedTokens: budget.used,
+        totalTokens: budget.total,
+        hardStop: budget.hardStop,
+      })
+    ) {
+      continue;
+    }
     out.push(
       buildInsight(
         {
@@ -252,6 +277,7 @@ export const detectBudgetExhausted: Detector = (snapshot, policy, now) => {
           urgency: 1,
           confidence: 0.95,
           headline: `Agent ${agent.id} has exhausted its token budget`,
+          agentIds: agentsOnBudget(snapshot, agent.id),
           evidence: [
             { metric: "tokens_used", value: budget.used, threshold: budget.total },
             {
@@ -293,8 +319,9 @@ export const detectAgentBlocked: Detector = (snapshot, policy, now) => {
   if (snapshot.platform.registryError) return [];
   const t = policy.thresholds;
   const out: Insight[] = [];
-  for (const agent of snapshot.agents) {
-    if (agent.status !== "blocked") continue;
+  for (const { agent } of classifySnapshotFleet(snapshot, policy.stale, now).agents.filter(
+    (a) => a.health.state === "blocked"
+  )) {
     const task = taskIssueNumber(agent.currentTaskId);
     const minutes = agent.lastHeartbeat ? Math.max(0, minutesSince(agent.lastHeartbeat, now)) : 0;
     const next =

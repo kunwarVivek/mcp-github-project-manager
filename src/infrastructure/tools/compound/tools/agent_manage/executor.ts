@@ -1,3 +1,4 @@
+import type { AgentHealth } from "../../../../../domain/agent-health";
 import type {
   Agent,
   AgentActivityEntry,
@@ -91,9 +92,8 @@ const swarmSummary = (agent: SwarmAgentStatus) => ({
   role: agent.role,
   status: agent.status,
   ...(agent.currentTask ? { taskId: agent.currentTask.id } : {}),
+  health: agent.health,
   heartbeatAge: agent.heartbeatAge,
-  isStale: agent.isStale,
-  isBlocked: agent.isBlocked,
   ...(agent.budget ? { budgetPercent: agent.budget.usagePercent } : {}),
 });
 
@@ -270,9 +270,12 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     case "get_budget": {
       const store = getSharedAgentStore();
       if (!(await store.getAgent(args.agentId))) return agentNotFound(args.agentId);
-      return okOutcome<BudgetStatus>(
-        await new AgentBudgetService(store).getBudgetStatus(args.agentId)
-      );
+      const status = await new AgentBudgetService(store).getBudgetStatus(args.agentId);
+      const health = await getAgentQueryService().agentHealth(args.agentId);
+      return okOutcome<BudgetStatus & { health?: AgentHealth }>({
+        ...status,
+        ...(health === undefined ? {} : { health }),
+      });
     }
 
     case "set_budget": {
@@ -390,25 +393,10 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "get_swarm_status": {
-      const status = await getAgentQueryService().swarmStatus(args);
+      const { status, nextActions } = await getAgentQueryService().swarmStatus(args);
       return okOutcome(
         { ...status, agents: projectList(status.agents, args.view, swarmSummary) },
-        {
-          nextActions:
-            status.stale > 0
-              ? [
-                  nextAction(
-                    agentManageTool,
-                    {
-                      action: "reclaim_stale",
-                      staleAfterMinutes: args.staleAfterMinutes,
-                      dryRun: true,
-                    },
-                    `${countOf(status.stale, "stale agent")}: preview which claims would be freed`
-                  ),
-                ]
-              : [],
-        }
+        { nextActions }
       );
     }
 
@@ -652,7 +640,11 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "attention":
-      return getBriefService().swarmAttention(args.projectId);
+      return getBriefService().swarmAttention(args.projectId, {
+        limit: args.limit,
+        cursor: args.cursor,
+        view: args.view,
+      });
 
     case "fleet_budget":
       return getBriefService().fleetBudget(args.projectId);

@@ -1,71 +1,71 @@
 {
   "manage_project": {
-    "version": "2.1.0",
-    "hash": "ec5d877cd8828c3c07a2ed73e7b35d289bdb8aa6a17d185c38f4b3d99066410c"
+    "version": "2.2.0",
+    "hash": "a9cc96c49962fc5809ebc594aed223e8d9303db3642e8c6fedf8df3cb2312998"
   },
   "manage_issues": {
-    "version": "2.1.0",
-    "hash": "45651b77ebd9a19d56e00c14ee51cf4fd2bea870e8fc1f7637bc233611da4164"
+    "version": "2.2.0",
+    "hash": "b90296b25fa640636de6a8237981978baff1bad144258f0629a9c0873dc9cac2"
   },
   "manage_prs": {
     "version": "2.1.0",
     "hash": "0d0b9e9c0e68b1fa06cb51d3818d197135f54e083d8ff94dec41f056a8b110b5"
   },
   "manage_milestones": {
-    "version": "2.1.0",
-    "hash": "3f02cf5143cda3513b4b1fee20ed38dca8a0f5afd5f879de23d824875e3f23eb"
+    "version": "2.2.0",
+    "hash": "584f0fe16205d55bdbbf2d277b302421360569c3586b53c7adfa9d23a7b41ffb"
   },
   "manage_sprints": {
-    "version": "3.2.0",
-    "hash": "055e5e402aec7ac330180670834e4f47d25b01ae964228ee7a0ec5233c7fedab"
+    "version": "3.3.0",
+    "hash": "c2a7d06a604bc91e1ce42a8c5eb3baa5355ab2d854f00816c8a41369ab1f7527"
   },
   "manage_labels": {
     "version": "2.1.0",
     "hash": "f2f83a70fbfe896885e98e03031890398d5127cc4ba21dd5c4bef7ef8801f689"
   },
   "manage_automation": {
-    "version": "2.0.0",
-    "hash": "04f73892dac5f21a385579b08412d4a70b298d132790ffccb5930a6b0bdd32e0"
+    "version": "2.1.0",
+    "hash": "4f52d3aed79dfb73e361b7faac4a1e2ae8c5d63675669bc46e5170e478deb1f0"
   },
   "manage_events": {
     "version": "3.0.0",
     "hash": "f97a0e38f201d2a3fdc445938542dd839a2ec64dffc884e8dd4ab28ec9694ce4"
   },
   "manage_status_updates": {
-    "version": "2.0.0",
-    "hash": "78f6cafd623901ba0d4c619f5e5b44c85f74dc155fcd88b5a11b33e4461e48aa"
+    "version": "2.1.0",
+    "hash": "084712bf7bae2c9b6023a837c3f210f8e1d1b0ac6b54d5812c008565771f0032"
   },
   "ai_generate": {
-    "version": "2.1.0",
-    "hash": "921d9c755fa7d04270d28ab9a52b8c39243cd80a7afd6373fa2f84b4399b7f73"
+    "version": "2.2.0",
+    "hash": "db55ae0432e4c8164c735011370d72b657209706ba3b6d02586080b2017689cd"
   },
   "ai_analyze": {
-    "version": "3.1.0",
-    "hash": "3ffc07c24e2fb308dcfb80df4535a1e9910bd5dde64ac7126088224db2f83800"
+    "version": "3.2.0",
+    "hash": "71c3fb1184576f379b1320893ced020eb8ca22e82b26501267bc8dbfe7533686"
   },
   "ai_plan": {
-    "version": "3.0.0",
-    "hash": "c102def279b2ef513bd2ebc376dfe21348584aa2766a365a3ac426c1b79c9d79"
+    "version": "3.1.0",
+    "hash": "f44401abab65cd17388d64d1c247e5177bd3c7ba67764a214046a4f30cad3c5d"
   },
   "agent_work": {
-    "version": "4.0.0",
-    "hash": "905b28e5695768d03bd32c88c508ba081c87903e0927873bd4971281579b1da5"
+    "version": "4.1.0",
+    "hash": "f078a4a62b3938885ccea19775ff8982f4d238ecf3388b469c218c2909f11ed7"
   },
   "agent_manage": {
-    "version": "3.2.0",
-    "hash": "601bd42b8fd51fe75f8090258b1919be0cd65224a8366c366b20ff89ae484f58"
+    "version": "3.3.0",
+    "hash": "3f068fef87f210455cbe0c500452897e10b3f1580c818ba2abb81450c8015698"
   },
   "system": {
     "version": "3.1.0",
     "hash": "c7f973465957e897910b22184673a0dc6ff647dc2ff88ccfb0a80788046f89ba"
   },
   "discover_tools": {
-    "version": "1.1.0",
-    "hash": "dd32fe7809463537627e74c1301253211b19820314e7b2a62b5ac073f1181081"
+    "version": "1.2.0",
+    "hash": "c6d67b16af356d643c81597bb9dc3ce84ea001950c8bd70e1d8d18fce18d4e75"
   },
   "insights": {
-    "version": "2.0.0",
-    "hash": "2812450f19833474ab64ce120576e5acb49876be9f64c1703e640ff1d94f8efa"
+    "version": "2.1.0",
+    "hash": "1434a9b77e77808d598052dcf7adead2ccfc87a5a610309f2987def0b3f8c558"
   },
   "manage_branches": {
     "version": "2.1.0",
@@ -80,7 +80,7 @@
     "hash": "e0e50bed5e47578ac2458195f27149156e1b93f23309e3664cd1b28d921c19b3"
   },
   "analytics": {
-    "version": "2.0.0",
-    "hash": "d4c007f198b9b41889b695bb26c3d4e94175ab22cbe3e1a0a7a87c9bc55c735e"
+    "version": "2.1.0",
+    "hash": "dce248534431ca04b375f1811e8d84842e5af762a559c1cb4bd866b6d7f19c35"
   }
 }

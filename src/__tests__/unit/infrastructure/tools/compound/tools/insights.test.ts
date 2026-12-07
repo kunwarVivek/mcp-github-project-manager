@@ -62,21 +62,40 @@ const list = (over: Record<string, unknown> = {}) =>
     role: "orchestrator",
     limit: 10,
     ...over,
-  } as never) as Promise<{ items: Insight[]; suppressed: { count: number } }>;
+  } as never) as Promise<{
+    items: Insight[];
+    total?: number;
+    pageInfo: { hasMore: boolean; nextCursor?: string };
+    suppressed: { count: number };
+  }>;
 
 describe("insights list", () => {
-  it("shows a role only what addresses it and says what the limit cut off", async () => {
+  it("shows a role only what addresses it and pages the rest by cursor", async () => {
     const pm = await list({ role: "pm" });
     expect(pm.items.every((i) => i.roles.includes("pm"))).toBe(true);
-    const all = await list({ limit: 2 });
-    expect(all.items).toHaveLength(2);
-    expect(all.suppressed.count).toBeGreaterThan(0);
+    const first = await list({ limit: 1 });
+    expect(first.items).toHaveLength(1);
+    expect(first.total).toBe(2);
+    expect(first.pageInfo.hasMore).toBe(true);
+    const second = await list({ limit: 1, cursor: first.pageInfo.nextCursor });
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+    expect(second.pageInfo.hasMore).toBe(false);
+  });
+
+  it("folds the four near-identical rejection loops into one insight with a count and top refs", async () => {
+    const { items } = await list();
+    const loops = items.filter((i) => i.type === "rejection_loop");
+    expect(loops).toHaveLength(1);
+    expect(loops[0]?.group?.count).toBe(4);
+    expect(loops[0]?.group?.refs).toHaveLength(3);
+    expect(loops[0]?.next).toHaveLength(1);
   });
 
   it("tells the caller how to fix a missing project instead of failing on an undefined id", async () => {
     await expect(
       executeInsights({ action: "list", role: "pm", limit: 10 } as never)
-    ).rejects.toThrow(/INSIGHT_PROJECT_ID/);
+    ).rejects.toThrow(/PROJECT_ID/);
   });
 });
 
@@ -88,17 +107,19 @@ describe("insights list_all", () => {
       const page = (await executeInsights({
         action: "list_all",
         projectId: "PVT_1",
-        limit: 2,
+        limit: 1,
         view: "summary",
         cursor,
-      } as never)) as ListResult<{ id: string; headline: string }>;
+      } as never)) as ListResult<{ id: string; headline: string; next: unknown[] }>;
       expect(listResultViolations(page)).toEqual([]);
       expect(page.view).toBe("summary");
+      // The summary keeps the ready-to-send calls: an agent acts without a second read.
+      expect(page.items.every((i) => i.next.length >= 1)).toBe(true);
       seen.push(...page.items.map((i) => i.id));
       cursor = page.pageInfo.nextCursor;
     } while (cursor);
 
-    expect(seen.length).toBeGreaterThanOrEqual(5);
+    expect(seen).toHaveLength(2);
     expect(new Set(seen).size).toBe(seen.length);
     const everything = (await executeInsights({
       action: "list_all",
@@ -164,9 +185,37 @@ describe("insights ack and snooze", () => {
       action: "ack",
       projectId: "PVT_1",
       insightId: "stalled_item:#999",
+      role: "pm",
     } as never);
 
-    expect(outcome).toMatchObject({ ok: false, code: "INSIGHT_NOT_FOUND" });
+    // The dead end points at the call that lists what is raised now.
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: "INSIGHT_NOT_FOUND",
+      nextActions: [
+        {
+          tool: "insights",
+          effect: "read",
+          args: { action: "list", projectId: "PVT_1", role: "pm" },
+        },
+      ],
+    });
+  });
+
+  it("points at the addressed role's list when the insight is not for the acknowledging role", async () => {
+    const rate = (await list()).items.find((i) => i.type === "rate_limit_pressure");
+    expect(rate?.roles).not.toContain("pm");
+    const outcome = await executeInsights({
+      action: "ack",
+      projectId: "PVT_1",
+      insightId: rate?.id,
+      role: "pm",
+    } as never);
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: "INSIGHT_NOT_FOR_ROLE",
+      nextActions: [{ args: { action: "list", role: rate?.roles[0] } }],
+    });
   });
 
   it("refuses a snooze that ends in the past", async () => {

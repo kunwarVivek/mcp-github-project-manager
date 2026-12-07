@@ -1,3 +1,14 @@
+import {
+  type AgentHealth,
+  type AgentHealthCounts,
+  type AgentHealthState,
+  type ClassifiedAgent,
+  classifyAgentHealth,
+  countHealth,
+  healthSeverityRank,
+  staleBulkNext,
+  staleLimitFor,
+} from "../../domain/agent-health";
 import type {
   Agent,
   AgentActivityEntry,
@@ -7,13 +18,21 @@ import type {
   WorkProduct,
 } from "../../domain/agent-orchestration-types";
 import { type ListResult, makeListResult } from "../../domain/contract";
+import type { NextAction } from "../../domain/contract/actions";
 import { listFromRestPage, restPageFromCursor } from "../../domain/contract/paging";
+import { defaultOpsPolicyDocument, type OpsPolicyProvider } from "../../domain/policy";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import type { WorkProductStore } from "../../infrastructure/agent/WorkProductStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import type { AgentBudgetService } from "./AgentBudgetService";
 import type { AgentHeartbeatResolver, ResolvedHeartbeat } from "./AgentHeartbeatResolver";
-import { DEFAULT_STALE_AFTER_MINUTES, isAgentStale, staleThresholdMs } from "./AgentStaleness";
+import {
+  DEFAULT_STALE_AFTER_MINUTES,
+  isAgentStale,
+  isExternalWorker,
+  lastSeenAt,
+  staleThresholdMs,
+} from "./AgentStaleness";
 
 /** One page of an in-memory collection, with the opaque `limit` + `cursor` vocabulary of contract v2. */
 export function pageOfArray<T>(
@@ -78,18 +97,16 @@ export interface SwarmAgentStatus {
   currentTask: { id: string; title?: string } | null;
   lastHeartbeat?: string;
   heartbeatAge: string;
+  /** The shared health verdict (exhausted, stale, blocked, working, idle, offline). */
+  health: AgentHealthState;
   isStale: boolean;
   isBlocked: boolean;
   budget: { usagePercent: number; isWarning: boolean; isExhausted: boolean } | null;
 }
 
-export interface SwarmStatus {
+/** Fleet totals by health state (they sum to `totalAgents`) and the agents, most urgent first. */
+export interface SwarmStatus extends AgentHealthCounts {
   totalAgents: number;
-  working: number;
-  idle: number;
-  blocked: number;
-  stale: number;
-  exhausted: number;
   agents: ListResult<SwarmAgentStatus>;
 }
 
@@ -105,6 +122,8 @@ export interface AgentQueryDeps {
   reworkFeedback: (
     issueNumber: number
   ) => Promise<{ body: string; rejectedAt: string } | undefined>;
+  /** Team policy: each role's stale limit. Defaults to the policy defaults. */
+  opsPolicy?: OpsPolicyProvider;
   now?: () => Date;
 }
 
@@ -295,20 +314,55 @@ export class AgentQueryService {
     };
   }
 
-  /** Fleet dashboard: totals over the whole registry, the agents one page at a time. */
+  /**
+   * One agent's health by the shared rule, or undefined when no such agent is registered.
+   * `staleAfterMinutes` is a flat limit; omitted, the agent's role limit in the team policy applies.
+   */
+  async agentHealth(
+    agentId: string,
+    options: { staleAfterMinutes?: number } = {}
+  ): Promise<AgentHealth | undefined> {
+    const registry = await this.deps.store.listAgents();
+    const agent = registry.find((a) => a.id === agentId);
+    if (!agent) return undefined;
+    const [heartbeats, stalePolicy] = await Promise.all([
+      this.deps.heartbeats.resolve(registry, [agent]),
+      this.stalePolicy(),
+    ]);
+    let exhausted: boolean | undefined;
+    try {
+      exhausted = (await this.deps.budgets.getBudgetStatus(agent.id)).isExhausted;
+    } catch {
+      // Unknown budget: the registry status decides.
+    }
+    return this.classify(agent, heartbeats.get(agent.id)?.lastHeartbeat, exhausted, {
+      now: this.now().getTime(),
+      stalePolicy,
+      flatMinutes: options.staleAfterMinutes,
+    });
+  }
+
+  /**
+   * Fleet dashboard: totals over the whole registry by the shared health rule, the agents one
+   * page at a time, most urgent first (exhausted, stale holding a claim, stale, blocked, working,
+   * idle, offline). `nextActions` are the bulk calls that clear the stale agents.
+   * `staleAfterMinutes` is a flat limit; omitted, each agent's role limit in the team policy applies.
+   */
   async swarmStatus(options: {
-    staleAfterMinutes: number;
+    staleAfterMinutes?: number;
     limit: number;
     cursor?: string;
-  }): Promise<SwarmStatus> {
+  }): Promise<{ status: SwarmStatus; nextActions: NextAction[] }> {
     const agents = await this.deps.store.listAgents();
     const now = this.now().getTime();
-    const staleMs = staleThresholdMs(options.staleAfterMinutes);
-    // Working agents beat onto their claimed item, idle ones into the registry.
-    const heartbeats = await this.deps.heartbeats.resolve(agents);
+    const [stalePolicy, heartbeats] = await Promise.all([
+      this.stalePolicy(),
+      // Working agents beat onto their claimed item, idle ones into the registry.
+      this.deps.heartbeats.resolve(agents),
+    ]);
 
     const statuses = await Promise.all(
-      agents.map(async (agent): Promise<SwarmAgentStatus> => {
+      agents.map(async (agent) => {
         const latest = heartbeats.get(agent.id)?.lastHeartbeat;
         const lastHb = latest ? new Date(latest).getTime() : 0;
         let budget: BudgetStatus | undefined;
@@ -317,7 +371,12 @@ export class AgentQueryService {
         } catch {
           // A budget that cannot be read is reported as null, never as healthy.
         }
-        return {
+        const health = this.classify(agent, latest, budget?.isExhausted, {
+          now,
+          stalePolicy,
+          flatMinutes: options.staleAfterMinutes,
+        });
+        const row: SwarmAgentStatus = {
           id: agent.id,
           name: agent.name,
           role: agent.role,
@@ -327,8 +386,9 @@ export class AgentQueryService {
             : null,
           lastHeartbeat: latest,
           heartbeatAge: lastHb ? `${Math.round((now - lastHb) / 60000)}m ago` : "never",
-          isStale: isAgentStale(agent, now, staleMs, latest),
-          isBlocked: agent.status === "blocked",
+          health: health.state,
+          isStale: health.state === "stale",
+          isBlocked: health.state === "blocked",
           budget: budget
             ? {
                 usagePercent: budget.usagePercent,
@@ -337,18 +397,59 @@ export class AgentQueryService {
               }
             : null,
         };
+        return { row, health };
       })
     );
 
+    statuses.sort(
+      (a, b) =>
+        healthSeverityRank(a.health) - healthSeverityRank(b.health) ||
+        (b.health.silentMinutes ?? Number.POSITIVE_INFINITY) -
+          (a.health.silentMinutes ?? Number.POSITIVE_INFINITY) ||
+        a.row.id.localeCompare(b.row.id)
+    );
+    const classified: ClassifiedAgent[] = statuses.map((s) => ({ id: s.row.id, health: s.health }));
+    const rows = statuses.map((s) => s.row);
     return {
-      totalAgents: agents.length,
-      working: statuses.filter((a) => a.status === "working").length,
-      idle: statuses.filter((a) => a.status === "idle").length,
-      blocked: statuses.filter((a) => a.isBlocked).length,
-      stale: statuses.filter((a) => a.isStale).length,
-      exhausted: statuses.filter((a) => a.budget?.isExhausted).length,
-      agents: statuses.length === 0 ? makeListResult([]) : pageOfArray(statuses, options),
+      status: {
+        totalAgents: agents.length,
+        ...countHealth(statuses.map((s) => s.health)),
+        agents: rows.length === 0 ? makeListResult([]) : pageOfArray(rows, options),
+      },
+      nextActions: staleBulkNext(classified.filter((c) => c.health.state === "stale")),
     };
+  }
+
+  private async stalePolicy() {
+    return (
+      await (this.deps.opsPolicy ?? { get: async () => defaultOpsPolicyDocument(this.now()) }).get()
+    ).stale;
+  }
+
+  private classify(
+    agent: Agent,
+    heartbeat: string | undefined,
+    budgetExhausted: boolean | undefined,
+    context: {
+      now: number;
+      stalePolicy: Parameters<typeof staleLimitFor>[0];
+      flatMinutes: number | undefined;
+    }
+  ): AgentHealth {
+    return classifyAgentHealth(
+      {
+        status: agent.status,
+        role: agent.role,
+        ...(agent.currentTaskId === undefined ? {} : { currentTaskId: agent.currentTaskId }),
+        external: isExternalWorker(agent),
+        lastSeenAt: lastSeenAt(agent, heartbeat),
+        ...(budgetExhausted === undefined ? {} : { budgetExhausted }),
+      },
+      {
+        now: context.now,
+        staleLimitMinutes: staleLimitFor(context.stalePolicy, agent.role, context.flatMinutes),
+      }
+    );
   }
 }
 

@@ -50,7 +50,7 @@ export interface DashboardBriefs {
 export interface DashboardMeta {
   owner: string;
   repo: string;
-  /** The server's default project (`INSIGHT_PROJECT_ID`); null when unset. */
+  /** The server's default project (`PROJECT_ID`); null when unset. */
   projectId: string | null;
   version: string;
   roles: InsightRole[];

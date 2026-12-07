@@ -188,7 +188,7 @@ export class SeedClient {
   /**
    * A second server process with extra env, same command and call log. For
    * checks that need server configuration the main process was not started
-   * with (e.g. `INSIGHT_PROJECT_ID` for the attention resource). The caller closes it.
+   * with (e.g. `PROJECT_ID` for the attention resource). The caller closes it.
    */
   async sibling(env: Record<string, string>): Promise<SeedClient> {
     const { options } = this.core;

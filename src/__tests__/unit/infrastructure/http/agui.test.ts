@@ -49,7 +49,15 @@ function dashboardState(usedTokens: number, warnings: string[] = []): DashboardS
       swarm: {
         agentsTotal: 1,
         healthy: 1,
-        attention: [],
+        fleet: { exhausted: 0, stale: 0, blocked: 0, working: 0, idle: 1, offline: 0 },
+        groups: [],
+        attention: {
+          items: [],
+          total: 0,
+          pageInfo: { hasMore: false },
+          truncated: false,
+          view: "summary",
+        },
         reviewQueue: { depth: 0, items: [] },
         unclaimedReady: 0,
       },

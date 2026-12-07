@@ -239,16 +239,24 @@ describe("AgentQueryService.swarmStatus", () => {
       },
     });
 
-    const status = await svc.swarmStatus({ staleAfterMinutes: 30, limit: 2 });
+    const { status } = await svc.swarmStatus({ staleAfterMinutes: 30, limit: 2 });
 
+    // Each agent is in exactly one state: a2 is blocked AND exhausted, and exhausted wins;
+    // a3 is idle but silent, so it is stale, not idle.
     expect(status).toMatchObject({
       totalAgents: 4,
       working: 1,
-      idle: 2,
-      blocked: 1,
+      idle: 1,
+      blocked: 0,
       stale: 1,
       exhausted: 1,
+      offline: 0,
     });
+    // Most urgent first: exhausted, stale, working, idle.
+    expect(status.agents.items.map((a) => `${a.id}:${a.health}`)).toEqual([
+      "a2:exhausted",
+      "a3:stale",
+    ]);
     expect(status.agents.items).toHaveLength(2);
     expect(status.agents.pageInfo.hasMore).toBe(true);
   });
@@ -275,7 +283,7 @@ describe("external workers (Copilot) are never stale", () => {
     expect(byId.get("copilot-42")?.isStale).toBe(false);
     expect(byId.get("native")?.isStale).toBe(true);
 
-    const swarm = await svc.swarmStatus({ staleAfterMinutes: 30, limit: 10 });
+    const { status: swarm } = await svc.swarmStatus({ staleAfterMinutes: 30, limit: 10 });
     expect(swarm.stale).toBe(1);
   });
 });

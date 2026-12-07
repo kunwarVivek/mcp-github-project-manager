@@ -99,15 +99,32 @@ const getOverdue = defineAction({
   name: "get_overdue",
   effect: "read",
   summary:
-    "List open milestones past their due date, oldest first, with progress metrics; more than `limit` is truncated:true with the full count in total",
+    "List open milestones past their due date, oldest first, with progress metrics; more than `limit` is truncated:true with the full count in total; empty milestones (no issues) are counted once in emptyPastDue, not listed",
   input: z.strictObject({
     limit: z.number().int().min(1).max(100).default(10).describe("Milestones to return (1-100)"),
     ...repoScopeInput,
     view: pagingInput().view.describe(
       "summary: metrics only (default); detail: with each milestone's issues"
     ),
+    includeEmpty: z
+      .boolean()
+      .default(false)
+      .describe(
+        "List milestones holding no issues too (default: left out and counted once in emptyPastDue)"
+      ),
   }),
-  output: listResultSchema(milestoneMetricsSchema),
+  output: listResultSchema(milestoneMetricsSchema).and(
+    z.object({
+      emptyPastDue: z
+        .object({
+          count: z.number().int().positive(),
+          numbers: z.array(z.number().int()),
+          note: z.string(),
+          nextActions: z.array(z.object({ tool: z.string(), reason: z.string() }).loose()),
+        })
+        .optional(),
+    })
+  ),
 });
 
 const getUpcoming = defineAction({

@@ -1,3 +1,4 @@
+import { listFromRestPage, restPageFromCursor } from "../contract/paging";
 import { meetsMinSeverity } from "./scoring";
 import { annotateInsight, emptyInsightState, isInsightSuppressed } from "./state";
 import type {
@@ -20,6 +21,8 @@ export interface BuildDigestOptions {
   insights: readonly Insight[];
   now: Date;
   limit?: number;
+  /** `pageInfo.nextCursor` of the previous page; omitted, the first page. */
+  cursor?: string;
   minSeverity?: InsightSeverity;
   state?: InsightStateDocument;
   /**
@@ -31,8 +34,9 @@ export interface BuildDigestOptions {
 
 /**
  * Builds the role-scoped attention list: insights for the role, minus those hidden
- * by ack/snooze or below the minimum severity, ranked, cut to top-K. Everything cut
- * is counted in `suppressed` (by type) — never hidden silently. Insights not
+ * by ack/snooze or below the minimum severity, ranked, one page of `limit`. What ack, snooze
+ * and minSeverity hid is counted in `suppressed` (by type); the rest of the ranking is reached
+ * with `cursor` (`pageInfo`) — never hidden silently. Insights not
  * addressed to the role are simply out of scope and not counted.
  */
 export function buildAttentionDigest(options: BuildDigestOptions): AttentionDigest {
@@ -56,8 +60,16 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
     (hidden ? dropped : visible).push(insight);
   }
   visible.sort(compareInsights);
-  const kept = visible.slice(0, Math.max(0, limit));
-  dropped.push(...visible.slice(kept.length));
+  const perPage = Math.max(1, limit);
+  const page = restPageFromCursor(options.cursor);
+  const start = (page - 1) * perPage;
+  const kept = visible.slice(start, start + perPage);
+  const paging = listFromRestPage(kept, {
+    page,
+    perPage,
+    hasNext: start + perPage < visible.length,
+    total: visible.length,
+  });
 
   const byType: Record<string, number> = {};
   for (const insight of dropped) byType[insight.type] = (byType[insight.type] ?? 0) + 1;
@@ -66,6 +78,8 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
     role,
     generatedAt: now.toISOString(),
     items: kept.map((i) => annotateInsight(i, state, role)),
+    pageInfo: paging.pageInfo,
+    ...(paging.total === undefined ? {} : { total: paging.total }),
     suppressed: { count: dropped.length, byType },
   };
 }

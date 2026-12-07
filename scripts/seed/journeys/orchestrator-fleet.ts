@@ -46,6 +46,7 @@ interface SwarmEntry {
   currentTask: { id: string; title?: string } | null;
   heartbeatAge: string;
   isStale: boolean;
+  health: string;
   budget: { isExhausted: boolean } | null;
 }
 
@@ -66,6 +67,7 @@ function swarmEntries(agents: Json[]): Map<string, SwarmEntry> {
         : null,
       heartbeatAge: String(a.heartbeatAge),
       isStale: a.isStale === true,
+      health: String(a.health),
       budget: budget ? { isExhausted: budget.isExhausted === true } : null,
     });
   }
@@ -236,9 +238,10 @@ export const journey = defineJourney({
           }
           const all = [...entries.values()];
           j.equal(swarm.totalAgents, all.length, "totalAgents counts the listed agents");
-          j.equal(swarm.working, all.filter((a) => a.status === "working").length, "working count");
-          j.equal(swarm.idle, all.filter((a) => a.status === "idle").length, "idle count");
-          j.equal(swarm.stale, all.filter((a) => a.isStale).length, "stale count");
+          // Each agent is in exactly one health state; the totals are those states counted.
+          for (const state of ["exhausted", "stale", "blocked", "working", "idle", "offline"]) {
+            j.equal(swarm[state], all.filter((a) => a.health === state).length, `${state} count`);
+          }
         }
       );
 
@@ -426,9 +429,10 @@ export const journey = defineJourney({
         async () => {
           const brief = await entity(ctx, "agent_manage", { action: "attention", projectId });
           const swarm = rec(brief.swarm, "attention.swarm");
-          const attention = arr(swarm.attention, "attention").map((a, i) =>
-            rec(a, `attention[${i}]`)
-          );
+          const attention = arr(
+            rec(swarm.attention, "attention.swarm.attention").items,
+            "attention.items"
+          ).map((a, i) => rec(a, `attention[${i}]`));
           const reasons = [
             "stale",
             "blocked",

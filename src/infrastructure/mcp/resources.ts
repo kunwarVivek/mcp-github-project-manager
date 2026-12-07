@@ -14,6 +14,7 @@ import type { AgentStore } from "../agent/AgentStore";
 import { GitHubAuthUnavailableError } from "../github/auth/GitHubAuth";
 import { resolveGitHubAuth } from "../github/auth/resolveGitHubAuth";
 import type { ILogger } from "../logger/index";
+import type { ToolPreset } from "../tools/compound/tool-presets";
 import type { ToolRegistry } from "../tools/ToolRegistry";
 import { sortedPublicTools } from "./register-tools";
 
@@ -29,10 +30,12 @@ export interface RegisterResourcesDeps {
   aiFactory: AIServiceFactory;
   logger: ILogger;
   serverVersion: string;
+  /** The preset this connection lists tools for; absent = the process default (`MCP_TOOL_PRESET`). */
+  toolPreset?: ToolPreset;
   /** The role digest resource; absent = not registered. */
   attention?: {
     insights: Pick<InsightService, "list">;
-    /** The project to digest (`INSIGHT_PROJECT_ID`); empty = not configured. */
+    /** The project to digest (`PROJECT_ID`); empty = not configured. */
     projectId: string;
   };
 }
@@ -85,7 +88,7 @@ function registerAttentionResource(
     {
       title: "Attention Digest",
       description:
-        "What needs a role's attention in the configured project (INSIGHT_PROJECT_ID), ranked, with the next calls. Roles: exec, pm, em, orchestrator, worker, reviewer.",
+        "What needs a role's attention in the configured project (PROJECT_ID), ranked, with the next calls. Roles: exec, pm, em, orchestrator, worker, reviewer.",
       mimeType: "application/json",
     },
     async (uri, variables) => {
@@ -100,7 +103,7 @@ function registerAttentionResource(
       if (!attention.projectId) {
         throw new McpError(
           ErrorCode.InternalError,
-          "The attention digest needs INSIGHT_PROJECT_ID (a GitHub Project node id) set on the server."
+          "The attention digest needs PROJECT_ID (a GitHub Project node id) set on the server."
         );
       }
       try {
@@ -270,12 +273,14 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
     async (uri) => {
       logger.debug(`Resource read: ${uri.href}`);
       try {
-        const tools = sortedPublicTools(toolRegistry.getToolsForMCP()).map((tool) => ({
-          name: tool.name,
-          title: tool.title,
-          description: tool.description,
-          annotations: tool.annotations,
-        }));
+        const tools = sortedPublicTools(toolRegistry.getToolsForMCP(deps.toolPreset)).map(
+          (tool) => ({
+            name: tool.name,
+            title: tool.title,
+            description: tool.description,
+            annotations: tool.annotations,
+          })
+        );
         return jsonResource(uri, { count: tools.length, tools });
       } catch (error) {
         logger.error("Failed to read github://tools resource", error);

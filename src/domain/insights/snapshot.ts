@@ -143,11 +143,17 @@ export const SnapshotAgentSchema = z.object({
   status: z.string(),
   currentTaskId: z.string().optional(),
   lastHeartbeat: isoDate.optional(),
+  /** Registration time: the sign of life of an agent that never heartbeated. */
+  registeredAt: isoDate.optional(),
+  /** Lives outside this server (Copilot): never judged by heartbeat silence. */
+  external: z.boolean().optional(),
   parentId: z.string().optional(),
   budget: z
     .object({
       used: z.number().nonnegative(),
       total: z.number().nonnegative(),
+      /** Whether reaching `total` stops the agent (default true). */
+      hardStop: z.boolean().optional(),
       warningFraction: z.number().min(0).max(1).optional(),
       /** Agent whose budget this agent draws on (root ancestor). */
       ownerId: z.string().optional(),

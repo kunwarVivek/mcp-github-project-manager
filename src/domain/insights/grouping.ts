@@ -75,3 +75,68 @@ export function collapseByRootCause(
   }
   return out;
 }
+
+/** Fewest near-identical insights worth folding into one row. */
+export const SIMILAR_GROUP_MIN = 3;
+const GROUP_REFS = 3;
+
+/**
+ * What an insight says once its subject and numbers are taken out: the lower-cased headline
+ * with the subject's title/ref removed and every number replaced by `#`.
+ */
+export function headlineShape(insight: Insight): string {
+  let text = insight.headline.toLowerCase();
+  for (const name of [insight.subject.title, insight.subject.ref]) {
+    // A bare number or `#12` is normalised with the other digits; removing it could cut a
+    // different number in half.
+    if (name !== undefined && name.length > 0 && !/^#?\d+$/.test(name)) {
+      text = text.split(name.toLowerCase()).join("·");
+    }
+  }
+  return text.replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+}
+
+function clipHeadline(text: string, max = 100): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/**
+ * Folds near-identical insights (same type, same severity, same {@link headlineShape}) into
+ * ONE insight when at least `min` of them exist: the strongest member leads, `group` carries
+ * the count and the refs of the top three, and one next call remains. Score and severity are
+ * the lead's (the group maximum). The id derives from the shape, so it stays stable while the
+ * members come and go. Smaller families pass through. Output order follows first appearance.
+ */
+export function collapseSimilar(
+  insights: readonly Insight[],
+  min: number = SIMILAR_GROUP_MIN
+): Insight[] {
+  const groups = new Map<string, Insight[]>();
+  for (const insight of insights) {
+    const key = `${insight.type}|${insight.severity}|${headlineShape(insight)}`;
+    const members = groups.get(key);
+    if (members) members.push(insight);
+    else groups.set(key, [insight]);
+  }
+  const out: Insight[] = [];
+  for (const [key, members] of groups) {
+    if (members.length < min) {
+      out.push(...members);
+      continue;
+    }
+    const ranked = [...members].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    const lead = ranked[0] as Insight;
+    const suffix = ` (+${members.length - 1} similar)`;
+    out.push({
+      ...lead,
+      id: insightId(lead.type, { kind: lead.subject.kind, ref: `group:${key.split("|")[2]}` }),
+      headline: `${clipHeadline(lead.headline, 100 - suffix.length)}${suffix}`,
+      group: {
+        count: members.length,
+        refs: ranked.slice(0, GROUP_REFS).map((m) => m.subject.ref),
+      },
+      next: lead.next.slice(0, 1),
+    });
+  }
+  return out;
+}

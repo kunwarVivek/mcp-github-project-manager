@@ -20,6 +20,7 @@ import type { GitHubWebhookHandler } from "../events/GitHubWebhookHandler";
 import { type ILogger, Logger } from "../logger/index";
 import { parseTraceparent } from "../mcp/traceparent";
 import { SecurityAuditLog } from "../observability/SecurityAuditLog";
+import type { ToolPreset } from "../tools/compound/tool-presets";
 import { createInboundAuthenticator } from "./auth/createInboundAuthenticator";
 import {
   buildWwwAuthenticate,
@@ -59,7 +60,7 @@ export interface HttpServerOptions {
    */
   allowUnauthenticatedEvents: boolean;
   /** Builds a fresh MCP server per `POST /mcp` request; absent = remote MCP is not mounted. */
-  mcpServerFactory?: () => McpServer;
+  mcpServerFactory?: (preset?: ToolPreset) => McpServer;
   /** Read model behind `/api/v1`; absent = the dashboard JSON API is not mounted. */
   dashboardApi?: DashboardApi;
   /** AG-UI dashboard stream (`POST /agui`); absent = the endpoint is not mounted. */

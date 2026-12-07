@@ -99,3 +99,15 @@ export function unwrapError(error: unknown): Error {
   }
   return new Error(String(error));
 }
+
+/** No `projectId` was passed and the server has no default project (`PROJECT_ID`). */
+export class ProjectRequiredError extends Error {
+  readonly code = "PROJECT_REQUIRED";
+  static readonly HINT =
+    "Pass projectId (the GitHub Project node id, PVT_…) or set PROJECT_ID on the server as the default project.";
+  readonly hint = ProjectRequiredError.HINT;
+  constructor() {
+    super(`projectId is required: no default project is configured. ${ProjectRequiredError.HINT}`);
+    this.name = "ProjectRequiredError";
+  }
+}

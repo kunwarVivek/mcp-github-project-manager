@@ -1,3 +1,5 @@
+import type { NextAction } from "./contract/actions";
+
 /**
  * Types for the analytics & reporting service (Projects v2 item metrics).
  * Plain JSON shapes only: every result is returned to the MCP client as-is.
@@ -58,6 +60,14 @@ export interface AnalyticsResultBase {
   itemCount: number;
   /** True when the item read hit the page cap; figures are then lower bounds. */
   truncated: boolean;
+  /** What the figures were read from: when, and whether the read was complete. */
+  snapshot: { takenAt: string; complete: boolean };
+  /** One line: what the numbers mean. */
+  verdict: string;
+  /** Why the figures may mislead (capped read, small sample). */
+  caveats: string[];
+  /** The calls worth making next. */
+  nextActions: NextAction[];
 }
 
 /** What `completed`/`committed` figures count: points when the project has a points field, else items. */

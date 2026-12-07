@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { actionOutcomeSchema, listResultSchema } from "../../../../../domain/contract";
+import { NextActionSchema } from "../../../../../domain/contract/actions";
 import {
   AttentionDigestSchema,
   InsightAckSchema,
@@ -17,7 +18,7 @@ const projectId = z
   .min(1)
   .optional()
   .describe(
-    "GitHub Project node id to analyse; defaults to the server's INSIGHT_PROJECT_ID (required when that is unset)"
+    "GitHub Project node id to analyse; defaults to the server's PROJECT_ID (required when that is unset)"
   );
 
 const agentId = z
@@ -46,13 +47,17 @@ export const insightSummarySchema = z.object({
   headline: z.string(),
   subject: z.object({ kind: z.string(), ref: z.string() }),
   roles: z.array(InsightRoleSchema),
+  /** Present on a row that stands for several near-identical insights. */
+  group: z.object({ count: z.number(), refs: z.array(z.string()) }).optional(),
+  /** The ready-to-send calls: the summary keeps them, so no second read is needed to act. */
+  next: z.array(NextActionSchema),
 });
 
 const listInsights = defineAction({
   name: "list",
   effect: "read",
   summary:
-    "Show the top insights that need attention for a role, strongest first, with the ready-to-send next calls and a count of what was left out",
+    "Show the insights that need attention for a role, strongest first, one page at a time (limit + cursor), with the ready-to-send next calls; near-identical insights of one type are folded into one with a count and its top refs, and what ack, snooze and minSeverity hid is counted",
   input: z.strictObject({
     projectId,
     role: InsightRoleSchema.describe(
@@ -73,7 +78,12 @@ const listInsights = defineAction({
       .describe(
         "With role worker: only the insights about this agent (its claim, PRs and budget); other roles ignore it"
       ),
-    limit: z.number().int().min(1).max(50).default(10).describe("Insights to return (1-50)"),
+    limit: z.number().int().min(1).max(50).default(10).describe("Insights per page (1-50)"),
+    cursor: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("`pageInfo.nextCursor` of the previous page; omit for the first page"),
     fresh: z
       .boolean()
       .optional()

@@ -49,6 +49,7 @@ import type { AgentContextService } from "./AgentContextService";
 import { AgentFieldProvisioner, AgentFieldProvisioningError } from "./AgentFieldProvisioner";
 import { AgentHeartbeatResolver, claimantChain } from "./AgentHeartbeatResolver";
 import { isExternalWorker } from "./AgentStaleness";
+import { isWorkContainer } from "./ClaimableWork";
 import { checkPrLinksIssue } from "./PrLinkage";
 import { hasOpenBlocker as issueHasOpenBlocker } from "./TaskBlockers";
 import { invalidTaskId, parseTaskId } from "./task-id";
@@ -134,6 +135,8 @@ interface IssueWithProject {
   };
   /** Set for a pool read from a project: the issue is tracked on more than one board. */
   onOtherBoards?: boolean;
+  /** An epic/PRD (by type or label) or an issue with open sub-issues: it groups work and is never claimed. */
+  container?: boolean;
 }
 
 /**
@@ -161,18 +164,6 @@ interface Candidate {
   dueOn: number | null;
 }
 
-interface ListIssuesResponse {
-  repository: {
-    issues: {
-      nodes: IssueWithProject[];
-      pageInfo?: {
-        hasNextPage: boolean;
-        endCursor: string | null;
-      };
-    };
-  };
-}
-
 interface FieldNode {
   id: string;
   name: string;
@@ -191,52 +182,6 @@ interface ListFieldsResponse {
 // ---------------------------------------------------------------------------
 // Queries & mutations
 // ---------------------------------------------------------------------------
-
-const LIST_OPEN_ISSUES_QUERY = `
-  query($owner: String!, $repo: String!, $cursor: String) {
-    repository(owner: $owner, name: $repo) {
-      issues(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: ASC }, after: $cursor) {
-        nodes {
-          id
-          number
-          title
-          body
-          state
-          createdAt
-          labels(first: 30) { nodes { name } }
-          milestone { title dueOn }
-          blockedBy(first: 20) { nodes { number state } }
-          projectItems(includeArchived: true, first: 100) {
-            nodes {
-              id
-              project { id }
-              fieldValues(first: 30) {
-                nodes {
-                  ... on ProjectV2ItemFieldTextValue  { field { ... on ProjectV2Field { name } } text }
-                  ... on ProjectV2ItemFieldSingleSelectValue { field { ... on ProjectV2SingleSelectField { name } } name }
-                }
-              }
-            }
-          }
-        }
-        pageInfo { hasNextPage endCursor }
-      }
-    }
-  }
-`;
-
-/**
- * The same query without the native `blockedBy` edge.
- *
- * `Issue.blockedBy` is part of today's public schema, but a deployment whose
- * schema does not know the field would reject the whole query — and with it
- * the checkout path. The label/body blocker parsing is the fallback, so the
- * pool is fetched without the edge in that case.
- */
-const LIST_OPEN_ISSUES_QUERY_WITHOUT_NATIVE_BLOCKERS = LIST_OPEN_ISSUES_QUERY.replace(
-  "          blockedBy(first: 20) { nodes { number state } }\n",
-  ""
-);
 
 /**
  * The claiming pool read from ONE project: its items (cursor-paginated), only
@@ -270,6 +215,8 @@ const PROJECT_POOL_QUERY = `
                 labels(first: 10) { nodes { name } }
                 milestone { title dueOn }
                 blockedBy(first: 10) { nodes { number state } }
+                issueType { name }
+                subIssuesSummary { total completed }
                 projectItems(first: 1) { totalCount }
               }
             }
@@ -287,10 +234,13 @@ const PROJECT_POOL_QUERY = `
   }
 `;
 
-const PROJECT_POOL_QUERY_WITHOUT_NATIVE_BLOCKERS = PROJECT_POOL_QUERY.replace(
+/** Without the native edges a deployment may not know: label/body parsing and the `type:` label stand in. */
+const PROJECT_POOL_QUERY_WITHOUT_NATIVE_EDGES = PROJECT_POOL_QUERY.replace(
   "                blockedBy(first: 10) { nodes { number state } }\n",
   ""
-);
+)
+  .replace("                issueType { name }\n", "")
+  .replace("                subIssuesSummary { total completed }\n", "");
 
 interface ProjectPoolItem {
   id: string;
@@ -306,6 +256,8 @@ interface ProjectPoolItem {
     labels?: { nodes: Array<{ name: string }> };
     milestone?: { title: string; dueOn?: string | null } | null;
     blockedBy?: { nodes: Array<{ number: number; state?: string }> };
+    issueType?: { name: string } | null;
+    subIssuesSummary?: { total: number; completed: number } | null;
     projectItems?: { totalCount: number };
   } | null;
   fieldValues: { nodes: ProjectItemFieldValue[] };
@@ -343,6 +295,13 @@ function toPoolIssue(
     milestone: content.milestone ?? null,
     ...(content.blockedBy ? { blockedBy: content.blockedBy } : {}),
     onOtherBoards: (content.projectItems?.totalCount ?? 1) > 1,
+    container: isWorkContainer({
+      labels: (content.labels?.nodes ?? []).map((l) => l.name),
+      issueType: content.issueType?.name,
+      openSubIssues: content.subIssuesSummary
+        ? content.subIssuesSummary.total - content.subIssuesSummary.completed
+        : 0,
+    }),
     projectItems: {
       nodes: [{ id: item.id, project: { id: projectId }, fieldValues: item.fieldValues }],
     },
@@ -353,9 +312,6 @@ function toPoolIssue(
 function skipsBlocked(options?: CheckoutOptions): boolean {
   return options?.skipBlocked !== false;
 }
-
-/** Max pages of repo-wide open issues to scan for checkout (~103 points each). */
-const MAX_CHECKOUT_PAGES = 5;
 
 /** Max pages of project items to scan for checkout (50 items, ~21 points each). */
 const MAX_PROJECT_POOL_PAGES = 20;
@@ -400,32 +356,6 @@ const LIST_FIELDS_QUERY = `
   }
 `;
 
-const UPDATE_TEXT_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
-      value: { text: $value }
-    }) { projectV2Item { id } }
-  }
-`;
-
-const UPDATE_SELECT_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
-      value: { singleSelectOptionId: $value }
-    }) { projectV2Item { id } }
-  }
-`;
-
-const CLEAR_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!) {
-    clearProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId
-    }) { projectV2Item { id } }
-  }
-`;
-
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
@@ -433,7 +363,8 @@ const CLEAR_FIELD = `
 export interface CheckoutOptions {
   strategy?: CheckoutStrategy;
   labels?: string[];
-  projectId?: string;
+  /** The project whose open items are the claiming pool (the server fills in `PROJECT_ID` when the caller omits it). */
+  projectId: string;
   /**
    * The named project view that defines the claiming pool.
    *
@@ -478,6 +409,11 @@ export class TaskCheckoutService {
   private readonly workProducts: WorkProductStore;
   private readonly opsPolicy: OpsPolicyProvider;
   private readonly logger: ILogger;
+  /** Project field ids and options by project: stable between setups, so one read serves many claims. */
+  private readonly fieldMaps = new Map<
+    string,
+    { map: Map<string, FieldNode>; expiresAt: number }
+  >();
 
   /**
    * @param factory - GitHub repository factory for API access.
@@ -522,9 +458,16 @@ export class TaskCheckoutService {
    * Find the highest-priority unclaimed issue, atomically claim it, and
    * return enriched context for the agent.
    */
-  async checkoutTask(agentId: string, options?: CheckoutOptions): Promise<TaskCheckoutResult> {
+  async checkoutTask(agentId: string, options: CheckoutOptions): Promise<TaskCheckoutResult> {
     try {
-      const agent = await this.agentStore.getAgent(agentId);
+      // Unpaid-debit settlement needs no registry read first: start both together.
+      // A refusal below must not leave its rejection unhandled; whatever it
+      // raises is re-thrown where awaited.
+      const settlementRead = this.budgetService.settleUnpaidDebits(agentId);
+      settlementRead.catch(() => undefined);
+
+      const registry = await this.agentStore.listAgents();
+      let agent = registry.find((a) => a.id === agentId);
       if (!agent) {
         return { success: false, code: "AGENT_NOT_FOUND", message: `Agent not found: ${agentId}` };
       }
@@ -553,7 +496,9 @@ export class TaskCheckoutService {
       // Pay any metered debit a tool call could not write to the registry
       // (see debitMeteredWithRetry). Until it is paid the budget below cannot
       // be trusted, so an unsettled debit refuses the checkout.
-      const settlement = await this.budgetService.settleUnpaidDebits(agentId);
+      const settlement = await settlementRead;
+      // A paid debit changed the record the budget is read from.
+      if (settlement.settledTokens > 0) agent = (await this.agentStore.getAgent(agentId)) ?? agent;
       if (settlement.outstanding.length > 0) {
         const owed = settlement.outstanding.reduce((sum, debit) => sum + debit.tokens, 0);
         return {
@@ -571,7 +516,7 @@ export class TaskCheckoutService {
       // recordUsage could simply check out again: step 4 below sets
       // the status to 'working' unconditionally, silently clearing the
       // exhausted state. `hardStop` defaults to true and enforced nothing.
-      const budgetStatus = await this.budgetService.getBudgetStatus(agentId);
+      const budgetStatus = await this.budgetService.getBudgetStatus(agentId, agent);
       if (budgetStatus.isExhausted) {
         return {
           success: false,
@@ -583,23 +528,17 @@ export class TaskCheckoutService {
         };
       }
 
+      // Refused checkouts never reach GitHub: the pool is read only now.
       const config = this.factory.getConfig();
-
-      // A named view must be usable before any pool query is paid for.
-      let viewOrder: ViewOrder | undefined;
-      if (!options?.issueNumber) {
-        const view = await this.resolveViewOrder(options);
-        if (view.error) return { success: false, code: "VIEW_UNUSABLE", message: view.error };
-        viewOrder = view.order;
-      }
-
-      // 1. Fetch the claimable pool (the project's items when a project is named)
-      let issues = await this.fetchPool(config.owner, config.repo, options, viewOrder);
+      const pool = await this.readClaimPool(config.owner, config.repo, options);
+      if (pool.error) return { success: false, code: "VIEW_UNUSABLE", message: pool.error };
+      let issues = pool.issues;
+      const viewOrder = pool.viewOrder;
 
       // A rejected task is held for its author while the window lasts: the
       // pool does not offer it to anyone else. A direct assignment is exempt.
-      if (!options?.issueNumber) {
-        const held = await this.tasksReservedForOthers(agentId);
+      if (!options.issueNumber) {
+        const held = tasksReservedForOthers(registry, agentId);
         if (held.size > 0) issues = issues.filter((i) => !held.has(i.number));
       }
 
@@ -608,23 +547,19 @@ export class TaskCheckoutService {
       if (options?.issueNumber) {
         const target = issues.find((i) => i.number === options.issueNumber);
         if (!target) {
-          // With a project named, the pool is that project's items: a miss means
-          // the issue is not an open item of that project.
+          // The pool is the project's open items: a miss means the issue is not
+          // an open item of that project.
           return {
             success: false,
             code: "ISSUE_NOT_IN_PROJECT",
-            message: options.projectId
-              ? `Issue #${options.issueNumber} is not in project ${options.projectId} (or is not an open issue there)`
-              : `Issue #${options.issueNumber} not found or not in a project`,
+            message: `Issue #${options.issueNumber} is not in project ${options.projectId} (or is not an open issue there)`,
           };
         }
         if (!this.selectProjectItem(target, options.projectId)) {
           return {
             success: false,
             code: "ISSUE_NOT_IN_PROJECT",
-            message: options.projectId
-              ? `Issue #${options.issueNumber} is not in project ${options.projectId}`
-              : `Issue #${options.issueNumber} is not in a project`,
+            message: `Issue #${options.issueNumber} is not in project ${options.projectId}`,
           };
         }
         const refusal = this.directAssignmentRefusal(
@@ -636,13 +571,14 @@ export class TaskCheckoutService {
         if (refusal) return { success: false, ...refusal };
         candidate = { issue: target, rationale: "PM direct assignment" };
       } else {
+        const claimant = agent;
         // 2. Find an unclaimed issue via strategy
         const pick = async () =>
-          options?.reviewQueue
-            ? this.pickCandidate(issues, options, agent.capabilities, viewOrder)
-            : options?.strategy === "ai"
-              ? await this.pickCandidateWithAI(issues, options, agent, viewOrder)
-              : this.pickCandidate(issues, options, agent.capabilities, viewOrder);
+          options.reviewQueue
+            ? this.pickCandidate(issues, options, claimant.capabilities, viewOrder)
+            : options.strategy === "ai"
+              ? await this.pickCandidateWithAI(issues, options, claimant, viewOrder)
+              : this.pickCandidate(issues, options, claimant.capabilities, viewOrder);
         candidate = await pick();
 
         // A task tracked on several boards may be claimed on another one. That
@@ -663,9 +599,11 @@ export class TaskCheckoutService {
         return {
           success: false,
           code: "NO_TASK_AVAILABLE",
-          message: options?.milestone
-            ? `No unclaimed tasks available in milestone "${options.milestone}"`
-            : "No unclaimed tasks available",
+          message: options.reviewQueue
+            ? "No task is awaiting review"
+            : options.milestone
+              ? `No unclaimed tasks available in milestone "${options.milestone}"`
+              : "No unclaimed tasks available",
         };
       }
 
@@ -691,7 +629,7 @@ export class TaskCheckoutService {
         issueNumber,
         agentId,
         claimedAt,
-        kind: options?.reviewQueue ? "review" : "work",
+        kind: options.reviewQueue ? "review" : "work",
         projectId: projectItem.project.id,
         itemId: projectItem.id,
       };
@@ -709,16 +647,25 @@ export class TaskCheckoutService {
         };
       }
 
-      let claimed: boolean;
+      // The registry has decided; what the answer needs is read while the board
+      // and the agent record are written. A claim that then fails discards both.
+      const contextRead = (async (): Promise<AgentTaskContext | undefined> => {
+        try {
+          return await this.contextService.getTaskContext(
+            candidate.issue.id,
+            candidate.issue.number
+          );
+        } catch {
+          return undefined; // non-fatal: the checkout itself succeeded
+        }
+      })();
+      // Feedback from an earlier rejection lives on the issue itself; a resumed
+      // or re-claimed task must hand it to the agent that now does the rework.
+      const reworkRead = this.getReworkFeedback(candidate.issue.number).catch(() => undefined);
+
       try {
         await this.fieldProvisioner.ensure(projectItem.project.id);
-        claimed = await this.claimProjectItemAtomic(
-          projectItem.project.id,
-          projectItem.id,
-          agentId,
-          claimedAt,
-          claim.kind
-        );
+        await this.claimProjectItem(projectItem, issueNumber, agentId, claimedAt, claim.kind);
       } catch (error) {
         await this.abandonClaim(issueNumber, agentId);
         if (
@@ -728,14 +675,6 @@ export class TaskCheckoutService {
           return { success: false, code: "PROJECT_FIELDS_MISSING", message: error.message };
         }
         throw error;
-      }
-      if (!claimed) {
-        await this.abandonClaim(issueNumber, agentId, { clearBoard: false });
-        return {
-          success: false,
-          code: "CLAIM_CONFLICT",
-          message: `Task #${issueNumber} was claimed by another agent concurrently — try again`,
-        };
       }
 
       // 4. Update agent record. Field-level, on the record as stored now: a
@@ -754,16 +693,8 @@ export class TaskCheckoutService {
           throw error;
         });
 
-      // 5. Build enriched context
-      let context: AgentTaskContext | undefined;
-      try {
-        context = await this.contextService.getTaskContext(
-          candidate.issue.id,
-          candidate.issue.number
-        );
-      } catch {
-        // Context fetch failure is non-fatal; the checkout itself succeeded
-      }
+      // 5. Enriched context
+      const context = await contextRead;
 
       const labels = candidate.issue.labels.nodes.map((l) => l.name);
 
@@ -783,11 +714,7 @@ export class TaskCheckoutService {
         })
       );
 
-      // Feedback from an earlier rejection lives on the issue itself; a resumed
-      // or re-claimed task must hand it to the agent that now does the rework.
-      const reworkFeedback = await this.getReworkFeedback(candidate.issue.number).catch(
-        () => undefined
-      );
+      const reworkFeedback = await reworkRead;
 
       return {
         success: true,
@@ -818,7 +745,14 @@ export class TaskCheckoutService {
     agentId: string,
     taskId: string,
     reason?: string
-  ): Promise<{ success: boolean; code?: TaskRefusalCode; message: string; warnings?: string[] }> {
+  ): Promise<{
+    success: boolean;
+    code?: TaskRefusalCode;
+    message: string;
+    warnings?: string[];
+    /** The project the released task was on: the board to claim the next task from. */
+    projectId?: string;
+  }> {
     try {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
@@ -839,8 +773,10 @@ export class TaskCheckoutService {
       // Clear project fields before releasing the registry claim. If the
       // project update fails, keep the agent claim intact and return a
       // meaningful failure instead of pretending the task is claimable.
+      let releasedProjectId: string | undefined;
       try {
-        await this.clearClaimFields(issueNumber, "released", [agentId]);
+        releasedProjectId = (await this.clearClaimFields(issueNumber, "released", [agentId]))
+          .projectId;
       } catch (error) {
         if (error instanceof ClaimLostError) {
           await this.dropLostTaskPointer(agentId, taskId);
@@ -859,30 +795,31 @@ export class TaskCheckoutService {
         };
       }
 
-      // Update agent record
-      await this.agentStore.updateAgent(agentId, (fresh) =>
-        fresh.currentTaskId === taskId
-          ? {
-              ...fresh,
-              currentTaskId: undefined,
-              currentTaskTitle: undefined,
-              status: statusAfterRelease(fresh),
-            }
-          : fresh
-      );
-
+      // The agent record and the audit comment are independent writes.
       const warnings: string[] = [];
-      await this.commentBestEffort(
-        issueNumber,
-        [
-          "## Agent Released Task",
-          "",
-          `**Agent:** ${agent.name} (\`${agentId}\`)`,
-          `**Reason:** ${reason ?? "none given"}`,
-          `**Released at:** ${new Date().toISOString()}`,
-        ].join("\n"),
-        warnings
-      );
+      await Promise.all([
+        this.agentStore.updateAgent(agentId, (fresh) =>
+          fresh.currentTaskId === taskId
+            ? {
+                ...fresh,
+                currentTaskId: undefined,
+                currentTaskTitle: undefined,
+                status: statusAfterRelease(fresh),
+              }
+            : fresh
+        ),
+        this.commentBestEffort(
+          issueNumber,
+          [
+            "## Agent Released Task",
+            "",
+            `**Agent:** ${agent.name} (\`${agentId}\`)`,
+            `**Reason:** ${reason ?? "none given"}`,
+            `**Released at:** ${new Date().toISOString()}`,
+          ].join("\n"),
+          warnings
+        ),
+      ]);
 
       // Publish domain event
       domainEventBus.publish(
@@ -896,6 +833,7 @@ export class TaskCheckoutService {
       return {
         success: true,
         message: `Task ${taskId} released by agent ${agentId}`,
+        projectId: releasedProjectId,
         ...(warnings.length > 0 ? { warnings } : {}),
       };
     } catch (error) {
@@ -932,6 +870,8 @@ export class TaskCheckoutService {
     /** Why no next task was checked out, when auto-checkout was asked for and produced none. */
     nextTaskUnavailable?: string;
     warnings?: string[];
+    /** The project the completed task was on. */
+    projectId?: string;
   }> {
     try {
       const issueNumber = parseTaskId(taskId);
@@ -962,8 +902,9 @@ export class TaskCheckoutService {
 
       // The issue is closed below, so the claim must be this agent's first: a
       // loser of a claim race must not close the winner's task.
+      let projectId: string | undefined;
       try {
-        await this.resolveClaimItem(issueNumber, [agentId]);
+        projectId = (await this.resolveClaimItem(issueNumber, [agentId])).item?.projectId;
       } catch (error) {
         if (!(error instanceof ClaimLostError)) throw error;
         await this.dropLostTaskPointer(agentId, taskId);
@@ -1023,7 +964,7 @@ export class TaskCheckoutService {
         commentLines.push(`**Pull Request:** #${options.prNumber}`);
       }
       commentLines.push(`**Completed at:** ${new Date().toISOString()}`);
-      await this.commentBestEffort(issueNumber, commentLines.join("\n"), warnings);
+      const commentWritten = this.commentBestEffort(issueNumber, commentLines.join("\n"), warnings);
 
       // Cascade: deregister child agents
       const children = await this.agentStore.getChildren(agentId);
@@ -1034,16 +975,19 @@ export class TaskCheckoutService {
       }
 
       // Update agent record
-      await this.agentStore.updateAgent(agentId, (fresh) =>
-        fresh.currentTaskId === taskId
-          ? {
-              ...fresh,
-              currentTaskId: undefined,
-              currentTaskTitle: undefined,
-              status: statusAfterRelease(fresh),
-            }
-          : fresh
-      );
+      await Promise.all([
+        commentWritten,
+        this.agentStore.updateAgent(agentId, (fresh) =>
+          fresh.currentTaskId === taskId
+            ? {
+                ...fresh,
+                currentTaskId: undefined,
+                currentTaskTitle: undefined,
+                status: statusAfterRelease(fresh),
+              }
+            : fresh
+        ),
+      ]);
 
       // Publish domain event
       domainEventBus.publish(
@@ -1059,9 +1003,11 @@ export class TaskCheckoutService {
       // Auto-checkout next task unless explicitly opted out
       let nextTask: TaskCheckoutResult | undefined;
       let nextTaskUnavailable: string | undefined;
-      if (options?.autoCheckoutNext !== false) {
+      if (options?.autoCheckoutNext !== false && projectId === undefined) {
+        nextTaskUnavailable = "The completed task had no board item, so no next task was picked";
+      } else if (options?.autoCheckoutNext !== false && projectId !== undefined) {
         try {
-          const result = await this.checkoutTask(agentId);
+          const result = await this.checkoutTask(agentId, { projectId });
           if (result.success) {
             nextTask = result;
           } else {
@@ -1075,6 +1021,7 @@ export class TaskCheckoutService {
       return {
         success: true,
         message: `Task ${taskId} completed by agent ${agentId}`,
+        projectId,
         nextTask,
         ...(nextTaskUnavailable ? { nextTaskUnavailable } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
@@ -1207,19 +1154,27 @@ export class TaskCheckoutService {
       }
 
       const staleMs = DEFAULT_HEARTBEAT_TIMEOUT_MINUTES * 60_000;
-      let budgetExhausted = false;
-      await this.agentStore.updateAgent(agent.id, (fresh) => {
-        // An exhausted budget is not the agent's to overwrite: only a budget
-        // change clears it.
-        budgetExhausted = fresh.status === "budget_exhausted";
-        const status = budgetExhausted ? fresh.status : heartbeat.status;
-        const coldChanged = fresh.status !== status;
-        const holdsTask = (heartbeat.taskId ?? fresh.currentTaskId) !== undefined;
-        const idleStale = !holdsTask && ageMs(fresh.lastHeartbeat, Date.now()) >= staleMs;
-        if (!coldChanged && !idleStale) return fresh;
-
-        return { ...fresh, status, lastHeartbeat: heartbeat.timestamp };
-      });
+      // What this beat changes on the registry record. An exhausted budget is
+      // not the agent's to overwrite: only a budget change clears it.
+      const registryChange = (current: Agent): { exhausted: boolean; next?: Agent } => {
+        const exhausted = current.status === "budget_exhausted";
+        const status = exhausted ? current.status : heartbeat.status;
+        const coldChanged = current.status !== status;
+        const holdsTask = (heartbeat.taskId ?? current.currentTaskId) !== undefined;
+        const idleStale = !holdsTask && ageMs(current.lastHeartbeat, Date.now()) >= staleMs;
+        return coldChanged || idleStale
+          ? { exhausted, next: { ...current, status, lastHeartbeat: heartbeat.timestamp } }
+          : { exhausted };
+      };
+      let budgetExhausted = registryChange(agent).exhausted;
+      // A beat that changes nothing cold costs no registry request at all.
+      if (registryChange(agent).next) {
+        await this.agentStore.updateAgent(agent.id, (fresh) => {
+          const change = registryChange(fresh);
+          budgetExhausted = change.exhausted;
+          return change.next ?? fresh;
+        });
+      }
 
       // Publish domain event
       domainEventBus.publish(
@@ -1529,6 +1484,8 @@ export class TaskCheckoutService {
     /** Agents that held the task and were released by the verdict (the submitter). */
     releasedAgentIds?: string[];
     warnings?: string[];
+    /** The project the approved task was on: the board to take the next review from. */
+    projectId?: string;
   }> {
     try {
       const issueNumber = parseTaskId(taskId);
@@ -1565,12 +1522,15 @@ export class TaskCheckoutService {
             `Nothing was changed; retry approve_task.`,
         };
       }
+      let projectId: string | undefined;
       try {
-        await this.clearClaimFields(
-          issueNumber,
-          "completed",
-          await this.taskHolderIds(taskId, reviewerId)
-        );
+        projectId = (
+          await this.clearClaimFields(
+            issueNumber,
+            "completed",
+            await this.taskHolderIds(taskId, reviewerId)
+          )
+        ).projectId;
       } catch (error) {
         return {
           success: false,
@@ -1603,6 +1563,7 @@ export class TaskCheckoutService {
       return {
         success: true,
         message: `Task ${taskId} approved by ${reviewerId}`,
+        projectId,
         releasedAgentIds,
         ...(warnings.length > 0 ? { warnings } : {}),
       };
@@ -1631,6 +1592,8 @@ export class TaskCheckoutService {
     releasedAgentIds?: string[];
     /** Until when the task is held for them: the pool offers it to nobody else. */
     reservedUntil?: string;
+    /** The project the rejected task is on: the board its rework is claimed from. */
+    projectId?: string;
   }> {
     try {
       const issueNumber = parseTaskId(taskId);
@@ -1677,12 +1640,15 @@ export class TaskCheckoutService {
             `Nothing was changed; retry reject_task.`,
         };
       }
+      let projectId: string | undefined;
       try {
-        await this.clearClaimFields(
-          issueNumber,
-          "unclaimed",
-          await this.taskHolderIds(taskId, reviewerId)
-        );
+        projectId = (
+          await this.clearClaimFields(
+            issueNumber,
+            "unclaimed",
+            await this.taskHolderIds(taskId, reviewerId)
+          )
+        ).projectId;
       } catch (error) {
         return {
           success: false,
@@ -1714,6 +1680,7 @@ export class TaskCheckoutService {
       return {
         success: true,
         message: `Task ${taskId} rejected by ${reviewerId} and returned to pool`,
+        projectId,
         releasedAgentIds,
         reservedUntil,
       };
@@ -1807,18 +1774,22 @@ export class TaskCheckoutService {
     return [...ownerIds];
   }
 
-  /** The issues held for the rework of another agent (an unexpired rejection hold). */
-  private async tasksReservedForOthers(agentId: string): Promise<Set<number>> {
-    const now = Date.now();
-    const held = new Set<number>();
-    for (const other of await this.agentStore.listAgents()) {
-      const reservation = other.reworkReservation;
-      if (other.id === agentId || !reservation) continue;
-      if (new Date(reservation.until).getTime() <= now) continue;
-      const issueNumber = parseTaskId(reservation.taskId);
-      if (issueNumber !== undefined) held.add(issueNumber);
+  /**
+   * Resolve the named view, then read the claiming pool. A view that cannot be
+   * used is reported as `error` before any pool query is paid for.
+   */
+  private async readClaimPool(
+    owner: string,
+    repo: string,
+    options: CheckoutOptions
+  ): Promise<{ issues: IssueWithProject[]; viewOrder?: ViewOrder; error?: string }> {
+    let viewOrder: ViewOrder | undefined;
+    if (!options.issueNumber) {
+      const view = await this.resolveViewOrder(options);
+      if (view.error) return { issues: [], error: view.error };
+      viewOrder = view.order;
     }
-    return held;
+    return { issues: await this.fetchPool(owner, repo, options, viewOrder), viewOrder };
   }
 
   /**
@@ -1948,15 +1919,10 @@ export class TaskCheckoutService {
    * leaves the claim to the strategy.
    */
   private async resolveViewOrder(
-    options?: CheckoutOptions
+    options: CheckoutOptions
   ): Promise<{ order?: ViewOrder; error?: string }> {
-    const view = options?.view;
+    const view = options.view;
     if (!view) return {};
-    if (!options?.projectId) {
-      return {
-        error: `view "${view}" needs projectId: a view belongs to one project. Pass the projectId or drop view.`,
-      };
-    }
 
     try {
       const views = await this.factory
@@ -1976,57 +1942,43 @@ export class TaskCheckoutService {
   }
 
   /**
-   * The pool a claim chooses from. With a `projectId` it is that project's
-   * items (cursor-paginated, issue fields trimmed to what a claim reads);
-   * without one it is the repo's open issues. Paging stops as soon as the pool
-   * can answer the request: the requested issue was found, or
-   * `CANDIDATE_TARGET` claimable tasks were seen. A named view sorts by a
-   * field that board order does not reflect, so it reads the whole bounded pool.
+   * The pool a claim chooses from: the open items of ONE project
+   * (cursor-paginated, issue fields trimmed to what a claim reads). Paging
+   * stops as soon as the pool can answer the request: the requested issue was
+   * found, or `CANDIDATE_TARGET` claimable tasks were seen. A named view sorts
+   * by a field that board order does not reflect, so it reads the whole
+   * bounded pool.
    */
   private async fetchPool(
     owner: string,
     repo: string,
-    options?: CheckoutOptions,
+    options: CheckoutOptions,
     viewOrder?: ViewOrder
   ): Promise<IssueWithProject[]> {
-    const projectId = options?.projectId;
-    const maxPages = projectId ? MAX_PROJECT_POOL_PAGES : MAX_CHECKOUT_PAGES;
-    const withoutNative = projectId
-      ? PROJECT_POOL_QUERY_WITHOUT_NATIVE_BLOCKERS
-      : LIST_OPEN_ISSUES_QUERY_WITHOUT_NATIVE_BLOCKERS;
-    let query = projectId ? PROJECT_POOL_QUERY : LIST_OPEN_ISSUES_QUERY;
+    const { projectId } = options;
+    let query = PROJECT_POOL_QUERY;
     const all: IssueWithProject[] = [];
     let cursor: string | null | undefined;
     let claimable = 0;
 
-    for (let page = 0; page < maxPages; page++) {
+    for (let page = 0; page < MAX_PROJECT_POOL_PAGES; page++) {
       let nodes: IssueWithProject[];
       let pageInfo: PoolPageInfo | undefined;
       try {
-        if (projectId) {
-          const resp = await this.factory.graphql<ProjectPoolResponse>(query, {
-            projectId,
-            cursor: cursor ?? undefined,
-          });
-          const items = resp.node?.items;
-          if (!items) throw new Error(`Project ${projectId} not found or not accessible`);
-          nodes = items.nodes.flatMap((item) => toPoolIssue(item, projectId, owner, repo) ?? []);
-          pageInfo = items.pageInfo;
-        } else {
-          const resp = await this.factory.graphql<ListIssuesResponse>(query, {
-            owner,
-            repo,
-            cursor: cursor ?? undefined,
-          });
-          nodes = resp.repository.issues.nodes;
-          pageInfo = resp.repository.issues.pageInfo;
-        }
+        const resp = await this.factory.graphql<ProjectPoolResponse>(query, {
+          projectId,
+          cursor: cursor ?? undefined,
+        });
+        const items = resp.node?.items;
+        if (!items) throw new Error(`Project ${projectId} not found or not accessible`);
+        nodes = items.nodes.flatMap((item) => toPoolIssue(item, projectId, owner, repo) ?? []);
+        pageInfo = items.pageInfo;
       } catch (error) {
-        // A schema that does not know `Issue.blockedBy` rejects the whole
-        // query. Retry without the native edge: the label/body blocker
-        // parsing still applies.
-        if (query !== withoutNative && isMissingNativeCapability(error)) {
-          query = withoutNative;
+        // A schema that does not know `Issue.blockedBy` / `issueType` /
+        // `subIssuesSummary` rejects the whole query. Retry without the native
+        // edges: label/body blocker parsing and the `type:` label still apply.
+        if (query !== PROJECT_POOL_QUERY_WITHOUT_NATIVE_EDGES && isMissingNativeCapability(error)) {
+          query = PROJECT_POOL_QUERY_WITHOUT_NATIVE_EDGES;
           continue;
         }
         throw error;
@@ -2064,6 +2016,7 @@ export class TaskCheckoutService {
         !fields.some((fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY && fv.text)
       );
     }
+    if (issue.container) return false;
     if (
       options?.labels?.length &&
       !options.labels.some((l) => issue.labels.nodes.some((n) => n.name === l))
@@ -2151,6 +2104,7 @@ export class TaskCheckoutService {
       for (const issue of issues) {
         const item = this.selectProjectItem(issue, options?.projectId);
         if (!item) continue;
+        if (issue.container) continue;
         if (!matchesMilestone(issue, options?.milestone)) continue;
         const labels = issue.labels.nodes.map((l) => l.name);
         const claimedBy = item.fieldValues.nodes.find(
@@ -2253,6 +2207,7 @@ export class TaskCheckoutService {
       // Skip issues without a claimable project item for the requested project.
       const item = this.selectProjectItem(issue, options?.projectId);
       if (!item) continue;
+      if (issue.container) continue; // an epic/PRD groups work; its sub-issues are the tasks
       if (!matchesMilestone(issue, options?.milestone)) continue;
 
       // Filter by labels if requested
@@ -2441,34 +2396,21 @@ export class TaskCheckoutService {
   }
 
   /**
-   * Claim a project item with best-effort TOCTOU protection.
-   *
-   * GitHub's project-item mutations are not conditional, so true atomicity
-   * is impossible — but we narrow the race window by (a) reading fresh
-   * immediately before writing and (b) verifying after writing that our
-   * claim actually stuck; if another agent won, we return false so the
-   * caller aborts instead of double-assigning.
+   * Project the registry's claim onto the board item: one request carries every
+   * field write. The registry's compare-and-swap already decided who holds the
+   * issue, so there is no read before or after the write to race against.
    */
-  private async claimProjectItemAtomic(
-    projectId: string,
-    itemId: string,
+  private async claimProjectItem(
+    item: ProjectItemNode,
+    issueNumber: number,
     agentId: string,
     claimedAt: string,
-    kind: IssueClaim["kind"] = "work"
-  ): Promise<boolean> {
-    // Fresh read to confirm the item is still unclaimed
-    const fresh = await this.readItemFields(projectId, itemId);
-    const claimedBy = fresh.find((fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY);
-    if (claimedBy?.text) return false;
-    // A reviewer takes an item that is still waiting for review, nothing else.
-    if (
-      kind === "review" &&
-      fresh.find((fv) => fv.field?.name === AGENT_FIELDS.STATUS)?.name !== "review"
-    ) {
-      return false;
-    }
-
-    const fields = await this.loadFieldMap(projectId);
+    kind: IssueClaim["kind"]
+  ): Promise<void> {
+    const projectId = item.project.id;
+    let fields = await this.loadFieldMap(projectId);
+    // A cached map predates a field setup: read the project's fields once more.
+    if (!fields.has(AGENT_FIELDS.HEARTBEAT_AT)) fields = await this.loadFieldMap(projectId, true);
 
     // Fail before any write: a project without the heartbeat field cannot
     // carry hot state, and silently skipping it would let reclaim treat live
@@ -2476,94 +2418,28 @@ export class TaskCheckoutService {
     const heartbeatField = fields.get(AGENT_FIELDS.HEARTBEAT_AT);
     if (!heartbeatField) throw new MissingAgentFieldError(projectId, [AGENT_FIELDS.HEARTBEAT_AT]);
 
-    // Set agent_claimed_by (TEXT)
+    const writes: FieldWrite[] = [];
     const claimedByField = fields.get(AGENT_FIELDS.CLAIMED_BY);
-    if (claimedByField) {
-      await this.factory.graphql(UPDATE_TEXT_FIELD, {
-        projectId,
-        itemId,
-        fieldId: claimedByField.id,
-        value: agentId,
-      });
-    }
-
-    // Set agent_claimed_at (TEXT — ISO timestamp)
+    if (claimedByField) writes.push({ fieldId: claimedByField.id, text: agentId });
     const claimedAtField = fields.get(AGENT_FIELDS.CLAIMED_AT);
-    if (claimedAtField) {
-      await this.factory.graphql(UPDATE_TEXT_FIELD, {
-        projectId,
-        itemId,
-        fieldId: claimedAtField.id,
-        value: claimedAt,
-      });
-    }
-
-    // Set agent_heartbeat_at (TEXT — ISO timestamp): reclaim reads staleness
-    // from the item, so a claim that has not beaten yet must already carry one.
-    await this.factory.graphql(UPDATE_TEXT_FIELD, {
-      projectId,
-      itemId,
-      fieldId: heartbeatField.id,
-      value: claimedAt,
-    });
-
-    // Set agent_status (SINGLE_SELECT → 'in_progress'). A reviewer's claim
-    // leaves the item in 'review': the work is still awaiting its verdict.
+    if (claimedAtField) writes.push({ fieldId: claimedAtField.id, text: claimedAt });
+    // Reclaim reads staleness from the item, so a claim that has not beaten
+    // yet must already carry a heartbeat.
+    writes.push({ fieldId: heartbeatField.id, text: claimedAt });
+    // A reviewer's claim leaves the item in 'review': the work is still awaiting its verdict.
     const statusField = fields.get(AGENT_FIELDS.STATUS);
-    if (kind === "work" && statusField?.options) {
-      const option = statusField.options.find((o) => o.name === "in_progress");
-      if (option) {
-        await this.factory.graphql(UPDATE_SELECT_FIELD, {
-          projectId,
-          itemId,
-          fieldId: statusField.id,
-          value: option.id,
-        });
-      }
+    const inProgress = statusField?.options?.find((o) => o.name === "in_progress");
+    if (kind === "work" && statusField && inProgress) {
+      writes.push({ fieldId: statusField.id, optionId: inProgress.id });
     }
 
-    // Post-write verification: confirm our claim stuck. If another agent
-    // wrote in the window, abort so only one agent owns the task.
-    const after = await this.readItemFields(projectId, itemId);
-    const afterClaim = after.find((fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY);
-    return afterClaim?.text === agentId;
-  }
-
-  /** Read the current field values of a project item (used for claim verification). */
-  private async readItemFields(
-    _projectId: string,
-    itemId: string
-  ): Promise<ProjectItemFieldValue[]> {
-    // Only $itemId is used by the operation — GitHub rejects anonymous
-    // operations that declare a variable and never use it, so do not
-    // declare $projectId here.
-    const query = `
-      query($itemId: ID!) {
-        node(id: $itemId) {
-          ... on ProjectV2Item {
-            project { id }
-            fieldValues(first: 30) {
-              nodes {
-                ... on ProjectV2ItemFieldTextValue { field { ... on ProjectV2Field { name } } text }
-                ... on ProjectV2ItemFieldSingleSelectValue { field { ... on ProjectV2SingleSelectField { name } } name }
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    interface ReadItemResponse {
-      node: {
-        project: { id: string };
-        fieldValues: {
-          nodes: ProjectItemFieldValue[];
-        };
-      } | null;
-    }
-
-    const resp = await this.factory.graphql<ReadItemResponse>(query, { itemId });
-    return resp.node?.fieldValues.nodes ?? [];
+    await this.writeItemFields(projectId, item.id, writes);
+    // The first heartbeat of this task then needs no item or field read.
+    this.heartbeats.remember(issueNumber, {
+      projectId,
+      itemId: item.id,
+      fields: [...fields.values()],
+    });
   }
 
   private selectProjectItem(
@@ -2756,12 +2632,14 @@ export class TaskCheckoutService {
     record?: IssueClaim;
     item?: { id: string; projectId: string };
   }> {
-    const record = await this.agentStore.getIssueClaim(issueNumber);
+    const [record, items] = await Promise.all([
+      this.agentStore.getIssueClaim(issueNumber),
+      this.readClaimItems(issueNumber),
+    ]);
     if (record && !holders.includes(record.agentId)) {
       throw new ClaimLostError(issueNumber, record.agentId);
     }
 
-    const items = await this.readClaimItems(issueNumber);
     let chosen = items.find(
       (node) => node.claimant !== undefined && holders.includes(node.claimant)
     );
@@ -2793,7 +2671,7 @@ export class TaskCheckoutService {
     issueNumber: number,
     requestedStatus: "unclaimed" | "completed" | "review" | "released",
     holders: readonly string[]
-  ): Promise<void> {
+  ): Promise<{ projectId?: string }> {
     const { record, item } = await this.resolveClaimItem(issueNumber, holders);
     const newStatus =
       requestedStatus === "released"
@@ -2807,6 +2685,7 @@ export class TaskCheckoutService {
     }
     this.heartbeats.forget(issueNumber);
     if (record) await this.agentStore.releaseIssueClaim(issueNumber, holders);
+    return { projectId: item?.projectId };
   }
 
   /** Clear the claim and hot fields of one board item and set its status. */
@@ -2816,49 +2695,25 @@ export class TaskCheckoutService {
     newStatus: "unclaimed" | "completed" | "review"
   ): Promise<void> {
     const fields = await this.loadFieldMap(projectId);
+    const writes: FieldWrite[] = [];
 
-    // Clear agent_claimed_by
-    const claimedByField = fields.get(AGENT_FIELDS.CLAIMED_BY);
-    if (claimedByField) {
-      await this.factory.graphql(CLEAR_FIELD, {
-        projectId,
-        itemId,
-        fieldId: claimedByField.id,
-      });
+    // Clear the claim, and the hot heartbeat state with it, so a board never
+    // shows a finished task as freshly beating.
+    for (const name of [
+      AGENT_FIELDS.CLAIMED_BY,
+      AGENT_FIELDS.CLAIMED_AT,
+      AGENT_FIELDS.HEARTBEAT_AT,
+      AGENT_FIELDS.PROGRESS,
+    ]) {
+      const field = fields.get(name);
+      if (field) writes.push({ fieldId: field.id });
     }
 
-    // Clear agent_claimed_at
-    const claimedAtField = fields.get(AGENT_FIELDS.CLAIMED_AT);
-    if (claimedAtField) {
-      await this.factory.graphql(CLEAR_FIELD, {
-        projectId,
-        itemId,
-        fieldId: claimedAtField.id,
-      });
-    }
-
-    // Clear the hot heartbeat state with the claim, so a board never shows a
-    // finished task as freshly beating.
-    for (const name of [AGENT_FIELDS.HEARTBEAT_AT, AGENT_FIELDS.PROGRESS]) {
-      const hotField = fields.get(name);
-      if (hotField) {
-        await this.factory.graphql(CLEAR_FIELD, { projectId, itemId, fieldId: hotField.id });
-      }
-    }
-
-    // Set agent_status
     const statusField = fields.get(AGENT_FIELDS.STATUS);
-    if (statusField?.options) {
-      const option = statusField.options.find((o) => o.name === newStatus);
-      if (option) {
-        await this.factory.graphql(UPDATE_SELECT_FIELD, {
-          projectId,
-          itemId,
-          fieldId: statusField.id,
-          value: option.id,
-        });
-      }
-    }
+    const option = statusField?.options?.find((o) => o.name === newStatus);
+    if (statusField && option) writes.push({ fieldId: statusField.id, optionId: option.id });
+
+    await this.writeItemFields(projectId, itemId, writes);
   }
 
   /**
@@ -2883,6 +2738,12 @@ export class TaskCheckoutService {
             code: "TASK_NOT_CLAIMABLE",
             message: `Task #${issue.number} is not awaiting review (board status: ${status ?? "none"})`,
           };
+    }
+    if (issue.container) {
+      return {
+        code: "TASK_NOT_CLAIMABLE",
+        message: `Task #${issue.number} is an epic/PRD or has open sub-issues: claim one of its sub-issues instead`,
+      };
     }
     if (status && status !== "unclaimed") {
       return {
@@ -2954,13 +2815,83 @@ export class TaskCheckoutService {
       });
   }
 
-  /** Load project fields into a Map keyed by field name. */
-  private async loadFieldMap(projectId: string): Promise<Map<string, FieldNode>> {
+  /** Project fields by name; cached for a few minutes (`fresh` re-reads after a setup changed them). */
+  private async loadFieldMap(projectId: string, fresh = false): Promise<Map<string, FieldNode>> {
+    const cached = this.fieldMaps.get(projectId);
+    if (!fresh && cached && cached.expiresAt > Date.now()) return cached.map;
     const resp = await this.factory.graphql<ListFieldsResponse>(LIST_FIELDS_QUERY, {
       projectId,
     });
-    return new Map(resp.node.fields.nodes.map((f) => [f.name, f]));
+    const map = new Map(resp.node.fields.nodes.map((f) => [f.name, f]));
+    this.fieldMaps.set(projectId, { map, expiresAt: Date.now() + FIELD_MAP_TTL_MS });
+    return map;
   }
+
+  /**
+   * Apply every field write to one board item in ONE request (the mutations of
+   * a document run in order). A failure drops the cached field map: the ids it
+   * holds may be stale.
+   */
+  private async writeItemFields(
+    projectId: string,
+    itemId: string,
+    writes: readonly FieldWrite[]
+  ): Promise<void> {
+    if (writes.length === 0) return;
+    const declarations: string[] = [];
+    const mutations: string[] = [];
+    const variables: Record<string, string> = { projectId, itemId };
+    writes.forEach((write, i) => {
+      variables[`f${i}`] = write.fieldId;
+      const value = write.text ?? write.optionId;
+      if (value !== undefined) {
+        const key = write.text !== undefined ? "text" : "singleSelectOptionId";
+        variables[`v${i}`] = value;
+        declarations.push(`$f${i}: ID!, $v${i}: String!`);
+        mutations.push(
+          `w${i}: updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $f${i}, value: { ${key}: $v${i} } }) { projectV2Item { id } }`
+        );
+      } else {
+        declarations.push(`$f${i}: ID!`);
+        mutations.push(
+          `w${i}: clearProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $f${i} }) { projectV2Item { id } }`
+        );
+      }
+    });
+    try {
+      await this.factory.graphql(
+        `mutation($projectId: ID!, $itemId: ID!, ${declarations.join(", ")}) {\n${mutations.join("\n")}\n}`,
+        variables
+      );
+    } catch (error) {
+      this.fieldMaps.delete(projectId);
+      throw error;
+    }
+  }
+}
+
+/** One field write on a board item: set `text`, select `optionId`, or (neither) clear. */
+interface FieldWrite {
+  fieldId: string;
+  text?: string;
+  optionId?: string;
+}
+
+/** How long a project's field ids are trusted before they are read again. */
+const FIELD_MAP_TTL_MS = 5 * 60_000;
+
+/** The issues held for the rework of another agent (an unexpired rejection hold). */
+function tasksReservedForOthers(agents: readonly Agent[], agentId: string): Set<number> {
+  const now = Date.now();
+  const held = new Set<number>();
+  for (const other of agents) {
+    const reservation = other.reworkReservation;
+    if (other.id === agentId || !reservation) continue;
+    if (new Date(reservation.until).getTime() <= now) continue;
+    const issueNumber = parseTaskId(reservation.taskId);
+    if (issueNumber !== undefined) held.add(issueNumber);
+  }
+  return held;
 }
 
 // ---------------------------------------------------------------------------

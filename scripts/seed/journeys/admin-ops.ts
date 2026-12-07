@@ -443,7 +443,7 @@ export const journey = defineJourney({
           resourceTemplates.some((t) => t.uriTemplate === "github://attention/{role}"),
           `github://attention/{role} is not listed (${resourceTemplates.map((t) => t.uriTemplate).join(", ")})`
         );
-        // Without INSIGHT_PROJECT_ID the resource says exactly what to set.
+        // Without PROJECT_ID the resource says exactly what to set.
         const unconfigured = await ctx.client.mcp
           .readResource({ uri: "github://attention/pm" })
           .then(
@@ -451,12 +451,12 @@ export const journey = defineJourney({
             (error: unknown) => (error instanceof Error ? error.message : String(error))
           );
         j.expect(
-          unconfigured?.includes("INSIGHT_PROJECT_ID") === true,
-          `an unconfigured digest must name INSIGHT_PROJECT_ID, got: ${String(unconfigured).slice(0, 200)}`
+          unconfigured?.includes("PROJECT_ID") === true,
+          `an unconfigured digest must name PROJECT_ID, got: ${String(unconfigured).slice(0, 200)}`
         );
 
         // A server configured with the seed project serves the same digest the tool does.
-        const configured = await ctx.client.sibling({ INSIGHT_PROJECT_ID: projectId });
+        const configured = await ctx.client.sibling({ PROJECT_ID: projectId });
         try {
           const read = await configured.mcp.readResource({ uri: "github://attention/pm" });
           const content = read.contents[0];

@@ -525,10 +525,8 @@ describe("manage_sprints input guard", () => {
     expect(message).toMatch(/issue number as a digit string/);
   });
 
-  it("rejects a missing projectId and an unknown parameter", () => {
-    expect(explainInvalidCall(manageSprintsTool, { action: "list" })).toMatch(
-      /Missing required parameter 'projectId'/
-    );
+  it("accepts a missing projectId (the server default fills it) and rejects an unknown parameter", () => {
+    expect(explainInvalidCall(manageSprintsTool, { action: "list" })).toBeUndefined();
     expect(
       explainInvalidCall(manageSprintsTool, {
         action: "list",

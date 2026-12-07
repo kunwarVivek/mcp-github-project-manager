@@ -358,7 +358,7 @@ describe("dashboard JSON API (/api/v1)", () => {
   });
 
   describe("project resolution", () => {
-    it("answers 400 naming INSIGHT_PROJECT_ID for every project-scoped read when no project is given or configured", async () => {
+    it("answers 400 naming PROJECT_ID for every project-scoped read when no project is given or configured", async () => {
       const base = await start("");
       for (const path of [
         "/attention?role=pm",
@@ -369,7 +369,7 @@ describe("dashboard JSON API (/api/v1)", () => {
       ]) {
         const res = await get(base, path);
         expect(res.status, path).toBe(400);
-        expect((await res.json()).error, path).toContain("INSIGHT_PROJECT_ID");
+        expect((await res.json()).error, path).toContain("PROJECT_ID");
       }
     });
 

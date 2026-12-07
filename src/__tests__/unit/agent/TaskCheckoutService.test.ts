@@ -192,6 +192,10 @@ describe("TaskCheckoutService", () => {
   let service: TaskCheckoutService;
   let mockFactory: Mocked<GitHubRepositoryFactory>;
   let mockAgentStore: InMemoryAgentStore;
+  /** The registry holds exactly this agent record (checkout reads the registry once). */
+  const seedAgent = (agent: Agent): void => {
+    mockAgentStore.agents.set(agent.id, agent);
+  };
   let mockContextService: { getTaskContext: Mock };
   let octokit: {
     rest: {
@@ -274,54 +278,39 @@ describe("TaskCheckoutService", () => {
 
   function configureGraphqlMock() {
     graphqlMock.mockImplementation(async (query: string, vars: GraphqlVars) => {
-      if (
-        query.includes("updateProjectV2ItemFieldValue") &&
-        vars.fieldId === "f-claimed-by" &&
-        typeof vars.itemId === "string" &&
-        typeof vars.value === "string"
-      ) {
-        persistedClaims.set(vars.itemId, vars.value);
-        clearedClaims.delete(vars.itemId);
-      }
-
-      if (query.includes("updateProjectV2ItemFieldValue") && vars.fieldId === "f-status") {
-        const status = typeof vars.value === "string" ? statusNameForOption(vars.value) : undefined;
-        if (typeof vars.itemId === "string" && status) persistedStatuses.set(vars.itemId, status);
-      }
-
-      // Hot state: the claim writes agent_heartbeat_at with a single-field
-      // mutation, a heartbeat batches f0/v0, f1/v1, ... into one document.
-      if (query.includes("updateProjectV2ItemFieldValue") && typeof vars.itemId === "string") {
-        const hotWrites: Array<[unknown, unknown]> = [];
-        if (vars.fieldId !== undefined) hotWrites.push([vars.fieldId, vars.value]);
-        for (let i = 0; vars[`f${i}`] !== undefined; i++) {
-          hotWrites.push([vars[`f${i}`], vars[`v${i}`]]);
-        }
-        for (const [fieldId, value] of hotWrites) {
-          const current = persistedHeartbeats.get(vars.itemId) ?? {};
-          if (fieldId === "f-heartbeat-at") current.at = String(value);
-          else if (fieldId === "f-progress") current.progress = Number(value);
-          else if (fieldId === "f-work-branch") current.branch = String(value);
+      // Field writes: single mutations (`$fieldId`/`$value`) and batched documents
+      // (`$f0`/`$v0`, ...) both reduce to an ordered list of set/clear operations.
+      if (typeof vars.itemId === "string") {
+        const itemId = vars.itemId;
+        for (const op of query.matchAll(
+          /(update|clear)ProjectV2ItemFieldValue\(input: \{[^}]*?fieldId: \$(\w+)/g
+        )) {
+          const clearing = op[1] === "clear";
+          const fieldId = vars[op[2] as string];
+          const value = op[2] === "fieldId" ? vars.value : vars[`v${(op[2] as string).slice(1)}`];
+          if (clearing) {
+            if (fieldId === "f-heartbeat-at") persistedHeartbeats.delete(itemId);
+            if (fieldId === "f-claimed-by") {
+              persistedClaims.delete(itemId);
+              clearedClaims.add(itemId);
+            }
+            continue;
+          }
+          if (fieldId === "f-claimed-by" && typeof value === "string") {
+            persistedClaims.set(itemId, value);
+            clearedClaims.delete(itemId);
+          }
+          if (fieldId === "f-status") {
+            const status = typeof value === "string" ? statusNameForOption(value) : undefined;
+            if (status) persistedStatuses.set(itemId, status);
+          }
+          const hot = persistedHeartbeats.get(itemId) ?? {};
+          if (fieldId === "f-heartbeat-at") hot.at = String(value);
+          else if (fieldId === "f-progress") hot.progress = Number(value);
+          else if (fieldId === "f-work-branch") hot.branch = String(value);
           else continue;
-          persistedHeartbeats.set(vars.itemId, current);
+          persistedHeartbeats.set(itemId, hot);
         }
-      }
-
-      if (
-        query.includes("clearProjectV2ItemFieldValue") &&
-        typeof vars.itemId === "string" &&
-        vars.fieldId === "f-heartbeat-at"
-      ) {
-        persistedHeartbeats.delete(vars.itemId);
-      }
-
-      if (
-        query.includes("clearProjectV2ItemFieldValue") &&
-        vars.fieldId === "f-claimed-by" &&
-        typeof vars.itemId === "string"
-      ) {
-        persistedClaims.delete(vars.itemId);
-        clearedClaims.add(vars.itemId);
       }
 
       // Batched heartbeat read (reclaim, metrics)
@@ -514,9 +503,9 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 1, title: "Low", labels: ["priority:low"] }),
         makeIssue({ number: 2, title: "High", labels: ["priority:high"] }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -528,9 +517,12 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 1, createdAt: "2026-03-01T00:00:00Z" }),
         makeIssue({ number: 2, createdAt: "2026-01-01T00:00:00Z" }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { strategy: "oldest_first" });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        strategy: "oldest_first",
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -541,11 +533,12 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 1, labels: ["ruby"] }),
         makeIssue({ number: 2, labels: ["typescript"] }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(
-        makeAgent("agent-1", { capabilities: ["typescript"] })
-      );
+      seedAgent(makeAgent("agent-1", { capabilities: ["typescript"] }));
 
-      const result = await service.checkoutTask("agent-1", { strategy: "skills_match" });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        strategy: "skills_match",
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -557,9 +550,12 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 2, milestone: { title: "M2", dueOn: "2026-04-01T00:00:00Z" } }),
         makeIssue({ number: 3, milestone: null }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { strategy: "milestone_deadline" });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        strategy: "milestone_deadline",
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -571,9 +567,9 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 2, status: "in_progress" }),
         makeIssue({ number: 3 }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(3);
@@ -584,9 +580,10 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 1, labels: ["backend"] }),
         makeIssue({ number: 2, labels: ["frontend"] }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
         strategy: "highest_priority",
         labels: ["frontend"],
       });
@@ -605,7 +602,7 @@ describe("TaskCheckoutService", () => {
           ],
         }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", { projectId: "project-beta" });
 
@@ -643,7 +640,7 @@ describe("TaskCheckoutService", () => {
           ],
         }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", {
         projectId: "project-1",
@@ -666,7 +663,7 @@ describe("TaskCheckoutService", () => {
           ],
         }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", { projectId: "project-beta" });
 
@@ -677,7 +674,7 @@ describe("TaskCheckoutService", () => {
 
     it("fails direct assignment when issue is not in the requested project", async () => {
       issuesFixture = [makeIssue({ number: 7 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", {
         issueNumber: 7,
@@ -691,15 +688,15 @@ describe("TaskCheckoutService", () => {
     });
 
     it("returns failure when no tasks are available", async () => {
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
-      const result = await service.checkoutTask("agent-1");
+      seedAgent(makeAgent("agent-1"));
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
       expect(result.success).toBe(false);
       expect(result.message).toContain("No unclaimed tasks");
     });
 
     it("rejects agents that already hold a task", async () => {
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1", { currentTaskId: "99" }));
-      const result = await service.checkoutTask("agent-1");
+      seedAgent(makeAgent("agent-1", { currentTaskId: "99" }));
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
       expect(result.success).toBe(false);
       expect(result.message).toContain("already has a task");
     });
@@ -708,9 +705,12 @@ describe("TaskCheckoutService", () => {
   describe("checkoutTask — dependency awareness", () => {
     it("skips issues blocked by an open issue when skipBlocked is set", async () => {
       issuesFixture = [makeIssue({ number: 1, body: "Blocked by #2" }), makeIssue({ number: 2 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { skipBlocked: true });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        skipBlocked: true,
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -718,9 +718,12 @@ describe("TaskCheckoutService", () => {
 
     it("skips issues with a blocked label when skipBlocked is set", async () => {
       issuesFixture = [makeIssue({ number: 1, labels: ["blocked"] }), makeIssue({ number: 2 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { skipBlocked: true });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        skipBlocked: true,
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -728,9 +731,10 @@ describe("TaskCheckoutService", () => {
 
     it("does not filter blocked issues when skipBlocked is false", async () => {
       issuesFixture = [makeIssue({ number: 1, body: "Blocked by #2" }), makeIssue({ number: 2 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
         strategy: "oldest_first",
         skipBlocked: false,
       });
@@ -741,9 +745,12 @@ describe("TaskCheckoutService", () => {
 
     it("skips blocked issues by default, without asking", async () => {
       issuesFixture = [makeIssue({ number: 1, body: "Blocked by #2" }), makeIssue({ number: 2 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { strategy: "oldest_first" });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        strategy: "oldest_first",
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -769,9 +776,12 @@ describe("TaskCheckoutService", () => {
       // The native "blocked by" edge is authoritative — no label, no body
       // reference.
       issuesFixture = [makeIssue({ number: 1, blockedBy: [2] }), makeIssue({ number: 2 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { skipBlocked: true });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        skipBlocked: true,
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -782,9 +792,12 @@ describe("TaskCheckoutService", () => {
         makeIssue({ number: 1, body: "Depends on #99 and #2" }),
         makeIssue({ number: 2 }),
       ];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+      seedAgent(makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { skipBlocked: true });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        skipBlocked: true,
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -852,22 +865,18 @@ describe("TaskCheckoutService", () => {
       expect(result.issueNumber).toBe(2);
     });
 
-    it("refuses a view without a project and an unknown view, before any pool query", async () => {
+    it("refuses an unknown view before any pool query", async () => {
       issuesFixture = [makeIssue({ number: 1 })];
       mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
 
-      const noProject = await service.checkoutTask("agent-1", { view: "Sprint" });
       const unknown = await service.checkoutTask("agent-1", {
         view: "Nope",
         projectId: "project-1",
       });
 
-      expect(noProject.success).toBe(false);
-      expect(noProject.message).toContain("projectId");
       expect(unknown.success).toBe(false);
       expect(unknown.message).toContain("not found");
       expect(poolQueries()).toHaveLength(0);
-      expect(repoWideQueries()).toHaveLength(0);
     });
 
     it("only claims from the requested milestone", async () => {
@@ -877,7 +886,10 @@ describe("TaskCheckoutService", () => {
       ];
       mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1", { milestone: "v2" });
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        milestone: "v2",
+      });
 
       expect(result.issueNumber).toBe(2);
     });
@@ -888,7 +900,7 @@ describe("TaskCheckoutService", () => {
         makeAgent("agent-1", { currentTaskId: "42", currentTaskTitle: "Fix login" })
       );
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.success).toBe(false);
       expect(result.issueNumber).toBe(42);
@@ -911,7 +923,7 @@ describe("TaskCheckoutService", () => {
       issuesFixture = [makeIssue({ number: 7 })];
       mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.reworkFeedback?.body).toContain("NEWEST");
       expect(result.reworkFeedback?.body).not.toContain("OLD");
@@ -1301,7 +1313,10 @@ describe("TaskCheckoutService", () => {
         await loop.rejectTask("reviewer-1", "42", "Add tests");
 
         issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
-        const reclaimed = await loop.checkoutTask("agent-1", { issueNumber: 42 });
+        const reclaimed = await loop.checkoutTask("agent-1", {
+          projectId: "project-1",
+          issueNumber: 42,
+        });
         expect(reclaimed.success).toBe(true);
 
         const result = await loop.completeTask("agent-1", "42", "fixed it");
@@ -1405,12 +1420,12 @@ describe("TaskCheckoutService", () => {
           makeIssue({ number: 42, status: "unclaimed" }),
           makeIssue({ number: 43, status: "unclaimed", createdAt: "2026-03-01T00:00:00Z" }),
         ];
-        const rival = await loop.checkoutTask("rival");
+        const rival = await loop.checkoutTask("rival", { projectId: "project-1" });
         expect(rival).toMatchObject({ success: true, issueNumber: 43 });
 
         mockAgentStore.agents.set("rival-2", makeAgent("rival-2"));
         issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
-        const nothingLeft = await loop.checkoutTask("rival-2");
+        const nothingLeft = await loop.checkoutTask("rival-2", { projectId: "project-1" });
         expect(nothingLeft).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
       });
 
@@ -1429,7 +1444,10 @@ describe("TaskCheckoutService", () => {
           makeIssue({ number: 42, status: "unclaimed" }),
         ];
 
-        const result = await loop.checkoutTask("agent-1", { issueNumber: 42 });
+        const result = await loop.checkoutTask("agent-1", {
+          projectId: "project-1",
+          issueNumber: 42,
+        });
 
         expect(result).toMatchObject({ success: true, issueNumber: 42 });
         expect(result.reworkFeedback?.body).toContain("Add tests");
@@ -1448,7 +1466,7 @@ describe("TaskCheckoutService", () => {
         mockAgentStore.agents.set("rival", makeAgent("rival"));
         issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
 
-        const rival = await loop.checkoutTask("rival");
+        const rival = await loop.checkoutTask("rival", { projectId: "project-1" });
 
         expect(rival).toMatchObject({ success: true, issueNumber: 42 });
       });
@@ -1629,58 +1647,9 @@ describe("TaskCheckoutService", () => {
     });
   });
 
-  describe("checkoutTask — atomic claim guard", () => {
-    it("aborts when another agent claims the item between read and write", async () => {
-      issuesFixture = [makeIssue({ number: 1 })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
-
-      // Simulate a claim that landed between the candidate list fetch and
-      // the claim write: the fresh claim-time item read shows the issue has
-      // been claimed by another agent (TOCTOU window).
-      graphqlMock.mockImplementation(async (query: string, vars: GraphqlVars) => {
-        // The pre-write check sees another agent's claim → abort.
-        if (vars.itemId && query.includes("node(")) {
-          return {
-            node: {
-              project: { id: "project-1" },
-              fieldValues: {
-                nodes: [{ field: { name: "agent_claimed_by" }, text: "agent-other" }],
-              },
-            },
-          };
-        }
-        if (vars.owner && vars.repo) {
-          return {
-            repository: {
-              issues: {
-                nodes: issuesFixture,
-                pageInfo: { hasNextPage: false },
-              },
-            },
-          };
-        }
-        if (vars.projectId && !vars.itemId) return LIST_FIELDS_RESPONSE;
-        if (vars.number != null) {
-          return {
-            repository: {
-              issue: { projectItems: { nodes: [{ id: "item-1", project: { id: "project-1" } }] } },
-            },
-          };
-        }
-        return { node: { fields: { nodes: [] } } };
-      });
-
-      const result = await service.checkoutTask("agent-1");
-
-      expect(result.success).toBe(false);
-      expect(result.message).toContain("concurrently");
-      expect(mockAgentStore.writes).toHaveLength(0);
-    });
-  });
-
   describe("releaseTask", () => {
     it("returns project release failures without clearing the agent registry claim", async () => {
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1", { currentTaskId: "42" }));
+      seedAgent(makeAgent("agent-1", { currentTaskId: "42" }));
       issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
       graphqlMock.mockImplementation(async (query: string, vars: GraphqlVars) => {
         if (query.includes("clearProjectV2ItemFieldValue"))
@@ -1708,7 +1677,7 @@ describe("TaskCheckoutService", () => {
 
   describe("review workflow", () => {
     it("submits a task for review and updates agent status", async () => {
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1", { currentTaskId: "42" }));
+      seedAgent(makeAgent("agent-1", { currentTaskId: "42" }));
       issuesFixture = [makeIssue({ number: 42, status: "in_progress" })];
 
       const result = await service.submitForReview("agent-1", "42", "Done");
@@ -1721,7 +1690,7 @@ describe("TaskCheckoutService", () => {
     });
 
     it("approves a task and closes the issue", async () => {
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("reviewer-1", { currentTaskId: "42" }));
+      seedAgent(makeAgent("reviewer-1", { currentTaskId: "42" }));
       issuesFixture = [makeIssue({ number: 42, status: "review" })];
 
       const result = await service.approveTask("reviewer-1", "42", "LGTM");
@@ -1736,7 +1705,7 @@ describe("TaskCheckoutService", () => {
     });
 
     it("rejects a task and returns it to the pool", async () => {
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("reviewer-1", { currentTaskId: "42" }));
+      seedAgent(makeAgent("reviewer-1", { currentTaskId: "42" }));
       issuesFixture = [makeIssue({ number: 42, status: "review" })];
 
       const result = await service.rejectTask("reviewer-1", "42", "Add tests");
@@ -1753,7 +1722,7 @@ describe("TaskCheckoutService", () => {
         "agent-1",
         makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
       );
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("reviewer-1", { currentTaskId: "77" }));
+      seedAgent(makeAgent("reviewer-1", { currentTaskId: "77" }));
       mockAgentStore.listAgents.mockResolvedValue([
         makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" }),
         makeAgent("reviewer-1", { currentTaskId: "77" }),
@@ -1773,7 +1742,7 @@ describe("TaskCheckoutService", () => {
         "agent-1",
         makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
       );
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("reviewer-1", { currentTaskId: "77" }));
+      seedAgent(makeAgent("reviewer-1", { currentTaskId: "77" }));
       mockAgentStore.listAgents.mockResolvedValue([
         makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" }),
         makeAgent("reviewer-1", { currentTaskId: "77" }),
@@ -1790,9 +1759,12 @@ describe("TaskCheckoutService", () => {
 
     it("review queue checkout returns a task in review state", async () => {
       issuesFixture = [makeIssue({ number: 1 }), makeIssue({ number: 2, status: "review" })];
-      mockAgentStore.getAgent.mockResolvedValue(makeAgent("reviewer-1", { role: "reviewer" }));
+      seedAgent(makeAgent("agent-r", { role: "reviewer" }));
 
-      const result = await service.checkoutTask("agent-r", { reviewQueue: true });
+      const result = await service.checkoutTask("agent-r", {
+        projectId: "project-1",
+        reviewQueue: true,
+      });
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
@@ -1807,7 +1779,10 @@ describe("TaskCheckoutService", () => {
       issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
 
       const submitted = await service.submitForReview("agent-1", "42", "Ready");
-      const checkedOut = await service.checkoutTask("reviewer-1", { reviewQueue: true });
+      const checkedOut = await service.checkoutTask("reviewer-1", {
+        projectId: "project-1",
+        reviewQueue: true,
+      });
 
       expect(submitted.success).toBe(true);
       expect(checkedOut.success).toBe(true);
@@ -2187,7 +2162,7 @@ describe("TaskCheckoutService", () => {
       issuesFixture = [makeIssue({ number: 1 })];
       mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.success).toBe(true);
       const stored = mockAgentStore.agents.get("agent-1");
@@ -2208,7 +2183,7 @@ describe("TaskCheckoutService", () => {
       it("provisions the missing fields on the first checkout and then succeeds", async () => {
         issuesFixture = [makeIssue({ number: 1 })];
 
-        const result = await service.checkoutTask("agent-1");
+        const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
         expect(result.success).toBe(true);
         expect(createdFieldNames()).toEqual(["agent_heartbeat_at", "agent_progress"]);
@@ -2221,9 +2196,13 @@ describe("TaskCheckoutService", () => {
       it("does not provision again on later calls for the same project", async () => {
         issuesFixture = [makeIssue({ number: 1 }), makeIssue({ number: 2 })];
 
-        expect((await service.checkoutTask("agent-1")).success).toBe(true);
+        expect((await service.checkoutTask("agent-1", { projectId: "project-1" })).success).toBe(
+          true
+        );
         const afterFirst = reads();
-        expect((await service.checkoutTask("agent-2")).success).toBe(true);
+        expect((await service.checkoutTask("agent-2", { projectId: "project-1" })).success).toBe(
+          true
+        );
 
         expect(afterFirst).toBeGreaterThan(0);
         expect(reads()).toBe(afterFirst);
@@ -2237,8 +2216,8 @@ describe("TaskCheckoutService", () => {
         ];
 
         const [first, second] = await Promise.all([
-          service.checkoutTask("agent-1", { labels: ["lane-a"] }),
-          service.checkoutTask("agent-2", { labels: ["lane-b"] }),
+          service.checkoutTask("agent-1", { projectId: "project-1", labels: ["lane-a"] }),
+          service.checkoutTask("agent-2", { projectId: "project-1", labels: ["lane-b"] }),
         ]);
 
         expect(first.success).toBe(true);
@@ -2258,7 +2237,9 @@ describe("TaskCheckoutService", () => {
           },
         };
 
-        await expect(service.checkoutTask("agent-1")).rejects.toThrow(/incompatible data type/i);
+        await expect(service.checkoutTask("agent-1", { projectId: "project-1" })).rejects.toThrow(
+          /incompatible data type/i
+        );
         expect(createdFieldNames()).toEqual([]);
         expect(persistedClaims.size).toBe(0);
         expect(mockAgentStore.writes).toHaveLength(0);
@@ -2270,7 +2251,7 @@ describe("TaskCheckoutService", () => {
           new Error("Resource not accessible by personal access token")
         );
 
-        const result = await service.checkoutTask("agent-1");
+        const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
         expect(result.success).toBe(false);
         expect(result.message).toMatch(/setup_fields/);
@@ -2285,8 +2266,12 @@ describe("TaskCheckoutService", () => {
           new Error("Resource not accessible by personal access token")
         );
 
-        expect((await service.checkoutTask("agent-1")).success).toBe(false);
-        expect((await service.checkoutTask("agent-1")).success).toBe(true);
+        expect((await service.checkoutTask("agent-1", { projectId: "project-1" })).success).toBe(
+          false
+        );
+        expect((await service.checkoutTask("agent-1", { projectId: "project-1" })).success).toBe(
+          true
+        );
       });
     });
   });

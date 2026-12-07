@@ -7,6 +7,7 @@ import type { GitHubWebhookHandler } from "../../events/GitHubWebhookHandler";
 import type { ILogger } from "../../logger/index";
 import type { TraceParent } from "../../mcp/traceparent";
 import type { SecurityAuditLog } from "../../observability/SecurityAuditLog";
+import type { ToolPreset } from "../../tools/compound/tool-presets";
 import type { InboundAuthAccepted, InboundAuthenticator } from "../auth/InboundAuthenticator";
 import type { A2aConfig } from "./a2a";
 import type { AguiConfig } from "./agui-hub";
@@ -82,10 +83,11 @@ export interface HttpRouteDeps {
   logger: ILogger;
   securityLog: SecurityAuditLog;
   /**
-   * Builds a fresh, fully registered MCP server for one /mcp request. Absent = the
+   * Builds a fresh, fully registered MCP server for one /mcp request, listing the tools
+   * of `preset` (the request's `?preset=`; undefined = the process default). Absent = the
    * remote MCP endpoint is not mounted.
    */
-  mcpServerFactory?: () => McpServer;
+  mcpServerFactory?: (preset?: ToolPreset) => McpServer;
   /** Read model of the `/api/v1` dashboard API. Absent = the dashboard API is not mounted. */
   dashboardApi?: DashboardApi;
   /** AG-UI dashboard stream (`POST /agui`). Absent = the endpoint is not mounted. */

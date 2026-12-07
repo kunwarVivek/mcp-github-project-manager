@@ -267,7 +267,7 @@ export const compoundToolDefinitions: CompoundToolDef[] = [
     name: "discover_tools",
     title: "Discover Tools",
     description:
-      "Discover available compound tools, their actions, and parameters. Always available regardless of group filter.",
+      "Discover tools and their actions. No arguments: every domain with its tool, a one-line summary and action names. `domain`, `tool` or `action` return full detail (effects, parameters); `query` searches. Available in every role preset and group, and describes tools outside yours.",
     schema: discoverToolsSchema,
     annotations: {
       readOnlyHint: true,
@@ -322,13 +322,52 @@ export interface McpToolListing {
   _meta: { schemaVersion: string };
 }
 
+/**
+ * The schema a client receives in `tools/list`: `toJsonSchema` without the
+ * bytes that only repeat information.
+ *
+ * The hybrid schema states every parameter twice, once in the flat top-level
+ * `properties` and again in its action's `oneOf` variant. The flat map is the
+ * single full description (type, bounds, description, default). A variant keeps
+ * what only it knows: its action, its required parameters, its summary and the
+ * exact parameter names it accepts (`additionalProperties: false`), so the
+ * protocol-level validation of required and unknown arguments is unchanged;
+ * each parameter's value schema is the top-level one. The `$schema` marker is
+ * dropped: the dialect is fixed by the MCP spec.
+ *
+ * The contract hash in the schema snapshot is computed from `toJsonSchema`,
+ * not from this presentation.
+ */
+export const toListingSchema = (schema: JsonSchema): JsonSchema => {
+  const { $schema: _dialect, ...rest } = schema;
+  const variants = rest.oneOf as JsonSchema[] | undefined;
+  if (!variants) {
+    return rest;
+  }
+  return {
+    ...rest,
+    oneOf: variants.map((variant) => {
+      const properties = (variant.properties ?? {}) as Record<string, JsonSchema>;
+      return {
+        type: "object",
+        properties: Object.fromEntries(
+          Object.entries(properties).map(([name, shape]) => [name, name === "action" ? shape : {}])
+        ),
+        required: variant.required,
+        additionalProperties: variant.additionalProperties,
+        ...(variant.description ? { description: variant.description } : {}),
+      };
+    }),
+  };
+};
+
 /** Convert a compound tool definition to its `tools/list` entry. */
 export function toMcpTool(tool: CompoundToolDef): McpToolListing {
   return {
     name: tool.name,
     title: tool.title,
     description: tool.description,
-    inputSchema: toJsonSchema(tool.schema),
+    inputSchema: toListingSchema(toJsonSchema(tool.schema)),
     // The output view is the one the server's result must satisfy: the
     // value it returns carries the defaults, so they are required there.
     outputSchema: tool.outputSchema ? toJsonSchema(tool.outputSchema, "output") : undefined,

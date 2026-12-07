@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBudgetSpent } from "../../domain/agent-health";
 import type { Agent, AgentBudget, BudgetStatus } from "../../domain/agent-orchestration-types";
 import {
   DEFAULT_AGENT_BUDGET_TOKENS,
@@ -102,10 +103,14 @@ export class AgentBudgetService {
     this.durable = durable;
   }
 
-  /** Return current budget status for an agent. Subagents return parent's budget. */
-  async getBudgetStatus(agentId: string): Promise<BudgetStatus> {
+  /**
+   * Return current budget status for an agent. Subagents return parent's budget.
+   * `known` is the agent's record when the caller has just read it: the status
+   * is computed from it instead of paying another registry read.
+   */
+  async getBudgetStatus(agentId: string, known?: Agent): Promise<BudgetStatus> {
     return safeCall(async () => {
-      const agent = await this.agentStore.getAgent(agentId);
+      const agent = known ?? (await this.agentStore.getAgent(agentId));
       if (!agent) {
         throw new Error(`Agent not found: ${agentId}`);
       }
@@ -442,7 +447,7 @@ function statusOf(owner: Agent): BudgetStatus {
     remainingTokens,
     usagePercent: Math.round(usagePercent * 100) / 100,
     isWarning: usagePercent / 100 >= budget.warningFraction,
-    isExhausted: budget.hardStop && budget.usedTokens >= budget.totalTokens,
+    isExhausted: isBudgetSpent(budget),
     resetPeriod: budget.resetPeriod,
     lastResetAt: budget.lastResetAt,
   };

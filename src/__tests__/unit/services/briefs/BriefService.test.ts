@@ -10,6 +10,7 @@ import {
   specTools,
 } from "../../../../infrastructure/tools/compound/tools";
 import { BriefService } from "../../../../services/briefs/BriefService";
+import { compactStatusDraft } from "../../../../services/briefs/helpers";
 import type { BriefServiceOptions } from "../../../../services/briefs/types";
 
 const NOW = new Date("2026-12-07T12:00:00Z");
@@ -493,7 +494,7 @@ describe("BriefService.swarmAttention", () => {
     ...over,
   });
   const reasons = (b: SwarmAttentionBrief) =>
-    b.swarm.attention.map((a) => `${a.agentId}:${a.reason}`);
+    b.swarm.attention.items.map((a) => `${a.agentId}:${a.reason}`);
 
   it("uses one stale threshold with a per-role override", async () => {
     const s = snap({
@@ -524,7 +525,7 @@ describe("BriefService.swarmAttention", () => {
     expect(reasons(brief)).toEqual(["w1:stale"]);
     expect(brief.swarm.healthy).toBe(2);
     expect(brief.swarm.agentsTotal).toBe(3);
-    expect(brief.swarm.attention[0].sinceMinutes).toBe(60);
+    expect(brief.swarm.attention.items[0].sinceMinutes).toBe(60);
     expectValidActions(brief.nextActions);
   });
 
@@ -549,7 +550,7 @@ describe("BriefService.swarmAttention", () => {
       ],
     });
     const brief = await service(s).swarmAttention("PVT_1");
-    expect(brief.swarm.attention).toEqual([]);
+    expect(brief.swarm.attention.items).toEqual([]);
     expect(brief.swarm.healthy).toBe(2);
   });
 
@@ -576,7 +577,10 @@ describe("BriefService.swarmAttention", () => {
       "stuck:blocked",
       "near:budget_warning",
     ]);
-    expect(brief.swarm.attention[1].next[0].args).toEqual({ action: "get", issueId: "12" });
+    expect(brief.swarm.attention.items[1]?.next?.[0]?.args).toEqual({
+      action: "get",
+      issueId: "12",
+    });
     expect(brief.swarm.healthy).toBe(1);
     expectValidActions(brief.nextActions);
   });
@@ -594,7 +598,7 @@ describe("BriefService.swarmAttention", () => {
     expectValidActions(brief.nextActions);
 
     const noWork = snap({ agents: [agent("idle", { lastHeartbeat: ago(60_000) })] });
-    expect((await service(noWork).swarmAttention("PVT_1")).swarm.attention).toEqual([]);
+    expect((await service(noWork).swarmAttention("PVT_1")).swarm.attention.items).toEqual([]);
   });
 
   it("says the registry was unreadable instead of reporting an empty fleet as healthy", async () => {
@@ -699,5 +703,99 @@ describe("swarm review queue", () => {
     expect(only?.submittedBy).toBe("rev1");
     expect(only?.next[0]?.args).toMatchObject({ action: "register", role: "reviewer" });
     expectValidActions(only?.next ?? []);
+  });
+});
+
+describe("BriefService.statusUpdateDraft with empty past-due milestones (live walkthrough)", () => {
+  const empty = (n: number) => ({
+    number: 100 + n,
+    title: `Legacy ${n}`,
+    state: "open" as const,
+    openIssues: 0,
+    closedIssues: 0,
+    dueOn: ago((617 + n) * DAY),
+  });
+  const live = {
+    number: 1,
+    title: "v1",
+    state: "open" as const,
+    openIssues: 2,
+    closedIssues: 18,
+    dueOn: fromNow(30 * DAY),
+  };
+  const withEmpties = (count: number) =>
+    snap({
+      milestones: [live, ...Array.from({ length: count }, (_, i) => empty(i + 1))],
+      items: Array.from({ length: 18 }, (_, i) =>
+        item(200 + i, { milestoneNumber: 1, state: "closed", closedAt: ago((i + 1) * 0.3 * DAY) })
+      ).concat([item(300, { milestoneNumber: 1 }), item(301, { milestoneNumber: 1 })]),
+    });
+
+  it("judges the status on live work only, not on 25 empty milestones", async () => {
+    const brief = await service(withEmpties(25)).statusUpdateDraft("PVT_1");
+    expect(brief.draft.suggestedStatus).not.toBe("OFF_TRACK");
+    expect(brief.draft.body).not.toMatch(/Legacy/);
+    expect(brief.draft.body).not.toMatch(/Decide scope or date/);
+    expect(brief.components.map((c) => c.subject)).toEqual(["milestone v1"]);
+  });
+
+  it("reports the empties once as housekeeping with a close call", async () => {
+    const brief = await service(withEmpties(25)).statusUpdateDraft("PVT_1");
+    expect(brief.housekeeping?.count).toBe(25);
+    expect(brief.housekeeping?.note).toMatch(/25 empty past-due milestones/);
+    expect(brief.housekeeping?.note).toMatch(/\+15 more/);
+    const close = brief.nextActions.find((a) => a.args.action === "update");
+    expect(close?.args).toMatchObject({ state: "closed", milestoneId: "125" });
+    expectValidActions(brief.nextActions);
+  });
+
+  it("the tool view carries the body once and stays small", async () => {
+    const brief = await service(withEmpties(25)).statusUpdateDraft("PVT_1");
+    const view = compactStatusDraft(brief);
+    expect(view).not.toHaveProperty("components");
+    expect(view.draft).not.toHaveProperty("body");
+    const [create] = view.nextActions;
+    const parsed = manageStatusUpdatesSchema.parse(create.args);
+    if (parsed.action !== "create") throw new Error("expected create");
+    expect(parsed.body).toBe(brief.draft.body);
+    expect(JSON.stringify(view).length).toBeLessThan(3000);
+  });
+
+  it("caps risks and asks to the top few with a +K more line", async () => {
+    const late = Array.from({ length: 9 }, (_, i) => ({
+      number: 10 + i,
+      title: `Late ${i}`,
+      state: "open" as const,
+      openIssues: 5,
+      closedIssues: 1,
+      dueOn: ago((i + 1) * DAY),
+    }));
+    const brief = await service(snap({ milestones: late })).statusUpdateDraft("PVT_1");
+    const risks = brief.draft.body.split("## Asks")[0];
+    expect((risks.match(/^- /gm) ?? []).length).toBe(6);
+    expect(brief.draft.body).toMatch(/…and 4 more/);
+    expect(brief.draft.rationale).toHaveLength(6);
+  });
+});
+
+describe("BriefService.sprintPlanPreview wording and capacity", () => {
+  const upcoming = fromNow(2 * DAY).slice(0, 10);
+  const iterations = [
+    { id: "IT_2", title: "S2", startDate: upcoming, durationDays: 14, done: false },
+  ];
+
+  it("agrees in number and asks for a capacity when velocity is unknown", async () => {
+    const brief = await service(
+      snap({ iterations, items: [item(1), item(2), item(3, { points: 5 })] })
+    ).sprintPlanPreview("PVT_1");
+    expect(brief.caveats.join(" ")).toMatch(/2 items have no estimate and were sized 1/);
+    const one = await service(
+      snap({ iterations, items: [item(1), item(3, { points: 5 })] })
+    ).sprintPlanPreview("PVT_1");
+    expect(one.caveats.join(" ")).toMatch(/1 item has no estimate and was sized 1/);
+    const rerun = one.nextActions.find((a) => a.tool === "analytics");
+    expect(rerun?.args).toMatchObject({ action: "sprint_plan_preview", capacity: 6 });
+    expect(rerun?.reason).toMatch(/real capacity/);
+    expectValidActions(one.nextActions);
   });
 });

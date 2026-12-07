@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { AGENT_HEALTH_STATES } from "../agent-health";
 import { NextActionSchema } from "../contract/actions";
+import { listResultSchema } from "../contract/list-result";
 
 const iso = z.iso.datetime({ offset: true });
 
@@ -12,20 +14,49 @@ export const SwarmAttentionReasonSchema = z.enum([
 ]);
 export type SwarmAttentionReason = z.infer<typeof SwarmAttentionReasonSchema>;
 
-/** Only agents that need a decision appear; healthy agents are counted, not listed. */
+export const SwarmAttentionRowSchema = z.object({
+  agentId: z.string().min(1),
+  reason: SwarmAttentionReasonSchema,
+  /** Why this agent is listed; present in the `detail` view (a `summary` row leaves it to its group). */
+  detail: z.string().min(1).optional(),
+  sinceMinutes: z.number().nonnegative().optional(),
+  /** Calls for this agent; present in the `detail` view, left to the group's bulk call in `summary`. */
+  next: z.array(NextActionSchema).min(1).optional(),
+});
+export type SwarmAttentionRow = z.infer<typeof SwarmAttentionRowSchema>;
+
+/** The agents sharing one reason, as one row: a count, a few examples and the one bulk call. */
+export const SwarmAttentionGroupSchema = z.object({
+  reason: SwarmAttentionReasonSchema,
+  count: z.number().int().positive(),
+  summary: z.string().min(1),
+  /** Up to three agent ids, most urgent first. */
+  examples: z.array(z.string().min(1)).max(3),
+  next: z.array(NextActionSchema).min(1),
+});
+export type SwarmAttentionGroup = z.infer<typeof SwarmAttentionGroupSchema>;
+
+/** Every agent in exactly one state, by the one health rule; the counts sum to `agentsTotal`. */
+export const FleetHealthCountsSchema = z.object(
+  Object.fromEntries(
+    AGENT_HEALTH_STATES.map((state) => [state, z.number().int().nonnegative()])
+  ) as {
+    [state in (typeof AGENT_HEALTH_STATES)[number]]: z.ZodNumber;
+  }
+);
+
+/**
+ * Only agents that need a decision appear, one row per agent, most urgent first
+ * (exhausted, stale holding a claim, stale, blocked, budget warning, idle with work), paged.
+ * `groups` collapse the same rows by reason; healthy agents are counted, not listed.
+ */
 export const SwarmAttentionSchema = z.object({
   asOf: iso,
   agentsTotal: z.number().int().nonnegative(),
   healthy: z.number().int().nonnegative(),
-  attention: z.array(
-    z.object({
-      agentId: z.string().min(1),
-      reason: SwarmAttentionReasonSchema,
-      detail: z.string().min(1),
-      sinceMinutes: z.number().nonnegative().optional(),
-      next: z.array(NextActionSchema).min(1),
-    })
-  ),
+  fleet: FleetHealthCountsSchema,
+  groups: z.array(SwarmAttentionGroupSchema),
+  attention: listResultSchema(SwarmAttentionRowSchema),
   reviewQueue: z.object({
     depth: z.number().int().nonnegative(),
     oldestMinutes: z.number().nonnegative().optional(),

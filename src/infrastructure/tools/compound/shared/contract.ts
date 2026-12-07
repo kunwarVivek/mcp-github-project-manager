@@ -5,6 +5,7 @@ import {
   ListViewSchema,
   type NextAction,
 } from "../../../../domain/contract";
+import { defaultProjectId } from "../../../../services/project/default-project";
 import { effectOf, effectOfCall, type SpecInput, type SpecTool } from "./spec";
 
 /**
@@ -67,10 +68,16 @@ export function nextAction<T extends SpecTool>(
   call: SpecInput<T["specs"]>,
   reason: string
 ): NextAction {
-  const { action, ...args } = call as { action: string } & Record<string, unknown>;
+  const { action, ...given } = call as { action: string } & Record<string, unknown>;
   const declared = effectOf(tool, action);
   if (declared === undefined) throw new Error(`${tool.name} has no action '${action}'`);
-  const parsed = tool.schema.safeParse(call);
+  // The server fills the default project in, so a follow-up that names it need not.
+  const { projectId, ...rest } = given;
+  const args =
+    tool.projectDefaulted.has(action) && projectId !== undefined && projectId === defaultProjectId()
+      ? rest
+      : given;
+  const parsed = tool.schema.safeParse({ action, ...args });
   if (!parsed.success) {
     throw new Error(`nextAction ${tool.name}.${action} has invalid args: ${parsed.error.message}`);
   }

@@ -343,7 +343,7 @@ describe("detectors", () => {
       new Date(NOW.getTime() + 10 * MIN)
     );
     expect(later[0]?.id).toBe(first?.id);
-    expect(first?.id).toBe("agent_stale:agent:a1");
+    expect(first?.id).toBe("agent_stale:project:pvt_1");
   });
 
   describe("milestone_at_risk", () => {

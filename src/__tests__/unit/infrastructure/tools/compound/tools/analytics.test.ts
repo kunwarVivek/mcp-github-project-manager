@@ -110,10 +110,8 @@ describe("analytics briefs", () => {
 });
 
 describe("analytics input guard", () => {
-  it("requires projectId, requires milestone for release_readiness and rejects unknown parameters", () => {
-    expect(explainInvalidCall(analyticsTool, { action: "throughput" })).toMatch(
-      /Missing required parameter 'projectId'/
-    );
+  it("accepts a call without projectId (the server default fills it), requires milestone for release_readiness and rejects unknown parameters", () => {
+    expect(explainInvalidCall(analyticsTool, { action: "throughput" })).toBeUndefined();
     expect(
       explainInvalidCall(analyticsTool, { action: "release_readiness", projectId: "PVT_1" })
     ).toMatch(/'milestone'/);

@@ -152,9 +152,47 @@ function buildAiStatus(): {
   };
 }
 
-export async function executeDiscoverTools(args: DiscoverToolsArgs): Promise<unknown> {
-  const { domain, query } = args;
+/** Every spec tool that has a catalog entry, to narrow an entry to one tool. */
+const SPEC_TOOLS: readonly SpecTool[] = [
+  manageProjectTool,
+  manageIssuesTool,
+  managePrsTool,
+  manageMilestonesTool,
+  manageSprintsTool,
+  manageLabelsTool,
+  manageAutomationTool,
+  manageEventsTool,
+  manageStatusUpdatesTool,
+  aiGenerateTool,
+  aiAnalyzeTool,
+  aiPlanTool,
+  agentWorkTool,
+  agentManageTool,
+  systemTool,
+  insightsTool,
+  analyticsTool,
+  manageBranchesTool,
+  manageReleasesTool,
+  manageWorkflowsTool,
+];
 
+const OVERVIEW_HINT =
+  "This is the overview: domain, tool, one-line summary, action names. Call discover_tools again with `domain`, `tool` or `action` for effects, summaries and parameters, or `query` to search. A tool missing from your tool list is outside your role preset: set MCP_TOOL_PRESET, or connect to /mcp?preset=<name> (worker, reviewer, orchestrator, pm, exec, all).";
+
+/** An entry without per-action detail: what the overview shows for a domain. */
+const overviewOf = ({ tool, actions, description }: CatalogEntry) => ({
+  tool,
+  description,
+  actions,
+});
+
+const withAiStatus = (result: Record<string, unknown>, domains: string[]) =>
+  domains.some((d) => d in AI_DOMAINS) ? { ...result, aiStatus: buildAiStatus() } : result;
+
+export async function executeDiscoverTools(args: DiscoverToolsArgs): Promise<unknown> {
+  const { domain, tool, action, query } = args;
+
+  let scope: Array<[string, CatalogEntry]> = Object.entries(TOOL_CATALOG);
   if (domain) {
     const entry = TOOL_CATALOG[domain];
     if (!entry) {
@@ -163,29 +201,84 @@ export async function executeDiscoverTools(args: DiscoverToolsArgs): Promise<unk
         available_domains: Object.keys(TOOL_CATALOG),
       };
     }
-    // Include aiStatus when querying an AI domain
-    if (domain in AI_DOMAINS) {
-      return { ...entry, aiStatus: buildAiStatus() };
+    scope = [[domain, entry]];
+  }
+
+  if (tool) {
+    const spec = SPEC_TOOLS.find((t) => t.name === tool);
+    const narrowed: Array<[string, CatalogEntry]> = spec
+      ? scope
+          .filter(([, entry]) => entry.tool.split(" / ").includes(tool))
+          .map(([name, entry]) => [
+            name,
+            {
+              ...entry,
+              tool: spec.name,
+              actions: actionsOf(spec),
+              actionDetails: describeActions(spec),
+            },
+          ])
+      : [];
+    if (narrowed.length === 0) {
+      return {
+        error: `Unknown tool: ${tool}`,
+        available_tools: SPEC_TOOLS.map((t) => t.name),
+      };
     }
-    return entry;
+    scope = narrowed;
+  }
+
+  if (action) {
+    const matches = scope.flatMap(([name, entry]) =>
+      (entry.actionDetails ?? [])
+        .filter((d) => d.action === action)
+        .map((detail) => ({ domain: name, tool: toolOfAction(entry, tool, action), ...detail }))
+    );
+    if (matches.length === 0) {
+      return {
+        error: `Unknown action: ${action}`,
+        available_actions: [...new Set(scope.flatMap(([, entry]) => entry.actions))],
+      };
+    }
+    return withAiStatus(
+      { matches },
+      matches.map((m) => m.domain)
+    );
+  }
+
+  if (domain || tool) {
+    // One entry in full: the shape `domain` has always returned.
+    const [[name, entry]] = scope;
+    return withAiStatus({ ...entry }, [name]);
   }
 
   if (query) {
     const q = query.toLowerCase();
-    const matches = Object.entries(TOOL_CATALOG).filter(
+    const matches = scope.filter(
       ([, v]) =>
         v.description.toLowerCase().includes(q) ||
         v.actions.some((a) => a.includes(q)) ||
         v.actionDetails?.some((d) => d.summary.toLowerCase().includes(q))
     );
-    const result = Object.fromEntries(matches);
-    // Include aiStatus when any AI domain matched
-    const hasAiDomain = matches.some(([k]) => k in AI_DOMAINS);
-    if (hasAiDomain) {
-      return { ...result, aiStatus: buildAiStatus() };
-    }
-    return result;
+    return withAiStatus(
+      Object.fromEntries(matches),
+      matches.map(([k]) => k)
+    );
   }
 
-  return { ...TOOL_CATALOG, aiStatus: buildAiStatus() };
+  return {
+    ...Object.fromEntries(Object.entries(TOOL_CATALOG).map(([k, v]) => [k, overviewOf(v)])),
+    aiStatus: buildAiStatus(),
+    hint: OVERVIEW_HINT,
+  };
+}
+
+/** The tool an action belongs to: the requested one, else the one of the entry that declares it. */
+function toolOfAction(entry: CatalogEntry, requested: string | undefined, action: string): string {
+  if (requested) return requested;
+  const names = entry.tool.split(" / ");
+  return (
+    names.find((n) => SPEC_TOOLS.some((t) => t.name === n && actionsOf(t).includes(action))) ??
+    entry.tool
+  );
 }

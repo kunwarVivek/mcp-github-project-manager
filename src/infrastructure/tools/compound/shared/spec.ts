@@ -30,6 +30,11 @@ export interface ActionSpec<
   readonly input: I;
   /** Shape of a successful result; documentation and test contract, not published. */
   readonly output?: z.ZodType;
+  /**
+   * `false` keeps a required `projectId` required even when the server has a default project
+   * (`PROJECT_ID`): for an action where it names something other than the project to work in.
+   */
+  readonly projectDefault?: false;
 }
 
 export type AnyActionSpec = ActionSpec<string, z.ZodType>;
@@ -49,10 +54,40 @@ export interface SpecTool<S extends readonly AnyActionSpec[] = readonly AnyActio
   readonly specs: S;
   /** `z.discriminatedUnion("action", …)`: every variant is strict and carries `action: z.literal(name)`. */
   readonly schema: z.ZodType<SpecArgs<S>>;
+  /**
+   * Actions whose `projectId` the server fills from `PROJECT_ID` when omitted (or refuses with
+   * `PROJECT_REQUIRED`): those that require it and are neither destructive nor opted out. The schema
+   * publishes it optional there; the dispatcher resolves it before validation, so executors still
+   * receive a `projectId`.
+   */
+  readonly projectDefaulted: ReadonlySet<string>;
 }
 
 const shapeOf = (spec: AnyActionSpec): Record<string, z.ZodType> =>
   (spec.input as z.ZodObject).shape as Record<string, z.ZodType>;
+
+const defaultsProject = (spec: AnyActionSpec): boolean => {
+  const projectId = shapeOf(spec).projectId;
+  return (
+    projectId !== undefined &&
+    !projectId.isOptional() &&
+    spec.projectDefault !== false &&
+    spec.effect !== "destructive"
+  );
+};
+
+/** The parameters a caller sees: the declared ones, with a defaultable `projectId` made optional. */
+const callerShapeOf = (spec: AnyActionSpec): Record<string, z.ZodType> => {
+  const shape = shapeOf(spec);
+  if (!defaultsProject(spec)) return shape;
+  const described = shape.projectId.description;
+  return {
+    ...shape,
+    projectId: shape.projectId
+      .optional()
+      .describe(`${described ? `${described}; ` : ""}omit to use the server's PROJECT_ID`),
+  };
+};
 
 /** Declares one action; checks the conventions at module load, so a violation fails every test run. */
 export function defineAction<const N extends string, I extends z.ZodObject<z.ZodRawShape>>(
@@ -82,13 +117,18 @@ export function defineSpecTool<const S extends readonly AnyActionSpec[]>(
     throw new Error(`Tool '${name}' needs at least one action and unique action names.`);
   }
   const variants = specs.map((spec) =>
-    z.strictObject({ action: z.literal(spec.name), ...shapeOf(spec) }).describe(spec.summary)
+    z.strictObject({ action: z.literal(spec.name), ...callerShapeOf(spec) }).describe(spec.summary)
   );
   const schema = z.discriminatedUnion(
     "action",
     variants as unknown as [(typeof variants)[number], ...(typeof variants)[number][]]
   );
-  return { name, specs, schema: schema as unknown as z.ZodType<SpecArgs<S>> };
+  return {
+    name,
+    specs,
+    schema: schema as unknown as z.ZodType<SpecArgs<S>>,
+    projectDefaulted: new Set(specs.filter(defaultsProject).map((s) => s.name)),
+  };
 }
 
 export function actionsOf(tool: SpecTool): string[] {
@@ -132,7 +172,7 @@ export interface ActionDescription {
 
 export function describeActions(tool: SpecTool): ActionDescription[] {
   return tool.specs.map((spec) => {
-    const shape = shapeOf(spec);
+    const shape = callerShapeOf(spec);
     const keys = Object.keys(shape);
     return {
       action: spec.name,
@@ -161,6 +201,7 @@ export function specToolDefinition(
     description: meta.description,
     schema: tool.schema,
     actionEffects: effectsOf(tool),
+    projectDefaulted: tool.projectDefaulted,
     annotations: {
       readOnlyHint: effects.every((e) => e === "read"),
       destructiveHint: effects.includes("destructive"),

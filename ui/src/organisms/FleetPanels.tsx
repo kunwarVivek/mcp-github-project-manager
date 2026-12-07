@@ -43,7 +43,7 @@ export function FleetSummary({ resource }: { resource: Resource<FleetModel> }) {
               <Figure value={fleet.swarm.agentsTotal} label="Agents" />
               <Figure value={fleet.swarm.healthy} label="Healthy" />
               <Figure
-                value={new Set(fleet.swarm.attention.map((row) => row.agentId)).size}
+                value={fleet.swarm.attention.total ?? fleet.swarm.attention.items.length}
                 label="Needing attention"
               />
               <Figure value={fleet.swarm.unclaimedReady} label="Ready work unclaimed" />
@@ -73,7 +73,7 @@ export function AgentAttentionPanel({ resource }: { resource: Resource<FleetMode
         resource={resource}
         label="agents needing a decision"
         empty={(fleet) =>
-          fleet.swarm.attention.length === 0 && !fleet.registryError ? (
+          fleet.swarm.attention.items.length === 0 && !fleet.registryError ? (
             fleet.swarm.agentsTotal === 0 ? (
               <>
                 <p className="region__title">No agents to judge</p>
@@ -95,7 +95,7 @@ export function AgentAttentionPanel({ resource }: { resource: Resource<FleetMode
       >
         {(fleet) => (
           <ul className="agents">
-            {groupAttentionByAgent(fleet.swarm.attention).map((agent) => (
+            {groupAttentionByAgent(fleet.swarm.attention.items).map((agent) => (
               <li key={agent.agentId} className="agents__item">
                 <h3 className="agents__name">{agent.agentId}</h3>
                 <ul className="agents__reasons">

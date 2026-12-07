@@ -8,7 +8,12 @@ import {
   TaskCheckoutResultSchema,
 } from "../../../../../domain/agent-orchestration-types";
 import { actionOutcomeSchema } from "../../../../../domain/contract";
-import { agentIdSchema, reviewerIdSchema, taskIdSchema } from "../../shared/agent-fields";
+import {
+  agentIdSchema,
+  projectIdSchema,
+  reviewerIdSchema,
+  taskIdSchema,
+} from "../../shared/agent-fields";
 import { defineAction, defineSpecTool } from "../../shared/spec";
 
 /** The `data` of an action whose payload is a loose record (message, warnings, report fields). */
@@ -73,7 +78,9 @@ const checkoutTask = defineAction({
     "Claim the next task for an agent (by strategy, label, milestone or view) and return its issue, branch suggestion and any rework feedback",
   input: z.strictObject({
     agentId: agentIdSchema,
-    projectId: z.string().optional().describe("Claim from this project's board"),
+    projectId: projectIdSchema.describe(
+      "The project whose open items are the claiming pool (optional when the server has PROJECT_ID)"
+    ),
     view: z
       .string()
       .optional()

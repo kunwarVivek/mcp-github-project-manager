@@ -1,6 +1,7 @@
 import type * as http from "node:http";
 import { createMcpHandler, type McpHttpHandler } from "@modelcontextprotocol/server";
 import { runAsCaller } from "../../mcp/caller-context";
+import { parseToolPreset, TOOL_PRESETS, type ToolPreset } from "../../tools/compound/tool-presets";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
 
 /** The path the remote MCP endpoint is served on. Advertise it as the RFC 9728 resource. */
@@ -84,14 +85,26 @@ function originRejected(req: http.IncomingMessage, ctx: HttpRouteContext): boole
  * fallback). Every request gets a fresh server from `deps.mcpServerFactory`, so
  * no state is shared between clients. GET/DELETE are 405: there is no session
  * and no standing GET stream. The authenticated principal becomes the audit
- * actor for the calls the request makes.
+ * actor for the calls the request makes. `?preset=<name>` (worker, reviewer,
+ * orchestrator, pm, exec, all) lists only that role's tools; an unknown name is a 400
+ * naming the valid ones, and no preset means the process's `MCP_TOOL_PRESET`.
  */
 export function mcpRoutes(deps: HttpRouteDeps): HttpRoute[] {
   const factory = deps.mcpServerFactory;
   if (!factory) return [];
-  const handler: McpHttpHandler = createMcpHandler(() => factory(), {
-    onerror: (error) => deps.logger.warn(`MCP request error: ${error.message}`),
-  });
+  // One handler per role preset, built on first use: a handler's server factory takes no
+  // request, so the preset a session lists tools for is fixed when its handler is made.
+  const handlers = new Map<ToolPreset | undefined, McpHttpHandler>();
+  const handlerFor = (preset: ToolPreset | undefined): McpHttpHandler => {
+    let handler = handlers.get(preset);
+    if (!handler) {
+      handler = createMcpHandler(() => factory(preset), {
+        onerror: (error) => deps.logger.warn(`MCP request error: ${error.message}`),
+      });
+      handlers.set(preset, handler);
+    }
+    return handler;
+  };
 
   return [
     {
@@ -109,6 +122,15 @@ export function mcpRoutes(deps: HttpRouteDeps): HttpRoute[] {
           ctx.error(403, "Forbidden: Origin not allowed");
           return;
         }
+        const requested = ctx.query.get("preset");
+        const preset = requested === null ? undefined : parseToolPreset(requested);
+        if (requested !== null && preset === undefined) {
+          ctx.error(
+            400,
+            `Unknown tool preset "${requested}". Valid presets: ${TOOL_PRESETS.join(", ")}.`
+          );
+          return;
+        }
         req.socket.setTimeout(MCP_SOCKET_TIMEOUT_MS);
         const body = await ctx.readBody();
 
@@ -119,11 +141,14 @@ export function mcpRoutes(deps: HttpRouteDeps): HttpRoute[] {
         });
 
         const request = toWebRequest(req, body, abort.signal);
-        const response = await runAsCaller(ctx.auth?.subject, () => handler.fetch(request));
+        const response = await runAsCaller(ctx.auth?.subject, () =>
+          handlerFor(preset).fetch(request)
+        );
         await sendWebResponse(response, res);
       },
       async onStop() {
-        await handler.close();
+        await Promise.all([...handlers.values()].map((handler) => handler.close()));
+        handlers.clear();
       },
     },
   ];

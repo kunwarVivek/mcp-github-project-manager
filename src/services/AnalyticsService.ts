@@ -18,6 +18,15 @@ import type {
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubProjectAnalyticsRepository } from "../infrastructure/github/repositories/GitHubProjectAnalyticsRepository";
 
+import {
+  type AnalyticsVerdict,
+  burndownVerdict,
+  cycleTimeVerdict,
+  summaryVerdict,
+  throughputVerdict,
+  velocityVerdict,
+} from "./analytics-verdicts";
+
 const DAY_MS = 86_400_000;
 const DONE_STATUS = /^(done|closed|complete|completed|shipped|merged)$/i;
 
@@ -344,6 +353,8 @@ function requirePositiveInt(value: number, name: string): number {
  * burndown, cycle time, throughput and a project summary. Every call reads the
  * project's items once (page-capped; `truncated` is set when the cap is hit).
  */
+type ReportBase = Omit<AnalyticsResultBase, keyof AnalyticsVerdict>;
+
 export class AnalyticsService {
   private readonly repository: GitHubProjectAnalyticsRepository;
 
@@ -354,9 +365,7 @@ export class AnalyticsService {
     this.repository = factory.createProjectAnalyticsRepository();
   }
 
-  private async load(
-    projectId: string
-  ): Promise<{ set: AnalyticsItemSet; base: AnalyticsResultBase }> {
+  private async load(projectId: string): Promise<{ set: AnalyticsItemSet; base: ReportBase }> {
     const set = await this.repository.listItems(projectId);
     return {
       set,
@@ -365,6 +374,7 @@ export class AnalyticsService {
         generatedAt: this.clock().toISOString(),
         itemCount: set.items.length,
         truncated: set.truncated,
+        snapshot: { takenAt: this.clock().toISOString(), complete: !set.truncated },
       },
     };
   }
@@ -375,7 +385,8 @@ export class AnalyticsService {
   }): Promise<SprintVelocityResult> {
     const lastN = requirePositiveInt(params.lastN ?? 6, "lastN");
     const { set, base } = await this.load(params.projectId);
-    return { ...base, ...computeVelocity(set.items, lastN, this.clock()) };
+    const result = { ...base, ...computeVelocity(set.items, lastN, this.clock()) };
+    return { ...result, ...velocityVerdict({ ...result }) };
   }
 
   async sprintBurndown(params: {
@@ -386,9 +397,16 @@ export class AnalyticsService {
     const now = this.clock();
     const iteration = selectIteration(set.items, params.sprintId, now);
     if (!iteration) {
-      return { ...base, unit: chooseUnit(set.items), iteration: null, totalScope: 0, days: [] };
+      const none = {
+        ...base,
+        unit: chooseUnit(set.items),
+        iteration: null,
+        totalScope: 0,
+        days: [],
+      };
+      return { ...none, ...burndownVerdict({ ...none }) };
     }
-    return {
+    const result = {
       ...base,
       iteration: {
         id: iteration.id,
@@ -398,12 +416,14 @@ export class AnalyticsService {
       },
       ...computeBurndown(set.items, iteration, now),
     };
+    return { ...result, ...burndownVerdict({ ...result }) };
   }
 
   async cycleTime(params: { projectId: string; sinceDays?: number }): Promise<CycleTimeResult> {
     const sinceDays = requirePositiveInt(params.sinceDays ?? 30, "sinceDays");
     const { set, base } = await this.load(params.projectId);
-    return { ...base, sinceDays, ...computeCycleTime(set.items, sinceDays, this.clock()) };
+    const result = { ...base, sinceDays, ...computeCycleTime(set.items, sinceDays, this.clock()) };
+    return { ...result, ...cycleTimeVerdict({ ...result }) };
   }
 
   async throughput(params: {
@@ -414,16 +434,18 @@ export class AnalyticsService {
     const sinceDays = requirePositiveInt(params.sinceDays ?? 30, "sinceDays");
     const bucket = params.bucket ?? "week";
     const { set, base } = await this.load(params.projectId);
-    return {
+    const result = {
       ...base,
       sinceDays,
       bucket,
       ...computeThroughput(set.items, sinceDays, bucket, this.clock()),
     };
+    return { ...result, ...throughputVerdict({ ...result }) };
   }
 
   async projectSummary(params: { projectId: string }): Promise<ProjectSummaryResult> {
     const { set, base } = await this.load(params.projectId);
-    return { ...base, ...computeSummary(set.items, this.clock()) };
+    const result = { ...base, ...computeSummary(set.items, this.clock()) };
+    return { ...result, ...summaryVerdict({ ...result }) };
   }
 }

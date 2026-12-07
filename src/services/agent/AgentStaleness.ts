@@ -1,3 +1,4 @@
+import { isBudgetSpent } from "../../domain/agent-health";
 import type { Agent } from "../../domain/agent-orchestration-types";
 import { DEFAULT_HEARTBEAT_TIMEOUT_MINUTES } from "../../domain/agent-orchestration-types";
 
@@ -49,11 +50,10 @@ export function isAgentStale(
   return now - new Date(lastSeenAt(agent, heartbeat)).getTime() > staleMs;
 }
 
-/** True when the agent hit its hard budget stop (status or counters). */
+/**
+ * True when the agent hit its hard budget stop. The counters decide when the record has a
+ * budget; the status only for a subagent, whose budget lives on its root owner.
+ */
 export function isBudgetExhausted(agent: Agent): boolean {
-  const budget = agent.budget;
-  return (
-    agent.status === "budget_exhausted" ||
-    (budget?.hardStop === true && budget.usedTokens >= budget.totalTokens)
-  );
+  return agent.budget ? isBudgetSpent(agent.budget) : agent.status === "budget_exhausted";
 }

@@ -359,7 +359,7 @@ const rolePromptArgs = z.object({
     .string()
     .regex(/^[\w-]+$/, "must be a GitHub Project node id")
     .optional()
-    .describe("GitHub Project node id; omit to use the server's INSIGHT_PROJECT_ID."),
+    .describe("GitHub Project node id; omit to use the server's PROJECT_ID."),
   agentId: z
     .string()
     .regex(/^[\w.:-]+$/, "must be a registered agent id")
@@ -397,6 +397,11 @@ function insightsListCall(
   return `insights ${JSON.stringify(input)}`;
 }
 
+/** The `projectId` a step names when the prompt was given one; empty otherwise (the server's PROJECT_ID applies). */
+function projectNote(projectId: string | undefined): string {
+  return projectId ? ` with projectId \`${projectId}\`` : "";
+}
+
 interface RolePrompt {
   name: string;
   title: string;
@@ -413,7 +418,7 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
       "Prepare a standup: what needs the PM's attention, sprint state, and what shipped.",
     steps: (projectId) => [
       `Call ${insightsListCall("pm", projectId)} and read every item: each carries evidence and ready-to-send next calls.`,
-      "Call `manage_sprints.get_current` for the running sprint and `analytics.project_summary` for the project totals.",
+      `Call \`manage_sprints.get_current\` for the running sprint and \`analytics.project_summary\` for the project totals${projectNote(projectId)}.`,
       "Write the standup: blocked or at-risk work first (from the insights), then sprint progress, then what changed since yesterday. Name each issue by number.",
       `Acknowledge an insight you have handled with \`insights.ack\` as the pm role (${JSON.stringify({ action: "ack", role: "pm", insightId: "<id from the list>" })}); it stays visible to the other roles. Never ack one you have not acted on.`,
     ],
@@ -435,7 +440,7 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
     description: "A short executive status: delivery risk, milestones and fleet health.",
     steps: (projectId) => [
       `Call ${insightsListCall("exec", projectId, "high")} for the high and critical items only.`,
-      "Call `analytics.project_summary` and `manage_milestones.get_overdue` and `manage_milestones.get_upcoming`.",
+      `Call \`analytics.project_summary\`${projectNote(projectId)} and \`manage_milestones.get_overdue\` and \`manage_milestones.get_upcoming\`.`,
       "Write at most ten lines: overall status (on track, at risk, off track), the top risks with a date or number each, and the decision you need from the reader, if any.",
     ],
   },
@@ -458,7 +463,7 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
       "Work through the review queue: validate each submitted work product, then approve or reject.",
     steps: (projectId, agentId) => [
       `Call ${insightsListCall("reviewer", projectId)} to see work waiting for review (review_pending), reviews past the SLA (review_queue_aging), stale pull requests (pr_stale), failing CI (pr_ci_red) and failing work products (work_product_failing).`,
-      "Call `agent_manage.attention` and read `swarm.reviewQueue.items`: every task awaiting review, longest wait first, each with the exact reviewer calls.",
+      `Call \`agent_manage.attention\`${projectNote(projectId)} and read \`swarm.reviewQueue.items\`: every task awaiting review, longest wait first, each with the exact reviewer calls.`,
       `Take the next task with ${agentWorkCall({ action: "checkout_task", agentId: agentId ?? AGENT_ID_PLACEHOLDER, ...(projectId ? { projectId } : {}), reviewQueue: true })} and read its pull request with \`manage_prs.get\` and its reviews with \`manage_prs.list_reviews\`.`,
       `Call ${agentWorkCall({ action: "validate_work_product", taskId: "42" })}, then ${agentWorkCall({ action: "approve_task", reviewerId: agentId ?? AGENT_ID_PLACEHOLDER, taskId: "42" })} or reject_task with feedback the author can act on (replace 42 with the task number). You cannot approve work you submitted yourself.`,
       "Finish with the list of tasks you approved, rejected, and left waiting on something.",

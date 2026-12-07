@@ -6,7 +6,7 @@ import {
 } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
-import { countOf } from "../domain/text";
+import { countOf, plural } from "../domain/text";
 import type { CreateMilestone, Issue, Milestone } from "../domain/types";
 import { filterByStatus, parseResourceStatus } from "../domain/utils/StatusParser";
 import { MilestoneMetrics as MilestoneMetricsVO } from "../domain/value-objects/MilestoneMetrics";
@@ -37,6 +37,16 @@ export interface MilestoneMetrics {
   /** Days past the due date (positive); absent when not overdue. */
   daysOverdue?: number;
 }
+
+/** Overdue milestones with no issues, summarised once so a listing does not repeat them. */
+export interface EmptyPastDue {
+  count: number;
+  /** Milestone numbers, oldest due first, capped. */
+  numbers: number[];
+  note: string;
+}
+
+const EMPTY_LIST_CAP = 10;
 
 function byDueDate(a: Milestone, b: Milestone): number {
   if (!a.dueDate || !b.dueDate) return 0;
@@ -93,11 +103,23 @@ export class MilestoneService {
     issues: Issue[],
     includeIssues: boolean
   ): MilestoneMetrics {
-    const totalIssues = issues.length;
     const closedIssues = issues.filter(
       (issue) => issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
     ).length;
+    return this.metricsFromCounts(
+      milestone,
+      issues.length,
+      closedIssues,
+      includeIssues ? issues : undefined
+    );
+  }
 
+  private metricsFromCounts(
+    milestone: Milestone,
+    totalIssues: number,
+    closedIssues: number,
+    issues?: Issue[]
+  ): MilestoneMetrics {
     // Create immutable value object
     const metrics = MilestoneMetricsVO.create({
       milestoneId: milestone.id,
@@ -106,7 +128,7 @@ export class MilestoneService {
       totalIssues,
       closedIssues,
       status: milestone.status,
-      issues: includeIssues ? issues : undefined,
+      issues,
     });
 
     const daysUntilDue = metrics.daysUntilDue;
@@ -119,13 +141,40 @@ export class MilestoneService {
       totalIssues: metrics.totalIssues,
       completionPercentage: metrics.completionPercentage,
       status: metrics.status,
-      issues: includeIssues ? issues : undefined,
+      issues,
       isOverdue: metrics.isOverdue,
       isAtRisk: metrics.isAtRisk,
       // Signed: negative once the due date has passed.
       daysRemaining: daysUntilDue,
       daysOverdue: metrics.isOverdue ? Math.max(1, -(daysUntilDue ?? 0)) : undefined,
     };
+  }
+
+  /**
+   * Metrics for a few milestones without listing the repository's issues: the counts GitHub
+   * keeps on each milestone answer the summary view; only the detail view (or a milestone
+   * that carries no counts) loads that milestone's own issues.
+   */
+  private async buildMetricsFromProgress(
+    milestones: Milestone[],
+    includeIssues: boolean
+  ): Promise<MilestoneMetrics[]> {
+    return Promise.all(
+      milestones.map(async (milestone) => {
+        if (!includeIssues && milestone.progress !== undefined) {
+          return this.metricsFromCounts(
+            milestone,
+            milestone.progress.total,
+            milestone.progress.complete
+          );
+        }
+        return this.buildMetrics(
+          milestone,
+          await this.issueRepo.findByMilestone(milestone.id),
+          includeIssues
+        );
+      })
+    );
   }
 
   /** Metrics for several milestones from ONE issue load, grouped by milestone. */
@@ -192,20 +241,34 @@ export class MilestoneService {
 
   /**
    * Overdue milestones as a `ListResult`, oldest due date first. `total` is the
-   * number of overdue milestones: when it exceeds `limit` the result is
+   * number of listed overdue milestones: when it exceeds `limit` the result is
    * `truncated` (the rest is not reachable by cursor; raise `limit`).
+   * Milestones holding no issues are housekeeping, not schedule slip: they are
+   * left out (counted in `emptyPastDue`) unless `includeEmpty` is set.
    */
   async getOverdueMilestonesPage(options: {
     limit: number;
     includeIssues?: boolean;
-  }): Promise<ListResult<MilestoneMetrics>> {
+    includeEmpty?: boolean;
+  }): Promise<ListResult<MilestoneMetrics> & { emptyPastDue?: EmptyPastDue }> {
     return safeCall(async () => {
       const all = await this.overdueSorted();
-      const items = await this.buildMetricsForMany(
-        all.slice(0, options.limit),
+      const empty = all.filter((m) => m.progress?.total === 0);
+      const listed = options.includeEmpty ? all : all.filter((m) => m.progress?.total !== 0);
+      const items = await this.buildMetricsFromProgress(
+        listed.slice(0, options.limit),
         options.includeIssues ?? false
       );
-      return makeListResult(items, { total: all.length });
+      const page = makeListResult(items, { total: listed.length });
+      if (options.includeEmpty || empty.length === 0) return page;
+      return {
+        ...page,
+        emptyPastDue: {
+          count: empty.length,
+          numbers: empty.slice(0, EMPTY_LIST_CAP).map((m) => m.number),
+          note: `${countOf(empty.length, "empty past-due milestone")} (no issues) ${plural(empty.length, "was", "were")} left out; close ${plural(empty.length, "it", "them")}, or pass includeEmpty:true to list ${plural(empty.length, "it", "them")}.`,
+        },
+      };
     });
   }
 

@@ -11,6 +11,19 @@ import { InMemoryAgentStore } from "../../../../../helpers/InMemoryAgentStore";
 const holder = vi.hoisted(() => ({
   store: undefined as unknown,
   checkout: undefined as unknown,
+  /** The server's `PROJECT_ID`. */
+  defaultProject: "P1" as string | undefined,
+  /** What `check_work_status` reads from GitHub. */
+  workStatus: {} as Record<string, unknown>,
+}));
+
+vi.mock("../../../../../../infrastructure/tools/agent-orchestration-tools", () => ({
+  executeCheckWorkStatus: async () => ({ structuredContent: holder.workStatus }),
+}));
+
+vi.mock("../../../../../../services/project/default-project", () => ({
+  defaultProjectId: () => holder.defaultProject,
+  resolveProjectId: (requested?: string) => requested || holder.defaultProject,
 }));
 
 vi.mock("../../../../../../infrastructure/tools/shared-services", async () => {
@@ -43,6 +56,10 @@ vi.mock("../../../../../../services/agent/TaskCheckoutService", () => ({
 }));
 
 type Checkout = Record<string, Mock>;
+
+beforeEach(() => {
+  holder.defaultProject = "P1";
+});
 
 const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
   id,
@@ -98,6 +115,7 @@ describe("agent_work lifecycle outcomes", () => {
     const outcome = await outcomeOf({
       action: "checkout_task",
       agentId: "w1",
+      projectId: "P1",
       strategy: "highest_priority",
     });
 
@@ -121,6 +139,7 @@ describe("agent_work lifecycle outcomes", () => {
     const outcome = await outcomeOf({
       action: "checkout_task",
       agentId: "w1",
+      projectId: "P1",
       strategy: "highest_priority",
     });
 
@@ -318,6 +337,108 @@ describe("agent_work lifecycle outcomes", () => {
     const outcome = await outcomeOf({ action: "approve_task", reviewerId: "rev", taskId: "42" });
 
     expect(outcome).toMatchObject({ ok: false, code: "SELF_REVIEW" });
+  });
+
+  it("a reviewer on an empty review queue is told to check its state and poll later, not left at a dead end", async () => {
+    checkout.checkoutTask.mockResolvedValue({
+      success: false,
+      code: "NO_TASK_AVAILABLE",
+      message: "No task is awaiting review",
+    });
+
+    const outcome = await outcomeOf({
+      action: "checkout_task",
+      agentId: "rev",
+      projectId: "P1",
+      reviewQueue: true,
+      strategy: "highest_priority",
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "NO_TASK_AVAILABLE" });
+    expect(outcome.nextActions).toHaveLength(1);
+    expect(outcome.nextActions[0]?.args).toEqual({ action: "get_my_state", agentId: "rev" });
+    expect(outcome.nextActions[0]?.reason).toMatch(/awaiting review/);
+    expectCallable(outcome.nextActions);
+  });
+
+  it("the next claim after a release names the project the task was on, when it is not the server default", async () => {
+    checkout.releaseTask.mockResolvedValue({ success: true, message: "released", projectId: "P2" });
+
+    const outcome = await outcomeOf({ action: "release_task", agentId: "w1", taskId: "42" });
+
+    expect(outcome.nextActions.map((n) => n.args)).toEqual([
+      { action: "checkout_task", agentId: "w1", projectId: "P2" },
+    ]);
+  });
+
+  it("the rework claim of a rejected task names the task's project", async () => {
+    checkout.rejectTask.mockResolvedValue({
+      success: true,
+      message: "rejected",
+      releasedAgentIds: ["w1"],
+      projectId: "P2",
+    });
+
+    const outcome = await outcomeOf({
+      action: "reject_task",
+      reviewerId: "rev",
+      taskId: "42",
+      feedback: "Tests are red",
+    });
+
+    expect(outcome.nextActions.map((n) => n.args)).toEqual([
+      { action: "checkout_task", agentId: "w1", projectId: "P2", issueNumber: 42 },
+      { action: "checkout_task", agentId: "rev", projectId: "P2", reviewQueue: true },
+    ]);
+  });
+
+  it("with no project known and no server default, the way forward is to pick a project", async () => {
+    holder.defaultProject = undefined;
+    checkout.releaseTask.mockResolvedValue({ success: true, message: "released" });
+
+    const outcome = await outcomeOf({ action: "release_task", agentId: "w1", taskId: "42" });
+
+    expect(outcome.nextActions).toHaveLength(1);
+    expect(outcome.nextActions[0]).toMatchObject({ tool: "manage_project" });
+    expect(outcome.nextActions[0]?.args).toMatchObject({ action: "list" });
+  });
+});
+
+describe("agent_work check_work_status without a PR", () => {
+  beforeEach(() => {
+    holder.workStatus = {
+      taskId: "42",
+      prState: "none",
+      reviewStatus: "none",
+      actionRequired:
+        "No PR associated with this task. Submit a work product with a PR number first.",
+    };
+  });
+
+  it("gives the holder's submit_work_product call for the task instead of an empty list", async () => {
+    holder.store = new InMemoryAgentStore([
+      agent("w1", { currentTaskId: "42", status: "working" }),
+    ]);
+
+    const outcome = await outcomeOf({ action: "check_work_status", taskId: "42" });
+
+    expect(outcome.nextActions).toHaveLength(1);
+    expect(outcome.nextActions[0]).toMatchObject({
+      tool: "agent_manage",
+      args: { action: "submit_work_product", agentId: "w1", taskId: "42" },
+    });
+    expect(outcome.nextActions[0]?.reason).toMatch(/Closes #42/);
+  });
+
+  it("offers nothing when no agent holds the task (there is nobody to submit as)", async () => {
+    holder.store = new InMemoryAgentStore([agent("w1")]);
+
+    const outcome = await outcomeOf({ action: "check_work_status", taskId: "42" });
+
+    expect(outcome.nextActions).toEqual([]);
+    expect(outcome.data).toMatchObject({
+      actionRequired: expect.stringContaining("No agent currently holds task 42"),
+    });
   });
 });
 

@@ -16,7 +16,8 @@ import { WorkProductStore } from "./WorkProductStore";
 /** The agent read side (`get_my_state`, activity, swarm status, the dashboard) on one registry. */
 export function buildAgentQueryService(
   factory: GitHubRepositoryFactory,
-  store: AgentStore
+  store: AgentStore,
+  opsPolicy?: OpsPolicyProvider
 ): AgentQueryService {
   const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
   return new AgentQueryService({
@@ -28,6 +29,7 @@ export function buildAgentQueryService(
     completedToday: () =>
       new AgentMetricsService(factory, store, new WorkProductStore(factory)).getCompletedToday(),
     reworkFeedback: (issueNumber) => checkout.getReworkFeedback(issueNumber),
+    ...(opsPolicy === undefined ? {} : { opsPolicy }),
   });
 }
 

@@ -173,7 +173,7 @@ describe("root-cause grouping", () => {
 });
 
 describe("attention digest and state", () => {
-  it("ranks by score, cuts to top-K and counts what was cut by type", () => {
+  it("ranks by score and pages the rest by cursor; suppressed counts only what ack, snooze or severity hid", () => {
     const insights = [
       make({ ref: "#1", score: 10 }),
       make({ ref: "#2", score: 90 }),
@@ -182,7 +182,18 @@ describe("attention digest and state", () => {
     ];
     const d = buildAttentionDigest({ role: "pm", insights, now: NOW, limit: 2 });
     expect(d.items.map((i) => i.subject.ref)).toEqual(["#2", "#3"]);
-    expect(d.suppressed).toEqual({ count: 2, byType: { blocked_chain: 1, stalled_item: 1 } });
+    expect(d.suppressed).toEqual({ count: 0, byType: {} });
+    expect(d.total).toBe(4);
+    expect(d.pageInfo.hasMore).toBe(true);
+    const next = buildAttentionDigest({
+      role: "pm",
+      insights,
+      now: NOW,
+      limit: 2,
+      cursor: d.pageInfo.nextCursor,
+    });
+    expect(next.items.map((i) => i.subject.ref)).toEqual(["#1", "#4"]);
+    expect(next.pageInfo.hasMore).toBe(false);
   });
 
   it("only includes insights addressed to the role and honours minSeverity", () => {

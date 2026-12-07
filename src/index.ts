@@ -32,7 +32,6 @@ import {
   getSecret,
   HTTP_HOST,
   HTTP_PORT,
-  INSIGHT_PROJECT_ID,
   INSIGHT_PUSH_INTERVAL_MS,
   MCP_HTTP_ENABLED,
   OAUTH_AUDIENCE,
@@ -40,6 +39,7 @@ import {
   OAUTH_JWKS_URI,
   OAUTH_REQUIRED_SCOPES,
   OAUTH_RESOURCE_URL,
+  PROJECT_ID,
   SSE_ENABLED,
   SYNC_ENABLED,
   SYNC_TIMEOUT_MS,
@@ -91,6 +91,7 @@ import {
 import type { FilePersistenceAdapter } from "./infrastructure/persistence/FilePersistenceAdapter";
 import { registerCompoundExecutors } from "./infrastructure/tools/compound/register-executors";
 import { setTokenIdentity } from "./infrastructure/tools/compound/shared/runtime";
+import type { ToolPreset } from "./infrastructure/tools/compound/tool-presets";
 import { specTools } from "./infrastructure/tools/compound/tools";
 import { getCopilotWorkerService } from "./infrastructure/tools/shared-services";
 import { ToolRegistry } from "./infrastructure/tools/ToolRegistry";
@@ -339,12 +340,13 @@ class GitHubProjectManagerServer {
    * One fully registered MCP server that is not remembered. The remote
    * `POST /mcp` endpoint builds one per request; keeping them out of
    * `this.server` leaves sampling and shutdown bound to the stdio connection.
+   * `preset` is the role preset of that request (`/mcp?preset=`); absent = `MCP_TOOL_PRESET`.
    */
-  private buildMcpServer(): McpServer {
+  private buildMcpServer(preset?: ToolPreset): McpServer {
     return createMcpServer({
       name: "github-project-manager",
       version: PACKAGE_VERSION,
-      tools: this.toolRegistry.getToolsForMCP(),
+      tools: this.toolRegistry.getToolsForMCP(preset),
       specTools,
       dispatch: (name, args, trace) => this.dispatchTool(name, args, trace),
       resources: {
@@ -354,9 +356,10 @@ class GitHubProjectManagerServer {
         aiFactory: this.aiFactory,
         logger: this.logger,
         serverVersion: PACKAGE_VERSION,
+        toolPreset: preset,
         attention: {
           insights: this.di.resolve<InsightService>("InsightService"),
-          projectId: INSIGHT_PROJECT_ID,
+          projectId: PROJECT_ID,
         },
       },
     });
@@ -409,22 +412,22 @@ class GitHubProjectManagerServer {
 
   /**
    * Start the preventive insight push when INSIGHT_PUSH_INTERVAL_MS > 0 and
-   * INSIGHT_PROJECT_ID names the project to watch; otherwise stay off and say why.
+   * PROJECT_ID names the project to watch; otherwise stay off and say why.
    */
   private startInsightScheduler(publisher: DomainEventPublisher): void {
     if (INSIGHT_PUSH_INTERVAL_MS <= 0) {
       return;
     }
-    if (!INSIGHT_PROJECT_ID) {
+    if (!PROJECT_ID) {
       this.logger.warn(
-        "Insight push is off: INSIGHT_PUSH_INTERVAL_MS is set but INSIGHT_PROJECT_ID (the GitHub Project node id to watch) is not."
+        "Insight push is off: INSIGHT_PUSH_INTERVAL_MS is set but PROJECT_ID (the GitHub Project node id to watch) is not."
       );
       return;
     }
     const insights = this.di.resolve<InsightService>("InsightService");
     this.insightScheduler = new InsightScheduler({
       intervalMs: INSIGHT_PUSH_INTERVAL_MS,
-      run: () => insights.listAll(INSIGHT_PROJECT_ID),
+      run: () => insights.listAll(PROJECT_ID),
       baseline: this.di.resolve<InsightPushBaselineStore>("InsightPushBaselineStore"),
       publish: async (push) => {
         await publisher.publish(insightPushToDomainEvent(push));
@@ -560,7 +563,7 @@ class GitHubProjectManagerServer {
       {
         port: HTTP_PORT,
         enableSSE: SSE_ENABLED,
-        mcpServerFactory: MCP_HTTP_ENABLED ? () => this.buildMcpServer() : undefined,
+        mcpServerFactory: MCP_HTTP_ENABLED ? (preset) => this.buildMcpServer(preset) : undefined,
         agui: AGUI_ENABLED ? this.buildAguiConfig() : undefined,
         dashboardApi: DASHBOARD_ENABLED ? createDashboardApi() : undefined,
         a2a: A2A_ENABLED ? this.buildA2aConfig() : undefined,
@@ -618,7 +621,7 @@ class GitHubProjectManagerServer {
         briefs: this.di.resolve<BriefService>("BriefService"),
         snapshots: this.di.resolve<ProjectSnapshotService>("ProjectSnapshotService"),
       }),
-      defaultProjectId: INSIGHT_PROJECT_ID || undefined,
+      defaultProjectId: PROJECT_ID || undefined,
       debounceMs: AGUI_DEBOUNCE_MS,
       refreshMs: AGUI_REFRESH_MS,
       keepAliveMs: AGUI_KEEPALIVE_MS,

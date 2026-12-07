@@ -11,6 +11,7 @@ import type {
   SnapshotReadOptions,
 } from "../../infrastructure/github/repositories/GitHubProjectSnapshotRepository";
 import { getLogger } from "../../infrastructure/logger";
+import { isExternalWorker } from "../agent/AgentStaleness";
 import type { UnpaidDebitLedger } from "../agent/UnpaidDebitLedger";
 
 /** Detectors and briefs of one request share a snapshot for this long. */
@@ -62,11 +63,14 @@ function toSnapshotAgent(agent: Agent, byId: ReadonlyMap<string, Agent>): Snapsh
     status: agent.status,
     currentTaskId: agent.currentTaskId,
     lastHeartbeat: agent.lastHeartbeat,
+    registeredAt: agent.registeredAt,
+    ...(isExternalWorker(agent) ? { external: true } : {}),
     parentId: agent.parentAgentId,
     budget: budget
       ? {
           used: budget.usedTokens,
           total: budget.totalTokens,
+          hardStop: budget.hardStop,
           warningFraction: budget.warningFraction,
           ownerId: owner.id,
         }

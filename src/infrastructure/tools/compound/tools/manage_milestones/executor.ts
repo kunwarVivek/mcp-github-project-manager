@@ -122,11 +122,32 @@ async function dispatchManageMilestones(args: ManageMilestonesArgs): Promise<unk
     case "get_metrics":
       return toPlain(await svc.getMilestoneMetrics(args.milestoneId, args.includeIssues));
     case "get_overdue": {
-      const page = await svc.getOverdueMilestonesPage({
+      const { emptyPastDue, ...page } = await svc.getOverdueMilestonesPage({
         limit: args.limit,
         includeIssues: args.view === "detail",
+        includeEmpty: args.includeEmpty,
       });
-      return projectList(toPlain(page), args.view, toMetricsSummary);
+      const listed = projectList(toPlain(page), args.view, toMetricsSummary);
+      if (emptyPastDue === undefined) return listed;
+      const [oldest, ...rest] = emptyPastDue.numbers;
+      return {
+        ...listed,
+        emptyPastDue: {
+          ...emptyPastDue,
+          nextActions: [
+            nextAction(
+              manageMilestonesTool,
+              {
+                action: "update",
+                milestoneId: String(oldest),
+                state: "closed",
+                ...repoScopeArgs(args),
+              },
+              `Close the oldest empty milestone (#${oldest})${rest.length > 0 ? `, then ${rest.map((n) => `#${n}`).join(", ")}` : ""}${emptyPastDue.count > emptyPastDue.numbers.length ? ` and the other ${emptyPastDue.count - emptyPastDue.numbers.length}` : ""}`
+            ),
+          ],
+        },
+      };
     }
     case "get_upcoming": {
       const page = await svc.getUpcomingMilestonesPage({

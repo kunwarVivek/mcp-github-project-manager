@@ -1,7 +1,9 @@
 import type { NextAction } from "../../../../../domain/contract";
 import type { AgentState } from "../../../../../services/agent/AgentQueryService";
+import { defaultProjectId } from "../../../../../services/project/default-project";
 import { nextAction } from "../../shared/contract";
 import { agentManageTool } from "../agent_manage/schema";
+import { manageProjectTool } from "../manage_project/schema";
 import { agentWorkTool } from "./schema";
 
 /** The calls that work a freshly claimed task: read its handoff context, then report progress. */
@@ -20,22 +22,58 @@ export function startWorkActions(agentId: string, taskId: string): NextAction[] 
   ];
 }
 
-/** Claim the next task: the way out of idle, a release, a completion or a verdict. */
-export function checkoutAction(agentId: string, reason: string, reviewQueue = false): NextAction {
-  return nextAction(
-    agentWorkTool,
-    { action: "checkout_task", agentId, ...(reviewQueue ? { reviewQueue: true } : {}) },
-    reason
-  );
+/**
+ * Claim the next task: the way out of idle, a release, a completion or a verdict.
+ * The claim names its project: the one the call used, else the server's `PROJECT_ID`.
+ * With neither known, the way forward is to pick a project first.
+ */
+export function checkoutActions(
+  agentId: string,
+  reason: string,
+  projectId: string | undefined,
+  reviewQueue = false
+): NextAction[] {
+  const project = projectId ?? defaultProjectId();
+  if (project === undefined) return [chooseProjectAction()];
+  return [
+    nextAction(
+      agentWorkTool,
+      {
+        action: "checkout_task",
+        agentId,
+        projectId: project,
+        ...(reviewQueue ? { reviewQueue: true } : {}),
+      },
+      reason
+    ),
+  ];
 }
 
 /** Claim exactly `issueNumber`: the rework of a rejected task goes back to its author, not to whoever polls next. */
-export function reworkCheckoutAction(
+export function reworkCheckoutActions(
   agentId: string,
   issueNumber: number,
-  reason: string
-): NextAction {
-  return nextAction(agentWorkTool, { action: "checkout_task", agentId, issueNumber }, reason);
+  reason: string,
+  projectId: string | undefined
+): NextAction[] {
+  const project = projectId ?? defaultProjectId();
+  if (project === undefined) return [chooseProjectAction()];
+  return [
+    nextAction(
+      agentWorkTool,
+      { action: "checkout_task", agentId, projectId: project, issueNumber },
+      reason
+    ),
+  ];
+}
+
+/** No project is configured or named: list them, then claim from one (`projectId`, or set `PROJECT_ID` on the server). */
+function chooseProjectAction(): NextAction {
+  return nextAction(
+    manageProjectTool,
+    { action: "list", status: "active" },
+    "No project is named and the server has no PROJECT_ID: pick the project to claim from, then pass its id as projectId"
+  );
 }
 
 export function getMyStateAction(agentId: string, reason: string): NextAction {
@@ -47,7 +85,8 @@ export function recoveryActions(
   code: string,
   agentId: string | undefined,
   projectId?: string,
-  taskId?: string
+  taskId?: string,
+  reviewQueue = false
 ): NextAction[] {
   if (agentId === undefined) return [];
   switch (code) {
@@ -79,8 +118,20 @@ export function recoveryActions(
             ),
           ];
     case "SELF_REVIEW":
+      return checkoutActions(
+        agentId,
+        "Take a task awaiting review that someone else submitted",
+        projectId,
+        true
+      );
+    case "NO_TASK_AVAILABLE":
       return [
-        checkoutAction(agentId, "Take a task awaiting review that someone else submitted", true),
+        getMyStateAction(
+          agentId,
+          reviewQueue
+            ? "Nothing is awaiting review right now: check the agent's state, then poll the review queue again later"
+            : "Nothing is unclaimed in the project right now: check the agent's state, then try again later or ask the orchestrator for work"
+        ),
       ];
     case "NOT_TASK_OWNER":
     case "NOT_HOLDING_TASK":
@@ -124,7 +175,7 @@ export function nextActionsForState(state: AgentState): NextAction[] {
             "The budget is exhausted: a human must raise or reset it before the agent can claim work"
           ),
         ]
-      : [checkoutAction(agent.id, "The agent holds no task: claim the next one")];
+      : checkoutActions(agent.id, "The agent holds no task: claim the next one", undefined);
   }
 
   if (exhausted) {

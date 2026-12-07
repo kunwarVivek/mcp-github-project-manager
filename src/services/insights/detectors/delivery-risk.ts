@@ -26,6 +26,9 @@ import {
 /** Slip (days) at which projection-driven urgency saturates; also stands in for "never finishes". */
 const SATURATED_SLIP_DAYS = 14;
 
+/** Confidence factor of a milestone with no recent activity and no projection (below any live slip). */
+const DORMANT_CONFIDENCE_FACTOR = 0.15;
+
 /** A milestone that is slipping or overdue. Breach date is projected from recent closes. */
 export const detectMilestoneAtRisk: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
@@ -55,8 +58,15 @@ export const detectMilestoneAtRisk: Detector = (snapshot, policy, now) => {
 
     const hoursToDue = (Date.parse(milestone.dueOn) - now.getTime()) / MS_PER_HOUR;
     const thin = closedInWindow < 3;
+    // Nothing closed lately and no projected slip: a dormant milestone, housekeeping rather than
+    // a live schedule risk, so it ranks below one that is actually slipping.
+    const dormant =
+      closedInWindow === 0 && health.slipDays === undefined && health.daysOverdue === undefined;
     const confidence =
-      (health.verdict === "off_track" ? 0.9 : 0.6) * (thin ? 0.7 : 1) * itemsCompleteness(snapshot);
+      (health.verdict === "off_track" ? 0.9 : 0.6) *
+      (thin ? 0.7 : 1) *
+      (dormant ? DORMANT_CONFIDENCE_FACTOR : 1) *
+      itemsCompleteness(snapshot);
 
     let headline: string;
     if (health.daysOverdue !== undefined) {

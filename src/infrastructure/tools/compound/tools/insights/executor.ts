@@ -1,6 +1,5 @@
-import { ValidationError } from "../../../../../domain/errors";
 import type { Insight } from "../../../../../domain/insights/types";
-import { INSIGHT_PROJECT_ID } from "../../../../../env";
+import { resolveProjectId } from "../../../../../services/project/default-project";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { callerIdentity, getInsightService } from "../../shared/runtime";
@@ -14,18 +13,9 @@ const toSummary = (insight: Insight) => ({
   headline: insight.headline,
   subject: { kind: insight.subject.kind, ref: insight.subject.ref },
   roles: insight.roles,
+  ...(insight.group === undefined ? {} : { group: insight.group }),
+  next: insight.next,
 });
-
-/** The project to analyse: the explicit one, else the server's configured one. */
-function resolveProjectId(requested: string | undefined): string {
-  const projectId = requested ?? (INSIGHT_PROJECT_ID || undefined);
-  if (!projectId) {
-    throw new ValidationError(
-      "projectId is required: pass the GitHub Project node id, or set INSIGHT_PROJECT_ID on the server."
-    );
-  }
-  return projectId;
-}
 
 export async function executeInsights(args: InsightsArgs): Promise<unknown> {
   const insights = getInsightService();
@@ -38,6 +28,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
         minSeverity: args.minSeverity,
         types: args.types,
         limit: args.limit,
+        cursor: args.cursor,
         fresh: args.fresh,
         agentId: args.agentId,
       });

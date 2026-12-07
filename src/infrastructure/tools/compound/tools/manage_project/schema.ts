@@ -482,6 +482,7 @@ const copyFromTemplate = defineAction({
   name: "copy_from_template",
   effect: "write",
   summary: "Create a new project for an organization as a copy of a template project and return it",
+  projectDefault: false,
   input: z.strictObject({
     projectId: projectId.describe("The template project's node id"),
     targetOwner: z.string().min(1).describe("Organization login that will own the copy"),

@@ -161,6 +161,7 @@ describe("manage_milestones", () => {
         action: "get_overdue",
         limit: 2,
         view: "summary",
+        includeEmpty: false,
       })) as ListResult<Record<string, unknown>>;
 
       expect(page.items).toHaveLength(2);
@@ -173,16 +174,65 @@ describe("manage_milestones", () => {
     });
 
     it("includes each milestone's issues only in the detail view", async () => {
-      issueRepo.findAll.mockResolvedValue([issue("I_1", ResourceStatus.ACTIVE, "MI_1")]);
-
       const page = (await executeManageMilestones({
         action: "get_overdue",
         limit: 10,
         view: "detail",
+        includeEmpty: false,
       })) as ListResult<{ issues?: unknown[] }>;
 
       expect(page.truncated).toBe(false);
-      expect(page.items[0].issues).toHaveLength(1);
+      expect(page.items[0].issues).toHaveLength(2);
+    });
+
+    describe("with empty past-due milestones", () => {
+      const live = milestone(1, {
+        dueDate: "2026-01-15T00:00:00Z",
+        progress: { percent: 0, complete: 1, total: 3 },
+      });
+      const empties = [2, 3, 4].map((n) =>
+        milestone(n, {
+          dueDate: `2026-0${n}-15T00:00:00Z`,
+          progress: { percent: 0, complete: 0, total: 0 },
+        })
+      );
+
+      beforeEach(() => {
+        repo.getOverdue.mockResolvedValue([live, ...empties]);
+      });
+
+      it("lists only milestones with work, counts the rest once, and never lists every repo issue", async () => {
+        const page = (await executeManageMilestones({
+          action: "get_overdue",
+          limit: 10,
+          view: "summary",
+          includeEmpty: false,
+        })) as ListResult<{ title: string; totalIssues: number; openIssues: number }> & {
+          emptyPastDue: { count: number; numbers: number[]; note: string; nextActions: unknown[] };
+        };
+
+        expect(page.items.map((m) => m.title)).toEqual(["Milestone 1"]);
+        expect(page.items[0]).toMatchObject({ totalIssues: 3, openIssues: 2 });
+        expect(page.total).toBe(1);
+        expect(page.emptyPastDue).toMatchObject({ count: 3, numbers: [2, 3, 4] });
+        expect(page.emptyPastDue.note).toMatch(/3 empty past-due milestones/);
+        expect(page.emptyPastDue.nextActions).toHaveLength(1);
+        // counts come from the milestones themselves: no per-issue round trips at all
+        expect(issueRepo.findAll).not.toHaveBeenCalled();
+        expect(issueRepo.findByMilestone).not.toHaveBeenCalled();
+      });
+
+      it("includeEmpty lists them again and drops the housekeeping note", async () => {
+        const page = (await executeManageMilestones({
+          action: "get_overdue",
+          limit: 10,
+          view: "summary",
+          includeEmpty: true,
+        })) as ListResult<{ title: string }> & { emptyPastDue?: unknown };
+
+        expect(page.items).toHaveLength(4);
+        expect(page.emptyPastDue).toBeUndefined();
+      });
     });
   });
 

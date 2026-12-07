@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type CallToolResult, METHOD_NOT_FOUND, ProtocolError } from "@modelcontextprotocol/server";
+import { ProjectRequiredError } from "../../domain/errors";
 import { MCPContentType } from "../../domain/mcp-types";
 import { type ActionPolicy, actionDenialReason, DEFAULT_ACTION_POLICY } from "../../domain/policy";
 import { ResourceType } from "../../domain/resource-types";
@@ -19,6 +20,7 @@ import {
 import { PRDStoreError } from "../../services/ai/context/PRDStore";
 import { AIServiceError } from "../../services/ai/context/response-meta";
 import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
+import { resolveProjectId } from "../../services/project/default-project";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
 import { RepoNotAllowedError } from "../github/GitHubRepositoryFactory";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
@@ -210,6 +212,18 @@ async function registryAgentOwner(
  * exhausted budget, executor errors) is returned as `{ isError: true }` so the
  * model can read it and recover.
  */
+/**
+ * Fills `projectId` from the server's default project (`PROJECT_ID`) for an action that takes one
+ * and received none; with neither, fails `PROJECT_REQUIRED`. The one place this happens.
+ */
+function withDefaultProject(tool: ToolDefinition<unknown>, args: unknown): unknown {
+  const action = actionOf(args);
+  if (!tool.projectDefaulted?.has(action)) return args;
+  const given = asArgs(args).projectId;
+  if (typeof given === "string" && given !== "") return args;
+  return { ...asArgs(args), projectId: resolveProjectId(undefined) };
+}
+
 export class ToolDispatcher {
   private readonly policy: () => ActionPolicy;
 
@@ -284,7 +298,11 @@ export class ToolDispatcher {
     traceparent?: TraceParent
   ): Promise<CallToolResult> {
     const start = Date.now();
-    const validatedArgs = ToolValidator.validate(toolName, args, tool.schema);
+    const validatedArgs = ToolValidator.validate(
+      toolName,
+      withDefaultProject(tool, args),
+      tool.schema
+    );
     // Trace context lets AI middleware attribute server-side token spend to
     // the acting agent; `agentId` is present only on tools that declare one.
     const agentId = agentIdOf(validatedArgs);
@@ -428,6 +446,13 @@ export class ToolDispatcher {
             allowed: [`${GITHUB_OWNER}/${GITHUB_REPO}`, ...getRepoAllowList()],
           },
         },
+      };
+    }
+    if (error instanceof ProjectRequiredError) {
+      return {
+        content: [{ type: "text", text: error.message }],
+        isError: true,
+        _meta: { error: { code: error.code, hint: error.hint } },
       };
     }
     if (error instanceof PRDStoreError) {

@@ -335,6 +335,10 @@ overrides falls back to the global key and its model-prefix-detected provider.
 > `MCP_TOOL_GROUPS` filters by **group name**, not by tool name. A tool name
 > (e.g. `manage_issues`) exposes **nothing** — only the group names below match.
 
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MCP_TOOL_PRESET` | `all` | Role preset: `worker`, `reviewer`, `orchestrator`, `pm`, `exec` or `all`. Lists only that role's tools in `tools/list` (stdio, and the default of `/mcp` when a session sends no `?preset=`). Combines with `MCP_TOOL_GROUPS` by intersection; `discover_tools` is always listed. An unknown value stops startup, naming the valid presets. See [Tool presets](TOOLS.md#tool-presets). |
+
 **Available groups:**
 
 | Group | Tools included |
@@ -408,10 +412,10 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 | `A2A_PROJECT_ID` | _(unset)_ | The GitHub Project (v2 node id, `PVT_...`) whose issue items are the A2A task pool. Required with `A2A_ENABLED`. |
 | `A2A_TASK_LABEL` | `a2a` | Label put on every issue created through A2A `SendMessage`. |
 | `A2A_PUBLIC_URL` | _(derived)_ | Public base URL published in the agent card (`<url>/a2a` is the JSON-RPC endpoint). Default `http://HTTP_HOST:HTTP_PORT` (`localhost` for a wildcard bind). Set it behind a reverse proxy. |
-| `DASHBOARD_ENABLED` | `false` | Serve the read-only dashboard JSON API under `/api/v1` on the HTTP listener (and `/ui` when the UI is built). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); `projectId` defaults to `INSIGHT_PROJECT_ID`. Turning it on starts the listener. See [features/dashboard-api.md](features/dashboard-api.md). |
+| `DASHBOARD_ENABLED` | `false` | Serve the read-only dashboard JSON API under `/api/v1` on the HTTP listener (and `/ui` when the UI is built). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); `projectId` defaults to `PROJECT_ID`. Turning it on starts the listener. See [features/dashboard-api.md](features/dashboard-api.md). |
 | `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |
 | `INSIGHT_PUSH_INTERVAL_MS` | `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` events are published to the event stream; a persistent insight is not re-published until it worsens |
-| `INSIGHT_PROJECT_ID` | _(unset)_ | GitHub Project (v2 node id, `PVT_...`) whose insights the preventive push watches. Required for the push: when unset the push stays off and the server logs why |
+| `PROJECT_ID` | _(unset)_ | The default GitHub Project (v2 node id, `PVT_...`). Every project-scoped action uses it when `projectId` is omitted (an explicit `projectId` wins; destructive actions such as `manage_project.delete` always need an explicit one); with neither, the call fails `PROJECT_REQUIRED`. It is also the project the insight push watches: when unset the push stays off and the server logs why |
 | `MAX_EVENTS_IN_MEMORY` | `1000` | Max events held in memory |
 
 ### Inbound HTTP Authentication (`/events/*`)
@@ -484,7 +488,7 @@ ignored when any credentials are configured.
 | `AUDIT_LOG_ENABLED` | `true` | Write a JSONL record of every mutating tool call (actor = agent id, token login or `token`); set `false` to turn it off |
 | `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work); a refused call returns a `PolicyDenied` error naming the policy |
 | `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*` |
-| `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
+| `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. A caller authenticated by the shared secret (`EVENTS_AUTH_TOKEN`) has the fixed principal `shared-token`: it is not an orchestrator unless `shared-token` is listed here, so it may act only as agents it registered itself. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
 | `AUDIT_LOG_PATH` | `.mcp-audit/mutations.jsonl` | Audit log file path |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP endpoint for trace export; export is active only when set |
 | `OTEL_SERVICE_NAME` | `mcp-github-project-manager` | Service name reported to OpenTelemetry |
@@ -1019,6 +1023,10 @@ LOG_FORMAT=text
 # These are group names, not tool names — a tool name here exposes nothing.
 # Available groups: core, ai, agents, events, system
 MCP_TOOL_GROUPS=all
+
+# Role preset: worker | reviewer | orchestrator | pm | exec | all (default).
+# Lists only that role's tools (~34 KB for worker instead of ~148 KB for all).
+MCP_TOOL_PRESET=all
 ```
 
 ---

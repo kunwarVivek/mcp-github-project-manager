@@ -58,7 +58,9 @@ describe("OpsPolicyStore", () => {
       stalePolicy: async () => (await policies.get()).stale,
     });
     const flagged = async () =>
-      (await briefs.swarmAttention("PVT_1")).swarm.attention.map((a) => `${a.agentId}:${a.reason}`);
+      (await briefs.swarmAttention("PVT_1")).swarm.attention.items.map(
+        (a) => `${a.agentId}:${a.reason}`
+      );
 
     expect(await flagged()).toEqual(["w1:stale"]);
     await policies.update({ stale: { defaultMinutes: 60 } });

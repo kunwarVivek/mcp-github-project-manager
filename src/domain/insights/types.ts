@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { NextActionSchema } from "../contract/actions";
+import { PageInfoSchema } from "../contract/list-result";
 
 export const InsightRoleSchema = z.enum(["exec", "pm", "em", "orchestrator", "worker", "reviewer"]);
 export type InsightRole = z.infer<typeof InsightRoleSchema>;
@@ -123,6 +124,16 @@ export const InsightSchema = z
     relatedSubjects: z.array(InsightSubjectSchema).default([]),
     roles: z.array(InsightRoleSchema).min(1),
     /**
+     * Set when near-identical insights of one type were collapsed into this one: how many
+     * there were and the refs of the strongest three (this insight's own subject first).
+     */
+    group: z
+      .object({
+        count: z.number().int().min(2),
+        refs: z.array(z.string().min(1)).max(3),
+      })
+      .optional(),
+    /**
      * Registered agents this insight concerns (the claim holder, the agents drawing on an
      * exhausted budget). A worker's digest is narrowed to the insights naming that worker.
      */
@@ -155,6 +166,11 @@ export const AttentionDigestSchema = z.object({
   role: InsightRoleSchema,
   generatedAt: z.iso.datetime({ offset: true }),
   items: z.array(InsightSchema),
+  /** Everything visible to the role (not hidden by ack, snooze or minSeverity), paged by `limit` + `cursor`. */
+  pageInfo: PageInfoSchema,
+  /** Count of visible insights; reported on the first page only. */
+  total: z.number().int().nonnegative().optional(),
+  /** What ack, snooze and minSeverity hid; nothing is hidden silently. */
   suppressed: SuppressedSummarySchema,
 });
 export type AttentionDigest = z.infer<typeof AttentionDigestSchema>;

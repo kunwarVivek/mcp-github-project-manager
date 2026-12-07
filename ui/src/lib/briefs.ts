@@ -4,7 +4,7 @@ import type {
   HealthVerdict,
   MilestoneHealth,
   ReleaseBlocker,
-  SwarmAttention,
+  SwarmAttentionRow,
 } from "../../../src/domain/briefs";
 import type { NextAction } from "../../../src/domain/contract/actions";
 import { type ToolCallModel, toolCallModel } from "./digest";
@@ -105,7 +105,7 @@ export function groupBlockers(blocking: readonly ReleaseBlocker[]): BlockerGroup
     .filter((group) => group.items.length > 0);
 }
 
-const REASON_LABEL: Record<SwarmAttention["attention"][number]["reason"], string> = {
+const REASON_LABEL: Record<SwarmAttentionRow["reason"], string> = {
   stale: "Stale",
   blocked: "Blocked",
   budget_warning: "Budget warning",
@@ -120,16 +120,16 @@ export interface AgentAttentionRow {
 }
 
 /** One row per agent, however many reasons it has; the agent's actions are de-duplicated by call. */
-export function groupAttentionByAgent(rows: SwarmAttention["attention"]): AgentAttentionRow[] {
+export function groupAttentionByAgent(rows: readonly SwarmAttentionRow[]): AgentAttentionRow[] {
   const byAgent = new Map<string, AgentAttentionRow>();
   for (const row of rows) {
     const entry = byAgent.get(row.agentId) ?? { agentId: row.agentId, reasons: [], actions: [] };
     entry.reasons.push({
       label: REASON_LABEL[row.reason],
-      detail: row.detail,
+      detail: row.detail ?? "",
       since: row.sinceMinutes === undefined ? undefined : formatMinutes(row.sinceMinutes),
     });
-    for (const next of row.next.map(toolCallModel)) {
+    for (const next of (row.next ?? []).map(toolCallModel)) {
       if (!entry.actions.some((a) => a.text === next.text)) entry.actions.push(next);
     }
     byAgent.set(row.agentId, entry);

@@ -352,7 +352,11 @@ describe("MCP action sweep", () => {
     const missing: string[] = [];
     for (const tool of specTools) {
       for (const spec of tool.specs) {
-        const required = requiredParams(tool.name, spec.name);
+        // A defaulted projectId is filled from PROJECT_ID by the dispatcher (or refused with
+        // PROJECT_REQUIRED there), so the published schema rightly accepts a call without it.
+        const required = requiredParams(tool.name, spec.name).filter(
+          (param) => !(param === "projectId" && tool.projectDefaulted.has(spec.name))
+        );
         for (const param of required) {
           const args = minimalArgs(tool.name, spec.name);
           delete args[param];

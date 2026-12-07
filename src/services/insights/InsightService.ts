@@ -1,8 +1,13 @@
-import { type ActionOutcome, failedOutcome, okOutcome } from "../../domain/contract/actions";
+import {
+  type ActionOutcome,
+  failedOutcome,
+  type NextAction,
+  okOutcome,
+} from "../../domain/contract/actions";
 import type { ListResult } from "../../domain/contract/list-result";
 import { listFromRestPage, restPageFromCursor } from "../../domain/contract/paging";
 import { buildAttentionDigest } from "../../domain/insights/digest";
-import { collapseByRootCause } from "../../domain/insights/grouping";
+import { collapseByRootCause, collapseSimilar } from "../../domain/insights/grouping";
 import type { ProjectSnapshot } from "../../domain/insights/snapshot";
 import {
   applyAck,
@@ -61,8 +66,10 @@ export interface InsightListQuery {
   minSeverity?: InsightSeverity;
   /** Run only these detectors. */
   types?: readonly InsightType[];
-  /** Top-K (default 10). Everything cut is counted in `suppressed`. */
+  /** Page size (default 10). The rest of the ranking is reached with `cursor`. */
   limit?: number;
+  /** `pageInfo.nextCursor` of the previous page. */
+  cursor?: string;
   /** Bypass the snapshot memo. */
   fresh?: boolean;
   /** With `role: "worker"`: only the insights that concern this agent. */
@@ -141,12 +148,13 @@ export class InsightService {
     const run = runDetectors(snapshot, policy, now, options.types);
 
     const before = new Map(run.insights.map((i) => [i.id, i.relatedSubjects.length]));
-    const insights = collapseByRootCause(run.insights, blockedByEdges(snapshot)).map((insight) => {
+    const rooted = collapseByRootCause(run.insights, blockedByEdges(snapshot)).map((insight) => {
       const added = insight.relatedSubjects.length - (before.get(insight.id) ?? 0);
       if (added <= 0) return insight;
       const suffix = ` (+${added} related)`;
       return { ...insight, headline: `${clip(insight.headline, 100 - suffix.length)}${suffix}` };
     });
+    const insights = collapseSimilar(rooted);
     return { snapshot, insights, failures: run.failures, now };
   }
 
@@ -202,6 +210,7 @@ export class InsightService {
       insights,
       now,
       ...(query.limit === undefined ? {} : { limit: query.limit }),
+      ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
       ...(query.minSeverity === undefined ? {} : { minSeverity: query.minSeverity }),
       state: reconciled,
       ...(query.agentId === undefined ? {} : { agentId: query.agentId }),
@@ -268,12 +277,32 @@ export class InsightService {
   ): Promise<{ insight: Insight; now: Date } | ActionOutcome<never>> {
     const { insights, now } = await this.detect(input.projectId);
     const insight = insights.find((i) => i.id === input.insightId);
+    const listCall = (role: InsightRole, reason: string): NextAction => ({
+      tool: "insights",
+      args: { action: "list", projectId: input.projectId, role },
+      effect: "read",
+      reason,
+    });
     if (!insight) {
-      return failedOutcome("INSIGHT_NOT_FOUND", { state: { insightId: input.insightId } });
+      return failedOutcome("INSIGHT_NOT_FOUND", {
+        state: { insightId: input.insightId },
+        nextActions: [
+          listCall(
+            input.role,
+            "List what is raised now (it may be resolved already) and use an id from there"
+          ),
+        ],
+      });
     }
     if (!insight.roles.includes(input.role)) {
       return failedOutcome("INSIGHT_NOT_FOR_ROLE", {
         state: { insightId: input.insightId, role: input.role, roles: insight.roles },
+        nextActions: [
+          listCall(
+            insight.roles[0] ?? input.role,
+            `This insight is addressed to ${insight.roles.join(", ")}: list that role's insights`
+          ),
+        ],
       });
     }
     return { insight, now };

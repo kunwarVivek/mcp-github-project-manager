@@ -337,3 +337,72 @@ describe("AnalyticsService", () => {
     await expect(service.sprintVelocity({ projectId: "P1", lastN: -1 })).rejects.toThrow("lastN");
   });
 });
+
+describe("AnalyticsService report envelope", () => {
+  function serviceWith(items: AnalyticsItem[], truncated = false) {
+    const factory = partialFake<GitHubRepositoryFactory>({
+      createProjectAnalyticsRepository: () =>
+        partialFake<GitHubProjectAnalyticsRepository>({
+          listItems: vi.fn().mockResolvedValue({ items, truncated }),
+        }),
+    });
+    return new AnalyticsService(factory, () => NOW);
+  }
+
+  it("every report carries a verdict, snapshot, caveats and next actions", async () => {
+    const service = serviceWith([closed("2026-03-17T10:00:00Z", { iteration: S1, points: 2 })]);
+    const reports = [
+      await service.sprintVelocity({ projectId: "P1" }),
+      await service.sprintBurndown({ projectId: "P1" }),
+      await service.cycleTime({ projectId: "P1" }),
+      await service.throughput({ projectId: "P1" }),
+      await service.projectSummary({ projectId: "P1" }),
+    ];
+    for (const r of reports) {
+      expect(r.verdict.length).toBeGreaterThan(0);
+      expect(r.snapshot).toEqual({ takenAt: NOW.toISOString(), complete: true });
+      expect(Array.isArray(r.caveats)).toBe(true);
+      expect(r.nextActions.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("a single finished item is 'not enough data', not a confident 0-day cycle time", async () => {
+    const service = serviceWith([
+      closed("2026-03-17T10:00:00Z", { createdAt: "2026-03-17T10:00:00Z" }),
+    ]);
+    const cycle = await service.cycleTime({ projectId: "P1" });
+    expect(cycle.verdict).toMatch(/^Not enough data: 1 item finished/);
+    expect(cycle.caveats.join(" ")).toMatch(/only 1 finished item/);
+    expect(cycle.nextActions[0].args).toMatchObject({ action: "cycle_time", sinceDays: 90 });
+
+    const through = await service.throughput({ projectId: "P1" });
+    expect(through.verdict).toMatch(/^Not enough data/);
+  });
+
+  it("states a verdict once the sample is large enough, and flags a capped read", async () => {
+    const items = Array.from({ length: 6 }, (_, i) =>
+      closed(`2026-03-1${i + 1}T10:00:00Z`, { createdAt: "2026-03-01T00:00:00Z" })
+    );
+    const cycle = await serviceWith(items, true).cycleTime({ projectId: "P1" });
+    expect(cycle.verdict).toMatch(/^Median cycle time/);
+    expect(cycle.caveats).toEqual([expect.stringMatching(/page cap/)]);
+  });
+
+  it("project_summary gives a status verdict and points at overdue work only when it exists", async () => {
+    const overdue = { title: "v1", dueOn: "2026-01-01T00:00:00Z", state: "OPEN" };
+    const withWork = await serviceWith([
+      item({ milestone: overdue }),
+      closed("2026-03-10T00:00:00Z"),
+    ]).projectSummary({ projectId: "P1" });
+    expect(withWork.verdict).toMatch(
+      /1 of 2 items done \(50%\); 1 overdue milestone has open work/
+    );
+    expect(withWork.nextActions[0].tool).toBe("manage_milestones");
+
+    const clean = await serviceWith([closed("2026-03-10T00:00:00Z")]).projectSummary({
+      projectId: "P1",
+    });
+    expect(clean.verdict).toMatch(/no overdue milestone has open work/);
+    expect(clean.nextActions[0].args).toMatchObject({ action: "status_draft" });
+  });
+});

@@ -61,6 +61,8 @@ export interface ToolDefinition<TInput, TOutput = unknown> {
    * `compound/shared/spec.ts`). Read-only mode and the audit trail use it.
    */
   actionEffects?: Readonly<Record<string, ActionEffect>>;
+  /** Actions whose omitted `projectId` the dispatcher fills from `PROJECT_ID` (see `SpecTool.projectDefaulted`). */
+  projectDefaulted?: ReadonlySet<string>;
   /** Executor function for this tool */
   execute?: (args: TInput) => Promise<unknown>;
   examples?: Array<{

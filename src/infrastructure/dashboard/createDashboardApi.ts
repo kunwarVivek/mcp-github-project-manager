@@ -5,9 +5,9 @@ import {
   AUDIT_LOG_ENABLED,
   GITHUB_OWNER,
   GITHUB_REPO,
-  INSIGHT_PROJECT_ID,
   INSIGHT_PUSH_INTERVAL_MS,
   MCP_HTTP_ENABLED,
+  PROJECT_ID,
   SSE_ENABLED,
   WEBHOOK_SECRET,
 } from "../../env";
@@ -33,7 +33,7 @@ export function createDashboardApi(): DashboardApi {
     config: {
       owner: GITHUB_OWNER,
       repo: GITHUB_REPO,
-      defaultProjectId: INSIGHT_PROJECT_ID,
+      defaultProjectId: PROJECT_ID,
       version: PACKAGE_VERSION,
       features: {
         dashboard: true,
@@ -43,7 +43,7 @@ export function createDashboardApi(): DashboardApi {
         agui: AGUI_ENABLED,
         a2a: A2A_ENABLED,
         audit: AUDIT_LOG_ENABLED,
-        insightPush: INSIGHT_PUSH_INTERVAL_MS > 0 && Boolean(INSIGHT_PROJECT_ID),
+        insightPush: INSIGHT_PUSH_INTERVAL_MS > 0 && Boolean(PROJECT_ID),
         agentReclaim: AGENT_RECLAIM_ENABLED,
       },
     },

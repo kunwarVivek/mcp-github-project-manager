@@ -15,6 +15,7 @@ import type { ProjectIssueItem } from "../../infrastructure/github/repositories/
 import { Logger } from "../../infrastructure/logger";
 import type { AgentBudgetService } from "./AgentBudgetService";
 import { isAgentStale, isExternalWorker, lastSeenAt } from "./AgentStaleness";
+import { isWorkContainer } from "./ClaimableWork";
 import { hasOpenBlocker } from "./TaskBlockers";
 
 /** Board statuses that mean someone already holds the issue. */
@@ -50,8 +51,11 @@ export interface Assignment {
 export interface SkippedIssue {
   issueNumber: number;
   issueTitle: string;
-  /** `blocked`: an open blocker; `not_claimable`: the board does not offer it (for example it is in review). */
-  reason: "blocked" | "not_claimable";
+  /**
+   * `blocked`: an open blocker; `not_claimable`: the board does not offer it (for example it is in review);
+   * `container`: an epic/PRD or an issue with open sub-issues, whose sub-issues are the work.
+   */
+  reason: "blocked" | "not_claimable" | "container";
   detail: string;
 }
 
@@ -214,6 +218,21 @@ export class AgentAssignmentService {
     const skippedIssues: SkippedIssue[] = [];
     const offered = unclaimed.filter((issue) => {
       if (
+        isWorkContainer({
+          labels: issue.labels,
+          issueType: issue.issueType,
+          openSubIssues: issue.openSubIssues,
+        })
+      ) {
+        skippedIssues.push({
+          issueNumber: issue.number,
+          issueTitle: issue.title,
+          reason: "container",
+          detail: "it is an epic/PRD or has open sub-issues: assign one of its sub-issues instead",
+        });
+        return false;
+      }
+      if (
         !hasOpenBlocker(
           { body: issue.body, labels: issue.labels, blockedBy: issue.blockedBy },
           openNumbers
@@ -329,7 +348,7 @@ export class AgentAssignmentService {
         : eligible.length === 0
           ? "No eligible idle agents; see skippedAgents for why each agent was passed over"
           : offered.length === 0
-            ? `No assignable open issues (${claimedCount} already claimed, ${skippedIssues.length} blocked or not claimable)`
+            ? `No assignable open issues (${claimedCount} already claimed, ${skippedIssues.length} blocked, a container or not claimable)`
             : "No assignment made; see skippedAgents for why each agent was passed over";
 
     return {

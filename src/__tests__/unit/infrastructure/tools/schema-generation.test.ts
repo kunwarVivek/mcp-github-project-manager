@@ -88,7 +88,7 @@ describe("agent compound schemas", () => {
   });
 
   it("requires action-specific agent_manage arguments", () => {
-    expect(() => agentManageSchema.parse({ action: "smart_assign" })).toThrow();
+    expect(() => agentManageSchema.parse({ action: "deregister" })).toThrow();
 
     expect(
       agentManageSchema.parse({

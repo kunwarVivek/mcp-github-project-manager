@@ -65,7 +65,7 @@ describe("TaskCheckoutService budget gate", () => {
   it("refuses checkout once the budget is exhausted", async () => {
     agents.set("agent-1", makeAgent({ budget: budgetOf(100, 100) }));
 
-    const result = await service.checkoutTask("agent-1");
+    const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/budget exhausted/i);
@@ -74,7 +74,7 @@ describe("TaskCheckoutService budget gate", () => {
   it("does not silently reset a budget_exhausted agent to working", async () => {
     agents.set("agent-1", makeAgent({ status: "budget_exhausted", budget: budgetOf(150, 100) }));
 
-    await service.checkoutTask("agent-1");
+    await service.checkoutTask("agent-1", { projectId: "project-1" });
 
     expect(agents.get("agent-1")?.status).toBe("budget_exhausted");
   });
@@ -86,7 +86,7 @@ describe("TaskCheckoutService budget gate", () => {
 
     // Subagents are rejected earlier (they inherit the parent's task), which is
     // itself the correct behaviour — assert that, so the guard can't regress.
-    const result = await service.checkoutTask("grandchild");
+    const result = await service.checkoutTask("grandchild", { projectId: "project-1" });
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/subagent/i);
   });
@@ -98,7 +98,7 @@ describe("TaskCheckoutService budget gate", () => {
    */
   async function failureMessage(agentId: string): Promise<string> {
     try {
-      const result = await service.checkoutTask(agentId);
+      const result = await service.checkoutTask(agentId, { projectId: "project-1" });
       return result.message ?? "";
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
@@ -130,7 +130,7 @@ describe("TaskCheckoutService budget gate", () => {
         .mockRejectedValueOnce(new Error("registry still down"));
       await budgetService.debitMeteredWithRetry("agent-1", 400);
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.success).toBe(false);
       expect(result.message).toMatch(/1 metered token debit totalling 400 tokens/);
@@ -161,7 +161,7 @@ describe("TaskCheckoutService budget gate", () => {
         .mockRejectedValueOnce(new Error("registry down"));
       await budgetService.debitMeteredWithRetry("agent-1", 1200);
 
-      const result = await service.checkoutTask("agent-1");
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
 
       expect(result.success).toBe(false);
       expect(result.message).toMatch(/budget exhausted/i);

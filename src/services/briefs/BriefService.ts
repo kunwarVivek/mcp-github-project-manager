@@ -3,7 +3,6 @@ import {
   assessSprintHealth,
   type BriefEnvelope,
   type BudgetOwnerInput,
-  budgetState,
   buildReleaseReadiness,
   composeStatusBody,
   type FleetBudgetBrief,
@@ -24,6 +23,7 @@ import {
   summarizeFleetBudget,
 } from "../../domain/briefs";
 import type { NextAction } from "../../domain/contract/actions";
+import type { ListView } from "../../domain/contract/list-result";
 import { ValidationError } from "../../domain/errors";
 import type {
   ProjectSnapshot,
@@ -32,7 +32,7 @@ import type {
   SnapshotIteration,
   SnapshotMilestone,
 } from "../../domain/insights/snapshot";
-import { DEFAULT_STALE_POLICY, type StalePolicy, staleMinutesFor } from "../../domain/policy";
+import { DEFAULT_STALE_POLICY, type StalePolicy } from "../../domain/policy";
 import { ResourceNotFoundError, ResourceType } from "../../domain/resource-types";
 import { countOf, plural } from "../../domain/text";
 import {
@@ -48,12 +48,39 @@ import {
   sizeOf,
   snapshotCaveats,
 } from "./helpers";
+import { buildSwarmAttention } from "./swarm-attention";
 import type { BriefServiceOptions, SnapshotSource } from "./types";
 
 export const DEFAULT_THROUGHPUT_WINDOW_DAYS = 14;
 const DEFAULT_WARNING_FRACTION = 0.8;
 const SHIPPED_WINDOW_DAYS = 7;
 const LIST_CAP = 5;
+/** Milestone numbers named in a housekeeping note before "+K more". */
+const HOUSEKEEPING_CAP = 10;
+
+/** Open, past due and holding no issues at all: nothing to forecast, only to close. */
+function isEmptyPastDue(m: SnapshotMilestone, now: Date): boolean {
+  return (
+    m.openIssues === 0 &&
+    m.closedIssues === 0 &&
+    m.dueOn !== undefined &&
+    Date.parse(m.dueOn) < now.getTime()
+  );
+}
+
+function emptyMilestoneNote(empty: readonly SnapshotMilestone[]): {
+  count: number;
+  numbers: number[];
+  note: string;
+} {
+  const numbers = empty.slice(0, HOUSEKEEPING_CAP).map((m) => m.number);
+  const more = empty.length - numbers.length;
+  return {
+    count: empty.length,
+    numbers,
+    note: `${countOf(empty.length, "empty past-due milestone")} (${numbers.map((n) => `#${n}`).join(", ")}${more > 0 ? `, +${more} more` : ""}) hold no issues and were left out of the status; close them.`,
+  };
+}
 
 const VERDICT_RANK: Record<HealthVerdict, number> = {
   off_track: 0,
@@ -61,14 +88,6 @@ const VERDICT_RANK: Record<HealthVerdict, number> = {
   unknown: 2,
   on_track: 3,
   done: 4,
-};
-
-const ATTENTION_RANK: Record<SwarmAttention["attention"][number]["reason"], number> = {
-  budget_exhausted: 0,
-  blocked: 1,
-  stale: 2,
-  budget_warning: 3,
-  idle_with_work_available: 4,
 };
 
 /**
@@ -429,8 +448,14 @@ export class BriefService {
     const snapshot = await this.snapshots.take(projectId);
     const now = this.clock();
     const components: StatusUpdateDraftBrief["components"] = [];
-    const milestones = snapshot.milestones
-      .filter((m) => m.state === "open")
+    const openMilestones = snapshot.milestones.filter((m) => m.state === "open");
+    // An empty past-due milestone carries no work: it is housekeeping, not schedule risk.
+    const emptyPastDue = openMilestones
+      .filter((m) => isEmptyPastDue(m, now))
+      .sort((a, b) => (a.dueOn ?? "").localeCompare(b.dueOn ?? "") || a.number - b.number);
+    const stale = new Set(emptyPastDue.map((m) => m.number));
+    const milestones = openMilestones
+      .filter((m) => !stale.has(m.number))
       .map((m) => this.judgeMilestone(snapshot, m, now));
     for (const h of milestones) {
       components.push({
@@ -468,10 +493,19 @@ export class BriefService {
       (i) => i.state === "open" && i.blockedBy.some((b) => b.state === "open")
     );
 
+    const flagged = components
+      .filter((c) => c.verdict === "off_track" || c.verdict === "at_risk")
+      .sort(
+        (a, b) =>
+          VERDICT_RANK[a.verdict as HealthVerdict] - VERDICT_RANK[b.verdict as HealthVerdict]
+      );
     const risks = [
-      ...components
-        .filter((c) => c.verdict === "off_track" || c.verdict === "at_risk")
-        .map((c) => `${c.subject}: ${c.rationale}`),
+      ...flagged.slice(0, LIST_CAP).map((c) => `${c.subject}: ${c.rationale}`),
+      ...(flagged.length > LIST_CAP
+        ? [
+            `…and ${flagged.length - LIST_CAP} more ${plural(flagged.length - LIST_CAP, "component")} off plan.`,
+          ]
+        : []),
       ...redPrs
         .slice(0, LIST_CAP)
         .map((p) => `${issueRef(p.number)} CI is ${p.ciState}: ${p.title}`),
@@ -484,9 +518,11 @@ export class BriefService {
           ]
         : []),
     ];
-    const asks = components
-      .filter((c) => c.verdict === "off_track")
-      .map((c) => `Decide scope or date for ${c.subject}.`);
+    const offTrack = flagged.filter((c) => c.verdict === "off_track");
+    const asks = [
+      ...offTrack.slice(0, LIST_CAP).map((c) => `Decide scope or date for ${c.subject}.`),
+      ...(offTrack.length > LIST_CAP ? [`…and ${offTrack.length - LIST_CAP} more.`] : []),
+    ];
 
     const list = (items: SnapshotItem[], cap = LIST_CAP) => [
       ...items.slice(0, cap).map((i) => `${issueRef(i.number)} ${i.title}`),
@@ -503,9 +539,15 @@ export class BriefService {
       .filter((d): d is string => d !== undefined && Date.parse(d) >= now.getTime())
       .sort();
     const targetDate = dueDates[0]?.slice(0, 10);
+    const judged = [...components].sort(
+      (a, b) => VERDICT_RANK[a.verdict as HealthVerdict] - VERDICT_RANK[b.verdict as HealthVerdict]
+    );
     const rationale =
       components.length > 0
-        ? components.map((c) => `${c.subject}: ${c.verdict} — ${c.rationale}`)
+        ? [
+            ...judged.slice(0, LIST_CAP).map((c) => `${c.subject}: ${c.verdict} — ${c.rationale}`),
+            ...(judged.length > LIST_CAP ? [`…and ${judged.length - LIST_CAP} more.`] : []),
+          ]
         : ["No open milestone or running sprint to judge; status defaults to INACTIVE."];
 
     const draft = {
@@ -531,7 +573,27 @@ export class BriefService {
     if (!isComplete(snapshot)) {
       caveats.push("Draft is built from a partial snapshot; review the numbers before posting.");
     }
-    return { ...this.envelope(snapshot, now, caveats, [create]), draft, components };
+    const nextActions: NextAction[] = [create];
+    const housekeeping = emptyPastDue.length > 0 ? emptyMilestoneNote(emptyPastDue) : undefined;
+    if (housekeeping !== undefined) {
+      nextActions.push({
+        tool: "manage_milestones",
+        args: { action: "update", milestoneId: String(emptyPastDue[0].number), state: "closed" },
+        effect: "write",
+        reason: `Housekeeping: close the oldest of the ${housekeeping.count} empty past-due milestones (#${emptyPastDue[0].number}), then repeat for ${
+          housekeeping.numbers
+            .slice(1)
+            .map((n) => `#${n}`)
+            .join(", ") || "the rest"
+        }.`,
+      });
+    }
+    return {
+      ...this.envelope(snapshot, now, caveats, nextActions),
+      draft,
+      components,
+      ...(housekeeping !== undefined ? { housekeeping } : {}),
+    };
   }
 
   /** Sprint health plus the scope items and sizing it was measured with. */
@@ -656,7 +718,7 @@ export class BriefService {
     }
     if (unestimated.length > 0) {
       caveats.push(
-        `${countOf(unestimated.length, "item")} ${plural(unestimated.length, "has", "have")} no estimate and were sized 1.`
+        `${countOf(unestimated.length, "item")} ${plural(unestimated.length, "has", "have")} no estimate and ${plural(unestimated.length, "was", "were")} sized 1.`
       );
     }
     if (snapshot.meta.truncation.items) {
@@ -685,7 +747,20 @@ export class BriefService {
           "No target sprint exists; list planned sprints or create one before committing this plan.",
       });
     }
-    if (plan.overcommit.isOvercommitted) {
+    if (plan.velocity.sprintsSampled === 0 && options.capacity === undefined) {
+      const everything = plan.carryOver.size + work.reduce((sum, w) => sum + w.size, 0);
+      nextActions.push({
+        tool: "analytics",
+        args: {
+          action: "sprint_plan_preview",
+          projectId: snapshot.meta.projectId,
+          capacity: Math.max(1, everything),
+          ...(options.sprintId !== undefined ? { sprintId: options.sprintId } : {}),
+        },
+        effect: "read",
+        reason: `No velocity history, so capacity is ${plan.capacity} ${unit}. Re-run with your team's real capacity in ${unit} (${Math.max(1, everything)} fits all ready work).`,
+      });
+    } else if (plan.overcommit.isOvercommitted) {
       nextActions.push({
         tool: "manage_issues",
         args: { action: "list", status: "open", limit: 50 },
@@ -725,12 +800,15 @@ export class BriefService {
   // --------------------------------------------------------------------- swarm
 
   /**
-   * Which agents need a decision: budget exhausted/near, blocked, stale (single policy,
-   * per-role override) or idle while ready work waits. Healthy agents are only counted.
-   * `needs_review` agents are never stale (their task awaits a reviewer by design) and
-   * `offline` agents are deliberately away.
+   * Which agents need a decision: budget exhausted/near, blocked, stale (team policy, per-role
+   * limit) or idle while ready work waits. One row per agent by the one health rule shared with
+   * swarm status and the insights, most urgent first, paged by `page` (omitted: every row), and
+   * collapsed into one group per reason with a single bulk call. Healthy agents are only counted.
    */
-  async swarmAttention(projectId: string): Promise<SwarmAttentionBrief> {
+  async swarmAttention(
+    projectId: string,
+    page?: { limit: number; cursor?: string; view?: ListView }
+  ): Promise<SwarmAttentionBrief> {
     const snapshot = await this.snapshots.take(projectId);
     const now = this.clock();
     const policy = await this.stalePolicy();
@@ -741,169 +819,20 @@ export class BriefService {
       return oldest === undefined || age > oldest ? age : oldest;
     }, undefined);
 
-    const attention: SwarmAttention["attention"] = [];
-    const flagged = new Set<string>();
-    const projectArg = snapshot.meta.projectId;
-    const push = (entry: SwarmAttention["attention"][number]) => {
-      attention.push(entry);
-      flagged.add(entry.agentId);
-    };
-
-    for (const agent of snapshot.agents) {
-      const taskNumber =
-        agent.currentTaskId !== undefined && /^\d+$/.test(agent.currentTaskId)
-          ? Number(agent.currentTaskId)
-          : undefined;
-      const budget = agent.budget;
-      if (budget !== undefined && (agent.budget?.ownerId ?? agent.id) === agent.id) {
-        const state = budgetState(
-          budget.used,
-          budget.total,
-          budget.warningFraction ?? DEFAULT_WARNING_FRACTION
-        );
-        const exhausted = state === "exhausted" || agent.status === "budget_exhausted";
-        if (exhausted || state === "warning") {
-          const pct = budget.total > 0 ? Math.round((budget.used / budget.total) * 100) : 100;
-          push({
-            agentId: agent.id,
-            reason: exhausted ? "budget_exhausted" : "budget_warning",
-            detail: `${budget.used} of ${budget.total} tokens used (${pct}%)${exhausted ? "; the agent is stopped" : ""}.`,
-            next: [
-              {
-                tool: "agent_manage",
-                args: { action: "get_budget", agentId: agent.id },
-                effect: "read",
-                reason: exhausted
-                  ? "Review spend, then raise the budget with set_budget or reassign the work."
-                  : "Review burn before the agent is stopped.",
-              },
-            ],
-          });
-        }
-      } else if (agent.status === "budget_exhausted") {
-        push({
-          agentId: agent.id,
-          reason: "budget_exhausted",
-          detail: "The agent is stopped on its budget owner's exhausted budget.",
-          next: [
-            {
-              tool: "agent_manage",
-              args: { action: "get_budget", agentId: budget?.ownerId ?? agent.id },
-              effect: "read",
-              reason: "Inspect the owning agent's budget.",
-            },
-          ],
-        });
-      }
-
-      if (agent.status === "blocked") {
-        push({
-          agentId: agent.id,
-          reason: "blocked",
-          detail:
-            taskNumber !== undefined
-              ? `Blocked on ${issueRef(taskNumber)}.`
-              : "Reported blocked without a current task.",
-          next: [
-            taskNumber !== undefined
-              ? {
-                  tool: "manage_issues",
-                  args: { action: "get", issueId: String(taskNumber) },
-                  effect: "read",
-                  reason: "Read the issue and its blockers to unblock the agent.",
-                }
-              : {
-                  tool: "agent_manage",
-                  args: {
-                    action: "get_activity",
-                    staleAfterMinutes: staleMinutesFor(policy, agent.role),
-                  },
-                  effect: "read",
-                  reason: "See what the blocked agent last did.",
-                },
-          ],
-        });
-      }
-
-      const threshold = staleMinutesFor(policy, agent.role);
-      const ignoredForStale = agent.status === "needs_review" || agent.status === "offline";
-      if (!ignoredForStale) {
-        const silent =
-          agent.lastHeartbeat === undefined
-            ? agent.currentTaskId !== undefined
-              ? Number.POSITIVE_INFINITY
-              : undefined
-            : minutesBetween(agent.lastHeartbeat, now);
-        if (silent !== undefined && silent > threshold) {
-          push({
-            agentId: agent.id,
-            reason: "stale",
-            detail: Number.isFinite(silent)
-              ? `No heartbeat for ${silent} min (limit ${threshold}${agent.role ? ` for ${agent.role}` : ""}).`
-              : `Holds a task but never sent a heartbeat (limit ${threshold} min).`,
-            ...(Number.isFinite(silent) ? { sinceMinutes: silent } : {}),
-            next: [
-              agent.currentTaskId !== undefined
-                ? {
-                    tool: "agent_manage",
-                    args: {
-                      action: "reclaim_stale",
-                      agentIds: [agent.id],
-                      staleAfterMinutes: threshold,
-                      dryRun: true,
-                    },
-                    effect: "read",
-                    reason: `Preview which claims would be freed (the stale agent holds ${agent.currentTaskId}); rerun without dryRun to reclaim.`,
-                  }
-                : {
-                    tool: "agent_manage",
-                    args: { action: "get_activity", staleAfterMinutes: threshold },
-                    effect: "read",
-                    reason: "Check whether the idle agent is gone and should be deregistered.",
-                  },
-            ],
-          });
-        }
-      }
-
-      if (
-        agent.status === "idle" &&
-        ready.length > 0 &&
-        !flagged.has(agent.id) &&
-        agent.currentTaskId === undefined
-      ) {
-        push({
-          agentId: agent.id,
-          reason: "idle_with_work_available",
-          detail: `Idle while ${countOf(ready.length, "unclaimed ready item")} ${plural(ready.length, "waits", "wait")}.`,
-          next: [
-            {
-              tool: "agent_work",
-              args: {
-                action: "checkout_task",
-                agentId: agent.id,
-                projectId: projectArg,
-                strategy: "highest_priority",
-              },
-              effect: "write",
-              reason: "Hand the idle agent the highest-priority ready task.",
-            },
-          ],
-        });
-      }
-    }
-
-    attention.sort(
-      (a, b) =>
-        ATTENTION_RANK[a.reason] - ATTENTION_RANK[b.reason] ||
-        (b.sinceMinutes ?? 0) - (a.sinceMinutes ?? 0) ||
-        a.agentId.localeCompare(b.agentId)
-    );
+    const { fleet, healthy, groups, attention } = buildSwarmAttention({
+      snapshot,
+      policy,
+      now,
+      readyCount: ready.length,
+      ...(page === undefined ? {} : { page }),
+    });
 
     const swarm: SwarmAttention = {
       asOf: now.toISOString(),
       agentsTotal: snapshot.agents.length,
-      healthy: snapshot.agents.filter((a) => !flagged.has(a.id)).length,
+      healthy,
+      fleet,
+      groups,
       attention,
       reviewQueue: {
         depth: reviewItems.length,
@@ -918,8 +847,9 @@ export class BriefService {
     if (snapshot.meta.truncation.items) {
       caveats.push("Ready-work and review-queue counts come from a capped item list.");
     }
+    // The groups carry their own bulk calls; the brief leads with the most urgent one only.
     const nextActions = [
-      ...attention.flatMap((a) => a.next),
+      ...(groups[0]?.next.slice(0, 1) ?? []),
       ...(swarm.reviewQueue.items[0]?.next.slice(0, 1) ?? []),
     ].slice(0, LIST_CAP);
     if (registryError !== undefined) {

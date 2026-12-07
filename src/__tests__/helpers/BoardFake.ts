@@ -59,11 +59,16 @@ export interface BoardIssueSeed {
   labels?: string[];
   /** Native `blockedBy` edges to OPEN issues. */
   openBlockers?: number[];
+  /** Native issue type name (`Epic`, `Task`, ...). */
+  issueType?: string;
+  /** Sub-issues of this issue that are still open (it is then a container, not a task). */
+  openSubIssues?: number;
   /** The issue's board items; one per board it is tracked on. */
   items: BoardItemSeed[];
 }
 
-interface BoardIssue extends Required<Omit<BoardIssueSeed, "items">> {
+interface BoardIssue extends Required<Omit<BoardIssueSeed, "items" | "issueType">> {
+  issueType?: string;
   id: string;
   items: Array<Required<BoardItemSeed>>;
 }
@@ -74,6 +79,8 @@ export class BoardFake {
   private poolGate: { target: number; arrived: Array<() => void> } | undefined;
   /** Field writes in order, for assertions on what was (not) touched. */
   readonly writes: Array<{ itemId: string; field: string; value: string | null }> = [];
+  /** Every field-write request (one GraphQL document each), for round-trip assertions. */
+  readonly batches: string[] = [];
 
   readonly graphql = vi.fn(async (query: string, vars: Record<string, unknown> = {}) =>
     this.handle(query, vars)
@@ -88,6 +95,8 @@ export class BoardFake {
       createdAt: seed.createdAt ?? "2026-01-01T00:00:00Z",
       labels: seed.labels ?? [],
       openBlockers: seed.openBlockers ?? [],
+      issueType: seed.issueType,
+      openSubIssues: seed.openSubIssues ?? 0,
       items: seed.items.map((item) => ({ ...item, fields: { ...(item.fields ?? {}) } })),
     });
   }
@@ -121,6 +130,8 @@ export class BoardFake {
           state: "OPEN",
           body: issue.body,
           labels: issue.labels,
+          ...(issue.issueType ? { issueType: issue.issueType } : {}),
+          openSubIssues: issue.openSubIssues,
           claimedBy: item.fields.agent_claimed_by,
           agentStatus: item.fields.agent_status,
         }))
@@ -160,23 +171,26 @@ export class BoardFake {
     if (this.mutationFailure && /(update|clear)ProjectV2ItemFieldValue/.test(query)) {
       throw this.mutationFailure;
     }
-    if (query.includes("updateProjectV2ItemFieldValue") && itemId) {
-      const field = FIELD_IDS[String(vars.fieldId)];
-      const item = this.findItem(itemId);
-      if (field && item) {
-        const value =
-          field === "agent_status" ? String(vars.value).replace(/^opt-/, "") : String(vars.value);
+    // Field writes: one mutation per request (`$fieldId`/`$value`) or a batched document
+    // (`$f0`/`$v0`, ...). Both reduce to an ordered list of set/clear operations.
+    if (itemId && /(update|clear)ProjectV2ItemFieldValue/.test(query)) {
+      this.batches.push(query);
+      for (const op of query.matchAll(
+        /(update|clear)ProjectV2ItemFieldValue\(input: \{[^}]*?fieldId: \$(\w+)/g
+      )) {
+        const fieldVar = op[2] as string;
+        const field = FIELD_IDS[String(vars[fieldVar])];
+        const item = this.findItem(itemId);
+        if (!field || !item) continue;
+        if (op[1] === "clear") {
+          delete item.fields[field];
+          this.writes.push({ itemId, field, value: null });
+          continue;
+        }
+        const raw = fieldVar === "fieldId" ? vars.value : vars[`v${fieldVar.slice(1)}`];
+        const value = field === "agent_status" ? String(raw).replace(/^opt-/, "") : String(raw);
         item.fields[field] = value;
         this.writes.push({ itemId, field, value });
-      }
-      return {};
-    }
-    if (query.includes("clearProjectV2ItemFieldValue") && itemId) {
-      const field = FIELD_IDS[String(vars.fieldId)];
-      const item = this.findItem(itemId);
-      if (field && item) {
-        delete item.fields[field];
-        this.writes.push({ itemId, field, value: null });
       }
       return {};
     }
@@ -213,6 +227,8 @@ export class BoardFake {
               blockedBy: {
                 nodes: issue.openBlockers.map((number) => ({ number, state: "OPEN" })),
               },
+              issueType: issue.issueType ? { name: issue.issueType } : null,
+              subIssuesSummary: { total: issue.openSubIssues, completed: 0 },
               projectItems: { totalCount: issue.items.length },
             },
             fieldValues: { nodes: this.fieldNodes(item.fields) },

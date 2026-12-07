@@ -78,7 +78,7 @@ export const journey = defineJourney({
             MCP_HTTP_ENABLED: "true",
             AGUI_ENABLED: "true",
             AGUI_DEBOUNCE_MS: "200",
-            INSIGHT_PROJECT_ID: projectId,
+            PROJECT_ID: projectId,
             CACHE_DIRECTORY: cacheDir,
             HTTP_RATE_LIMIT: "100000",
           });

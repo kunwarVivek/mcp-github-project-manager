@@ -141,11 +141,11 @@ describe("attention resource", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("says INSIGHT_PROJECT_ID is missing instead of reading an undefined project", async () => {
+  it("says PROJECT_ID is missing instead of reading an undefined project", async () => {
     const { client, list } = await connectResources("");
 
     await expect(client.readResource({ uri: "github://attention/pm" })).rejects.toThrow(
-      /INSIGHT_PROJECT_ID/
+      /PROJECT_ID/
     );
     expect(list).not.toHaveBeenCalled();
   });

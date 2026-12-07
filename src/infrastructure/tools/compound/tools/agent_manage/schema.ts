@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_HEALTH_STATES } from "../../../../../domain/agent-health";
 import {
   AgentActivityEntrySchema,
   AgentOperationalStatusSchema,
@@ -72,6 +73,13 @@ const workProductSummarySchema = z.object({
   filesChanged: z.number(),
   tests: z.string().optional(),
   submittedAt: z.string(),
+});
+
+const agentHealthSchema = z.object({
+  state: z.enum(AGENT_HEALTH_STATES),
+  silentMinutes: z.number().optional(),
+  staleLimitMinutes: z.number(),
+  holdsClaim: z.boolean(),
 });
 
 const swarmAgentSchema = z
@@ -153,9 +161,9 @@ const getBudget = defineAction({
   name: "get_budget",
   effect: "read",
   summary:
-    "Show an agent's token budget: total, used, remaining, warning and exhaustion (a subagent shows its root's)",
+    "Show an agent's token budget: total, used, remaining, warning and exhaustion (a subagent shows its root's), plus its health (the same verdict attention and get_swarm_status give)",
   input: z.strictObject({ agentId: agentIdSchema }),
-  output: actionOutcomeSchema(BudgetStatusSchema),
+  output: actionOutcomeSchema(BudgetStatusSchema.extend({ health: agentHealthSchema.optional() })),
 });
 
 const setBudget = defineAction({
@@ -245,16 +253,20 @@ const getSwarmStatus = defineAction({
   name: "get_swarm_status",
   effect: "read",
   summary:
-    "Show fleet totals (working, idle, blocked, stale, exhausted) and the agents one page at a time",
-  input: z.strictObject({ staleAfterMinutes, ...pagingInput({ defaultLimit: 30, maxLimit: 100 }) }),
+    "Show fleet totals by health (exhausted, stale, blocked, working, idle, offline; each agent is in exactly one) and the agents one page at a time, most urgent first; the stale limit is each role's in the team policy unless a flat staleAfterMinutes is given",
+  input: z.strictObject({
+    staleAfterMinutes: roleAwareStaleAfterMinutes,
+    ...pagingInput({ defaultLimit: 10, maxLimit: 100 }),
+  }),
   output: actionOutcomeSchema(
     z.object({
       totalAgents: z.number(),
+      exhausted: z.number(),
+      stale: z.number(),
+      blocked: z.number(),
       working: z.number(),
       idle: z.number(),
-      blocked: z.number(),
-      stale: z.number(),
-      exhausted: z.number(),
+      offline: z.number(),
       agents: listResultSchema(swarmAgentSchema),
     })
   ),
@@ -367,14 +379,30 @@ const releaseClaim = defineAction({
   output: actionOutcomeSchema(payload),
 });
 
+/** Rows per page of `attention`: the groups carry the bulk picture, rows the top of the queue. */
+const attentionPaging = pagingInput({ defaultLimit: 3, maxLimit: 50 });
+
 const attention = defineAction({
   name: "attention",
   effect: "read",
   summary:
-    "Show which agents need a human or orchestrator now (blocked, stale, budget, idle with work) and the review queue",
-  input: z.strictObject({ projectId: projectIdSchema }),
+    "Show which agents need a human or orchestrator now (budget exhausted, stale, blocked, budget warning, idle with work): one row per agent, most urgent first, paged (rows carry their own next calls only with view detail), plus one group per reason with its bulk next call, and the review queue",
+  input: z.strictObject({
+    projectId: projectIdSchema,
+    limit: attentionPaging.limit,
+    cursor: attentionPaging.cursor,
+    view: attentionPaging.view,
+  }),
   output: z
-    .object({ swarm: z.object({ attention: z.array(z.unknown()) }).passthrough() })
+    .object({
+      swarm: z
+        .object({
+          fleet: z.record(z.string(), z.number()),
+          groups: z.array(z.unknown()),
+          attention: listResultSchema(z.unknown()),
+        })
+        .passthrough(),
+    })
     .passthrough(),
 });
 

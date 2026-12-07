@@ -113,7 +113,7 @@ describe("InsightService.list", () => {
     expect(chains[0]?.relatedSubjects).toHaveLength(2);
   });
 
-  it("filters by type and counts what the limit cut", async () => {
+  it("filters by type and pages the rest of the ranking by cursor", async () => {
     const base = healthySnapshot();
     const snap: ProjectSnapshot = {
       ...base,
@@ -129,7 +129,18 @@ describe("InsightService.list", () => {
     expect(only.items.map((i) => i.type)).toEqual(["rejection_loop"]);
     const cut = await service.list({ projectId: "PVT_1", role: "orchestrator", limit: 1 });
     expect(cut.items).toHaveLength(1);
-    expect(cut.suppressed.count).toBe(1);
+    // The rest of the ranking is one cursor away, not hidden.
+    expect(cut.total).toBe(2);
+    expect(cut.pageInfo.hasMore).toBe(true);
+    const second = await service.list({
+      projectId: "PVT_1",
+      role: "orchestrator",
+      limit: 1,
+      cursor: cut.pageInfo.nextCursor,
+    });
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.id).not.toBe(cut.items[0]?.id);
+    expect(second.pageInfo.hasMore).toBe(false);
   });
 
   it("says when the snapshot was truncated", async () => {

@@ -45,6 +45,8 @@ export interface StatusUpdateDraftBrief extends BriefEnvelope {
   draft: StatusUpdateDraft;
   /** The component verdicts the suggested status was derived from. */
   components: Array<{ subject: string; verdict: string; rationale: string }>;
+  /** Present when open past-due milestones hold no issues: they were left out of the verdict and need closing. */
+  housekeeping?: { count: number; numbers: number[]; note: string };
 }
 
 export interface PlanExclusion {

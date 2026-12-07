@@ -1,6 +1,7 @@
 import type { Agent, WorkProduct } from "../../domain/agent-orchestration-types";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
+import { resolveProjectId } from "../project/default-project";
 import { mapErrorToMCPError } from "../utils/ErrorMapper";
 import type { TaskCheckoutService } from "./TaskCheckoutService";
 import type { WorkProductService } from "./WorkProductService";
@@ -262,7 +263,7 @@ export type CopilotSyncOutcome =
   | { ok: false; code: CopilotRefusalCode; message: string };
 
 export interface CopilotDelegateOptions {
-  /** Project whose board holds the issue; without it the claim looks the issue up repository-wide. */
+  /** Project whose board holds the issue; defaults to the server's `PROJECT_ID`, else the call fails `PROJECT_REQUIRED`. */
   projectId?: string;
   /** Branch Copilot branches from (default: the repository default branch). */
   baseRef?: string;
@@ -414,9 +415,10 @@ export class CopilotWorkerService {
       }
 
       // 1. Claim in the pool for the synthetic agent.
+      const projectId = resolveProjectId(options.projectId);
       const created = await this.ensureAgent(agentId, issue);
       const claim = await this.deps.checkout.checkoutTask(agentId, {
-        projectId: options.projectId,
+        projectId,
         issueNumber,
       });
       if (!claim.success) {

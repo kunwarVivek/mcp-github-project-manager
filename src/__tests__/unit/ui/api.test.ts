@@ -31,10 +31,9 @@ describe("dashboard API client", () => {
     const bad = createApiClient({
       getToken: () => "t",
       onUnauthorized,
-      fetch: (async () =>
-        json(400, { error: "projectId is required: set INSIGHT_PROJECT_ID" })) as never,
+      fetch: (async () => json(400, { error: "projectId is required: set PROJECT_ID" })) as never,
     });
-    await expect(bad.get("/x")).rejects.toThrow("INSIGHT_PROJECT_ID");
+    await expect(bad.get("/x")).rejects.toThrow("PROJECT_ID");
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
 

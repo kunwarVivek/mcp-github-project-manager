@@ -1,3 +1,4 @@
+import type { StatusUpdateDraftBrief } from "../../domain/briefs";
 import type { ProjectSnapshot, SnapshotItem } from "../../domain/insights/snapshot";
 
 export const MS_PER_MINUTE = 60_000;
@@ -87,4 +88,11 @@ export function snapshotCaveats(snapshot: ProjectSnapshot): string[] {
 export function isComplete(snapshot: ProjectSnapshot): boolean {
   const t = snapshot.meta.truncation;
   return !(t.items || t.pullRequests || t.milestones);
+}
+
+/** The status draft as the MCP tool returns it: the body travels once, in the ready-to-send create call. */
+export function compactStatusDraft(brief: StatusUpdateDraftBrief) {
+  const { components: _components, draft, ...rest } = brief;
+  const { body: _body, ...summary } = draft;
+  return { ...rest, draft: summary };
 }

@@ -23,6 +23,8 @@ x-server-env: &server-env
   GITHUB_TOKEN: ${GITHUB_TOKEN:-}
   GITHUB_OWNER: ${GITHUB_OWNER:-}
   GITHUB_REPO: ${GITHUB_REPO:-}
+  # Default project (v2 node id, PVT_...): used when a call omits projectId.
+  PROJECT_ID: ${PROJECT_ID:-}
   # GitHub App credentials, OAuth client and a secrets directory (see
   # docs/deployment.md). The host directory SECRETS_HOST_DIR (default
   # ./.secrets, one file per secret named like the variable) is mounted

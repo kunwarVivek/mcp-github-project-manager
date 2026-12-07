@@ -1,4 +1,5 @@
 import { AnalyticsService } from "../../../../../services/AnalyticsService";
+import { compactStatusDraft } from "../../../../../services/briefs/helpers";
 import { createGitHubFactory } from "../../../tool-factory";
 import { unknownAction } from "../../shared/errors";
 import { getBriefService } from "../../shared/services";
@@ -23,7 +24,7 @@ export async function executeAnalytics(args: AnalyticsArgs): Promise<unknown> {
     case "release_readiness":
       return getBriefService().releaseReadiness(args.projectId, args.milestone);
     case "status_draft":
-      return getBriefService().statusUpdateDraft(args.projectId);
+      return compactStatusDraft(await getBriefService().statusUpdateDraft(args.projectId));
     case "sprint_plan_preview":
       return getBriefService().sprintPlanPreview(args.projectId, {
         capacity: args.capacity,

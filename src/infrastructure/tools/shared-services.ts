@@ -37,7 +37,7 @@ export function getAgentQueryService(): AgentQueryService {
   if (agentQueryService?.key !== key) {
     agentQueryService = {
       key,
-      service: buildAgentQueryService(createGitHubFactory(), getSharedAgentStore()),
+      service: buildAgentQueryService(createGitHubFactory(), getSharedAgentStore(), lazyOpsPolicy),
     };
   }
   return agentQueryService.service;

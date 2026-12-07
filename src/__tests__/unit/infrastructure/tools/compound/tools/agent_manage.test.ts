@@ -409,12 +409,17 @@ describe("agent_manage attention and fleet_budget", () => {
   });
 
   it("attention names the agents that need a human, worst first, and every recommended call is callable", async () => {
-    const brief = (await executeAgentManage({ action: "attention", projectId: "PVT_1" })) as {
-      swarm: { attention: Array<{ agentId: string; reason: string }> };
+    const brief = (await executeAgentManage({
+      action: "attention",
+      projectId: "PVT_1",
+      limit: 5,
+      view: "detail",
+    })) as {
+      swarm: { attention: { items: Array<{ agentId: string; reason: string }> } };
       nextActions: NextAction[];
     };
 
-    expect(brief.swarm.attention.map((a) => `${a.agentId}:${a.reason}`)).toEqual([
+    expect(brief.swarm.attention.items.map((a) => `${a.agentId}:${a.reason}`)).toEqual([
       "spent:budget_exhausted",
       "stale1:stale",
     ]);
@@ -439,8 +444,12 @@ describe("agent_manage attention and fleet_budget", () => {
 describe("agent_manage input contract", () => {
   it("names the missing required parameter and the unknown one", () => {
     expect(
+      explainInvalidCall(agentManageTool, { action: "assign_task", projectId: "P", agentId: "a1" })
+    ).toMatch(/Missing required parameter 'taskId'/);
+    // projectId may be omitted: the server's PROJECT_ID fills it in
+    expect(
       explainInvalidCall(agentManageTool, { action: "assign_task", agentId: "a1", taskId: "42" })
-    ).toMatch(/Missing required parameter 'projectId'/);
+    ).toBeUndefined();
     expect(
       explainInvalidCall(agentManageTool, { action: "deregister", agentId: "a1", force: true })
     ).toMatch(/Unknown parameter 'force'.*agentId, dryRun/);

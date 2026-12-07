@@ -1,5 +1,5 @@
 import { INTERNAL_ERROR, METHOD_NOT_FOUND, ProtocolError } from "@modelcontextprotocol/server";
-import { MCP_TOOL_GROUPS } from "../../env";
+import { MCP_TOOL_GROUPS, MCP_TOOL_PRESET } from "../../env";
 
 /** v2 compatibility aliases (McpError -> ProtocolError, ErrorCode enum -> constants). */
 const McpError = ProtocolError;
@@ -34,6 +34,7 @@ import {
   type McpToolListing,
   toMcpTool,
 } from "./compound/compound-tool-definitions";
+import { presetAllows, type ToolPreset } from "./compound/tool-presets";
 // Health check tool
 import { healthCheckTool } from "./health-tools";
 // Issue Intelligence tools (Phase 11: AI-17 to AI-20)
@@ -323,12 +324,16 @@ export class ToolRegistry {
 
   /**
    * Convert compound tools to MCP format for list_tools response.
-   * Only returns tools from enabled capability groups.
-   * discover_tools is always included regardless of group filter.
+   * Only returns tools that are in `preset` (default: the `MCP_TOOL_PRESET` of this
+   * process) AND in an enabled capability group.
+   * discover_tools is always included regardless of the group filter.
    */
-  public getToolsForMCP(): McpToolListing[] {
+  public getToolsForMCP(preset: ToolPreset = MCP_TOOL_PRESET): McpToolListing[] {
     const tools: CompoundToolDef[] = [];
     for (const tool of this._publicTools.values()) {
+      if (!presetAllows(preset, tool.name)) {
+        continue;
+      }
       if (tool.name === "discover_tools" || this._enabledGroups.has(tool.group)) {
         tools.push(tool);
       }
