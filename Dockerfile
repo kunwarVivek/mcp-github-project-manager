@@ -18,8 +18,31 @@ COPY scripts/fix-imports.js ./scripts/
 # (prebuild cleans, build runs tsc, postbuild chmods + fixes imports)
 RUN npm run build
 
-# --- Runtime stage ---
-FROM node:24-slim
+# --- Seed stage ---
+# Dev dependencies, build/ and tsx are already in the builder stage. The seed
+# CLI spawns `node build/bin.js` and drives it over stdio against the real
+# GitHub API; it is never part of the runtime image.
+# Build: docker build --target seed -t gpm-seed .
+FROM builder AS seed
+
+COPY scripts/seed ./scripts/seed/
+
+# Same pinned uid as the runtime image. .seed holds run artifacts and is
+# meant to be bind-mounted; the host directory must be writable by uid 10001.
+RUN groupadd -r -g 10001 seeduser && useradd -r -u 10001 -g seeduser -m -d /home/seed seeduser \
+    && mkdir /app/.seed && chown seeduser:seeduser /app/.seed
+
+ENV NODE_ENV=production
+ENV NODE_OPTIONS="--no-warnings"
+ENV HOME=/home/seed
+
+USER seeduser
+
+ENTRYPOINT ["npx", "tsx", "scripts/seed/cli.ts"]
+CMD ["run", "--tier", "smoke"]
+
+# --- Runtime stage (keep LAST: a plain `docker build .` produces this) ---
+FROM node:24-slim AS runtime
 
 WORKDIR /app
 
@@ -36,6 +59,18 @@ RUN mkdir /data && chown mcpuser:mcpuser /data && chmod 0700 /data
 ENV GITHUB_OAUTH_TOKEN_FILE=/data/github-oauth.json
 VOLUME /data
 
+# Writable state directories for the pinned uid. WORKDIR /app is root-owned, so
+# without these the response cache (CACHE_DIRECTORY=/app/cache) and the audit
+# log could not be created. A named volume mounted on either path inherits this
+# ownership on first use; bind mounts do not.
+RUN mkdir /app/cache /app/audit \
+    && chown mcpuser:mcpuser /app/cache /app/audit \
+    && chmod 0700 /app/cache /app/audit
+# A file path, not a secret.
+# hadolint ignore=DL3064
+ENV AUDIT_LOG_PATH=/app/audit/mutations.jsonl
+VOLUME /app/audit
+
 # Production dependencies only
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
@@ -46,9 +81,11 @@ COPY --from=builder /app/build ./build/
 ENV NODE_ENV=production
 ENV NODE_OPTIONS="--no-warnings"
 
-# Health check — server writes to stderr, so check process is alive
+# Health check. Stdio-only mode (SSE_ENABLED=false and no WEBHOOK_SECRET) has
+# no listener, so a live process is all there is to check. Otherwise probe the
+# HTTP server's anonymous /health endpoint.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "process.exit(0)" || exit 1
+  CMD node -e "if(process.env.SSE_ENABLED==='false'&&!process.env.WEBHOOK_SECRET)process.exit(0);fetch('http://127.0.0.1:'+(process.env.WEBHOOK_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" || exit 1
 
 USER mcpuser
 

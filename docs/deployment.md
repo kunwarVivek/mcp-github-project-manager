@@ -28,12 +28,14 @@ pinned in `package.json`.
 
 ### Docker
 
-The `Dockerfile` is a two-stage build on `node:24-slim`:
+The `Dockerfile` is a multi-stage build on `node:24-slim`:
 
 - **Builder** — installs dependencies with `npm ci --ignore-scripts` and runs
   `npm run build` (TypeScript → ESM, with `.js` import extensions added by the
   `postbuild` script).
-- **Runtime** — installs production dependencies only (`npm ci --omit=dev`),
+- **Seed** — `FROM builder` plus `scripts/seed`; runs `scripts/seed/cli.ts`
+  with tsx as uid `10001`. Build it with `--target seed`.
+- **Runtime** (last stage) — installs production dependencies only (`npm ci --omit=dev`),
   copies `build/` in, and runs as the **non-root** user `mcpuser`.
 
 ```bash
@@ -94,16 +96,96 @@ the container (`docker run ... mcp-github-project-manager auth status`).
 
 ### Docker Compose
 
-A `docker-compose.yml` is provided at the repository root:
+`docker-compose.yml` defines one service per **profile**. Shared environment
+lives in YAML anchors (`x-*` fields), so each service only states what differs.
+The Dockerfile has three named stages: `builder`, `seed` and `runtime`;
+`runtime` is last, so a plain `docker build .` still produces the server image.
+
+| Profile | Service | What it does |
+|---|---|---|
+| *(none)* | `mcp-server` | stdio MCP server. No HTTP listener (`SSE_ENABLED=false`). |
+| `events` | `mcp-events` | Server with the webhook/SSE HTTP listener, published port, real HTTP healthcheck. |
+| `seed` | `seed` | Drives the built server over stdio against the real GitHub API and seeds a scratch repo. |
+| `journey` | `seed-journey` | Runs the role journeys against an existing seed run. |
+
+**Default (stdio)**
 
 ```bash
 docker compose up
+docker compose run --rm mcp-server auth login   # OAuth store in the mcp-data volume
 ```
 
-It builds the image, passes the required GitHub variables through from your
-shell environment, exposes the webhook port, and mounts a named volume for the
-cache. See [CONFIGURATION.md](CONFIGURATION.md#docker-configuration) for the
-full file.
+`GITHUB_TOKEN` is optional here: the OAuth store in `/data` or `GITHUB_APP_*`
+variables also work (see the credential chain in
+[CONFIGURATION.md](CONFIGURATION.md)). Compose passes `GITHUB_APP_ID`,
+`GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_INSTALLATION_ID` and
+`GITHUB_OAUTH_CLIENT_ID` through, and mounts the host directory
+`SECRETS_HOST_DIR` (default `./.secrets`, one file per secret named like the
+variable, e.g. `.secrets/GITHUB_TOKEN`) read-only at `/run/secrets`, which is
+the container's `SECRETS_DIR`. The image also creates `/app/cache` and
+`/app/audit` (default `AUDIT_LOG_PATH=/app/audit/mutations.jsonl`) owned by
+uid `10001`; compose backs them with the `mcp-cache` and `mcp-audit` volumes.
+The `health_check` action reports the failure reason (bad credentials, missing
+scope, rate limited, network), the credential tier and source, the
+authenticated user, and the REST and GraphQL rate-limit buckets. The healthcheck only checks the process,
+because stdio mode has no listener.
+
+**`events` profile**
+
+```bash
+EVENTS_AUTH_TOKEN=$(openssl rand -hex 32) WEBHOOK_SECRET=$(openssl rand -hex 32) \
+  docker compose --profile events up -d mcp-events
+```
+
+- `EVENTS_AUTH_TOKEN` guards `/events/*` (bearer header). `WEBHOOK_SECRET`
+  verifies GitHub's HMAC signature on webhooks. The container exits at start
+  with a message if either is empty.
+- The listener binds `0.0.0.0` inside the container and the port
+  (`WEBHOOK_PORT`, default `3001`) is published. Put TLS and network
+  restrictions in front of it; do not expose it bare to the internet.
+- Healthcheck: `GET /health`. Anonymous callers get `{status}` only; stats need
+  the bearer token.
+- `WEBHOOK_ALLOWED_ORIGINS="*"` together with inbound auth is a startup error.
+
+**`seed` profile**
+
+```bash
+GITHUB_TOKEN=$(gh auth token) docker compose --profile seed run --rm seed
+GITHUB_TOKEN=$(gh auth token) SEED_TIER=full docker compose --profile seed run --rm seed
+```
+
+- `GITHUB_TOKEN` is required (the container exits with a message if empty).
+  The seed writes **live data**: point it at a throwaway repo with
+  `SEED_GITHUB_OWNER` / `SEED_GITHUB_REPO` (defaults `kunwarVivek` /
+  `mcp-gpm-e2e-scratch`).
+- `SEED_TIER` is `smoke` (default, at most ~400 GraphQL points) or `full`
+  (at most ~3,000).
+- Artifacts (`manifest.json`, `calls.jsonl`, `summary.json`, `report.md`) land in
+  `./.seed/runs/<runId>/` on the host; `./.seed` is bind-mounted at
+  `/app/.seed`. The container runs as uid `10001`, so the host directory must
+  be writable by that uid. Create it yourself (`mkdir -p .seed`) or Docker
+  creates it root-owned.
+- Exit code: 0 all green, 1 a domain or journey failed, 2 usage/preflight error.
+
+**`journey` profile**
+
+```bash
+GITHUB_TOKEN=$(gh auth token) docker compose --profile journey run --rm seed-journey
+GITHUB_TOKEN=$(gh auth token) SEED_RUN_ID=<runId> docker compose --profile journey run --rm seed-journey
+```
+
+Uses the `.seed` manifest of `SEED_RUN_ID` (default `latest`).
+
+**Cleanup and report** reuse the `seed` service with a different command:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) docker compose --profile seed run --rm seed cleanup --run-id <runId>
+GITHUB_TOKEN=$(gh auth token) docker compose --profile seed run --rm seed report --run-id latest
+```
+
+The seed image alone: `docker build --target seed -t gpm-seed .`.
+See [CONFIGURATION.md](CONFIGURATION.md#docker-configuration) for the
+environment variables.
 
 ## MCP Client Configuration
 

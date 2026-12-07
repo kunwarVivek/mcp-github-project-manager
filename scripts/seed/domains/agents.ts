@@ -615,7 +615,7 @@ async function waveStale(ctx: SeedContext, fleet: Fleet) {
   await sleep(4_000);
 
   const dry = await call(ctx, "agent_manage", "reclaim_stale", {
-    timeoutMinutes: STALE_TIMEOUT_MINUTES,
+    staleAfterMinutes: STALE_TIMEOUT_MINUTES,
     dryRun: true,
   });
   const dryDetails = Array.isArray(dry.details) ? dry.details : [];
@@ -634,7 +634,7 @@ async function waveStale(ctx: SeedContext, fleet: Fleet) {
   await expectStatus(ctx, engB, "working", "after a dry run");
 
   const real = await call(ctx, "agent_manage", "reclaim_stale", {
-    timeoutMinutes: STALE_TIMEOUT_MINUTES,
+    staleAfterMinutes: STALE_TIMEOUT_MINUTES,
   });
   const realDetails = Array.isArray(real.details) ? real.details : [];
   expect(

@@ -8,16 +8,12 @@ import { type IssueRef, need, put } from "../state";
  * Work breakdown: the PM turns the Instant Refunds PRD into a PRD issue,
  * epics, stories and tasks (native sub-issue hierarchy PRD > Epic > Story >
  * Task), ranks tasks with project fields, wires native blockers, files draft
- * spikes, comments, and puts everything on the project board.
+ * spikes (one converted to an issue in the full tier), comments, and puts
+ * everything on the project board.
  *
  * Mutations on the project are strictly serial (GitHub answers "temporary
  * conflict" under concurrency); the project item listing is eventually
  * consistent, so one gate runs after every add_item and before read-back.
- *
- * PRODUCT GAPS surfaced here (asserted/handled, not hidden):
- *  - manage_issues/create_draft returns the draft's content id (DI_...), not the
- *    project item id (PVTI_...), and manage_project/list_items drops draft
- *    content, so convert_draft cannot be driven from a created draft.
  */
 
 type Tier = SeedContext["tier"];
@@ -421,7 +417,11 @@ export const domain = defineDomain({
       body: edited.body,
     });
 
-    const draft = async (step: string, title: string): Promise<string> => {
+    interface Draft {
+      itemId: string;
+      draftIssueId: string;
+    }
+    const draft = async (step: string, title: string): Promise<Draft> => {
       const { data } = await call("manage_issues", {
         action: "create_draft",
         projectId,
@@ -429,20 +429,31 @@ export const domain = defineDomain({
         body: "Time-boxed investigation; convert to an issue if it proves feasible.",
         idempotencyKey: stepKey(ctx, step),
       });
-      const id = str(rec(data, `create_draft ${step}`).id, "draft issue id");
+      const created = rec(data, `create_draft ${step}`);
+      const d = {
+        itemId: str(created.itemId, "draft project item id"),
+        draftIssueId: str(created.draftIssueId, "draft issue id"),
+      };
+      if (!d.itemId.startsWith("PVTI_") || !d.draftIssueId.startsWith("DI_")) {
+        throw new Error(`create_draft: expected PVTI_/DI_ ids, observed ${JSON.stringify(d)}`);
+      }
       ctx.manifest.record({
         domain: "work-breakdown",
         kind: "draft-issue",
-        id,
-        cleanup: { tool: "manage_issues", args: { action: "delete_draft", draftIssueId: id } },
+        id: d.itemId,
+        nodeId: d.draftIssueId,
+        cleanup: {
+          tool: "manage_issues",
+          args: { action: "delete_draft", projectId, itemId: d.itemId },
+        },
       });
-      return id;
+      return d;
     };
     const spikeA = await draft("draft-1", "Spike: card-network refund rails");
     const newTitle = tagged(ctx, "Spike: card-network refund rails (scoped)");
     const { data: updatedDraft } = await call("manage_issues", {
       action: "update_draft",
-      draftIssueId: spikeA,
+      draftIssueId: spikeA.draftIssueId,
       title: newTitle,
     });
     const draftTitle = str(rec(updatedDraft, "update_draft").title, "updated draft title");
@@ -450,10 +461,32 @@ export const domain = defineDomain({
       throw new Error(`update_draft: expected title "${newTitle}", observed "${draftTitle}"`);
     }
     if (ctx.tier === "full") {
+      // The spike proved feasible: the PM converts it to a real issue.
       const spikeB = await draft("draft-2", "Spike: real-time payout partner SLAs");
+      const { data: convertedData } = await call("manage_issues", {
+        action: "convert_draft",
+        itemId: spikeB.itemId,
+        owner: ctx.owner,
+        repo: ctx.repo,
+      });
+      const converted = rec(convertedData, "convert_draft");
+      const issueNumber = int(converted.issueNumber, "converted issue number");
+      ctx.manifest.record({
+        domain: "work-breakdown",
+        kind: "issue",
+        id: str(converted.issueId, "converted issue id"),
+        number: issueNumber,
+        cleanup: {
+          tool: "manage_issues",
+          args: { action: "update", issueId: String(issueNumber), status: "closed" },
+        },
+      });
+      // A spike that did not pan out is deleted from the board.
+      const spikeC = await draft("draft-3", "Spike: chargeback auto-dispute");
       const { data: deleted } = await call("manage_issues", {
         action: "delete_draft",
-        draftIssueId: spikeB,
+        projectId,
+        itemId: spikeC.itemId,
       });
       if (rec(deleted, "delete_draft").success !== true) {
         throw new Error(`delete_draft: expected success=true, observed ${JSON.stringify(deleted)}`);

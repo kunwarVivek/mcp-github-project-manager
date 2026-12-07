@@ -47,8 +47,12 @@ HANDOFF.md
 *.swp
 *.swo
 
-# Environment (provided at runtime, never baked into the image)
+# Environment and secrets (provided at runtime, never baked into the image)
 .env*
+.secrets/
+
+# Seed run artifacts (mounted by the seed profile, never baked in)
+.seed/
 
 # Documentation (not needed in container)
 docs/

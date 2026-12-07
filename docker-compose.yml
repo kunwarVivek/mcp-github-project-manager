@@ -1,56 +1,138 @@
+# Profiles:
+#   (none)   mcp-server   stdio MCP server
+#   events   mcp-events   server with the webhook/SSE HTTP listener
+#   seed     seed         seed run against the real GitHub API (scratch repo)
+#   journey  seed-journey role journeys over an existing seed run
+# See docs/deployment.md#docker-compose.
+
+x-ai-env: &ai-env
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+  PERPLEXITY_API_KEY: ${PERPLEXITY_API_KEY:-}
+  AI_MAIN_MODEL: ${AI_MAIN_MODEL:-}
+  AI_PRD_MODEL: ${AI_PRD_MODEL:-}
+  AI_RESEARCH_MODEL: ${AI_RESEARCH_MODEL:-}
+  AI_FALLBACK_MODEL: ${AI_FALLBACK_MODEL:-}
+
+# GITHUB_TOKEN stays optional: the OAuth store in /data or GitHub App vars can
+# supply credentials instead (see docs/deployment.md).
+x-server-env: &server-env
+  <<: *ai-env
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  GITHUB_OWNER: ${GITHUB_OWNER:-}
+  GITHUB_REPO: ${GITHUB_REPO:-}
+  # GitHub App credentials, OAuth client and a secrets directory (see
+  # docs/deployment.md). The host directory SECRETS_HOST_DIR (default
+  # ./.secrets, one file per secret named like the variable) is mounted
+  # read-only at /run/secrets; an empty directory is harmless.
+  GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+  GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+  GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-}
+  GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+  SECRETS_DIR: /run/secrets
+  SYNC_ENABLED: ${SYNC_ENABLED:-false}
+  CACHE_DIRECTORY: /app/cache
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+x-server: &server
+  build:
+    context: .
+    target: runtime
+  restart: unless-stopped
+  volumes:
+    - mcp-cache:/app/cache
+    # OAuth token store (`docker compose run --rm mcp-server auth login`)
+    - mcp-data:/data
+    # Mutation audit log (AUDIT_LOG_ENABLED=true)
+    - mcp-audit:/app/audit
+    # Secret files, read fresh on every use (rotation without restart)
+    - ${SECRETS_HOST_DIR:-./.secrets}:/run/secrets:ro
+
+x-seed: &seed
+  build:
+    context: .
+    target: seed
+  image: gpm-seed
+  restart: "no"
+  # Compose interpolates every service, selected or not, so `${VAR:?}` would
+  # break the default profile. The required-variable check runs at start instead.
+  entrypoint:
+    - sh
+    - -c
+    - '[ -n "$$GITHUB_TOKEN" ] || { echo "GITHUB_TOKEN is required for the seed (e.g. GITHUB_TOKEN=$$(gh auth token) docker compose --profile seed run --rm seed)" >&2; exit 1; }; exec npx tsx scripts/seed/cli.ts "$$@"'
+    - --
+  environment:
+    <<: *ai-env
+    GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    SEED_GITHUB_OWNER: ${SEED_GITHUB_OWNER:-kunwarVivek}
+    SEED_GITHUB_REPO: ${SEED_GITHUB_REPO:-mcp-gpm-e2e-scratch}
+  volumes:
+    # Run artifacts; the host directory must be writable by uid 10001
+    - ./.seed:/app/.seed
+
 services:
   mcp-server:
-    build: .
+    <<: *server
     container_name: mcp-github-pm
-    restart: unless-stopped
     environment:
-      # Required
-      - GITHUB_TOKEN=${GITHUB_TOKEN}
-      - GITHUB_OWNER=${GITHUB_OWNER}
-      - GITHUB_REPO=${GITHUB_REPO}
-      # Optional — AI providers (set the ones you have)
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
-      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
-      - PERPLEXITY_API_KEY=${PERPLEXITY_API_KEY:-}
-      # Optional — AI model overrides
-      - AI_MAIN_MODEL=${AI_MAIN_MODEL:-}
-      - AI_PRD_MODEL=${AI_PRD_MODEL:-}
-      - AI_RESEARCH_MODEL=${AI_RESEARCH_MODEL:-}
-      - AI_FALLBACK_MODEL=${AI_FALLBACK_MODEL:-}
-      # Optional — Webhook/SSE server
-      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
-      - WEBHOOK_PORT=${WEBHOOK_PORT:-3000}
-      # Containers must bind all interfaces for the published port to be reachable
-      - WEBHOOK_HOST=${WEBHOOK_HOST:-0.0.0.0}
-      - EVENTS_AUTH_TOKEN=${EVENTS_AUTH_TOKEN:-}
-      - WEBHOOK_ALLOWED_ORIGINS=${WEBHOOK_ALLOWED_ORIGINS:-}
-      - SSE_ENABLED=${SSE_ENABLED:-false}
-      # Optional — Sync and caching
-      - SYNC_ENABLED=${SYNC_ENABLED:-false}
-      - CACHE_DIRECTORY=/app/cache
-      - LOG_FORMAT=${LOG_FORMAT:-json}
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-    ports:
-      # Webhook/SSE port (only needed if WEBHOOK_PORT is set)
-      - "${WEBHOOK_PORT:-3000}:${WEBHOOK_PORT:-3000}"
-    volumes:
-      # Persistent cache directory
-      - mcp-cache:/app/cache
-      # OAuth token store (`docker compose run --rm mcp-server auth login`)
-      - mcp-data:/data
-    # stdio transport — MCP clients connect via docker attach or exec
+      <<: *server-env
+      # stdio only: no HTTP listener
+      SSE_ENABLED: "false"
+      WEBHOOK_SECRET: ""
+    # stdio transport: MCP clients connect via docker attach or exec
     stdin_open: true
     tty: false
+
+  mcp-events:
+    <<: *server
+    profiles: [events]
+    container_name: mcp-github-pm-events
+    # Same reason as the seed entrypoint: fail fast, with a message, if unset.
+    entrypoint:
+      - sh
+      - -c
+      - '[ -n "$$EVENTS_AUTH_TOKEN" ] && [ -n "$$WEBHOOK_SECRET" ] || { echo "EVENTS_AUTH_TOKEN and WEBHOOK_SECRET are required for the events profile" >&2; exit 1; }; exec node build/bin.js "$$@"'
+      - --
+    environment:
+      <<: *server-env
+      SSE_ENABLED: "true"
+      WEBHOOK_PORT: ${WEBHOOK_PORT:-3001}
+      # Containers must bind all interfaces for the published port to be reachable
+      WEBHOOK_HOST: 0.0.0.0
+      EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      WEBHOOK_ALLOWED_ORIGINS: ${WEBHOOK_ALLOWED_ORIGINS:-}
+    ports:
+      - "${WEBHOOK_PORT:-3001}:${WEBHOOK_PORT:-3001}"
+    # The server also speaks stdio; keep stdin open so it does not exit on EOF
+    stdin_open: true
     healthcheck:
-      test: ["CMD", "node", "-e", "process.exit(0)"]
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.WEBHOOK_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
       interval: 30s
       timeout: 5s
       start_period: 10s
       retries: 3
 
+  seed:
+    <<: *seed
+    profiles: [seed]
+    command: ["run", "--tier", "${SEED_TIER:-smoke}"]
+
+  seed-journey:
+    <<: *seed
+    profiles: [journey]
+    command: ["journey", "--run-id", "${SEED_RUN_ID:-latest}"]
+
 volumes:
   mcp-cache:
     driver: local
   mcp-data:
+    driver: local
+  mcp-audit:
     driver: local

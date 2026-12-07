@@ -265,7 +265,7 @@ export const journey = defineJourney({
           const preview = rec(
             await ok(ctx, "agent_manage", {
               action: "reclaim_stale",
-              timeoutMinutes: STALE_MINUTES,
+              staleAfterMinutes: STALE_MINUTES,
               dryRun: true,
             }),
             "reclaim dry run"

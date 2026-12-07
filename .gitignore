@@ -105,3 +105,6 @@ bun.lockb
 
 # Seed run artifacts (scripts/seed)
 .seed/
+
+# Secret files mounted by docker compose at /run/secrets (SECRETS_HOST_DIR)
+.secrets/

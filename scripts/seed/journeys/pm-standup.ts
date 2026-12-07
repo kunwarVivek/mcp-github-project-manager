@@ -189,6 +189,7 @@ export const journey = defineJourney({
     await j.step("Decision: is the sprint on course - scope and progress add up", async () => {
       const { data } = await ctx.client.call("manage_sprints", {
         action: "get_current",
+        projectId,
         includeIssues: true,
       });
       const sprint = rec(data, "current sprint");
@@ -202,7 +203,7 @@ export const journey = defineJourney({
 
       const { data: metricsData } = await pollUntil(
         "sprint metrics",
-        () => ctx.client.call("manage_sprints", { action: "get_metrics", sprintId }),
+        () => ctx.client.call("manage_sprints", { action: "get_metrics", projectId, sprintId }),
         (r) => num(rec(r.data, "metrics"), "totalIssues", "metrics") === scope.length,
         { timeoutMs: 20_000 }
       );

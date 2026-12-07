@@ -68,7 +68,7 @@ export const domain = defineDomain({
         id,
         cleanup: {
           tool: "manage_sprints",
-          args: { action: "delete", sprintId: id, confirm: true },
+          args: { action: "delete", projectId, sprintId: id, confirm: true },
         },
       });
       return { id, title: tagged(ctx, title) };
@@ -79,7 +79,7 @@ export const domain = defineDomain({
     const next = await created("sprint-2", "Sprint 2", SPRINT_DAYS);
     put(ctx.shared, "sprints.next", next);
 
-    const listed = await ctx.client.call("manage_sprints", { action: "list" });
+    const listed = await ctx.client.call("manage_sprints", { action: "list", projectId });
     const ids = asList(listed.data).map((s) => (isRecord(s) ? s.id : undefined));
     for (const sprint of [current, next]) {
       if (!ids.includes(sprint.id)) {
@@ -92,6 +92,7 @@ export const domain = defineDomain({
     // add to the current sprint
     const added = await ctx.client.call("manage_sprints", {
       action: "add_issues",
+      projectId,
       sprintId: current.id,
       issueIds: nodeIds,
     });
@@ -106,6 +107,7 @@ export const domain = defineDomain({
       (
         await ctx.client.call("manage_sprints", {
           action: "get_metrics",
+          projectId,
           sprintId: current.id,
           includeIssues,
         })
@@ -129,6 +131,7 @@ export const domain = defineDomain({
 
     const cur = await ctx.client.call("manage_sprints", {
       action: "get_current",
+      projectId,
       includeIssues: false,
     });
     if (!isRecord(cur.data) || cur.data.id !== current.id) {
@@ -142,6 +145,7 @@ export const domain = defineDomain({
     const removeNode = nodeIds[nodeIds.length - 1];
     await ctx.client.call("manage_sprints", {
       action: "remove_issues",
+      projectId,
       sprintId: current.id,
       issueIds: [removeNode],
     });

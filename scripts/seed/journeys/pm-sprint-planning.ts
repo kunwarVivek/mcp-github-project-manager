@@ -118,6 +118,7 @@ export const journey = defineJourney({
     }> => {
       const { data } = await ctx.client.call("manage_sprints", {
         action: "get_current",
+        projectId,
         includeIssues: true,
       });
       const sprint = rec(data, "current sprint");
@@ -150,6 +151,7 @@ export const journey = defineJourney({
       };
       const { data } = await ctx.client.call("manage_sprints", {
         action: "add_issues",
+        projectId,
         sprintId: before.sprintId,
         issueIds: [candidate.nodeId],
       });
@@ -170,6 +172,7 @@ export const journey = defineJourney({
       j.equal(after.count, before.count + 1, "sprint scope should grow by exactly one");
       const { data: m } = await ctx.client.call("manage_sprints", {
         action: "get_metrics",
+        projectId,
         sprintId: before.sprintId,
       });
       j.equal(
@@ -185,6 +188,7 @@ export const journey = defineJourney({
       const { number, nodeId, sprintId, baseCount } = target;
       await ctx.client.call("manage_sprints", {
         action: "remove_issues",
+        projectId,
         sprintId,
         issueIds: [nodeId],
       });
@@ -196,6 +200,7 @@ export const journey = defineJourney({
       j.equal(after.count, baseCount, "sprint scope should return to its original size");
       const { data: m } = await ctx.client.call("manage_sprints", {
         action: "get_metrics",
+        projectId,
         sprintId,
       });
       j.equal(
@@ -212,6 +217,7 @@ export const journey = defineJourney({
       if (now.numbers.includes(target.number)) {
         await ctx.client.call("manage_sprints", {
           action: "remove_issues",
+          projectId,
           sprintId: target.sprintId,
           issueIds: [target.nodeId],
         });
