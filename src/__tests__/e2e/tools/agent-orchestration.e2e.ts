@@ -1,4 +1,5 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
+import type { ActionOutcome } from "../../../domain/contract";
 import { MCPToolTestUtils } from "../utils/MCPToolTestUtils";
 import { isRecord, type JsonObject } from "../utils/payload";
 
@@ -36,6 +37,16 @@ import { isRecord, type JsonObject } from "../utils/payload";
  * - manage_project: create, add_item, setup_agent_fields, ...
  * - manage_issues: create, ...
  *
+ * Contract: every action answers an ActionOutcome `{ok, code?, data, nextActions}`
+ * (ADR-013); a business refusal is `ok: false` with a stable `code`, asserted
+ * with `refused()`. The suite runs under the strict review gate (a task closes
+ * only through `submit_for_review` + a different agent's `approve_task`). A
+ * linked PR needs a git branch the product cannot create, so `requireLinkedPr`
+ * is switched off after the PR_REQUIRED refusals are asserted and the team's
+ * policy is restored in afterAll. The default project is the server's
+ * `PROJECT_ID` (proved with a second server); with neither it, nor `projectId`,
+ * a project-scoped call fails `PROJECT_REQUIRED`.
+ *
  * They require real GitHub credentials (GITHUB_TOKEN / GITHUB_OWNER /
  * GITHUB_REPO) and skip gracefully when they are missing or fake. Run with:
  *
@@ -65,11 +76,43 @@ const hasRealCredentials = (): boolean => {
  * actual payload in either shape.
  */
 function data<T extends object = JsonObject>(response: unknown): T {
-  const payload = unwrapPayload(response);
+  const unwrapped = unwrapPayload(response);
+  // Contract v2 (ADR-013): an action answers `{ ok, code?, data, nextActions }`, a refusal included
+  // (its `data` carries the explanation); the data is the payload.
+  const payload =
+    isRecord(unwrapped) && typeof unwrapped.ok === "boolean" && "data" in unwrapped
+      ? unwrapped.data
+      : unwrapped;
   if (typeof payload !== "object" || payload === null) {
     throw new Error(`Expected the tool payload to be JSON, got ${JSON.stringify(payload)}`);
   }
   return payload as T;
+}
+
+/** The ActionOutcome envelope of a tool response; fails when the response is not one. */
+function outcomeOf(response: unknown): ActionOutcome {
+  const unwrapped = unwrapPayload(response);
+  if (!isRecord(unwrapped) || typeof unwrapped.ok !== "boolean") {
+    throw new Error(`Expected an ActionOutcome, got ${JSON.stringify(unwrapped)}`);
+  }
+  return unwrapped as unknown as ActionOutcome;
+}
+
+/** The payload of an action that must have succeeded: `ok:false` fails with the code and the explanation. */
+function ok<T extends object = JsonObject>(response: unknown): T {
+  const outcome = outcomeOf(response);
+  if (!outcome.ok) {
+    throw new Error(`Action was refused (${outcome.code}): ${JSON.stringify(outcome)}`);
+  }
+  return data<T>(response);
+}
+
+/** An action that must have been refused with `code` (a typed business refusal, never a thrown error). */
+function refused(response: unknown, code: string): ActionOutcome {
+  const outcome = outcomeOf(response);
+  expect(outcome.ok).toBe(false);
+  expect(outcome.code).toBe(code);
+  return outcome;
 }
 
 // The shapes of the tool payloads this suite reads. They describe only the
@@ -95,19 +138,23 @@ interface AgentRecord {
   currentTaskId?: string;
   metadata?: { heartbeatHistory?: unknown; progress?: unknown };
 }
-interface AgentList {
-  agents: AgentRecord[];
-  total: number;
-}
 interface ActivityEntry {
-  agent?: { id: string; status?: string };
+  agent: { id: string; status?: string };
   currentTask?: { progress?: number; branch?: string };
   heartbeatSource?: string;
   lastHeartbeat?: string;
   heartbeatHistory?: unknown;
 }
-interface Activity {
-  agents: ActivityEntry[];
+interface SwarmEntry {
+  id: string;
+  status: string;
+  health: string;
+  currentTask: { id: string; title?: string } | null;
+}
+interface Swarm {
+  totalAgents: number;
+  agents: { items: SwarmEntry[] };
+  [state: string]: unknown;
 }
 interface TaskContext {
   issue: { number?: number; id?: string; title?: string };
@@ -132,6 +179,7 @@ interface CheckoutResult {
   success: boolean;
   issueNumber?: number;
   issueTitle?: string;
+  reworkFeedback?: { body: string; rejectedAt: string };
   [member: string]: unknown;
 }
 interface Dependency {
@@ -228,7 +276,7 @@ async function registerAgent(
   role: "engineer" | "reviewer" | "pm" | "qa" | "designer" | "devops" | "general",
   capabilities: string[] = []
 ): Promise<string> {
-  const agent = data<AgentRecord>(
+  const agent = ok<AgentRecord>(
     await client.callTool("agent_work", {
       action: "register",
       name,
@@ -259,8 +307,9 @@ async function createScenarioProject(client: MCPToolTestUtils, title: string): P
     })
   );
   expect(project.id).toBeDefined();
+  createdProjectIds.push(project.id);
 
-  const fields = data<FieldSetup>(
+  const fields = ok<FieldSetup>(
     await client.callTool("agent_manage", { action: "setup_fields", projectId: project.id })
   );
   const present = new Set([...(fields.created ?? []), ...(fields.existing ?? [])]);
@@ -275,29 +324,31 @@ async function closeIssue(client: MCPToolTestUtils, issueId: string): Promise<vo
   await client.callOutcomeData("manage_issues", { action: "update", issueId, status: "closed" });
 }
 
-/** Checkout through the MCP surface; returns the structured result. */
-async function checkoutTask(
+/** A checkout that must claim `issueNumber`; fails with the refusal code otherwise. */
+async function claim(
   client: MCPToolTestUtils,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  issueNumber: number
 ): Promise<CheckoutResult> {
-  return data<CheckoutResult>(
+  const result = ok<CheckoutResult>(
     await client.callTool("agent_work", { action: "checkout_task", ...args })
   );
+  expect(result.issueNumber).toBe(issueNumber);
+  return result;
 }
 
-/** Submit a work product (and nothing else) for a task the agent holds. */
+/** Submit a work product (and nothing else) for a task the agent holds. The policy gate for linked PRs is off for the run. */
 async function submitWorkProduct(
   client: MCPToolTestUtils,
   agentId: string,
   issueNumber: number,
   testsFailed: number
 ): Promise<void> {
-  const product = data(
+  const product = ok(
     await client.callTool("agent_manage", {
       action: "submit_work_product",
       agentId,
       taskId: String(issueNumber),
-      issueNumber,
       filesChanged: [`src/e2e-${issueNumber}.ts`],
       testsPassed: 1,
       testsFailed,
@@ -308,14 +359,106 @@ async function submitWorkProduct(
   expect(product.id).toBeDefined();
 }
 
+/** Hand a held task over for review (the agent holds it, a work product is recorded). */
+async function submitForReview(
+  client: MCPToolTestUtils,
+  agentId: string,
+  issueNumber: number
+): Promise<void> {
+  ok(
+    await client.callTool("agent_work", {
+      action: "submit_for_review",
+      agentId,
+      taskId: String(issueNumber),
+      summary: "Ready for review",
+    })
+  );
+}
+
+/** Every registered agent, in full (the registry holds far fewer than 100 under the test's cleanup). */
+async function listAgents(client: MCPToolTestUtils): Promise<AgentRecord[]> {
+  return (await client.callListItems("agent_manage", {
+    action: "list",
+    view: "detail",
+    limit: 100,
+  })) as AgentRecord[];
+}
+
 /** The registry record of an agent, read through agent_manage list. */
 async function registryEntry(
   client: MCPToolTestUtils,
   agentId: string
 ): Promise<AgentRecord | undefined> {
-  const agents = data<AgentList>(await client.callTool("agent_manage", { action: "list" }));
-  return agents.agents.find((a: { id: string }) => a.id === agentId);
+  return (await listAgents(client)).find((a) => a.id === agentId);
 }
+
+/** The activity row of an agent (`get_activity` in the detail view: heartbeat source, progress, branch). */
+async function activityEntry(
+  client: MCPToolTestUtils,
+  agentId: string
+): Promise<ActivityEntry | undefined> {
+  const rows = (await client.callListItems("agent_manage", {
+    action: "get_activity",
+    includeOffline: true,
+    view: "detail",
+    limit: 100,
+  })) as ActivityEntry[];
+  return rows.find((row) => row.agent.id === agentId);
+}
+
+/** The team's work-loop policy as the server reports it. */
+async function workLoopPolicy(
+  client: MCPToolTestUtils
+): Promise<{ requireReview: boolean; requireLinkedPr: boolean }> {
+  const policy = data<{ team: { workLoop: { requireReview: boolean; requireLinkedPr: boolean } } }>(
+    await client.callTool("system", { action: "policy" })
+  );
+  return policy.team.workLoop;
+}
+
+/** Set the team's work-loop gates; returns the policy now in force. */
+async function setWorkLoop(
+  client: MCPToolTestUtils,
+  workLoop: { requireReview?: boolean; requireLinkedPr?: boolean }
+): Promise<void> {
+  const effective = ok<{
+    team: { workLoop: { requireReview: boolean; requireLinkedPr: boolean } };
+  }>(await client.callTool("system", { action: "update_policy", workLoop }));
+  for (const [gate, value] of Object.entries(workLoop)) {
+    expect(effective.team.workLoop[gate as "requireReview" | "requireLinkedPr"]).toBe(value);
+  }
+}
+
+/**
+ * Finish a held task the way a lone agent does when the team's review gate is off:
+ * `complete_task` closes the issue and clears the claim. The gate is switched off
+ * for this call only; the scenarios that test the review path leave it on.
+ */
+async function completeWithoutReview(
+  client: MCPToolTestUtils,
+  agentId: string,
+  issueNumber: number,
+  summary: string
+): Promise<void> {
+  await setWorkLoop(client, { requireReview: false });
+  try {
+    ok(
+      await client.callTool("agent_work", {
+        action: "complete_task",
+        agentId,
+        taskId: String(issueNumber),
+        summary,
+        closeIssue: true,
+        autoCheckoutNext: false,
+      })
+    );
+  } finally {
+    await setWorkLoop(client, { requireReview: true });
+  }
+}
+
+/** Every project this run created: deleted in afterAll. */
+const createdProjectIds: string[] = [];
 
 const AGENT_FIELD_NAMES = [
   "agent_claimed_by",
@@ -360,6 +503,12 @@ const AGENT_COMPOUND_ACTIONS: Record<string, string[]> = {
     "rebalance_workload",
     "converge_project",
     "converge_until_done",
+    "assign_task",
+    "smart_assign",
+    "attention",
+    "fleet_budget",
+    "list_work_products",
+    "release_claim",
   ],
 };
 
@@ -410,6 +559,16 @@ describe("Agent Orchestration Tools E2E", () => {
 
   // Reclaim lifecycle state
   let reclaimTaskId = "";
+  let reclaimIssueId = "";
+
+  // The team's work-loop policy before the run (restored in afterAll) and the issues
+  // outside any scenario project this run opened (closed in afterAll).
+  let originalWorkLoop: { requireReview: boolean; requireLinkedPr: boolean } | undefined;
+  const strayIssueIds: string[] = [];
+  // The pool fixtures of the happy path, and the server whose PROJECT_ID names the project.
+  let decoyIssueNumber = 0;
+  let epicIssueNumber = 0;
+  let defaultProjectUtils: MCPToolTestUtils | undefined;
 
   beforeAll(async () => {
     if (!hasRealCredentials()) {
@@ -417,13 +576,15 @@ describe("Agent Orchestration Tools E2E", () => {
       return;
     }
 
+    // No default project: the suite proves PROJECT_REQUIRED, and names every project it uses.
     utils = new MCPToolTestUtils();
-    await utils.startServer();
+    await utils.startServer({ PROJECT_ID: "" });
   }, 30000);
 
   afterAll(async () => {
     // Best-effort cleanup: deregister every agent created by this run so the
-    // shared agent registry (registry.json on the agent-registry branch) doesn't accumulate across test runs.
+    // shared agent registry (registry.json on the agent-registry branch) doesn't accumulate across test runs,
+    // close the stray issues and put the team's work-loop policy back.
     if (utils) {
       for (const agentId of registeredAgentIds) {
         try {
@@ -432,9 +593,33 @@ describe("Agent Orchestration Tools E2E", () => {
           // ignore cleanup failures
         }
       }
+      for (const issueId of strayIssueIds) {
+        try {
+          await closeIssue(utils, issueId);
+        } catch {
+          // ignore cleanup failures
+        }
+      }
+      await defaultProjectUtils?.stopServer();
+      for (const id of createdProjectIds) {
+        try {
+          await utils.callTool("manage_project", { action: "delete", projectId: id });
+        } catch {
+          // ignore cleanup failures
+        }
+      }
+      if (originalWorkLoop) {
+        try {
+          await setWorkLoop(utils, originalWorkLoop);
+        } catch (error) {
+          console.error(
+            `Could not restore the work-loop policy ${JSON.stringify(originalWorkLoop)}: ${String(error)}`
+          );
+        }
+      }
       await utils.stopServer();
     }
-  }, 60000);
+  }, 90000);
 
   // ────────────────────────────────────────────────────────────────────────
   // 1. Tool presence + schema compliance
@@ -512,45 +697,38 @@ describe("Agent Orchestration Tools E2E", () => {
   // ────────────────────────────────────────────────────────────────────────
 
   it("should create a project for the agent lifecycle", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
+    if (!utils) return;
 
-    const response = await utils.callOutcomeData("manage_project", {
-      action: "create",
-      title: `E2E Agent Project ${runId}`,
-      description: "E2E test project for agent orchestration",
-      owner: process.env.GITHUB_OWNER || "test-owner",
-      visibility: "private",
-    });
-
-    const result = data<ProjectRef>(response);
+    const result = data<ProjectRef>(
+      await utils.callOutcomeData("manage_project", {
+        action: "create",
+        title: `E2E Agent Project ${runId}`,
+        description: "E2E test project for agent orchestration",
+        owner: process.env.GITHUB_OWNER || "test-owner",
+        visibility: "private",
+      })
+    );
     expect(result.id).toBeDefined();
     expect(result.title).toContain("E2E Agent Project");
     projectId = result.id;
+    createdProjectIds.push(projectId);
   });
 
-  it("should provision agent fields idempotently (setup_agent_fields)", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!projectId) {
-      console.log("Skipping: no project created");
-      return;
-    }
+  it("should provision agent fields idempotently (setup_fields)", async () => {
+    if (!utils || !projectId) return;
 
-    const response = await utils.callTool("agent_manage", { action: "setup_fields", projectId });
-    const result = data<FieldSetup>(response);
-
+    const result = ok<FieldSetup>(
+      await utils.callTool("agent_manage", { action: "setup_fields", projectId })
+    );
     const present = new Set([...(result.created ?? []), ...(result.existing ?? [])]);
     for (const fieldName of AGENT_FIELD_NAMES) {
       expect(present.has(fieldName)).toBe(true);
     }
 
     // Second call must be a no-op (idempotent)
-    const again = data(await utils.callTool("agent_manage", { action: "setup_fields", projectId }));
+    const again = ok<FieldSetup>(
+      await utils.callTool("agent_manage", { action: "setup_fields", projectId })
+    );
     expect(again.created ?? []).toHaveLength(0);
   });
 
@@ -559,21 +737,18 @@ describe("Agent Orchestration Tools E2E", () => {
   // ────────────────────────────────────────────────────────────────────────
 
   it("should register an engineer agent", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
+    if (!utils) return;
 
-    const response = await utils.callTool("agent_work", {
-      action: "register",
-      name: `e2e-engineer-${runId}`,
-      role: "engineer",
-      runtime: "claude-code",
-      capabilities: ["typescript", "testing"],
-      budgetTokens: 500000,
-    });
-
-    const agent = data<AgentRecord>(response);
+    const agent = ok<AgentRecord>(
+      await utils.callTool("agent_work", {
+        action: "register",
+        name: `e2e-engineer-${runId}`,
+        role: "engineer",
+        runtime: "claude-code",
+        capabilities: ["typescript", "testing"],
+        budgetTokens: 500000,
+      })
+    );
     expect(agent.id).toBeDefined();
     expect(agent.name).toContain("e2e-engineer");
     expect(agent.status).toBe("idle");
@@ -583,19 +758,16 @@ describe("Agent Orchestration Tools E2E", () => {
   });
 
   it("should register a reviewer agent", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
+    if (!utils) return;
 
-    const response = await utils.callTool("agent_work", {
-      action: "register",
-      name: `e2e-reviewer-${runId}`,
-      role: "reviewer",
-      runtime: "claude-code",
-    });
-
-    const agent = data<AgentRecord>(response);
+    const agent = ok<AgentRecord>(
+      await utils.callTool("agent_work", {
+        action: "register",
+        name: `e2e-reviewer-${runId}`,
+        role: "reviewer",
+        runtime: "claude-code",
+      })
+    );
     expect(agent.id).toBeDefined();
     expect(agent.role).toBe("reviewer");
 
@@ -604,141 +776,208 @@ describe("Agent Orchestration Tools E2E", () => {
   });
 
   fullIt("should list agents including the newly registered ones", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
+    if (!utils || !engineerAgentId || !reviewerAgentId) return;
 
-    const result = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-    expect(Array.isArray(result.agents)).toBe(true);
-    expect(result.total).toBeGreaterThanOrEqual(2);
+    // A list is a ListResult: items + total + paging (ADR-013), summary rows by default.
+    const page = data<{
+      items: Array<{ id: string; role: string; status: string }>;
+      total?: number;
+      pageInfo: { hasMore: boolean };
+      view: string;
+    }>(await utils.callTool("agent_manage", { action: "list", limit: 100 }));
+    expect(page.view).toBe("summary");
+    expect(page.total ?? page.items.length).toBeGreaterThanOrEqual(2);
 
-    const ids = new Set(result.agents.map((a: { id: string }) => a.id));
-    expect(ids.has(engineerAgentId)).toBe(true);
-    expect(ids.has(reviewerAgentId)).toBe(true);
+    const engineer = page.items.find((a) => a.id === engineerAgentId);
+    const reviewer = page.items.find((a) => a.id === reviewerAgentId);
+    expect(engineer).toMatchObject({ role: "engineer", status: "idle" });
+    expect(reviewer).toMatchObject({ role: "reviewer", status: "idle" });
+
+    // `role` narrows the list.
+    const reviewers = await utils.callListItems("agent_manage", {
+      action: "list",
+      role: "reviewer",
+      limit: 100,
+    });
+    expect(reviewers.map((a) => (a as { id: string }).id)).toContain(reviewerAgentId);
+    expect(reviewers.map((a) => (a as { id: string }).id)).not.toContain(engineerAgentId);
   });
 
   // ────────────────────────────────────────────────────────────────────────
-  // 4. Happy-path lifecycle
+  // 4. Happy-path lifecycle (the strict review gate, the PROJECT_ID default,
+  //    the claim pool)
   // ────────────────────────────────────────────────────────────────────────
 
-  it("should create and project-ify an issue to work on", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!projectId) {
-      console.log("Skipping: no project created");
-      return;
-    }
+  it("should create the issues of the claim pool: one outside the project, an epic with a child, and the task", async () => {
+    if (!utils || !projectId) return;
 
-    const issue = data<IssueRef>(
-      await utils.callOutcomeData("manage_issues", {
+    // The default gates: review required, a closing PR required. The suite switches the PR gate
+    // off further down (a PR needs a git branch the product cannot create) and puts it back.
+    originalWorkLoop = await workLoopPolicy(utils);
+    await setWorkLoop(utils, { requireReview: true, requireLinkedPr: true });
+
+    // Oldest first: a decoy that belongs to no project, then an epic, then the task. Under
+    // `oldest_first` the pool would offer them in that order if it did not filter.
+    const decoy = ok<IssueRef>(
+      await utils.callTool("manage_issues", {
         action: "create",
-        title: `E2E Agent Task ${runId}`,
-        description: "Task for the agent lifecycle E2E test",
+        title: `E2E Pool Decoy (not in the project) ${runId}`,
+        description:
+          "An open issue that is not an item of the project: checkout must never claim it",
         labels: [],
         assignees: [],
       })
     );
+    strayIssueIds.push(decoy.id);
+    decoyIssueNumber = decoy.number;
 
-    expect(issue.id).toBeDefined();
-    expect(issue.number).toBeGreaterThan(0);
-    happyIssueNumber = issue.number;
-    happyIssueId = issue.id;
+    const epic = await createIssueInProject(
+      utils,
+      projectId,
+      `E2E Pool Epic ${runId}`,
+      "A parent issue with an open child: it is planning, not claimable work"
+    );
+    strayIssueIds.push(epic.id);
+    epicIssueNumber = epic.number;
 
-    const added = data(
-      await utils.callOutcomeData("manage_project", {
-        action: "add_item",
-        projectId,
-        contentId: issue.id,
-        contentType: "issue",
+    const task = await createIssueInProject(
+      utils,
+      projectId,
+      `E2E Agent Task ${runId}`,
+      "Task for the agent lifecycle E2E test.\n\n## Acceptance Criteria\n- The lifecycle completes"
+    );
+    happyIssueNumber = task.number;
+    happyIssueId = task.id;
+
+    ok(
+      await utils.callTool("manage_issues", {
+        action: "add_sub_issue",
+        parentIssueNumber: epic.number,
+        subIssueNumber: task.number,
       })
     );
-    expect(added).toBeDefined();
   });
 
-  it("should checkout the task for the engineer", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId || !projectId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+  it("should refuse a checkout that names no project when the server has no PROJECT_ID", async () => {
+    if (!utils || !engineerAgentId) return;
 
-    const response = await utils.callTool("agent_work", {
+    // A project-less claim is never made from the whole repository: the call fails typed.
+    const raw = await utils.callToolRaw("agent_work", {
       action: "checkout_task",
       agentId: engineerAgentId,
-      projectId,
-      strategy: "highest_priority",
     });
+    expect(raw.isError).toBe(true);
+    const block = raw.content[0];
+    const text = block?.type === "text" ? block.text : "";
+    expect((raw._meta?.error as { code?: string } | undefined)?.code).toBe("PROJECT_REQUIRED");
+    expect(text).toMatch(/PROJECT_ID/);
+    expect(text).toMatch(/projectId/);
+  });
 
-    const result = data(response);
-    expect(result.success).toBe(true);
-    expect(result.issueNumber).toBe(happyIssueNumber);
+  it("should claim only a project item, never an epic or an issue outside the project, using PROJECT_ID", async () => {
+    if (!utils || !engineerAgentId || !projectId || !happyIssueNumber) return;
+
+    // A server whose PROJECT_ID names the project: `projectId` is omitted from the call.
+    defaultProjectUtils = new MCPToolTestUtils();
+    await defaultProjectUtils.startServer({ PROJECT_ID: projectId });
+
+    const result = await claim(
+      defaultProjectUtils,
+      { agentId: engineerAgentId, strategy: "oldest_first" },
+      happyIssueNumber
+    );
     expect(result.issueTitle).toContain("E2E Agent Task");
-
     happyTaskId = String(result.issueNumber);
+
+    // The claim is on the board and in the registry: the child, not the epic, not the decoy.
+    const claimed = await utils.getProjectItemFieldValues(projectId, happyIssueId);
+    expect(claimed?.agent_claimed_by).toBe(engineerAgentId);
+    expect(claimed?.agent_status).toBe("in_progress");
+    expect((await registryEntry(utils, engineerAgentId))?.currentTaskId).toBe(happyTaskId);
+    expect(decoyIssueNumber).not.toBe(result.issueNumber);
+    expect(epicIssueNumber).not.toBe(result.issueNumber);
   });
 
   fullIt("should prevent a second agent from claiming the same task", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!reviewerAgentId || !projectId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !reviewerAgentId || !projectId || !happyTaskId) return;
 
-    // Reviewer has no task yet — but the issue is claimed, so checkout must fail
-    // with "no unclaimed tasks" rather than assigning the same issue.
-    const result = data(
+    // The only other project item is the epic, and an epic is never offered: nothing is left.
+    const refusal = refused(
       await utils.callTool("agent_work", {
         action: "checkout_task",
         agentId: reviewerAgentId,
         projectId,
         strategy: "highest_priority",
-      })
+      }),
+      "NO_TASK_AVAILABLE"
     );
-
-    expect(result.success).toBe(false);
+    expect(refusal.nextActions.length).toBeGreaterThan(0);
   });
 
   fullIt("should get enriched task context", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!happyIssueNumber) {
-      console.log("Skipping: no task created");
-      return;
-    }
+    if (!utils || !happyIssueNumber) return;
 
-    const context = data<TaskContext>(
+    const context = ok<TaskContext>(
       await utils.callTool("agent_work", {
         action: "get_task_context",
-        issueNumber: happyIssueNumber,
+        taskId: String(happyIssueNumber),
       })
     );
+    expect(context.issue.number).toBe(happyIssueNumber);
+    expect(context.acceptanceCriteria).toContain("The lifecycle completes");
+    expect(context.branchSuggestion).toBeTruthy();
+  });
 
-    expect(context.issue).toBeDefined();
-    expect(context.issue.number ?? context.issue.id).toBeDefined();
+  it("should refuse to complete a task straight away while the team requires a review, and to record work without a closing PR", async () => {
+    if (!utils || !engineerAgentId || !happyTaskId) return;
+
+    // complete_task is not a way round the review gate.
+    const completion = refused(
+      await utils.callTool("agent_work", {
+        action: "complete_task",
+        agentId: engineerAgentId,
+        taskId: happyTaskId,
+        summary: "Trying to close without a review",
+        autoCheckoutNext: false,
+      }),
+      "REVIEW_REQUIRED"
+    );
+    expect(completion.nextActions.map((a) => (a.args as { action?: string }).action)).toContain(
+      "submit_for_review"
+    );
+    expect((await utils.getIssue(happyIssueId))?.status).toBe("active");
+    expect((await registryEntry(utils, engineerAgentId))?.currentTaskId).toBe(happyTaskId);
+
+    // A work product without a PR that closes the issue is not accepted either.
+    refused(
+      await utils.callTool("agent_manage", {
+        action: "submit_work_product",
+        agentId: engineerAgentId,
+        taskId: happyTaskId,
+        filesChanged: ["src/e2e.ts"],
+        summary: "No PR yet",
+      }),
+      "PR_REQUIRED"
+    );
+    refused(
+      await utils.callTool("agent_work", {
+        action: "submit_for_review",
+        agentId: engineerAgentId,
+        taskId: happyTaskId,
+        summary: "No work product yet",
+      }),
+      "PR_REQUIRED"
+    );
+
+    // A PR needs a git branch the product cannot create: the rest of the run works with the PR
+    // gate off (the review gate stays on); afterAll restores the team's policy.
+    await setWorkLoop(utils, { requireLinkedPr: false });
   });
 
   it("should process a heartbeat and expose the latest heartbeat", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId || !happyTaskId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !engineerAgentId || !happyTaskId) return;
 
-    const hb = data(
+    ok(
       await utils.callTool("agent_work", {
         action: "heartbeat",
         agentId: engineerAgentId,
@@ -749,16 +988,8 @@ describe("Agent Orchestration Tools E2E", () => {
         currentBranch: `agent/${happyIssueNumber}-e2e-task`,
       })
     );
-    expect(hb.success).toBe(true);
 
-    const activity = data<Activity>(
-      await utils.callTool("agent_manage", { action: "get_activity", includeOffline: true })
-    );
-    expect(Array.isArray(activity.agents)).toBe(true);
-
-    const entry = activity.agents.find(
-      (a: { agent?: { id: string } }) => a.agent?.id === engineerAgentId
-    );
+    const entry = await activityEntry(utils, engineerAgentId);
     expect(entry).toBeDefined();
     expect(entry?.currentTask).toBeDefined();
     expect(entry?.heartbeatSource).toBe("project_item");
@@ -775,24 +1006,22 @@ describe("Agent Orchestration Tools E2E", () => {
     const fields = await utils.getProjectItemFieldValues(projectId, happyIssueId);
     expect(Number(fields?.agent_progress)).toBe(50);
     expect(String(fields?.agent_heartbeat_at)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // And a live agent is classified by the one health rule everywhere.
+    const budget = ok<{ health?: { state: string; holdsClaim: boolean } }>(
+      await utils.callTool("agent_manage", { action: "get_budget", agentId: engineerAgentId })
+    );
+    expect(budget.health).toMatchObject({ state: "working", holdsClaim: true });
   });
 
   fullIt("should submit a work product", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId || !happyTaskId || !happyIssueNumber) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !engineerAgentId || !happyTaskId) return;
 
-    const product = data(
+    const product = ok<{ id: string; agentId: string; taskId: string }>(
       await utils.callTool("agent_manage", {
         action: "submit_work_product",
         agentId: engineerAgentId,
         taskId: happyTaskId,
-        issueNumber: happyIssueNumber,
         branch: `agent/${happyIssueNumber}-e2e-task`,
         commitShas: [],
         filesChanged: ["src/e2e.ts"],
@@ -802,23 +1031,22 @@ describe("Agent Orchestration Tools E2E", () => {
         summary: "Implemented the E2E agent lifecycle task",
       })
     );
-
     expect(product.id).toBeDefined();
     expect(product.agentId).toBe(engineerAgentId);
     expect(product.taskId).toBe(happyTaskId);
+
+    // It reads back, newest first.
+    const listed = (await utils.callListItems("agent_manage", {
+      action: "list_work_products",
+      taskId: happyTaskId,
+    })) as Array<{ id: string }>;
+    expect(listed.map((p) => p.id)).toContain(product.id);
   });
 
   it("should submit the task for review, claim it from the review queue, and approve it", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId || !reviewerAgentId || !happyTaskId || !projectId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !engineerAgentId || !reviewerAgentId || !happyTaskId || !projectId) return;
 
-    const submitted = data(
+    ok(
       await utils.callTool("agent_work", {
         action: "submit_for_review",
         agentId: engineerAgentId,
@@ -826,20 +1054,38 @@ describe("Agent Orchestration Tools E2E", () => {
         summary: "Please review the E2E task",
       })
     );
-    expect(submitted.success).toBe(true);
+    const inReview = await utils.getProjectItemFieldValues(projectId, happyIssueId);
+    expect(inReview?.agent_status).toBe("review");
+    expect(inReview?.agent_claimed_by).toBeUndefined();
 
-    const reviewCheckout = data(
-      await utils.callTool("agent_work", {
-        action: "checkout_task",
-        agentId: reviewerAgentId,
-        projectId,
-        reviewQueue: true,
-      })
+    // The attention brief is bounded and shows the review queue.
+    const brief = data<{
+      swarm: {
+        attention: { items: unknown[]; pageInfo: { hasMore: boolean } };
+        reviewQueue: { depth: number; items: Array<{ number: number; taskId: string }> };
+      };
+    }>(await utils.callTool("agent_manage", { action: "attention", projectId, limit: 1 }));
+    expect(brief.swarm.attention.items.length).toBeLessThanOrEqual(1);
+    expect(brief.swarm.reviewQueue.items.map((i) => i.number)).toContain(happyIssueNumber);
+
+    await claim(
+      utils,
+      { agentId: reviewerAgentId, projectId, reviewQueue: true },
+      happyIssueNumber
     );
-    expect(reviewCheckout.success).toBe(true);
-    expect(String(reviewCheckout.issueNumber)).toBe(happyTaskId);
 
-    const approved = data(
+    // The submitter cannot approve its own work.
+    refused(
+      await utils.callTool("agent_work", {
+        action: "approve_task",
+        reviewerId: engineerAgentId,
+        taskId: happyTaskId,
+        summary: "Self review",
+      }),
+      "SELF_REVIEW"
+    );
+
+    ok(
       await utils.callTool("agent_work", {
         action: "approve_task",
         reviewerId: reviewerAgentId,
@@ -847,66 +1093,50 @@ describe("Agent Orchestration Tools E2E", () => {
         summary: "LGTM — E2E lifecycle verified",
       })
     );
-    expect(approved.success).toBe(true);
   });
 
   it("should have released the engineer after approval", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId) {
-      console.log("Skipping: no engineer registered");
-      return;
-    }
+    if (!utils || !engineerAgentId) return;
 
-    const activity = data<Activity>(
-      await utils.callTool("agent_manage", { action: "get_activity", includeOffline: true })
-    );
-    const entry = activity.agents.find(
-      (a: { agent?: { id: string } }) => a.agent?.id === engineerAgentId
-    );
+    const registered = await registryEntry(utils, engineerAgentId);
+    expect(registered?.status).toBe("idle");
+    expect(registered?.currentTaskId).toBeUndefined();
+    const entry = await activityEntry(utils, engineerAgentId);
     expect(entry).toBeDefined();
     expect(entry?.currentTask).toBeUndefined();
+    expect((await registryEntry(utils, reviewerAgentId))?.currentTaskId).toBeUndefined();
   });
 
   it("should leave the issue closed with the claim cleared in GitHub", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!happyIssueId || !projectId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !happyIssueId || !projectId) return;
 
     expect((await utils.getIssue(happyIssueId))?.status).toBe("closed");
     const fields = await utils.getProjectItemFieldValues(projectId, happyIssueId);
     expect(fields).not.toBeNull();
     expect(fields?.agent_status).toBe("completed");
     expect(fields?.agent_claimed_by).toBeUndefined();
+
+    // The approval is on the issue; the decoy outside the project was never touched.
+    const comments = await utils.listIssueComments(happyIssueNumber);
+    expect(comments.some((c) => c.body.includes("## Agent Work Approved"))).toBe(true);
+    expect((await utils.listIssueComments(decoyIssueNumber)).length).toBe(0);
   });
 
   // Smoke tier only: the full tier keeps these agents for the later scenarios
   // and deregisters them in afterAll.
   smokeOnlyIt("should deregister the worker and the reviewer", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId || !reviewerAgentId) {
-      console.log("Skipping: no agents registered");
-      return;
-    }
+    if (!utils || !engineerAgentId || !reviewerAgentId) return;
 
     for (const agentId of [engineerAgentId, reviewerAgentId]) {
-      const result = data(await utils.callTool("agent_manage", { action: "deregister", agentId }));
-      expect(result.success).toBe(true);
+      const result = ok<{ removed: Array<string | { id: string }>; dryRun: boolean }>(
+        await utils.callTool("agent_manage", { action: "deregister", agentId })
+      );
+      expect(result.dryRun).toBe(false);
+      expect(result.removed.map((r) => (typeof r === "string" ? r : r.id))).toContain(agentId);
     }
-    const remaining = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-    const ids = new Set(remaining.agents.map((a: { id: string }) => a.id));
-    expect(ids.has(engineerAgentId)).toBe(false);
-    expect(ids.has(reviewerAgentId)).toBe(false);
+    const remaining = new Set((await listAgents(utils)).map((a) => a.id));
+    expect(remaining.has(engineerAgentId)).toBe(false);
+    expect(remaining.has(reviewerAgentId)).toBe(false);
     registeredAgentIds.splice(0, registeredAgentIds.length);
   });
 
@@ -915,16 +1145,9 @@ describe("Agent Orchestration Tools E2E", () => {
   // ────────────────────────────────────────────────────────────────────────
 
   fullIt("should set, read, and record against an agent budget", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!engineerAgentId) {
-      console.log("Skipping: no engineer registered");
-      return;
-    }
+    if (!utils || !engineerAgentId) return;
 
-    const set = data(
+    const set = ok<{ totalTokens: number }>(
       await utils.callTool("agent_manage", {
         action: "set_budget",
         agentId: engineerAgentId,
@@ -935,71 +1158,56 @@ describe("Agent Orchestration Tools E2E", () => {
     );
     expect(set.totalTokens).toBe(100000);
 
-    const before = data(
+    const before = ok<{ usedTokens: number; totalTokens: number }>(
       await utils.callTool("agent_manage", { action: "get_budget", agentId: engineerAgentId })
     );
-    expect(before.usedTokens ?? before.usagePercent).toBeDefined();
+    expect(before.totalTokens).toBe(100000);
+    expect(before.usedTokens).toBe(0);
 
-    const recorded = data(
+    const recorded = ok<{ usedTokens: number; remainingTokens: number }>(
       await utils.callTool("agent_manage", {
         action: "record_usage",
         agentId: engineerAgentId,
         tokensUsed: 25000,
       })
     );
-    expect(recorded.usedTokens).toBeGreaterThanOrEqual(25000);
-    expect(recorded.remainingTokens).toBeLessThanOrEqual(75000);
+    expect(recorded.usedTokens).toBe(25000);
+    expect(recorded.remainingTokens).toBe(75000);
+
+    // The usage reads back.
+    const after = ok<{ usedTokens: number }>(
+      await utils.callTool("agent_manage", { action: "get_budget", agentId: engineerAgentId })
+    );
+    expect(after.usedTokens).toBe(25000);
   });
 
   fullIt("should refuse checkout when a hard-stop budget is exhausted", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!projectId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !projectId) return;
 
-    const issue = data(
-      await utils.callOutcomeData("manage_issues", {
-        action: "create",
-        title: `E2E Budget Refusal Task ${runId}`,
-        description: "Task that must not be checked out by an exhausted agent",
-        labels: [],
-        assignees: [],
-      })
-    );
-    await utils.callOutcomeData("manage_project", {
-      action: "add_item",
+    const task = await createIssueInProject(
+      utils,
       projectId,
-      contentId: issue.id,
-      contentType: "issue",
-    });
+      `E2E Budget Refusal Task ${runId}`,
+      "Task that must not be checked out by an exhausted agent"
+    );
+    strayIssueIds.push(task.id);
 
     // A dedicated agent: budget usage is cumulative and shared with the
     // engineer agent used by the other tests, so exhaustion here has to be
     // produced by this test alone.
-    const budgetAgent = data(
-      await utils.callTool("agent_work", {
-        action: "register",
-        name: `e2e-budget-${runId}`,
-        role: "engineer",
-        runtime: "claude-code",
-        capabilities: ["typescript"],
+    const budgetAgentId = await registerAgent(utils, `e2e-budget-${runId}`, "engineer", [
+      "typescript",
+    ]);
+    ok(
+      await utils.callTool("agent_manage", {
+        action: "set_budget",
+        agentId: budgetAgentId,
+        totalTokens: 1000,
+        warningFraction: 0.8,
+        hardStop: true,
       })
     );
-    const budgetAgentId = budgetAgent.id;
-    expect(budgetAgentId).toBeTruthy();
-
-    await utils.callTool("agent_manage", {
-      action: "set_budget",
-      agentId: budgetAgentId,
-      totalTokens: 1000,
-      warningFraction: 0.8,
-      hardStop: true,
-    });
-    const exhausted = data(
+    const exhausted = ok<{ isExhausted: boolean }>(
       await utils.callTool("agent_manage", {
         action: "record_usage",
         agentId: budgetAgentId,
@@ -1008,21 +1216,41 @@ describe("Agent Orchestration Tools E2E", () => {
     );
     expect(exhausted.isExhausted).toBe(true);
 
-    const checkout = data(
+    const refusal = refused(
       await utils.callTool("agent_work", {
         action: "checkout_task",
         agentId: budgetAgentId,
         projectId,
         strategy: "oldest_first",
+      }),
+      "BUDGET_EXHAUSTED"
+    );
+    expect((refusal.data as { message: string }).message).toMatch(/budget|exhaust/i);
+
+    // No claim was written for the refused checkout, and the agent is classified exhausted.
+    const fields = await utils.getProjectItemFieldValues(projectId, task.id);
+    expect(fields?.agent_claimed_by).toBeUndefined();
+    const budget = ok<{ health?: { state: string } }>(
+      await utils.callTool("agent_manage", { action: "get_budget", agentId: budgetAgentId })
+    );
+    expect(budget.health?.state).toBe("exhausted");
+
+    // An exhausted agent is not removed from under its budget owner: deregister says why.
+    refused(
+      await utils.callTool("agent_manage", { action: "deregister", agentId: budgetAgentId }),
+      "BUDGET_EXHAUSTED"
+    );
+
+    // Raise the budget and the agent can be removed (the registry is left as it was found).
+    ok(
+      await utils.callTool("agent_manage", {
+        action: "set_budget",
+        agentId: budgetAgentId,
+        totalTokens: 1000000,
       })
     );
-    expect(checkout.success).toBe(false);
-    expect(checkout.message ?? checkout.error ?? "").toMatch(/budget|exhaust/i);
-
-    await utils.callTool("agent_manage", {
-      action: "deregister",
-      agentId: budgetAgentId,
-    });
+    ok(await utils.callTool("agent_manage", { action: "deregister", agentId: budgetAgentId }));
+    expect(await registryEntry(utils, budgetAgentId)).toBeUndefined();
   });
 
   // ────────────────────────────────────────────────────────────────────────
@@ -1030,16 +1258,9 @@ describe("Agent Orchestration Tools E2E", () => {
   // ────────────────────────────────────────────────────────────────────────
 
   fullIt("should register a reclaim-test agent and claim a second task", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!projectId) {
-      console.log("Skipping: no project created");
-      return;
-    }
+    if (!utils || !projectId) return;
 
-    const agent = data<AgentRecord>(
+    const agent = ok<AgentRecord>(
       await utils.callTool("agent_work", {
         action: "register",
         name: `e2e-reclaim-${runId}`,
@@ -1050,43 +1271,24 @@ describe("Agent Orchestration Tools E2E", () => {
     reclaimAgentId = agent.id;
     registeredAgentIds.push(reclaimAgentId);
 
-    const issue = data(
-      await utils.callOutcomeData("manage_issues", {
-        action: "create",
-        title: `E2E Reclaim Task ${runId}`,
-        description: "Task that the agent will crash on (no more heartbeats)",
-        labels: [],
-        assignees: [],
-      })
-    );
-    await utils.callOutcomeData("manage_project", {
-      action: "add_item",
+    const task = await createIssueInProject(
+      utils,
       projectId,
-      contentId: issue.id,
-      contentType: "issue",
-    });
-
-    const checkout = data(
-      await utils.callTool("agent_work", {
-        action: "checkout_task",
-        agentId: reclaimAgentId,
-        projectId,
-        strategy: "oldest_first",
-      })
+      `E2E Reclaim Task ${runId}`,
+      "Task that the agent will crash on (no more heartbeats)"
     );
-    expect(checkout.success).toBe(true);
+    strayIssueIds.push(task.id);
+    reclaimIssueId = task.id;
+    const checkout = await claim(
+      utils,
+      { agentId: reclaimAgentId, projectId, strategy: "oldest_first" },
+      task.number
+    );
     reclaimTaskId = String(checkout.issueNumber);
   });
 
   fullIt("should reclaim the crashed agent task and mark the agent offline", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
-    if (!reclaimAgentId || !reclaimTaskId) {
-      console.log("Skipping: missing setup state");
-      return;
-    }
+    if (!utils || !reclaimAgentId || !reclaimTaskId) return;
 
     // Simulate a crash: stop heartbeating and wait past the reclaim threshold.
     // staleAfterMinutes=0.01 → 600ms; we wait 2.5s to guarantee staleness.
@@ -1096,26 +1298,37 @@ describe("Agent Orchestration Tools E2E", () => {
     await new Promise((resolve) => setTimeout(resolve, 2500));
     vi.useFakeTimers();
 
-    const reclaimed = data<Reclaimed>(
-      await utils.callTool("agent_manage", { action: "reclaim_stale", staleAfterMinutes: 0.01 })
+    // A preview frees nothing.
+    const preview = ok<Reclaimed & { dryRun: boolean }>(
+      await utils.callTool("agent_manage", {
+        action: "reclaim_stale",
+        staleAfterMinutes: 0.01,
+        agentIds: [reclaimAgentId],
+        dryRun: true,
+      })
     );
-    expect(reclaimed.reclaimed).toBeGreaterThanOrEqual(1);
+    expect(preview.dryRun).toBe(true);
+    expect(preview.reclaimed).toBe(0);
+    expect((await registryEntry(utils, reclaimAgentId))?.currentTaskId).toBe(reclaimTaskId);
 
-    const hit = (reclaimed.details ?? []).find(
-      (d: { agentId: string; taskId: string }) => d.agentId === reclaimAgentId
+    const reclaimed = ok<Reclaimed>(
+      await utils.callTool("agent_manage", {
+        action: "reclaim_stale",
+        staleAfterMinutes: 0.01,
+        agentIds: [reclaimAgentId],
+      })
     );
-    expect(hit).toBeDefined();
+    expect(reclaimed.reclaimed).toBe(1);
+    const hit = (reclaimed.details ?? []).find((d) => d.agentId === reclaimAgentId);
     expect(hit?.taskId).toBe(reclaimTaskId);
 
-    // Agent must now be offline in the registry
-    const activity = data<Activity>(
-      await utils.callTool("agent_manage", { action: "get_activity", includeOffline: true })
-    );
-    const entry = activity.agents.find(
-      (a: { agent?: { id: string } }) => a.agent?.id === reclaimAgentId
-    );
-    expect(entry).toBeDefined();
-    expect(entry?.agent?.status).toBe("offline");
+    // The agent is offline in the registry and the task is back in the pool.
+    const registered = await registryEntry(utils, reclaimAgentId);
+    expect(registered?.status).toBe("offline");
+    expect(registered?.currentTaskId).toBeUndefined();
+    const fields = await utils.getProjectItemFieldValues(projectId, reclaimIssueId);
+    expect(fields?.agent_status).toBe("unclaimed");
+    expect(fields?.agent_claimed_by).toBeUndefined();
   });
 
   // ────────────────────────────────────────────────────────────────────────
@@ -1123,17 +1336,21 @@ describe("Agent Orchestration Tools E2E", () => {
   // ────────────────────────────────────────────────────────────────────────
 
   fullIt("should return aggregate agent metrics", async () => {
-    if (!utils) {
-      console.log("Skipping: utils not initialized (missing credentials)");
-      return;
-    }
+    if (!utils) return;
 
-    const metrics = data(await utils.callTool("agent_manage", { action: "get_metrics" }));
+    const metrics = ok<{
+      totalAgents: number;
+      agents: unknown[];
+      totalTasksCompleted: number;
+      overallBudgetUsagePercent: number;
+    }>(await utils.callTool("agent_manage", { action: "get_metrics" }));
 
     expect(metrics.totalAgents).toBeGreaterThanOrEqual(3);
-    expect(Array.isArray(metrics.agents)).toBe(true);
+    expect(metrics.agents.length).toBe(metrics.totalAgents);
     expect(metrics.totalTasksCompleted).toBeGreaterThanOrEqual(1);
-    expect(metrics.overallBudgetUsagePercent).toBeDefined();
+    // The engineer spent 25,000 of 100,000 tokens above: usage is a percentage.
+    expect(metrics.overallBudgetUsagePercent).toBeGreaterThan(0);
+    expect(metrics.overallBudgetUsagePercent).toBeLessThanOrEqual(100);
   });
 
   // ────────────────────────────────────────────────────────────────────────
@@ -1150,7 +1367,8 @@ describe("Agent Orchestration Tools E2E", () => {
   // They run against a DEDICATED project, so the pool a `checkout_task` call
   // sees is exactly the set of open, unclaimed items of that project, and
   // every scenario closes or claims the issues it creates before the next
-  // one starts.
+  // one starts. The review gate is on (a task closes only through an approved
+  // review); the PR gate is off for the run (see the happy path above).
   // ────────────────────────────────────────────────────────────────────────
 
   let productProjectId = "";
@@ -1162,10 +1380,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should create a dedicated project for the product-level scenarios",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
+      if (!utils) return;
 
       const result = data<ProjectRef>(
         await utils.callOutcomeData("manage_project", {
@@ -1179,6 +1394,7 @@ describe("Agent Orchestration Tools E2E", () => {
 
       expect(result.id).toBeDefined();
       productProjectId = result.id;
+      createdProjectIds.push(productProjectId);
     },
     60000
   );
@@ -1186,16 +1402,9 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should provision the agent fields on the product project",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId) {
-        console.log("Skipping: no product project created");
-        return;
-      }
+      if (!utils || !productProjectId) return;
 
-      const result = data<FieldSetup>(
+      const result = ok<FieldSetup>(
         await utils.callTool("agent_manage", {
           action: "setup_fields",
           projectId: productProjectId,
@@ -1213,10 +1422,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should register the worker, the reviewer and the PM agent for the product scenarios",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
+      if (!utils) return;
 
       productWorkerId = await registerAgent(utils, `e2e-product-worker-${runId}`, "engineer", [
         "typescript",
@@ -1240,14 +1446,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should run the worker loop: checkout, context, heartbeat, work product, review, approve",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId || !productWorkerId || !productReviewerId) {
-        console.log("Skipping: missing setup state");
-        return;
-      }
+      if (!utils || !productProjectId || !productWorkerId || !productReviewerId) return;
 
       const task = await createIssueInProject(
         utils,
@@ -1257,21 +1456,19 @@ describe("Agent Orchestration Tools E2E", () => {
       );
 
       // 1. The worker claims the only open task in the project.
-      const checkout = data(
-        await utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: productWorkerId,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        })
+      await claim(
+        utils,
+        { agentId: productWorkerId, projectId: productProjectId, strategy: "highest_priority" },
+        task.number
       );
-      expect(checkout.success).toBe(true);
-      expect(checkout.issueNumber).toBe(task.number);
       productWorkerTaskNumber = task.number;
 
       // 2. The worker gets the enriched context of the task it claimed.
-      const context = data<TaskContext>(
-        await utils.callTool("agent_work", { action: "get_task_context", issueNumber: task.number })
+      const context = ok<TaskContext>(
+        await utils.callTool("agent_work", {
+          action: "get_task_context",
+          taskId: String(task.number),
+        })
       );
       expect(context.issue.number).toBe(task.number);
       expect(context.issue.title).toContain("E2E Product Worker Task");
@@ -1279,7 +1476,7 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(context.branchSuggestion).toBeTruthy();
 
       // 3. The worker reports liveness while it works.
-      const heartbeat = data(
+      ok(
         await utils.callTool("agent_work", {
           action: "heartbeat",
           agentId: productWorkerId,
@@ -1289,15 +1486,13 @@ describe("Agent Orchestration Tools E2E", () => {
           progressSummary: "Halfway through the product worker task",
         })
       );
-      expect(heartbeat.success).toBe(true);
 
       // 4. The worker submits the work product.
-      const product = data(
+      const product = ok<{ id: string; agentId: string; taskId: string }>(
         await utils.callTool("agent_manage", {
           action: "submit_work_product",
           agentId: productWorkerId,
           taskId: String(task.number),
-          issueNumber: task.number,
           branch: `agent/${task.number}-product-worker`,
           commitShas: [],
           filesChanged: ["src/product-worker.ts"],
@@ -1312,30 +1507,17 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(product.taskId).toBe(String(task.number));
 
       // 5. The worker hands the task over for review.
-      const submitted = data(
-        await utils.callTool("agent_work", {
-          action: "submit_for_review",
-          agentId: productWorkerId,
-          taskId: String(task.number),
-          summary: "Ready for review",
-        })
-      );
-      expect(submitted.success).toBe(true);
+      await submitForReview(utils, productWorkerId, task.number);
 
       // 6. The reviewer claims it from the REVIEW QUEUE — not from the open pool.
-      const reviewCheckout = data(
-        await utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: productReviewerId,
-          projectId: productProjectId,
-          reviewQueue: true,
-        })
+      await claim(
+        utils,
+        { agentId: productReviewerId, projectId: productProjectId, reviewQueue: true },
+        task.number
       );
-      expect(reviewCheckout.success).toBe(true);
-      expect(reviewCheckout.issueNumber).toBe(task.number);
 
       // 7. The reviewer approves it.
-      const approved = data(
+      const approved = ok<{ releasedAgentIds: string[] }>(
         await utils.callTool("agent_work", {
           action: "approve_task",
           reviewerId: productReviewerId,
@@ -1343,7 +1525,7 @@ describe("Agent Orchestration Tools E2E", () => {
           summary: "LGTM — product lifecycle verified",
         })
       );
-      expect(approved.success).toBe(true);
+      expect(approved.releasedAgentIds).toContain(productWorkerId);
 
       // ── The end state in GitHub ──────────────────────────────────────
 
@@ -1358,13 +1540,10 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(fields?.agent_claimed_by).toBeUndefined();
 
       // Both agents are idle and hold no task.
-      const agents = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-      const worker = agents.agents.find((a: { id: string }) => a.id === productWorkerId);
-      const reviewer = agents.agents.find((a: { id: string }) => a.id === productReviewerId);
-      expect(worker).toBeDefined();
+      const worker = await registryEntry(utils, productWorkerId);
+      const reviewer = await registryEntry(utils, productReviewerId);
       expect(worker?.status).toBe("idle");
       expect(worker?.currentTaskId).toBeUndefined();
-      expect(reviewer).toBeDefined();
       expect(reviewer?.status).toBe("idle");
       expect(reviewer?.currentTaskId).toBeUndefined();
 
@@ -1377,7 +1556,7 @@ describe("Agent Orchestration Tools E2E", () => {
       );
       expect(comments.some((c) => c.body.includes("## Agent Work Approved"))).toBe(true);
     },
-    120000
+    180000
   );
 
   // ── (h) Work products ─────────────────────────────────────────────
@@ -1385,14 +1564,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should ignore a malformed work-product comment and return the valid one",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productWorkerId || !productWorkerTaskNumber) {
-        console.log("Skipping: missing setup state");
-        return;
-      }
+      if (!utils || !productWorkerId || !productWorkerTaskNumber) return;
 
       // A comment that carries the work-product marker but is not valid JSON.
       // It is posted AFTER the real work product, so a parser that does not
@@ -1403,7 +1575,7 @@ describe("Agent Orchestration Tools E2E", () => {
         body: "<!-- agent-work-product: {this is not valid json -->",
       });
 
-      const validation = data<{
+      const validation = ok<{
         valid: boolean;
         findings: string[];
         recommendation: string;
@@ -1411,7 +1583,6 @@ describe("Agent Orchestration Tools E2E", () => {
       }>(
         await utils.callTool("agent_work", {
           action: "validate_work_product",
-          agentId: productWorkerId,
           taskId: String(productWorkerTaskNumber),
         })
       );
@@ -1428,14 +1599,9 @@ describe("Agent Orchestration Tools E2E", () => {
   // ── (b) The rejection path ─────────────────────────────────────────
 
   fullIt(
-    "should return a rejected task to the pool with feedback, and make it claimable again",
+    "should hold a rejected task for its author with the feedback, and let nobody else take it",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId || !productWorkerId || !productReviewerId || !productPmId) {
-        console.log("Skipping: missing setup state");
+      if (!utils || !productProjectId || !productWorkerId || !productReviewerId || !productPmId) {
         return;
       }
 
@@ -1445,111 +1611,86 @@ describe("Agent Orchestration Tools E2E", () => {
         `E2E Product Rejected Task ${runId}`,
         "Task that will be rejected during review.\n\n## Acceptance Criteria\n- The edge case is covered"
       );
+      const pool = { projectId: productProjectId, strategy: "highest_priority" };
 
-      const checkout = data(
-        await utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: productWorkerId,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        })
+      await claim(utils, { agentId: productWorkerId, ...pool }, task.number);
+      await submitWorkProduct(utils, productWorkerId, task.number, 0);
+      await submitForReview(utils, productWorkerId, task.number);
+      await claim(
+        utils,
+        { agentId: productReviewerId, projectId: productProjectId, reviewQueue: true },
+        task.number
       );
-      expect(checkout.success).toBe(true);
-      expect(checkout.issueNumber).toBe(task.number);
 
-      await utils.callTool("agent_manage", {
-        action: "submit_work_product",
-        agentId: productWorkerId,
-        taskId: String(task.number),
-        issueNumber: task.number,
-        filesChanged: ["src/rejected.ts"],
-        testsPassed: 1,
-        testsFailed: 0,
-        testsTotal: 1,
-        summary: "First attempt at the rejected task",
-      });
-
-      const submitted = data(
-        await utils.callTool("agent_work", {
-          action: "submit_for_review",
-          agentId: productWorkerId,
-          taskId: String(task.number),
-          summary: "Please review",
-        })
-      );
-      expect(submitted.success).toBe(true);
-
-      const reviewCheckout = data(
-        await utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: productReviewerId,
-          projectId: productProjectId,
-          reviewQueue: true,
-        })
-      );
-      expect(reviewCheckout.success).toBe(true);
-      expect(reviewCheckout.issueNumber).toBe(task.number);
-
-      const rejected = data(
+      const feedback = "Please add a regression test for the empty-input edge case";
+      const rejected = ok<{ releasedAgentIds: string[]; reservedUntil: string }>(
         await utils.callTool("agent_work", {
           action: "reject_task",
           reviewerId: productReviewerId,
           taskId: String(task.number),
-          feedback: "Please add a regression test for the empty-input edge case",
+          feedback,
         })
       );
-      expect(rejected.success).toBe(true);
+      expect(rejected.releasedAgentIds).toContain(productWorkerId);
+      expect(Date.parse(rejected.reservedUntil)).toBeGreaterThan(Date.now());
 
       // The issue is NOT closed — the work is still owed.
-      const issue = await utils.getIssue(task.id);
-      expect(issue?.status).toBe("active");
+      expect((await utils.getIssue(task.id))?.status).toBe("active");
 
-      // The claim is cleared and the task is back in the unclaimed pool.
+      // The claim is cleared and the task is back on the board.
       const fields = await utils.getProjectItemFieldValues(productProjectId, task.id);
       expect(fields?.agent_status).toBe("unclaimed");
       expect(fields?.agent_claimed_by).toBeUndefined();
 
-      // The feedback is on the issue for the next agent to read.
+      // The feedback is on the issue for the author to read.
       const comments = await utils.listIssueComments(task.number);
       const rejection = comments.find((c) => c.body.includes("## Agent Work Rejected"));
-      expect(rejection).toBeDefined();
-      expect(rejection?.body).toContain(
-        "Please add a regression test for the empty-input edge case"
-      );
+      expect(rejection?.body).toContain(feedback);
 
       // Both agents were released.
-      const agents = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-      const worker = agents.agents.find((a: { id: string }) => a.id === productWorkerId);
-      const reviewer = agents.agents.find((a: { id: string }) => a.id === productReviewerId);
-      expect(worker?.currentTaskId).toBeUndefined();
-      expect(reviewer?.currentTaskId).toBeUndefined();
+      expect((await registryEntry(utils, productWorkerId))?.currentTaskId).toBeUndefined();
+      expect((await registryEntry(utils, productReviewerId))?.currentTaskId).toBeUndefined();
 
-      // And the task is claimable again — by a different agent.
-      const reClaim = data(
+      // The task is held for its author: nobody else is offered it.
+      refused(
         await utils.callTool("agent_work", {
           action: "checkout_task",
           agentId: productPmId,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        })
+          ...pool,
+        }),
+        "NO_TASK_AVAILABLE"
       );
-      expect(reClaim.success).toBe(true);
-      expect(reClaim.issueNumber).toBe(task.number);
 
-      // Close the task so the next scenario starts from a clean pool.
-      const completed = data(
+      // The author takes it back by number; the feedback comes with the claim.
+      const rework = await claim(
+        utils,
+        { agentId: productWorkerId, projectId: productProjectId, issueNumber: task.number },
+        task.number
+      );
+      expect(rework.reworkFeedback?.body).toContain(feedback);
+      expect((await registryEntry(utils, productWorkerId))?.currentTaskId).toBe(
+        String(task.number)
+      );
+
+      // Rework done: the second submission is approved and the task closes.
+      await submitWorkProduct(utils, productWorkerId, task.number, 0);
+      await submitForReview(utils, productWorkerId, task.number);
+      await claim(
+        utils,
+        { agentId: productReviewerId, projectId: productProjectId, reviewQueue: true },
+        task.number
+      );
+      ok(
         await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: productPmId,
+          action: "approve_task",
+          reviewerId: productReviewerId,
           taskId: String(task.number),
-          summary: "Re-did the task with the requested regression test",
-          closeIssue: true,
-          autoCheckoutNext: false,
+          summary: "The regression test is there",
         })
       );
-      expect(completed.success).toBe(true);
+      expect((await utils.getIssue(task.id))?.status).toBe("closed");
     },
-    120000
+    240000
   );
 
   // ── (c) Crash recovery ─────────────────────────────────────────────
@@ -1557,14 +1698,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should reclaim the task of an agent that stopped heart-beating and let another agent claim it",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId) {
-        console.log("Skipping: no product project created");
-        return;
-      }
+      if (!utils || !productProjectId) return;
 
       const crashAgentId = await registerAgent(utils, `e2e-product-crash-${runId}`, "engineer", [
         "typescript",
@@ -1580,71 +1714,56 @@ describe("Agent Orchestration Tools E2E", () => {
         `E2E Product Crash Task ${runId}`,
         "Task whose owner crashes mid-flight."
       );
-
-      const checkout = data(
-        await utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: crashAgentId,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        })
+      await claim(
+        utils,
+        { agentId: crashAgentId, projectId: productProjectId, strategy: "highest_priority" },
+        task.number
       );
-      expect(checkout.success).toBe(true);
-      expect(checkout.issueNumber).toBe(task.number);
 
       // The agent now "crashes": it never heart-beats again.
       vi.useRealTimers();
       await new Promise((resolve) => setTimeout(resolve, 2500));
       vi.useFakeTimers();
 
-      const reclaimed = data<Reclaimed>(
-        await utils.callTool("agent_manage", { action: "reclaim_stale", staleAfterMinutes: 0.01 })
+      const reclaimed = ok<Reclaimed>(
+        await utils.callTool("agent_manage", {
+          action: "reclaim_stale",
+          staleAfterMinutes: 0.01,
+          agentIds: [crashAgentId],
+        })
       );
-      expect(reclaimed.reclaimed).toBeGreaterThanOrEqual(1);
-
-      const hit = (reclaimed.details ?? []).find(
-        (d: { agentId: string; taskId: string }) =>
-          d.agentId === crashAgentId && d.taskId === String(task.number)
-      );
-      expect(hit).toBeDefined();
+      expect(reclaimed.reclaimed).toBe(1);
+      const hit = (reclaimed.details ?? []).find((d) => d.agentId === crashAgentId);
+      expect(hit?.taskId).toBe(String(task.number));
 
       // The crashed agent is offline and no longer holds the task.
-      const agents = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-      const crashed = agents.agents.find((a: { id: string }) => a.id === crashAgentId);
-      expect(crashed).toBeDefined();
+      const crashed = await registryEntry(utils, crashAgentId);
       expect(crashed?.status).toBe("offline");
       expect(crashed?.currentTaskId).toBeUndefined();
 
-      // The task is back in the unclaimed pool.
+      // The task is back in the unclaimed pool, and the reclaim is on the issue.
       const fields = await utils.getProjectItemFieldValues(productProjectId, task.id);
       expect(fields?.agent_status).toBe("unclaimed");
       expect(fields?.agent_claimed_by).toBeUndefined();
 
       // Another agent can pick it up.
-      const rescue = data(
-        await utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: rescueAgentId,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        })
+      await claim(
+        utils,
+        { agentId: rescueAgentId, projectId: productProjectId, strategy: "highest_priority" },
+        task.number
       );
-      expect(rescue.success).toBe(true);
-      expect(rescue.issueNumber).toBe(task.number);
 
-      const completed = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: rescueAgentId,
-          taskId: String(task.number),
-          summary: "Finished the task the crashed agent abandoned",
-          closeIssue: true,
-          autoCheckoutNext: false,
-        })
+      // A lone agent finishes it with the review gate off: complete_task closes the issue.
+      await completeWithoutReview(
+        utils,
+        rescueAgentId,
+        task.number,
+        "Finished the task the crashed agent abandoned"
       );
-      expect(completed.success).toBe(true);
+      expect((await utils.getIssue(task.id))?.status).toBe("closed");
+      expect((await registryEntry(utils, rescueAgentId))?.currentTaskId).toBeUndefined();
     },
-    120000
+    180000
   );
 
   // ── (e) PM flow ────────────────────────────────────────────────────
@@ -1652,14 +1771,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should let the PM assign a specific issue to a specific agent",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId || !productPmId) {
-        console.log("Skipping: missing setup state");
-        return;
-      }
+      if (!utils || !productProjectId || !productPmId || !productWorkerId) return;
 
       const task = await createIssueInProject(
         utils,
@@ -1668,15 +1780,14 @@ describe("Agent Orchestration Tools E2E", () => {
         "Task the PM hands to a named agent."
       );
 
-      const assigned = data(
+      const assigned = ok<{ issueNumber: number }>(
         await utils.callTool("agent_manage", {
           action: "assign_task",
           agentId: productPmId,
           projectId: productProjectId,
-          issueNumber: task.number,
+          taskId: String(task.number),
         })
       );
-      expect(assigned.success).toBe(true);
       expect(assigned.issueNumber).toBe(task.number);
 
       // The durable claim names the agent the PM picked.
@@ -1685,38 +1796,32 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(fields?.agent_status).toBe("in_progress");
 
       // The registry agrees.
-      const agents = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-      const pm = agents.agents.find((a: { id: string }) => a.id === productPmId);
+      const pm = await registryEntry(utils, productPmId);
       expect(pm?.currentTaskId).toBe(String(task.number));
       expect(pm?.status).toBe("working");
 
-      // Hand the task back so the next scenario starts from a clean pool.
-      const completed = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: productPmId,
+      // A claimed task is not assignable to a second agent.
+      refused(
+        await utils.callTool("agent_manage", {
+          action: "assign_task",
+          agentId: productWorkerId,
+          projectId: productProjectId,
           taskId: String(task.number),
-          summary: "PM-assigned task delivered",
-          closeIssue: true,
-          autoCheckoutNext: false,
-        })
+        }),
+        "TASK_NOT_CLAIMABLE"
       );
-      expect(completed.success).toBe(true);
+      expect((await registryEntry(utils, productWorkerId))?.currentTaskId).toBeUndefined();
+
+      // Hand the task back so the next scenario starts from a clean pool.
+      await completeWithoutReview(utils, productPmId, task.number, "PM-assigned task delivered");
     },
-    90000
+    120000
   );
 
   fullIt(
     "should let smart_assign distribute open work to an idle capable agent",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId || !productPmId) {
-        console.log("Skipping: missing setup state");
-        return;
-      }
+      if (!utils || !productProjectId || !productPmId) return;
 
       const task = await createIssueInProject(
         utils,
@@ -1725,8 +1830,7 @@ describe("Agent Orchestration Tools E2E", () => {
         "Open work for the capability-aware assignment."
       );
 
-      const smart = data<{
-        success: boolean;
+      const smart = ok<{
         totalAssigned: number;
         assignments?: Array<{ issueNumber: number; agentId: string }>;
       }>(
@@ -1737,13 +1841,8 @@ describe("Agent Orchestration Tools E2E", () => {
         })
       );
 
-      expect(smart.success).toBe(true);
       expect(smart.totalAssigned).toBeGreaterThanOrEqual(1);
-
-      const assignment = (smart.assignments ?? []).find(
-        (a: { issueNumber: number }) => a.issueNumber === task.number
-      );
-      expect(assignment).toBeDefined();
+      const assignment = (smart.assignments ?? []).find((a) => a.issueNumber === task.number);
       expect(assignment?.agentId).toBe(productPmId);
 
       // The assignment is durable in the project, not just in the response.
@@ -1751,30 +1850,26 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(fields?.agent_claimed_by).toBe(productPmId);
       expect(fields?.agent_status).toBe("in_progress");
 
-      // And the swarm dashboard reports the ownership.
-      const swarm = data<{
-        agents: Array<AgentRecord & { currentTask?: { id?: string; title?: string } | null }>;
-      }>(await utils.callTool("agent_manage", { action: "get_swarm_status" }));
-      const entry = swarm.agents.find((a: { id: string }) => a.id === productPmId);
-      expect(entry).toBeDefined();
-      expect(entry?.status).toBe("working");
-      expect(entry?.currentTask).not.toBeNull();
-      expect(entry?.currentTask?.id).toBe(String(task.number));
-      expect(entry?.currentTask?.title).toContain("E2E Product Smart Assign typescript Task");
-
-      const completed = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: productPmId,
-          taskId: String(task.number),
-          summary: "Smart-assigned task delivered",
-          closeIssue: true,
-          autoCheckoutNext: false,
+      // And the swarm dashboard reports the ownership: every agent is in exactly one health
+      // state, and the PM is working on the task it was given.
+      const swarm = ok<Swarm>(
+        await utils.callTool("agent_manage", {
+          action: "get_swarm_status",
+          view: "detail",
+          limit: 100,
         })
       );
-      expect(completed.success).toBe(true);
+      const entry = swarm.agents.items.find((a) => a.id === productPmId);
+      expect(entry?.status).toBe("working");
+      expect(entry?.health).toBe("working");
+      expect(entry?.currentTask?.id).toBe(String(task.number));
+      expect(entry?.currentTask?.title).toContain("E2E Product Smart Assign typescript Task");
+      const states = ["exhausted", "stale", "blocked", "working", "idle", "offline"] as const;
+      expect(states.reduce((sum, state) => sum + Number(swarm[state]), 0)).toBe(swarm.totalAgents);
+
+      await completeWithoutReview(utils, productPmId, task.number, "Smart-assigned task delivered");
     },
-    90000
+    120000
   );
 
   // ── (f) Concurrency ────────────────────────────────────────────────
@@ -1782,14 +1877,7 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should never let two agents own the same task when they check out at the same time",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId) {
-        console.log("Skipping: no product project created");
-        return;
-      }
+      if (!utils || !productProjectId) return;
 
       const racerA = await registerAgent(utils, `e2e-product-race-a-${runId}`, "engineer", [
         "typescript",
@@ -1810,26 +1898,24 @@ describe("Agent Orchestration Tools E2E", () => {
       );
 
       // Two agents claim the same task at the same time.
-      const [resultA, resultB] = await Promise.all([
-        utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: racerA,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        }),
-        utils.callTool("agent_work", {
-          action: "checkout_task",
-          agentId: racerB,
-          projectId: productProjectId,
-          strategy: "highest_priority",
-        }),
-      ]);
+      const [resultA, resultB] = await Promise.all(
+        [racerA, racerB].map((agentId) =>
+          utils?.callTool("agent_work", {
+            action: "checkout_task",
+            agentId,
+            projectId: productProjectId,
+            strategy: "highest_priority",
+          })
+        )
+      );
+      const outcomes = [outcomeOf(resultA), outcomeOf(resultB)];
+      const winners = outcomes.filter((o) => o.ok);
 
-      const outcomes = [data(resultA), data(resultB)];
-      const winners = outcomes.filter((o) => o.success === true);
-
-      // At least one of them must have won the task.
+      // At least one of them must have won the task; a loser is refused with a typed code.
       expect(winners.length).toBeGreaterThanOrEqual(1);
+      for (const loser of outcomes.filter((o) => !o.ok)) {
+        expect(["CLAIM_CONFLICT", "NO_TASK_AVAILABLE"]).toContain(loser.code);
+      }
 
       // The task has exactly ONE durable owner: `agent_claimed_by` is a
       // single-value field, so the project can never record two owners.
@@ -1840,18 +1926,18 @@ describe("Agent Orchestration Tools E2E", () => {
 
       // The recorded owner is the racer that won the claim.
       const ownerOutcome = owner === racerA ? outcomes[0] : outcomes[1];
-      expect(ownerOutcome.success).toBe(true);
+      expect(ownerOutcome.ok).toBe(true);
 
       // And the pool agrees: a third agent cannot take the same task.
-      const third = data(
+      refused(
         await utils.callTool("agent_work", {
           action: "checkout_task",
           agentId: bystander,
           projectId: productProjectId,
           strategy: "highest_priority",
-        })
+        }),
+        "NO_TASK_AVAILABLE"
       );
-      expect(third.success).toBe(false);
 
       // Whichever racer won, the task is registered against the agent that
       // owns the durable claim. (The project claim is a non-atomic
@@ -1859,12 +1945,11 @@ describe("Agent Orchestration Tools E2E", () => {
       // checkouts verify their own write, the registry — whose own writes are
       // sha-CAS guarded — can briefly list two holders; the PROJECT always
       // holds exactly one.)
-      const agents = data<AgentList>(await utils.callTool("agent_manage", { action: "list" }));
-      const holders = agents.agents.filter(
-        (a: { currentTaskId?: string }) => a.currentTaskId === String(task.number)
+      const holders = (await listAgents(utils)).filter(
+        (a) => a.currentTaskId === String(task.number)
       );
       expect(holders.length).toBeGreaterThanOrEqual(1);
-      expect(holders.map((a: { id: string }) => a.id)).toContain(owner);
+      expect(holders.map((a) => a.id)).toContain(owner);
 
       // Release the task again so the next scenario starts from a clean pool.
       for (const holder of holders) {
@@ -1874,13 +1959,9 @@ describe("Agent Orchestration Tools E2E", () => {
           taskId: String(task.number),
         });
       }
-      await utils.callOutcomeData("manage_issues", {
-        action: "update",
-        issueId: task.id,
-        status: "closed",
-      });
+      await closeIssue(utils, task.id);
     },
-    90000
+    120000
   );
 
   // ── (d) Budget hard stop ───────────────────────────────────────────
@@ -1888,19 +1969,11 @@ describe("Agent Orchestration Tools E2E", () => {
   fullIt(
     "should refuse to check out more work once the hard-stop budget is exhausted",
     async () => {
-      if (!utils) {
-        console.log("Skipping: utils not initialized (missing credentials)");
-        return;
-      }
-      if (!productProjectId) {
-        console.log("Skipping: no product project created");
-        return;
-      }
+      if (!utils || !productProjectId) return;
 
       const budgetAgentId = await registerAgent(utils, `e2e-product-budget-${runId}`, "engineer", [
         "typescript",
       ]);
-      registeredAgentIds.push(budgetAgentId);
 
       const task = await createIssueInProject(
         utils,
@@ -1909,7 +1982,7 @@ describe("Agent Orchestration Tools E2E", () => {
         "Task an agent with an exhausted budget must not get."
       );
 
-      const budget = data(
+      const budget = ok<{ totalTokens: number }>(
         await utils.callTool("agent_manage", {
           action: "set_budget",
           agentId: budgetAgentId,
@@ -1920,7 +1993,7 @@ describe("Agent Orchestration Tools E2E", () => {
       );
       expect(budget.totalTokens).toBe(1000);
 
-      const exhausted = data(
+      const exhausted = ok<{ isExhausted: boolean }>(
         await utils.callTool("agent_manage", {
           action: "record_usage",
           agentId: budgetAgentId,
@@ -1929,30 +2002,34 @@ describe("Agent Orchestration Tools E2E", () => {
       );
       expect(exhausted.isExhausted).toBe(true);
 
-      const checkout = data(
+      const refusal = refused(
         await utils.callTool("agent_work", {
           action: "checkout_task",
           agentId: budgetAgentId,
           projectId: productProjectId,
           strategy: "highest_priority",
-        })
+        }),
+        "BUDGET_EXHAUSTED"
       );
-      expect(checkout.success).toBe(false);
-      expect(checkout.message ?? "").toMatch(/budget|exhaust/i);
+      expect((refusal.data as { message: string }).message).toMatch(/budget|exhaust/i);
 
       // No claim was written for the refused checkout.
       const fields = await utils.getProjectItemFieldValues(productProjectId, task.id);
       expect(fields?.agent_claimed_by).toBeUndefined();
       expect(fields?.agent_status).not.toBe("in_progress");
 
-      // Close the task so the repository is left tidy.
-      await utils.callOutcomeData("manage_issues", {
-        action: "update",
-        issueId: task.id,
-        status: "closed",
-      });
+      // Close the task and remove the agent (after raising its budget) so the repository is left tidy.
+      await closeIssue(utils, task.id);
+      ok(
+        await utils.callTool("agent_manage", {
+          action: "set_budget",
+          agentId: budgetAgentId,
+          totalTokens: 1000000,
+        })
+      );
+      ok(await utils.callTool("agent_manage", { action: "deregister", agentId: budgetAgentId }));
     },
-    90000
+    120000
   );
 
   // ────────────────────────────────────────────────────────────────────────
@@ -1989,13 +2066,11 @@ describe("Agent Orchestration Tools E2E", () => {
         "Task whose owner stops heart-beating."
       );
 
-      const claim = await checkoutTask(utils, {
-        agentId: staleOwnerId,
-        projectId: rebalanceProjectId,
-        strategy: "oldest_first",
-      });
-      expect(claim.success).toBe(true);
-      expect(claim.issueNumber).toBe(task.number);
+      await claim(
+        utils,
+        { agentId: staleOwnerId, projectId: rebalanceProjectId, strategy: "oldest_first" },
+        task.number
+      );
 
       let fields = await utils.getProjectItemFieldValues(rebalanceProjectId, task.id);
       expect(fields?.agent_claimed_by).toBe(staleOwnerId);
@@ -2005,7 +2080,7 @@ describe("Agent Orchestration Tools E2E", () => {
       await new Promise((resolve) => setTimeout(resolve, 2500));
       vi.useFakeTimers();
 
-      const rebalanced = data<{
+      const rebalanced = ok<{
         reclaimed: number;
         reclaimedTasks?: StaleDetail[];
         assigned: number;
@@ -2047,17 +2122,7 @@ describe("Agent Orchestration Tools E2E", () => {
       const comments = await utils.listIssueComments(task.number);
       expect(comments.some((c) => c.body.includes("## Agent Task Auto-Reclaimed"))).toBe(true);
 
-      const completed = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: idleAgentId,
-          taskId: String(task.number),
-          summary: "Finished the rebalanced task",
-          closeIssue: true,
-          autoCheckoutNext: false,
-        })
-      );
-      expect(completed.success).toBe(true);
+      await completeWithoutReview(utils, idleAgentId, task.number, "Finished the rebalanced task");
     },
     240000
   );
@@ -2094,37 +2159,22 @@ describe("Agent Orchestration Tools E2E", () => {
 
       // Each worker claims one task, submits a work product and hands it over
       // for review.
-      const firstClaim = await checkoutTask(utils, {
-        agentId: passingWorkerId,
-        projectId: convergeProjectId,
-        strategy: "oldest_first",
-      });
-      expect(firstClaim.issueNumber).toBe(passing.number);
-      const secondClaim = await checkoutTask(utils, {
-        agentId: failingWorkerId,
-        projectId: convergeProjectId,
-        strategy: "oldest_first",
-      });
-      expect(secondClaim.issueNumber).toBe(failing.number);
-
-      await submitWorkProduct(utils, passingWorkerId, passing.number, 0);
-      await submitWorkProduct(utils, failingWorkerId, failing.number, 1);
       for (const [agentId, issueNumber] of [
         [passingWorkerId, passing.number],
         [failingWorkerId, failing.number],
       ] as const) {
-        const submitted = data(
-          await utils.callTool("agent_work", {
-            action: "submit_for_review",
-            agentId,
-            taskId: String(issueNumber),
-            summary: "Ready for review",
-          })
+        await claim(
+          utils,
+          { agentId, projectId: convergeProjectId, strategy: "oldest_first" },
+          issueNumber
         );
-        expect(submitted.success).toBe(true);
       }
+      await submitWorkProduct(utils, passingWorkerId, passing.number, 0);
+      await submitWorkProduct(utils, failingWorkerId, failing.number, 1);
+      await submitForReview(utils, passingWorkerId, passing.number);
+      await submitForReview(utils, failingWorkerId, failing.number);
 
-      const report = data<ConvergeReport>(
+      const report = ok<ConvergeReport>(
         await utils.callTool("agent_manage", {
           action: "converge_project",
           projectId: convergeProjectId,
@@ -2217,29 +2267,23 @@ describe("Agent Orchestration Tools E2E", () => {
         "Task whose submission has a failing test."
       );
 
-      expect(
-        (
-          await checkoutTask(utils, {
-            agentId: passingWorkerId,
-            projectId: fallbackProjectId,
-            strategy: "oldest_first",
-          })
-        ).issueNumber
-      ).toBe(passing.number);
-      expect(
-        (
-          await checkoutTask(utils, {
-            agentId: failingWorkerId,
-            projectId: fallbackProjectId,
-            strategy: "oldest_first",
-          })
-        ).issueNumber
-      ).toBe(failing.number);
+      await claim(
+        utils,
+        { agentId: passingWorkerId, projectId: fallbackProjectId, strategy: "oldest_first" },
+        passing.number
+      );
+      await claim(
+        utils,
+        { agentId: failingWorkerId, projectId: fallbackProjectId, strategy: "oldest_first" },
+        failing.number
+      );
 
       await submitWorkProduct(utils, passingWorkerId, passing.number, 0);
       await submitWorkProduct(utils, failingWorkerId, failing.number, 1);
+      await submitForReview(utils, passingWorkerId, passing.number);
+      await submitForReview(utils, failingWorkerId, failing.number);
 
-      const report = data<ConvergeReport>(
+      const report = ok<ConvergeReport>(
         await utils.callTool("agent_manage", {
           action: "converge_project",
           projectId: fallbackProjectId,
@@ -2318,19 +2362,16 @@ describe("Agent Orchestration Tools E2E", () => {
         "Task nobody has worked on yet."
       );
 
-      expect(
-        (
-          await checkoutTask(utils, {
-            agentId: workerId,
-            projectId: doneProjectId,
-            strategy: "oldest_first",
-          })
-        ).issueNumber
-      ).toBe(delivered.number);
+      await claim(
+        utils,
+        { agentId: workerId, projectId: doneProjectId, strategy: "oldest_first" },
+        delivered.number
+      );
       await submitWorkProduct(utils, workerId, delivered.number, 0);
+      await submitForReview(utils, workerId, delivered.number);
 
       // Iteration 1: not done; one passing task to settle, one to assign.
-      const first = data<{ done: boolean; progress: unknown; nextActions: string[] }>(
+      const first = ok<{ done: boolean; progress: unknown; nextActions: string[] }>(
         await utils.callTool("agent_manage", {
           action: "converge_until_done",
           projectId: doneProjectId,
@@ -2344,15 +2385,16 @@ describe("Agent Orchestration Tools E2E", () => {
         closed: 0,
         open: 2,
         withWorkProduct: 1,
-        withoutWorkProduct: 1,
         passing: 1,
         failing: 0,
+        unclaimed: 1,
+        inProgress: 0,
       });
       expect(first.nextActions.join("\n")).toMatch(/converge_project/);
       expect(first.nextActions.join("\n")).toMatch(/smart_assign/);
 
       // Execute the suggested action: settle the passing task.
-      const report = data<ConvergeReport>(
+      const report = ok<ConvergeReport>(
         await utils.callTool("agent_manage", {
           action: "converge_project",
           projectId: doneProjectId,
@@ -2363,7 +2405,7 @@ describe("Agent Orchestration Tools E2E", () => {
       expect((await utils.getIssue(delivered.id))?.status).toBe("closed");
 
       // Iteration 2: one task left, nobody started it.
-      const second = data(
+      const second = ok(
         await utils.callTool("agent_manage", {
           action: "converge_until_done",
           projectId: doneProjectId,
@@ -2376,30 +2418,20 @@ describe("Agent Orchestration Tools E2E", () => {
         total: 2,
         closed: 1,
         open: 1,
-        withoutWorkProduct: 1,
+        withWorkProduct: 0,
+        unclaimed: 1,
       });
 
       // The remaining task is worked and closed by the (now idle) worker.
-      const claim = await checkoutTask(utils, {
-        agentId: workerId,
-        projectId: doneProjectId,
-        strategy: "oldest_first",
-      });
-      expect(claim.issueNumber).toBe(pending.number);
-      const completed = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: workerId,
-          taskId: String(pending.number),
-          summary: "Finished the last task",
-          closeIssue: true,
-          autoCheckoutNext: false,
-        })
+      await claim(
+        utils,
+        { agentId: workerId, projectId: doneProjectId, strategy: "oldest_first" },
+        pending.number
       );
-      expect(completed.success).toBe(true);
+      await completeWithoutReview(utils, workerId, pending.number, "Finished the last task");
 
       // Iteration 3: converged.
-      const third = data(
+      const third = ok(
         await utils.callTool("agent_manage", {
           action: "converge_until_done",
           projectId: doneProjectId,
@@ -2412,7 +2444,7 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(third.closedCount).toBe(2);
 
       // A runaway loop is cut off by maxIterations.
-      const capped = data(
+      const capped = ok(
         await utils.callTool("agent_manage", {
           action: "converge_until_done",
           projectId: doneProjectId,
@@ -2479,63 +2511,60 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(blockedBy[0].state).toMatch(/open/i);
 
       // While A is open, B is never handed out: the first agent gets A.
-      const first = await checkoutTask(utils, {
-        agentId: firstAgentId,
-        projectId: blockerProjectId,
-        strategy: "oldest_first",
-        skipBlocked: true,
-      });
-      expect(first.success).toBe(true);
-      expect(first.issueNumber).toBe(blocker.number);
+      await claim(
+        utils,
+        {
+          agentId: firstAgentId,
+          projectId: blockerProjectId,
+          strategy: "oldest_first",
+          skipBlocked: true,
+        },
+        blocker.number
+      );
 
       // A is claimed, B is blocked: nothing is left for the second agent.
-      const none = await checkoutTask(utils, {
-        agentId: secondAgentId,
-        projectId: blockerProjectId,
-        strategy: "oldest_first",
-        skipBlocked: true,
-      });
-      expect(none.success).toBe(false);
+      refused(
+        await utils.callTool("agent_work", {
+          action: "checkout_task",
+          agentId: secondAgentId,
+          projectId: blockerProjectId,
+          strategy: "oldest_first",
+          skipBlocked: true,
+        }),
+        "NO_TASK_AVAILABLE"
+      );
       const untouched = await utils.getProjectItemFieldValues(blockerProjectId, blocked.id);
       expect(untouched?.agent_claimed_by).toBeUndefined();
       expect(untouched?.agent_status).not.toBe("in_progress");
 
       // Closing A releases B.
-      const completed = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: firstAgentId,
-          taskId: String(blocker.number),
-          summary: "Finished the blocking task",
-          closeIssue: true,
-          autoCheckoutNext: false,
-        })
+      await completeWithoutReview(
+        utils,
+        firstAgentId,
+        blocker.number,
+        "Finished the blocking task"
       );
-      expect(completed.success).toBe(true);
       expect((await utils.getIssue(blocker.id))?.status).toBe("closed");
 
-      const released = await checkoutTask(utils, {
-        agentId: secondAgentId,
-        projectId: blockerProjectId,
-        strategy: "oldest_first",
-        skipBlocked: true,
-      });
-      expect(released.success).toBe(true);
-      expect(released.issueNumber).toBe(blocked.number);
+      await claim(
+        utils,
+        {
+          agentId: secondAgentId,
+          projectId: blockerProjectId,
+          strategy: "oldest_first",
+          skipBlocked: true,
+        },
+        blocked.number
+      );
       const claimed = await utils.getProjectItemFieldValues(blockerProjectId, blocked.id);
       expect(claimed?.agent_claimed_by).toBe(secondAgentId);
 
-      const finished = data(
-        await utils.callTool("agent_work", {
-          action: "complete_task",
-          agentId: secondAgentId,
-          taskId: String(blocked.number),
-          summary: "Finished the formerly blocked task",
-          closeIssue: true,
-          autoCheckoutNext: false,
-        })
+      await completeWithoutReview(
+        utils,
+        secondAgentId,
+        blocked.number,
+        "Finished the formerly blocked task"
       );
-      expect(finished.success).toBe(true);
 
       // ── remove_blocker round trip ──
       // D blocks C and C is older: with the edge, skipBlocked skips C; after
@@ -2568,13 +2597,16 @@ describe("Agent Orchestration Tools E2E", () => {
         roundTripBlocker.number,
       ]);
 
-      const viaEdge = await checkoutTask(utils, {
-        agentId: firstAgentId,
-        projectId: blockerProjectId,
-        strategy: "oldest_first",
-        skipBlocked: true,
-      });
-      expect(viaEdge.issueNumber).toBe(roundTripBlocker.number);
+      await claim(
+        utils,
+        {
+          agentId: firstAgentId,
+          projectId: blockerProjectId,
+          strategy: "oldest_first",
+          skipBlocked: true,
+        },
+        roundTripBlocker.number
+      );
 
       await utils.callOutcomeData("manage_issues", {
         action: "remove_blocker",
@@ -2590,30 +2622,22 @@ describe("Agent Orchestration Tools E2E", () => {
       );
       expect(afterRemoval).toHaveLength(0);
 
-      const afterRemove = await checkoutTask(utils, {
-        agentId: secondAgentId,
-        projectId: blockerProjectId,
-        strategy: "oldest_first",
-        skipBlocked: true,
-      });
-      expect(afterRemove.success).toBe(true);
-      expect(afterRemove.issueNumber).toBe(unblocked.number);
+      await claim(
+        utils,
+        {
+          agentId: secondAgentId,
+          projectId: blockerProjectId,
+          strategy: "oldest_first",
+          skipBlocked: true,
+        },
+        unblocked.number
+      );
 
       for (const [agentId, issueNumber] of [
         [firstAgentId, roundTripBlocker.number],
         [secondAgentId, unblocked.number],
       ] as const) {
-        const done = data(
-          await utils.callTool("agent_work", {
-            action: "complete_task",
-            agentId,
-            taskId: String(issueNumber),
-            summary: "Round trip task delivered",
-            closeIssue: true,
-            autoCheckoutNext: false,
-          })
-        );
-        expect(done.success).toBe(true);
+        await completeWithoutReview(utils, agentId, issueNumber, "Round trip task delivered");
       }
     },
     360000
@@ -2676,40 +2700,34 @@ describe("Agent Orchestration Tools E2E", () => {
         "Created second."
       );
 
-      const viaView = await checkoutTask(utils, {
-        agentId: viewAgentId,
-        projectId: viewProjectId,
-        strategy: "oldest_first",
-        view: viewName,
-      });
-      expect(viaView.success).toBe(true);
-      expect(viaView.issueNumber).toBe(older.number);
+      await claim(
+        utils,
+        {
+          agentId: viewAgentId,
+          projectId: viewProjectId,
+          strategy: "oldest_first",
+          view: viewName,
+        },
+        older.number
+      );
 
       // A view that does not exist behaves the same way.
-      const viaUnknownView = await checkoutTask(utils, {
-        agentId: otherAgentId,
-        projectId: viewProjectId,
-        strategy: "oldest_first",
-        view: `no-such-view-${runId}`,
-      });
-      expect(viaUnknownView.success).toBe(true);
-      expect(viaUnknownView.issueNumber).toBe(newer.number);
+      await claim(
+        utils,
+        {
+          agentId: otherAgentId,
+          projectId: viewProjectId,
+          strategy: "oldest_first",
+          view: `no-such-view-${runId}`,
+        },
+        newer.number
+      );
 
       for (const [agentId, issueNumber] of [
         [viewAgentId, older.number],
         [otherAgentId, newer.number],
       ] as const) {
-        const done = data(
-          await utils.callTool("agent_work", {
-            action: "complete_task",
-            agentId,
-            taskId: String(issueNumber),
-            summary: "View pool task delivered",
-            closeIssue: true,
-            autoCheckoutNext: false,
-          })
-        );
-        expect(done.success).toBe(true);
+        await completeWithoutReview(utils, agentId, issueNumber, "View pool task delivered");
       }
 
       await utils.callOutcomeData("manage_project", {
