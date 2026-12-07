@@ -25,3 +25,19 @@
 - **Prompt limit** — Maximum token count for a single prompt or context window. Managed by `TokenCounter.fitsInLimit` / `truncateToLimit`. Not related to the agent budget.
 
 - **Quality metric (estimated tokens)** — The `estimatedTokens` field on `ContextQualityMetrics`. Tracks how many estimated tokens a context-generation call used. A quality/cost signal, not an enforcement boundary.
+
+## Insights and Contract (6.0)
+
+- **Insight** — A single, deduplicated, ranked statement that something needs a decision: type (closed set), severity, score 0–100, evidence, subject, the roles it is for, and `next` actions. Its id is stable (`type:subjectKind:subjectRef`). Insights recommend; they never act (ADR-014).
+
+- **Attention digest** — The role-scoped top-K list of insights (default 10), with a `suppressed` count by type for everything cut, acknowledged, snoozed or below the minimum severity.
+
+- **Brief** — A read-only, role-oriented computation (milestone health, sprint health, release readiness, status-update draft, sprint plan preview, swarm attention, fleet budget) that answers a decision rather than listing rows.
+
+- **Health verdict** — `on_track | at_risk | off_track | done | unknown`, always paired with a rationale. `unknown` means there was not enough data, never "fine".
+
+- **Next action** — `{tool, args, effect, reason}`: a ready-to-send tool call whose `args` validate against that tool's schema. `effect` is `read`, `write` or `destructive`. Replaces prose `nextActions` (ADR-013).
+
+- **RepoRef** — `{owner, repo}` identifying a GitHub repository (case-insensitive). The **repo allow-list** is a list of `owner/repo` or `owner/*` entries; an empty list allows nothing.
+
+- **Action policy** — `{readOnly, deny[]}`: read-only mode refuses every action whose effect is not `read`; `deny` entries (`tool.action` or `tool.*`) refuse named actions. Persisted with the stale policy (30 minutes default, per-role override) as the ops policy document on the `agent-registry` branch.
