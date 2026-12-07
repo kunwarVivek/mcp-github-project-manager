@@ -330,6 +330,18 @@ describe("inbound HTTP authentication", () => {
       ({ url } = await startServer(authenticator));
     });
 
+    it("gives every token holder the fixed principal 'shared-token'", async () => {
+      const authenticator = createInboundAuthenticator(
+        { sharedToken: () => SHARED_TOKEN, allowUnauthenticated: false },
+        logger
+      );
+      await expect(authenticator.authenticate(`Bearer ${SHARED_TOKEN}`)).resolves.toMatchObject({
+        ok: true,
+        method: "shared-bearer",
+        subject: "shared-token",
+      });
+    });
+
     it("accepts the exact token", async () => {
       const res = await fetch(`${url}/events/recent`, bearer(SHARED_TOKEN));
       expect(res.status).toBe(200);

@@ -1,4 +1,5 @@
 import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { countOf } from "../../../../../domain/text";
 import {
   BranchProtectionService,
   type ProtectionRules,
@@ -69,7 +70,7 @@ export async function executeManageBranches(args: ManageBranchesArgs): Promise<u
                 nextAction(
                   manageBranchesTool,
                   { ...args, dryRun: false },
-                  `Apply the ${Object.keys(result.value.changes).length} change(s) to '${branch}'`
+                  `Apply the ${countOf(Object.keys(result.value.changes).length, "change")} to '${branch}'`
                 ),
               ]
             : []

@@ -8,6 +8,7 @@ import {
   type OpsPolicyProvider,
   staleMinutesFor,
 } from "../../domain/policy";
+import { countOf, plural } from "../../domain/text";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import type { ProjectIssueItem } from "../../infrastructure/github/repositories/GitHubProjectItemRepository";
@@ -212,7 +213,13 @@ export class AgentAssignmentService {
     const openNumbers = new Set(open.map((i) => i.number));
     const skippedIssues: SkippedIssue[] = [];
     const offered = unclaimed.filter((issue) => {
-      if (!hasOpenBlocker({ body: issue.body, labels: issue.labels }, openNumbers)) return true;
+      if (
+        !hasOpenBlocker(
+          { body: issue.body, labels: issue.labels, blockedBy: issue.blockedBy },
+          openNumbers
+        )
+      )
+        return true;
       skippedIssues.push({
         issueNumber: issue.number,
         issueTitle: issue.title,
@@ -318,7 +325,7 @@ export class AgentAssignmentService {
 
     const message =
       assignments.length > 0
-        ? `${dryRun ? "Would assign" : "Assigned"} ${assignments.length} task(s)`
+        ? `${dryRun ? "Would assign" : "Assigned"} ${countOf(assignments.length, "task")}`
         : eligible.length === 0
           ? "No eligible idle agents; see skippedAgents for why each agent was passed over"
           : offered.length === 0
@@ -402,7 +409,7 @@ export class AgentAssignmentService {
       totalOpenIssues: assign?.totalOpenIssues ?? 0,
       skippedAgents: assign?.skippedAgents ?? [],
       stageErrors,
-      message: `${verb} ${reclaimedTasks.length} stale task(s); ${dryRun ? `would assign ${assign?.assignments.length ?? 0}` : `assigned ${assign?.totalAssigned ?? 0}`} task(s).${stageErrors.length > 0 ? ` Failed stage(s): ${stageErrors.map((e) => `${e.stage} (${e.error})`).join("; ")}.` : ""}`,
+      message: `${verb} ${countOf(reclaimedTasks.length, "stale task")}; ${dryRun ? `would assign ${countOf(assign?.assignments.length ?? 0, "task")}` : `assigned ${countOf(assign?.totalAssigned ?? 0, "task")}`}.${stageErrors.length > 0 ? ` ${plural(stageErrors.length, "Failed stage", "Failed stages")}: ${stageErrors.map((e) => `${e.stage} (${e.error})`).join("; ")}.` : ""}`,
     };
   }
 }

@@ -11,6 +11,7 @@ import {
   type NextAction,
   okOutcome,
 } from "../../../../../domain/contract";
+import { countOf, plural } from "../../../../../domain/text";
 import { AgentAssignmentService } from "../../../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
@@ -181,7 +182,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                 nextAction(
                   agentManageTool,
                   { action: "deregister", agentId: args.agentId },
-                  `Remove the ${result.removed.length} agent record(s) listed`
+                  `Remove the ${countOf(result.removed.length, "agent record")} listed`
                 ),
               ]
             : [nextAction(agentManageTool, { action: "list" }, "Confirm the registry")],
@@ -352,7 +353,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                   ...(args.staleAfterMinutes ? { staleAfterMinutes: args.staleAfterMinutes } : {}),
                   ...(args.agentIds ? { agentIds: args.agentIds } : {}),
                 },
-                `Free the ${result.details.length} stale claim(s) listed`
+                `Free the ${countOf(result.details.length, "stale claim")} listed`
               ),
             ]
           : []
@@ -403,7 +404,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                       staleAfterMinutes: args.staleAfterMinutes,
                       dryRun: true,
                     },
-                    `${status.stale} stale agent(s): preview which claims would be freed`
+                    `${countOf(status.stale, "stale agent")}: preview which claims would be freed`
                   ),
                 ]
               : [],
@@ -479,7 +480,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                   ...(args.agentIds ? { agentIds: args.agentIds } : {}),
                   ...(args.roleFilter ? { roleFilter: args.roleFilter } : {}),
                 },
-                `Claim the ${result.assignments.length} planned assignment(s)`
+                `Claim the ${countOf(result.assignments.length, "planned assignment")}`
               ),
             ]
           : []
@@ -507,7 +508,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                   taskId: args.taskId,
                   subtasks: args.subtasks,
                 },
-                `Create the ${result.planned.length} planned sub-issue(s)`
+                `Create the ${countOf(result.planned.length, "planned sub-issue")}`
               ),
             ]
           : []
@@ -567,7 +568,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
             nextAction(
               agentManageTool,
               { action: "smart_assign", projectId: args.projectId, dryRun: true },
-              `${plan.progress?.unclaimed} unclaimed task(s) are ready: preview who would take them`
+              `${countOf(plan.progress?.unclaimed ?? 0, "unclaimed task")} ${plural(plan.progress?.unclaimed ?? 0, "is", "are")} ready: preview who would take them`
             )
           );
         }
@@ -576,7 +577,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
             nextAction(
               agentManageTool,
               { action: "converge_project", projectId: args.projectId, dryRun: true },
-              `${plan.progress?.withWorkProduct} task(s) carry a work product: preview the verdicts`
+              `${countOf(plan.progress?.withWorkProduct ?? 0, "task")} ${plural(plan.progress?.withWorkProduct ?? 0, "carries", "carry")} a work product: preview the verdicts`
             )
           );
         }
@@ -615,7 +616,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
               nextAction(
                 agentManageTool,
                 { action: "cleanup_registry", staleAfterMinutes: args.staleAfterMinutes },
-                `Remove the ${result.wouldRemove} stale registry record(s) listed`
+                `Remove the ${countOf(result.wouldRemove, "stale registry record")} listed`
               ),
             ]
           : []
@@ -643,7 +644,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                   taskId: args.taskId,
                   ...(args.projectId ? { projectId: args.projectId } : {}),
                 },
-                `Free the ${result.released.length} orphan claim(s) listed`
+                `Free the ${countOf(result.released.length, "orphan claim")} listed`
               ),
             ]
           : []

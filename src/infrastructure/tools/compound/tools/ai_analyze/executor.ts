@@ -1,4 +1,5 @@
 import type { ActionOutcome } from "../../../../../domain/contract";
+import { countOf } from "../../../../../domain/text";
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
 import type { ChangeSet } from "../../../../../services/ai/context/change-set";
 import { DuplicateDetectionService } from "../../../../../services/ai/DuplicateDetectionService";
@@ -156,7 +157,7 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
                   nextAction(
                     aiAnalyzeTool,
                     { ...args, apply: true },
-                    `Write the triage of these ${batch.triaged} issue(s)`
+                    `Write the triage of these ${countOf(batch.triaged, "issue")}`
                   ),
                 ]
               : [],

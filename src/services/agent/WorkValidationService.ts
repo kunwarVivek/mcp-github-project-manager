@@ -1,4 +1,5 @@
 import type { TestResults, WorkProduct } from "../../domain/agent-orchestration-types";
+import { countOf } from "../../domain/text";
 import type { WorkProductStore } from "../../infrastructure/agent/WorkProductStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 
@@ -178,7 +179,7 @@ function findingsOf(product: WorkProduct): string[] {
   } else {
     if (product.testResults.passed === 0) findings.push("Zero tests passing");
     if (product.testResults.failed > 0)
-      findings.push(`${product.testResults.failed} test(s) failing`);
+      findings.push(`${countOf(product.testResults.failed, "test")} failing`);
   }
   if (!product.summary || product.summary.length < 10) {
     findings.push("Work product summary is too brief");

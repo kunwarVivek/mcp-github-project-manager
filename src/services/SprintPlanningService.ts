@@ -8,6 +8,7 @@ import {
 } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
+import { countOf } from "../domain/text";
 import type { CreateSprint, Issue, Sprint, SprintIssueFailure, SprintItem } from "../domain/types";
 import { parseResourceStatus } from "../domain/utils/StatusParser";
 import { SprintMetrics as SprintMetricsVO } from "../domain/value-objects/SprintMetrics";
@@ -369,8 +370,8 @@ export class SprintPlanningService {
         failed,
         message:
           failed.length === 0
-            ? `Added ${addedCount} issue(s) to sprint ${data.sprintId}`
-            : `Added ${addedCount} of ${data.issueIds.length} issue(s) to sprint ${data.sprintId}; ${failed.length} failed`,
+            ? `Added ${countOf(addedCount, "issue")} to sprint ${data.sprintId}`
+            : `Added ${addedCount} of ${countOf(data.issueIds.length, "issue")} to sprint ${data.sprintId}; ${failed.length} failed`,
       };
     });
   }
@@ -405,8 +406,8 @@ export class SprintPlanningService {
         failed,
         message:
           failed.length === 0
-            ? `Removed ${removedCount} issue(s) from sprint ${data.sprintId}`
-            : `Removed ${removedCount} of ${data.issueIds.length} issue(s) from sprint ${data.sprintId}; ${failed.length} failed`,
+            ? `Removed ${countOf(removedCount, "issue")} from sprint ${data.sprintId}`
+            : `Removed ${removedCount} of ${countOf(data.issueIds.length, "issue")} from sprint ${data.sprintId}; ${failed.length} failed`,
       };
     });
   }
@@ -556,7 +557,7 @@ export class SprintPlanningService {
           ...base,
           deleted: false,
           dryRun: true,
-          message: `Dry run: deleting sprint '${sprint.title}' would clear its iteration from ${base.assignedItems} item(s) (${base.openItems} still open).`,
+          message: `Dry run: deleting sprint '${sprint.title}' would clear its iteration from ${countOf(base.assignedItems, "item")} (${base.openItems} still open).`,
         };
       }
       await this.sprintRepo.delete(data.sprintId, data.projectId);

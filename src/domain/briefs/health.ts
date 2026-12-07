@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { countOf } from "../text";
 
 export const HealthVerdictSchema = z.enum(["on_track", "at_risk", "off_track", "done", "unknown"]);
 export type HealthVerdict = z.infer<typeof HealthVerdictSchema>;
@@ -98,7 +99,7 @@ export function assessMilestoneHealth(input: MilestoneHealthInput): MilestoneHea
       ...finish,
       ...withRate,
       verdict: "off_track",
-      rationale: `${open} item(s) still open, ${dueFields.daysOverdue} day(s) past due.`,
+      rationale: `${countOf(open, "item")} still open, ${countOf(dueFields.daysOverdue, "day")} past due.`,
     };
   }
   if (rate === undefined) {
@@ -116,7 +117,7 @@ export function assessMilestoneHealth(input: MilestoneHealthInput): MilestoneHea
       ...dueFields,
       ...withRate,
       verdict: "off_track",
-      rationale: `${open} item(s) open and nothing completed in the sampling window.`,
+      rationale: `${countOf(open, "item")} open and nothing completed in the sampling window.`,
     };
   }
   const slipDays = Math.ceil((Date.parse(projectedFinish) - due) / MS_PER_DAY);
@@ -125,7 +126,7 @@ export function assessMilestoneHealth(input: MilestoneHealthInput): MilestoneHea
   const rationale =
     slipDays <= 0
       ? `At ${rate.toFixed(2)} items/day the remaining ${open} finish before the due date.`
-      : `At ${rate.toFixed(2)} items/day the remaining ${open} finish ~${slipDays} day(s) after the due date.`;
+      : `At ${rate.toFixed(2)} items/day the remaining ${open} finish ~${countOf(slipDays, "day")} after the due date.`;
   return { ...base, ...dueFields, ...withRate, projectedFinish, slipDays, verdict, rationale };
 }
 

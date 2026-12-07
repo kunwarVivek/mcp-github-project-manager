@@ -9,7 +9,7 @@ import {
   OAuthResourceServerAuthenticator,
   type OAuthResourceServerConfig,
 } from "./OAuthResourceServerAuthenticator";
-import { SharedBearerAuthenticator } from "./SharedBearerAuthenticator";
+import { SHARED_TOKEN_PRINCIPAL, SharedBearerAuthenticator } from "./SharedBearerAuthenticator";
 
 export interface InboundAuthConfig {
   /**
@@ -76,7 +76,7 @@ class EitherAuthenticator implements InboundAuthenticator {
       };
     }
     if (sharedActive && this.shared?.matches(parsed.token)) {
-      return { ok: true, method: "shared-bearer" };
+      return { ok: true, method: "shared-bearer", subject: SHARED_TOKEN_PRINCIPAL };
     }
     if (this.oauth) {
       return this.oauth.authenticate(authorizationHeader);

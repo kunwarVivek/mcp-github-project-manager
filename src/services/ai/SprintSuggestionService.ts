@@ -30,6 +30,7 @@ import {
   type SuggestedItem,
   type TeamMember,
 } from "../../domain/sprint-planning-types";
+import { countOf } from "../../domain/text";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { BacklogPrioritizer } from "./BacklogPrioritizer";
@@ -385,7 +386,7 @@ export class SprintSuggestionService {
     const highValueExcluded = notSelected.filter((p) => p.score >= 60);
     if (highValueExcluded.length > 0) {
       parts.push(
-        `${highValueExcluded.length} high-value item(s) deferred due to capacity or dependency constraints.`
+        `${countOf(highValueExcluded.length, "high-value item")} deferred due to capacity or dependency constraints.`
       );
     }
 

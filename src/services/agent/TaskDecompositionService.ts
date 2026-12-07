@@ -1,4 +1,5 @@
 import type { ActionFailure } from "../../domain/contract";
+import { countOf } from "../../domain/text";
 
 export interface SubtaskDefinition {
   title: string;
@@ -71,7 +72,7 @@ export class TaskDecompositionService {
         planned: subtasks.map((s) => s.title),
         created: [],
         failures: [],
-        summary: `Dry run: would decompose #${parentIssue} into ${subtasks.length} subtask(s)`,
+        summary: `Dry run: would decompose #${parentIssue} into ${countOf(subtasks.length, "subtask")}`,
       };
     }
 
@@ -124,7 +125,7 @@ export class TaskDecompositionService {
       try {
         await this.effects.commentOnParent(
           parentIssue,
-          `## Task Decomposed by PM\n\nThis task has been split into ${created.length} subtask(s) after review rejection:\n\n${list}\n\n**Decomposed at:** ${this.now().toISOString()}`
+          `## Task Decomposed by PM\n\nThis task has been split into ${countOf(created.length, "subtask")} after review rejection:\n\n${list}\n\n**Decomposed at:** ${this.now().toISOString()}`
         );
       } catch (error) {
         failures.push({
@@ -142,7 +143,7 @@ export class TaskDecompositionService {
       failures,
       summary:
         created.length > 0
-          ? `Decomposed #${parentIssue} into ${created.length} subtask(s): ${created.map((s) => `#${s.number}`).join(", ")}`
+          ? `Decomposed #${parentIssue} into ${countOf(created.length, "subtask")}: ${created.map((s) => `#${s.number}`).join(", ")}`
           : `Decomposed nothing: no subtask of #${parentIssue} could be created`,
     };
   }

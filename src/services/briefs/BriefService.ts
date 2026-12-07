@@ -34,6 +34,7 @@ import type {
 } from "../../domain/insights/snapshot";
 import { DEFAULT_STALE_POLICY, type StalePolicy, staleMinutesFor } from "../../domain/policy";
 import { ResourceNotFoundError, ResourceType } from "../../domain/resource-types";
+import { countOf, plural } from "../../domain/text";
 import {
   dayStart,
   isComplete,
@@ -167,7 +168,7 @@ export class BriefService {
         tool: "manage_issues",
         args: { action: "list", milestone: id, status: "open", limit: 50 },
         effect: "read",
-        reason: `${health.rationale} List the ${health.progress.open} open item(s) to decide what to cut, reassign or unblock.`,
+        reason: `${health.rationale} List the ${countOf(health.progress.open, "open item")} to decide what to cut, reassign or unblock.`,
       });
     } else if (health.verdict === "done") {
       nextActions.push({
@@ -336,7 +337,7 @@ export class BriefService {
       blocking.push({
         kind: "open_issue",
         ref: `milestone:${m.number}`,
-        reason: `GitHub reports ${m.openIssues} open issue(s) in "${m.title}" but ${missing} are not on this project board snapshot (not on the board, or the item list was capped).`,
+        reason: `GitHub reports ${countOf(m.openIssues, "open issue")} in "${m.title}" but ${countOf(missing, "issue")} ${plural(missing, "is", "are")} not on this project board snapshot (not on the board, or the item list was capped).`,
         next: {
           tool: "manage_issues",
           args: { action: "list", milestone: String(m.number), status: "open", limit: 50 },
@@ -476,7 +477,7 @@ export class BriefService {
         .map((p) => `${issueRef(p.number)} CI is ${p.ciState}: ${p.title}`),
       ...(blocked.length > 0
         ? [
-            `${blocked.length} open item(s) wait on an open blocker (${blocked
+            `${countOf(blocked.length, "open item")} ${plural(blocked.length, "waits", "wait")} on an open blocker (${blocked
               .slice(0, LIST_CAP)
               .map((i) => issueRef(i.number))
               .join(", ")}).`,
@@ -654,7 +655,9 @@ export class BriefService {
       caveats.push("No finished sprints to derive velocity from; pass `capacity` explicitly.");
     }
     if (unestimated.length > 0) {
-      caveats.push(`${unestimated.length} item(s) have no estimate and were sized 1.`);
+      caveats.push(
+        `${countOf(unestimated.length, "item")} ${plural(unestimated.length, "has", "have")} no estimate and were sized 1.`
+      );
     }
     if (snapshot.meta.truncation.items) {
       caveats.push("Backlog was capped: higher-priority work may be missing from the ranking.");
@@ -671,7 +674,7 @@ export class BriefService {
           issueIds: plan.proposed.map((r) => r.slice(1)),
         },
         effect: "write",
-        reason: `Commit the ${plan.proposed.length} item(s) that fit capacity ${plan.capacity} ${unit} to "${target.title}".`,
+        reason: `Commit the ${countOf(plan.proposed.length, "item")} that fit capacity ${plan.capacity} ${unit} to "${target.title}".`,
       });
     } else if (target === undefined) {
       nextActions.push({
@@ -872,7 +875,7 @@ export class BriefService {
         push({
           agentId: agent.id,
           reason: "idle_with_work_available",
-          detail: `Idle while ${ready.length} unclaimed ready item(s) wait.`,
+          detail: `Idle while ${countOf(ready.length, "unclaimed ready item")} ${plural(ready.length, "waits", "wait")}.`,
           next: [
             {
               tool: "agent_work",
@@ -1027,7 +1030,7 @@ export class BriefService {
     const caveats = snapshotCaveats(snapshot);
     if (unbudgetedRoots.length > 0) {
       caveats.push(
-        `${unbudgetedRoots.length} agent(s) have no budget and are not counted: ${unbudgetedRoots.slice(0, LIST_CAP).join(", ")}.`
+        `${countOf(unbudgetedRoots.length, "agent")} ${plural(unbudgetedRoots.length, "has", "have")} no budget and ${plural(unbudgetedRoots.length, "is", "are")} not counted: ${unbudgetedRoots.slice(0, LIST_CAP).join(", ")}.`
       );
     }
     caveats.push("Burn rate history is not recorded, so no exhaustion time is projected.");

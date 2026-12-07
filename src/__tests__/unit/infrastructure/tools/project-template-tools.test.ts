@@ -415,7 +415,7 @@ describe("Project Template Tools", () => {
         expect(result.structuredContent.templates[0].isTemplate).toBe(true);
         expect(result.structuredContent.templates[1].shortDescription).toBeNull();
         expect(result.structuredContent.totalCount).toBe(2);
-        expect(result.content[0].text).toContain("Found 2 template(s)");
+        expect(result.content[0].text).toContain("Found 2 templates");
       });
 
       it("returns an empty list when the page holds no templates", async () => {
@@ -429,7 +429,7 @@ describe("Project Template Tools", () => {
 
         expect(result.structuredContent.templates).toHaveLength(0);
         expect(result.structuredContent.totalCount).toBe(0);
-        expect(result.content[0].text).toContain("Found 0 template(s)");
+        expect(result.content[0].text).toContain("Found 0 templates");
       });
 
       it("passes pagination through", async () => {

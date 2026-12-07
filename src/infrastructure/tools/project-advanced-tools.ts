@@ -10,6 +10,7 @@
  * does not support server-side filtering for project items.
  */
 
+import { countOf } from "../../domain/text";
 import { ProjectItemService } from "../../services/ProjectItemService";
 import { ProjectSearchService } from "../../services/ProjectSearchService";
 import { ANNOTATION_PATTERNS } from "./annotations/tool-annotations";
@@ -227,7 +228,7 @@ export async function executeSearchIssuesAdvanced(args: SearchIssuesAdvancedInpu
     content: [
       {
         type: "text",
-        text: `Found ${result.totalCount} issue(s) matching query`,
+        text: `Found ${countOf(result.totalCount, "issue")} matching query`,
       },
     ],
     structuredContent: result,
@@ -255,7 +256,7 @@ export async function executeFilterProjectItems(args: FilterProjectItemsInput): 
     content: [
       {
         type: "text",
-        text: `Found ${result.filteredCount} item(s) matching filter (${result.totalCount} total in project)`,
+        text: `Found ${countOf(result.filteredCount, "item")} matching filter (${result.totalCount} total in project)`,
       },
     ],
     structuredContent: result,

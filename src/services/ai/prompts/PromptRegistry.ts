@@ -1,3 +1,5 @@
+import { plural } from "../../../domain/text";
+
 export interface PromptVersion {
   id: string;
   version: string;
@@ -37,7 +39,7 @@ export class PromptVariableError extends Error {
     readonly missing: string[]
   ) {
     super(
-      `Prompt '${promptId}' version '${version}' is missing variable(s): ${missing.join(", ")}`
+      `Prompt '${promptId}' version '${version}' is missing ${plural(missing.length, "variable")}: ${missing.join(", ")}`
     );
     this.name = "PromptVariableError";
   }

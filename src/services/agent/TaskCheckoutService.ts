@@ -27,6 +27,7 @@ import {
   type OpsPolicyProvider,
   staleMinutesFor,
 } from "../../domain/policy";
+import { countOf } from "../../domain/text";
 import { AgentNotFoundError, type AgentStore } from "../../infrastructure/agent/AgentStore";
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
 import {
@@ -559,7 +560,7 @@ export class TaskCheckoutService {
           success: false,
           code: "DEBITS_UNSETTLED",
           message:
-            `Cannot check out: ${settlement.outstanding.length} metered token debit(s) totalling ${owed} tokens ` +
+            `Cannot check out: ${countOf(settlement.outstanding.length, "metered token debit")} totalling ${owed} tokens ` +
             `could not be written to the agent registry (last error: ${settlement.outstanding[0]?.error}). ` +
             `The budget cannot be enforced until they are recorded. Retry checkout_task shortly; if it keeps failing, ` +
             `check that the token has contents: write on the ${AGENT_REGISTRY_BRANCH} branch.`,
@@ -2647,7 +2648,7 @@ export class TaskCheckoutService {
         return {
           success: true,
           dryRun,
-          message: `Would free ${released.length} orphan claim(s) on task ${taskId}`,
+          message: `Would free ${countOf(released.length, "orphan claim")} on task ${taskId}`,
           released,
           failures: [],
         };
@@ -2676,7 +2677,7 @@ export class TaskCheckoutService {
         ...(failures.length > 0 ? { code: "RELEASE_FAILED" as const } : {}),
         message:
           failures.length === 0
-            ? `Freed ${released.length} orphan claim(s) on task ${taskId}`
+            ? `Freed ${countOf(released.length, "orphan claim")} on task ${taskId}`
             : `Freed part of the orphan claim on task ${taskId}; retry release_claim for the rest`,
         released,
         failures,

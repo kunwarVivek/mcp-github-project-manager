@@ -568,7 +568,7 @@ describe("Project Advanced Tools", () => {
         expect(result.structuredContent.issues[0].labels).toEqual(["bug"]);
         expect(result.structuredContent.issues[0].assignees).toEqual(["dev1"]);
         expect(result.structuredContent.issues[1].labels).toEqual(["feature", "ui"]);
-        expect(result.content[0].text).toContain("Found 2 issue(s)");
+        expect(result.content[0].text).toContain("Found 2 issues");
       });
 
       it("handles pagination parameters", async () => {
@@ -669,7 +669,7 @@ describe("Project Advanced Tools", () => {
 
         expect(result.structuredContent.totalCount).toBe(0);
         expect(result.structuredContent.issues).toHaveLength(0);
-        expect(result.content[0].text).toContain("Found 0 issue(s)");
+        expect(result.content[0].text).toContain("Found 0 issues");
       });
     });
 
@@ -1155,7 +1155,7 @@ describe("Project Advanced Tools", () => {
         });
         const result = await executeFilterProjectItems(input);
 
-        expect(result.content[0].text).toContain("Found 1 item(s) matching filter");
+        expect(result.content[0].text).toContain("Found 1 item matching filter");
         expect(result.content[0].text).toContain("10 total in project");
       });
     });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Agent } from "../../../../../../domain/agent-orchestration-types";
 import {
   type ActionOutcome,
@@ -246,7 +246,14 @@ describe("agent_manage budgets", () => {
 
 describe("agent_manage reclaim_stale and cleanup_registry", () => {
   beforeEach(() => {
+    // Staleness is judged against the clock: pin it to the fixtures' NOW.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
     holder.checkout = { reclaimStaleTasks: vi.fn() };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("reclaim whose board claim could not be cleared is ok:false with the failing agent/task", async () => {

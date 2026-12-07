@@ -1,3 +1,4 @@
+import { countOf } from "../../domain/text";
 import { type ILogger, Logger } from "../../infrastructure/logger";
 import type { TaskCheckoutService } from "./TaskCheckoutService";
 
@@ -126,7 +127,7 @@ export class AgentReclaimScheduler {
       const result = await Promise.race([sweep, deadline]);
       if (result.reclaimed > 0) {
         this.logger.info(
-          `[AgentReclaim] reclaimed ${result.reclaimed} stale task(s)`,
+          `[AgentReclaim] reclaimed ${countOf(result.reclaimed, "stale task")}`,
           result.details
         );
       }

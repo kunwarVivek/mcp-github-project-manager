@@ -1,3 +1,4 @@
+import { plural } from "../domain/text";
 import type { Issue, IssueDependency } from "../domain/types";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubIssueRepository } from "../infrastructure/github/repositories/GitHubIssueRepository";
@@ -178,7 +179,7 @@ function describeReason(candidate: Candidate, openBlockers: number[]): string {
   }
   parts.push(
     openBlockers.length > 0
-      ? `blocked by open issue(s) ${openBlockers.map((n) => `#${n}`).join(", ")}`
+      ? `blocked by open ${plural(openBlockers.length, "issue")} ${openBlockers.map((n) => `#${n}`).join(", ")}`
       : "not blocked by any open issue"
   );
   return parts.join("; ");

@@ -51,7 +51,7 @@ function repository() {
 }
 
 const parent = { number: 7, title: "Login", labels: ["ai-generated"] };
-const findings = ["2 test(s) failing"];
+const findings = ["2 tests failing"];
 
 function effectsOn(factory: GitHubRepositoryFactory) {
   return createConvergeEffects({

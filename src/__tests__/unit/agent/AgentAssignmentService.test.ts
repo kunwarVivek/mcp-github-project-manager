@@ -61,6 +61,27 @@ function setup(agents: Agent[], items: ProjectIssueItem[], budgets: Record<strin
 }
 
 describe("AgentAssignmentService.smartAssign", () => {
+  it("reports a task with only a native open blocker as blocked and never assigns it", async () => {
+    const { service, checkout } = setup(
+      [agent("a")],
+      [
+        issue(1),
+        issue(2, {
+          body: "no text reference",
+          blockedBy: { nodes: [{ number: 1, state: "OPEN" }] },
+        }),
+      ]
+    );
+
+    const result = await service.smartAssign({ projectId: "p", dryRun: true });
+
+    expect(result.skippedIssues).toEqual([
+      expect.objectContaining({ issueNumber: 2, reason: "blocked" }),
+    ]);
+    expect(result.assignments.map((x) => x.issueNumber)).toEqual([1]);
+    expect(checkout.checkoutTask).not.toHaveBeenCalled();
+  });
+
   it("never offers an issue another agent already claimed", async () => {
     const { service, checkout } = setup(
       [agent("a")],

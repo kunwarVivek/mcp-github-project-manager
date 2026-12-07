@@ -61,7 +61,7 @@ describe("ProjectConvergenceService.planIteration", () => {
 
     expect(plan.progress).toMatchObject({ inProgress: 1, unclaimed: 1 });
     expect(plan.nextActions).toEqual([
-      "Run smart_assign to assign 1 unclaimed issue(s) to idle agents",
+      "Run smart_assign to assign 1 unclaimed issue to idle agents",
     ]);
   });
 

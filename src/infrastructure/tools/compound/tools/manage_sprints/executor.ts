@@ -6,6 +6,7 @@ import {
   okOutcome,
 } from "../../../../../domain/contract";
 import { ResourceStatus } from "../../../../../domain/resource-types";
+import { countOf } from "../../../../../domain/text";
 import type { Sprint, SprintIssueFailure, SprintItem } from "../../../../../domain/types";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
@@ -137,7 +138,7 @@ function createdSprintOutcome(
           issueIds: failedIssues.map((f) => f.issue),
           ...repoScopeArgs(scope),
         },
-        `Sprint '${sprint.title}' was created; retry the ${failedIssues.length} issue(s) that could not be assigned`
+        `Sprint '${sprint.title}' was created; retry the ${countOf(failedIssues.length, "issue")} that could not be assigned`
       )
     );
   }
@@ -306,7 +307,7 @@ async function deleteSprint(args: Args<"delete">) {
           nextAction(
             manageSprintsTool,
             { action: "delete", projectId, sprintId, confirm: true, ...scope },
-            `Delete '${deletion.title}' (clears ${deletion.assignedItems} item(s))`
+            `Delete '${deletion.title}' (clears ${countOf(deletion.assignedItems, "item")})`
           ),
         ]
       : [

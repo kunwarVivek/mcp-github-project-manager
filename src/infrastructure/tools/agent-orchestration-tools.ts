@@ -756,6 +756,7 @@ export async function executeCheckWorkStatus(args: CheckWorkStatusArgs): Promise
   content: Array<{ type: "text"; text: string }>;
   structuredContent: {
     taskId: string;
+    prNumber?: number;
     prState?: string;
     reviewStatus?: string;
     reviewComments?: Array<{ author: string; state: string; body: string }>;
@@ -854,6 +855,7 @@ export async function executeCheckWorkStatus(args: CheckWorkStatusArgs): Promise
       content: [{ type: "text", text: summary }],
       structuredContent: {
         taskId: args.taskId,
+        prNumber,
         prState,
         reviewStatus,
         reviewComments,

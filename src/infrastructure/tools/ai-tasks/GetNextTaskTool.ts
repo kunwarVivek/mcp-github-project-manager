@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { MCPResponse } from "../../../domain/mcp-types.js";
+import { countOf, plural } from "../../../domain/text";
 import {
   type NextTaskResult,
   NextTaskService,
@@ -135,13 +136,13 @@ function generateTaskAnalysis(tasks: TaskRecommendation[], result: NextTaskResul
   const unprioritised = tasks.filter((task) => task.priority === undefined).length;
   if (unprioritised > 0) {
     lines.push(
-      `${unprioritised} recommended task(s) have no priority (Priority field or priority: label), so they follow the prioritised ones.`
+      `${countOf(unprioritised, "recommended task")} ${plural(unprioritised, "has", "have")} no priority (Priority field or priority: label), so they follow the prioritised ones.`
     );
   }
   const complex = tasks.filter((task) => (task.complexity ?? 0) >= 7).length;
   if (complex > 0) {
     lines.push(
-      `${complex} recommended task(s) have complexity 7 or more; consider \`expand_task\`.`
+      `${countOf(complex, "recommended task")} ${plural(complex, "has", "have")} complexity 7 or more; consider \`expand_task\`.`
     );
   }
   return lines.join("\n");
@@ -173,7 +174,7 @@ function formatNextTaskRecommendations(
     "",
     "## Overview",
     `**Recommended Tasks:** ${tasks.length}`,
-    `**Total Effort:** ${metrics.totalHours} hours${metrics.unestimatedTasks > 0 ? ` (${metrics.unestimatedTasks} task(s) without an hour estimate not counted)` : ""}`,
+    `**Total Effort:** ${metrics.totalHours} hours${metrics.unestimatedTasks > 0 ? ` (${countOf(metrics.unestimatedTasks, "task")} without an hour estimate not counted)` : ""}`,
     `**Sprint Capacity:** ${metrics.sprintCapacity} hours`,
     `**Sprint Fit:** ${metrics.sprintFit === null ? "Unknown (no hour estimates on the recommended tasks)" : metrics.sprintFit ? "✅ Fits in sprint" : "⚠️ Exceeds capacity"}`,
     "",

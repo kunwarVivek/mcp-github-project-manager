@@ -24,6 +24,7 @@ import {
   type SprintRisk,
   type SprintRiskAssessment,
 } from "../../domain/sprint-planning-types";
+import { countOf } from "../../domain/text";
 import { logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
@@ -262,7 +263,7 @@ export class SprintRiskAssessor {
         category: "technical",
         title: "High-complexity items present",
         description:
-          `Sprint includes ${complexItems.length} high-complexity item(s) ` +
+          `Sprint includes ${countOf(complexItems.length, "high-complexity item")} ` +
           `(8+ points) which may have estimation uncertainty`,
         probability: "medium",
         impact: "medium",

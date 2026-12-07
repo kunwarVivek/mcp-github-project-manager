@@ -2133,7 +2133,7 @@ describe("Agent Orchestration Tools E2E", () => {
       );
       expect(report.approved.map((a: { issue: number }) => a.issue)).toEqual([passing.number]);
       expect(report.rejected.map((r: { issue: number }) => r.issue)).toEqual([failing.number]);
-      expect(report.rejected[0].findings).toContain("1 test(s) failing");
+      expect(report.rejected[0].findings).toContain("1 test failing");
 
       // ── approve path: closed, claim cleared, owner released ──
       expect((await utils.getIssue(passing.id))?.status).toBe("closed");
@@ -2163,7 +2163,7 @@ describe("Agent Orchestration Tools E2E", () => {
       const rejectedComments = await utils.listIssueComments(failing.number);
       const rejection = rejectedComments.find((c) => c.body.includes("## Agent Work Rejected"));
       expect(rejection).toBeDefined();
-      expect(rejection?.body).toContain("1 test(s) failing");
+      expect(rejection?.body).toContain("1 test failing");
       expect(rejectedComments.some((c) => c.body.includes("Auto-Rejected by Convergence"))).toBe(
         false
       );
@@ -2277,7 +2277,7 @@ describe("Agent Orchestration Tools E2E", () => {
         c.body.includes("## Auto-Rejected by Convergence Loop")
       );
       expect(autoRejection).toBeDefined();
-      expect(autoRejection?.body).toContain("1 test(s) failing");
+      expect(autoRejection?.body).toContain("1 test failing");
 
       await closeIssue(utils, failing.id);
       for (const decomposed of report.decomposed ?? []) {

@@ -7,6 +7,7 @@ import {
 } from "../../domain/agent-orchestration-types";
 import { AgentDeregisteredEvent, AgentRegisteredEvent } from "../../domain/events/AgentEvents";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import { countOf } from "../../domain/text";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
 import { isBudgetExhausted } from "./AgentStaleness";
@@ -188,7 +189,7 @@ export class AgentRegistrationService {
         dryRun: true,
         agentId,
         removed,
-        message: `Dry run: would deregister ${removed.length} agent record(s)`,
+        message: `Dry run: would deregister ${countOf(removed.length, "agent record")}`,
       };
     }
 
@@ -214,7 +215,7 @@ export class AgentRegistrationService {
       dryRun: false,
       agentId,
       removed,
-      message: `Agent ${agentId} and ${removedCount - 1} child agent(s) deregistered`,
+      message: `Agent ${agentId} and ${countOf(removedCount - 1, "child agent")} deregistered`,
     };
   }
 

@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { countOf } from "../../domain/text";
 import { CACHE_DIRECTORY, EVENT_RETENTION_DAYS, MAX_EVENTS_IN_MEMORY } from "../../env";
 import { type ILogger, Logger } from "../logger/index";
 import type { ResourceEvent } from "./GitHubWebhookHandler";
@@ -171,10 +172,10 @@ export class EventStore {
         for (const event of fresh) {
           this.addToMemoryBuffer(event);
         }
-        this.logger.debug(`Stored ${fresh.length} event(s)`);
+        this.logger.debug(`Stored ${countOf(fresh.length, "event")}`);
       });
     } catch (error) {
-      this.logger.error(`Failed to store ${events.length} event(s):`, error);
+      this.logger.error(`Failed to store ${countOf(events.length, "event")}:`, error);
       throw error;
     }
   }

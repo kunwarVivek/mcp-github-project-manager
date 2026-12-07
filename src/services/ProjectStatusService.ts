@@ -7,6 +7,7 @@ import {
 } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
+import { countOf } from "../domain/text";
 import type {
   CreateProject,
   Project,
@@ -204,7 +205,7 @@ export class ProjectStatusService {
           success: true,
           dryRun: true,
           itemCount: items.totalCount,
-          message: `Would delete project "${project.title}" (#${project.number}) with ${items.totalCount} item(s).`,
+          message: `Would delete project "${project.title}" (#${project.number}) with ${countOf(items.totalCount, "item")}.`,
         };
       }
       await this.projectRepo.delete(data.projectId);

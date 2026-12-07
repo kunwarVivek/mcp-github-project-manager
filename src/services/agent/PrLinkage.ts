@@ -54,12 +54,25 @@ export async function checkPrLinksIssue(
   prNumber: number
 ): Promise<PrLinkCheck> {
   const { owner, repo } = factory.getConfig();
-  const response = await factory.graphql<PullRequestLinksResponse>(PULL_REQUEST_LINKS_QUERY, {
-    owner,
-    repo,
-    number: prNumber,
-  });
-  const pr = response.repository.pullRequest;
+  let pr: PullRequestLinksResponse["repository"]["pullRequest"];
+  try {
+    const response = await factory.graphql<PullRequestLinksResponse>(PULL_REQUEST_LINKS_QUERY, {
+      owner,
+      repo,
+      number: prNumber,
+    });
+    pr = response.repository.pullRequest;
+  } catch (error) {
+    // GitHub answers a NOT_FOUND GraphQL error (not `pullRequest: null`) for a missing PR.
+    if (
+      !/Could not resolve to a PullRequest/i.test(
+        error instanceof Error ? error.message : String(error)
+      )
+    ) {
+      throw error;
+    }
+    pr = null;
+  }
   if (!pr) {
     return {
       ok: false,

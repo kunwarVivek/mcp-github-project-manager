@@ -68,6 +68,7 @@ const LIST_PROJECT_ISSUE_ITEMS_QUERY = `
                 state
                 body
                 labels(first: 20) { nodes { name } }
+                blockedBy(first: 20) { nodes { number state } }
               }
             }
             fieldValues(first: 30) {
@@ -99,6 +100,8 @@ export interface ProjectIssueItem {
   claimedBy?: string;
   /** `agent_status` option name (`unclaimed`, `in_progress`, `review`, ...), if set. */
   agentStatus?: string;
+  /** Native `blockedBy` edges (`add_blocker`), with each blocker's state. */
+  blockedBy?: { nodes: Array<{ number: number; state?: string }> };
 }
 
 interface ListProjectIssueItemsResponse {
@@ -113,6 +116,7 @@ interface ListProjectIssueItemsResponse {
           state: string;
           body: string | null;
           labels: { nodes: Array<{ name: string }> };
+          blockedBy?: { nodes: Array<{ number: number; state?: string }> };
         } | null;
         fieldValues: {
           nodes: Array<{
@@ -267,6 +271,7 @@ export class GitHubProjectItemRepository extends BaseGitHubRepository {
           labels: content.labels.nodes.map((l) => l.name),
           claimedBy,
           agentStatus,
+          ...(content.blockedBy ? { blockedBy: content.blockedBy } : {}),
         });
       }
 

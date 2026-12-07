@@ -1,4 +1,5 @@
 import { ResourceStatus } from "../../../domain/resource-types";
+import { plural } from "../../../domain/text";
 import { getLogger, type ILogger } from "../../logger";
 import type { GitHubConfig } from "../GitHubConfig"; // Fixed import path
 import { GitHubErrorHandler } from "../GitHubErrorHandler";
@@ -280,7 +281,7 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
     );
 
     if (missing.length > 0) {
-      throw new Error(`GitHub user(s) not found: ${missing.join(", ")}`);
+      throw new Error(`GitHub ${plural(missing.length, "user")} not found: ${missing.join(", ")}`);
     }
 
     return ids.filter((id): id is string => id !== undefined);

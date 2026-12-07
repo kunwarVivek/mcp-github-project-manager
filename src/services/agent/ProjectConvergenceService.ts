@@ -1,4 +1,5 @@
 import type { WorkProduct } from "../../domain/agent-orchestration-types";
+import { countOf, plural } from "../../domain/text";
 import type { WorkProductStore } from "../../infrastructure/agent/WorkProductStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import type { ProjectIssueItem } from "../../infrastructure/github/repositories/GitHubProjectItemRepository";
@@ -89,7 +90,7 @@ export function validateWorkProduct(product: WorkProduct): string[] {
   else {
     if (product.testResults.passed === 0) findings.push("Zero tests passing");
     if (product.testResults.failed > 0)
-      findings.push(`${product.testResults.failed} test(s) failing`);
+      findings.push(`${countOf(product.testResults.failed, "test")} failing`);
   }
   return findings;
 }
@@ -163,7 +164,7 @@ export class ProjectConvergenceService {
         reason: "All issues closed",
         iteration,
         maxIterations,
-        summary: `Project complete: ${closed.length} issues closed in ${iteration} iteration(s)`,
+        summary: `Project complete: ${countOf(closed.length, "issue")} closed in ${countOf(iteration, "iteration")}`,
         closedCount: closed.length,
       };
     }
@@ -189,19 +190,21 @@ export class ProjectConvergenceService {
 
     const nextActions: string[] = [];
     if (passing > 0)
-      nextActions.push(`Run converge_project to auto-approve ${passing} passing issue(s)`);
+      nextActions.push(`Run converge_project to auto-approve ${countOf(passing, "passing issue")}`);
     if (failing > 0) {
       nextActions.push(
-        `Run converge_project to auto-reject ${failing} failing issue(s) and decompose fix subtasks`
+        `Run converge_project to auto-reject ${countOf(failing, "failing issue")} and decompose fix subtasks`
       );
     }
     if (unclaimed > 0) {
-      nextActions.push(`Run smart_assign to assign ${unclaimed} unclaimed issue(s) to idle agents`);
+      nextActions.push(
+        `Run smart_assign to assign ${countOf(unclaimed, "unclaimed issue")} to idle agents`
+      );
     }
     if (nextActions.length === 0) {
       nextActions.push(
         inProgress > 0
-          ? `${inProgress} issue(s) are claimed and in progress — wait for agents to submit work products`
+          ? `${countOf(inProgress, "issue")} ${plural(inProgress, "is", "are")} claimed and in progress — wait for agents to submit work products`
           : "Nothing actionable — see errors for issues that could not be read"
       );
     }
@@ -343,7 +346,7 @@ export class ProjectConvergenceService {
     const verb = dryRun ? "Would converge" : "Convergence";
     return {
       dryRun,
-      summary: `${verb}: ${approved.length} approved, ${rejected.length} rejected, ${decomposed.length} decomposed${errors.length > 0 ? `, ${errors.length} error(s)` : ""}`,
+      summary: `${verb}: ${approved.length} approved, ${rejected.length} rejected, ${decomposed.length} decomposed${errors.length > 0 ? `, ${countOf(errors.length, "error")}` : ""}`,
       approved,
       rejected,
       decomposed,

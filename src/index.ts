@@ -8,6 +8,7 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { DependencyContainer } from "tsyringe";
 import { configureContainer } from "./container";
+import { countOf } from "./domain/text";
 import {
   A2A_ENABLED,
   A2A_PROJECT_ID,
@@ -474,7 +475,7 @@ class GitHubProjectManagerServer {
     }
     try {
       const restored = await getIdempotencyStore().hydrateFromAuditLog(config.path);
-      this.logger.info(`Restored ${restored} idempotency key(s) from the audit log`);
+      this.logger.info(`Restored ${countOf(restored, "idempotency key")} from the audit log`);
     } catch (error) {
       this.logger.warn("Could not hydrate idempotency keys from the audit log:", error);
     }

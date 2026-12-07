@@ -1,4 +1,5 @@
 import type { Agent } from "../../domain/agent-orchestration-types";
+import { countOf } from "../../domain/text";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import { Logger } from "../../infrastructure/logger";
 import {
@@ -269,7 +270,7 @@ export class AgentRegistryCleanupService {
       removed,
       skipped,
       failed,
-      summary: `${verb} ${count} stale agent(s); skipped ${skipped.length} (claim or budget protected), ${failed.length} failed; ${dryRun ? agents.length : remaining} ${dryRun ? "registered" : "remaining"}`,
+      summary: `${verb} ${countOf(count, "stale agent")}; skipped ${skipped.length} (claim or budget protected), ${failed.length} failed; ${dryRun ? agents.length : remaining} ${dryRun ? "registered" : "remaining"}`,
     };
   }
 }

@@ -1,3 +1,4 @@
+import { countOf } from "../../../domain/text";
 import type { Issue, Sprint } from "../../../domain/types";
 import { getLogger, type ILogger } from "../../../infrastructure/logger";
 import type { ProjectManagementService } from "../../ProjectManagementService";
@@ -260,7 +261,7 @@ export class AIContextLoader {
         items: issues.length,
         truncated: false,
       },
-      header: `Current sprint "${oneLine(sprint.title, 80)}" (${sprint.startDate.slice(0, 10)} → ${sprint.endDate.slice(0, 10)}), ${issues.length} issue(s):`,
+      header: `Current sprint "${oneLine(sprint.title, 80)}" (${sprint.startDate.slice(0, 10)} → ${sprint.endDate.slice(0, 10)}), ${countOf(issues.length, "issue")}:`,
       lines: issues.map((i) => issueLine(i)),
       totalAvailable: issues.length,
       readTruncated: false,

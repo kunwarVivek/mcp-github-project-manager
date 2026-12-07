@@ -194,7 +194,7 @@ describe("NextTaskService", () => {
       const result = await service.recommend({ projectId: "P1", excludeBlocked: false });
 
       expect(result.recommendations).toHaveLength(1);
-      expect(result.recommendations[0].reason).toContain("blocked by open issue(s) #7");
+      expect(result.recommendations[0].reason).toContain("blocked by open issue #7");
       expect(result.blockedCount).toBe(0);
     });
 

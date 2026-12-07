@@ -1,5 +1,6 @@
 import type { Graph as GraphType } from "graphlib";
 import graphlib from "graphlib";
+import { countOf } from "../domain/text";
 
 const { Graph, alg } = graphlib;
 
@@ -172,7 +173,7 @@ export class DependencyGraph {
     const cycles = this.detectCycles();
     if (cycles.length > 0) {
       throw new Error(
-        `Cannot determine execution order: circular dependencies found in ${cycles.length} cycle(s)`
+        `Cannot determine execution order: circular dependencies found in ${countOf(cycles.length, "cycle")}`
       );
     }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { countOf } from "../../domain/text";
 import { type ILogger, Logger } from "../../infrastructure/logger";
 
 const DEFAULT_MAX_ENTRIES = 1000;
@@ -158,7 +159,7 @@ export class UnpaidDebitLedger {
     if (dropped.length === 0) return;
     const tokens = dropped.reduce((sum, entry) => sum + entry.tokens, 0);
     this.logger.error(
-      `[UnpaidDebitLedger] dropped ${dropped.length} unpaid budget debit(s) (${tokens} tokens) ` +
+      `[UnpaidDebitLedger] dropped ${countOf(dropped.length, "unpaid budget debit")} (${tokens} tokens) ` +
         `over the ${this.maxEntries}-entry cap or ${this.ttlMs}ms TTL; this spend is no longer tracked`,
       dropped.map((e) => ({
         agentId: e.agentId,

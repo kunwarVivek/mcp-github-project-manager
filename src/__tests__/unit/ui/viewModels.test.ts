@@ -6,7 +6,7 @@ import {
   milestoneRows,
 } from "../../../../ui/src/lib/briefs";
 import { summarizeDigest, toInsightCards } from "../../../../ui/src/lib/digest";
-import { formatMinutes, humanize } from "../../../../ui/src/lib/format";
+import { formatMinutes, humanize, pluralize } from "../../../../ui/src/lib/format";
 import { hashFor, roleFromHash, visibleRoles } from "../../../../ui/src/lib/roles";
 import type { Insight } from "../../../domain/insights/types";
 
@@ -128,8 +128,8 @@ describe("brief view models", () => {
       },
     ]);
     expect(row).toMatchObject({
-      due: "Mar 1, 2026, 9 d overdue",
-      slip: "Projected Mar 15, 2026, 4 d late",
+      due: "Mar 1, 2026, 9 days overdue",
+      slip: "Projected Mar 15, 2026, 4 days late",
       progress: "5 of 10 closed",
     });
   });
@@ -151,5 +151,44 @@ describe("formatting and routing", () => {
     expect(roleFromHash("", roles)).toBe("exec");
     expect(roleFromHash("#/em", [])).toBeUndefined();
     expect(hashFor("pm")).toBe("#/pm");
+  });
+});
+
+describe("count agreement", () => {
+  it("pluralizes a counted noun", () => {
+    expect(pluralize(1, "day")).toBe("1 day");
+    expect(pluralize(8, "day")).toBe("8 days");
+    expect(pluralize(0, "day")).toBe("0 days");
+  });
+
+  it("applies to milestone rationales and a budget projection reads as time from now", () => {
+    const [row] = milestoneRows([
+      {
+        milestone: { number: 1, title: "v1", dueOn: "2026-03-20T00:00:00Z" },
+        verdict: "off_track",
+        rationale: "1 item still open, 3 days past due.",
+        progress: { open: 1, closed: 1, percent: 50 },
+        daysOverdue: 1,
+        nextActions: [],
+      },
+    ]);
+    expect(row?.rationale).toBe("1 item still open, 3 days past due.");
+    expect(row?.due).toBe("Mar 20, 2026, 1 day overdue");
+    const [budget] = budgetRows(
+      {
+        owners: [
+          {
+            agentId: "a",
+            totalTokens: 100,
+            usedTokens: 90,
+            usagePercent: 90,
+            state: "warning",
+            projectedExhaustionAt: "2026-03-10T15:00:00Z",
+          },
+        ],
+      },
+      NOW
+    );
+    expect(budget?.projection).toBe("Runs out in 3 h");
   });
 });

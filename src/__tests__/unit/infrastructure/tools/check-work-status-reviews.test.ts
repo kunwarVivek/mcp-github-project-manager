@@ -99,6 +99,14 @@ describe("check_work_status review handling", () => {
     expect(result.structuredContent.reviewStatus).toBe("approved");
   });
 
+  it("names the pull request whose state it reports", async () => {
+    listReviews.mockResolvedValue({ data: [] });
+
+    const result = await executeCheckWorkStatus({ taskId: "42", prNumber: 7 });
+
+    expect(result.structuredContent.prNumber).toBe(7);
+  });
+
   it("stops after the first page when it is not full", async () => {
     listReviews.mockResolvedValue({
       data: [review({ id: 1, login: "octocat", state: "APPROVED" })],

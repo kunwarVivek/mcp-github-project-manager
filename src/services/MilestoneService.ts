@@ -6,6 +6,7 @@ import {
 } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
+import { countOf } from "../domain/text";
 import type { CreateMilestone, Issue, Milestone } from "../domain/types";
 import { filterByStatus, parseResourceStatus } from "../domain/utils/StatusParser";
 import { MilestoneMetrics as MilestoneMetricsVO } from "../domain/value-objects/MilestoneMetrics";
@@ -409,7 +410,7 @@ export class MilestoneService {
           success: true,
           dryRun: true,
           unassignedIssues: issues.length,
-          message: `Would delete milestone "${milestone.title}"; ${issues.length} issue(s) would lose it.`,
+          message: `Would delete milestone "${milestone.title}"; ${countOf(issues.length, "issue")} would lose it.`,
         };
       }
       await this.milestoneRepo.delete(data.milestoneId);

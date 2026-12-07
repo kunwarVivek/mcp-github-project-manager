@@ -11,6 +11,7 @@
  * with views, custom fields, draft issues (optional), workflows, and insights.
  */
 
+import { countOf } from "../../domain/text";
 import { ProjectTemplateService } from "../../services/ProjectTemplateService";
 import { ANNOTATION_PATTERNS } from "./annotations/tool-annotations";
 import {
@@ -320,7 +321,7 @@ export async function executeListOrganizationTemplates(
     content: [
       {
         type: "text",
-        text: `Found ${result.totalCount} template(s) in organization "${args.org}"`,
+        text: `Found ${countOf(result.totalCount, "template")} in organization "${args.org}"`,
       },
     ],
     structuredContent: result,

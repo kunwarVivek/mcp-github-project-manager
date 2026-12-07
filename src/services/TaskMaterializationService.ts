@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DependencyGraph } from "../analysis/DependencyGraph";
 import { type TaskComplexity, type TaskPriority, TaskStatus } from "../domain/ai-task-types";
+import { countOf } from "../domain/text";
 import type { ProjectManagementService } from "./ProjectManagementService";
 
 export interface MaterializeTaskInput {
@@ -241,7 +242,7 @@ export class TaskMaterializationService {
       return {
         ...base,
         dryRun: true,
-        summary: `Dry run: ${toCreate} issue(s) would be created and ${plan.length - toCreate} reused across ${phases.length} phase(s); nothing was written`,
+        summary: `Dry run: ${countOf(toCreate, "issue")} would be created and ${plan.length - toCreate} reused across ${countOf(phases.length, "phase")}; nothing was written`,
         milestones: [],
         sprints: [],
         issues: [],
@@ -295,7 +296,7 @@ export class TaskMaterializationService {
     // ── 3. Create (or reuse) milestones, sprints and issues ──────
     const prdSections = prdContent ? extractPRDSections(prdContent) : null;
     const existingMilestones = await svc.milestones.listMilestones("all");
-    const existingSprints = await svc.sprints.listSprints("all");
+    const existingSprints = await svc.sprints.listSprints("all", projectId);
 
     const createdMilestones: MaterializeResult["milestones"] = [];
     const createdSprints: MaterializeResult["sprints"] = [];
@@ -317,7 +318,7 @@ export class TaskMaterializationService {
           found ??
           (await svc.milestones.createMilestone({
             title: milestoneTitle,
-            description: `Phase ${phaseIdx + 1}/${phases.length}: ${phaseTaskIds.length} task(s). ${phaseIdx > 0 ? "Requires prior phase completion." : "No dependencies — start here."}`,
+            description: `Phase ${phaseIdx + 1}/${phases.length}: ${countOf(phaseTaskIds.length, "task")}. ${phaseIdx > 0 ? "Requires prior phase completion." : "No dependencies — start here."}`,
             dueDate: sprintEnd.toISOString(),
           }));
         milestoneNodeId = milestone.id; // GraphQL createIssue needs the node ID
@@ -439,7 +440,7 @@ export class TaskMaterializationService {
 
       if (sprintId && phaseIssueIds.length > 0) {
         try {
-          await svc.sprints.addIssuesToSprint({ sprintId, issueIds: phaseIssueIds });
+          await svc.sprints.addIssuesToSprint({ sprintId, issueIds: phaseIssueIds, projectId });
         } catch (sprintErr) {
           errors.push({
             title: `Sprint assignment: ${phaseName}`,
@@ -462,7 +463,7 @@ export class TaskMaterializationService {
     return {
       ...base,
       dryRun: false,
-      summary: `Created ${createdIssues.length} issue(s), reused ${skipped.length} existing, across ${phases.length} phase(s) (${createdMilestones.length} milestones, ${createdSprints.length} sprints); ${dependencies.created.length} dependency edge(s) created, ${dependencies.skipped.length} skipped, ${dependencies.failed.length} failed`,
+      summary: `Created ${countOf(createdIssues.length, "issue")}, reused ${skipped.length} existing, across ${countOf(phases.length, "phase")} (${countOf(createdMilestones.length, "milestone")}, ${countOf(createdSprints.length, "sprint")}); ${countOf(dependencies.created.length, "dependency edge")} created, ${dependencies.skipped.length} skipped, ${dependencies.failed.length} failed`,
       milestones: createdMilestones,
       sprints: createdSprints,
       issues: createdIssues,

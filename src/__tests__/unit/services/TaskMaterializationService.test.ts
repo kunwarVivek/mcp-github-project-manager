@@ -18,6 +18,15 @@ function fakeGitHub() {
     milestones.push(m);
     return m;
   });
+  // Like the real sprint repository: sprints belong to a project, none is guessed.
+  const listSprints = vi.fn(async (_status: string, projectId?: string) => {
+    if (!projectId) throw new Error("projectId is required");
+    return sprints;
+  });
+  const addIssuesToSprint = vi.fn(async (d: { projectId?: string }) => {
+    if (!d.projectId) throw new Error("projectId is required");
+    return {};
+  });
   const createSprint = vi.fn(async (d: { title: string }) => {
     const s = { id: `S_${sprints.length + 1}`, title: d.title };
     sprints.push(s);
@@ -57,9 +66,9 @@ function fakeGitHub() {
     } as never,
     milestones: { listMilestones: async () => milestones, createMilestone } as never,
     sprints: {
-      listSprints: async () => sprints,
+      listSprints,
       createSprint,
-      addIssuesToSprint: vi.fn(async () => ({})),
+      addIssuesToSprint,
     } as never,
     linking: { addProjectItem } as never,
     subIssues: { addSubIssue } as never,
@@ -72,6 +81,8 @@ function fakeGitHub() {
     createIssue,
     createMilestone,
     createSprint,
+    listSprints,
+    addIssuesToSprint,
     addProjectItem,
     addSubIssue,
     subIssueLinks,
@@ -115,6 +126,21 @@ describe("TaskMaterializationService", () => {
     expect(gh.createIssue).not.toHaveBeenCalled();
     expect(gh.createMilestone).not.toHaveBeenCalled();
     expect(gh.createSprint).not.toHaveBeenCalled();
+  });
+
+  it("applies sprints of the given project, with no error", async () => {
+    const gh = fakeGitHub();
+    const svc = new TaskMaterializationService(gh.pms);
+
+    const dry = await svc.materialize({ tasks, projectId: "P1", dryRun: true });
+    expect(dry.plan).toHaveLength(2);
+    expect(gh.createSprint).not.toHaveBeenCalled();
+
+    const applied = await svc.materialize({ tasks, projectId: "P1" });
+    expect(applied.errors ?? []).toEqual([]);
+    expect(gh.listSprints).toHaveBeenCalledWith("all", "P1");
+    expect(applied.sprints.length).toBeGreaterThan(0);
+    expect(gh.addIssuesToSprint).toHaveBeenCalledWith(expect.objectContaining({ projectId: "P1" }));
   });
 
   it("re-running the same input creates nothing new", async () => {

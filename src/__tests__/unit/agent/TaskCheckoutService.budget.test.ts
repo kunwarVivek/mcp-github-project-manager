@@ -133,7 +133,7 @@ describe("TaskCheckoutService budget gate", () => {
       const result = await service.checkoutTask("agent-1");
 
       expect(result.success).toBe(false);
-      expect(result.message).toMatch(/1 metered token debit\(s\) totalling 400 tokens/);
+      expect(result.message).toMatch(/1 metered token debit totalling 400 tokens/);
       expect(result.message).toMatch(/registry still down/);
       expect(ledger.size).toBe(1);
       expect(agents.get("agent-1")?.currentTaskId).toBeUndefined();
