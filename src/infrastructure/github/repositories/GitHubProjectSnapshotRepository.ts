@@ -70,6 +70,7 @@ const ITEMS_QUERY = `
                 milestone { number }
                 blockedBy(first: 20) { nodes { number state } }
                 parent { number }
+                issueType { name }
                 comments(last: 10) { nodes { body } }
               }
             }
@@ -227,6 +228,7 @@ interface ItemNode {
     milestone?: { number: number } | null;
     blockedBy?: { nodes: Array<{ number: number; state: string } | null> };
     parent?: { number: number } | null;
+    issueType?: { name: string } | null;
     comments?: { nodes: Array<{ body?: string } | null> };
   } | null;
   fieldValues?: { nodes: Array<FieldValueNode | null> };
@@ -420,6 +422,7 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     rejectionCount,
     blockedBy,
     parentNumber: content.parent?.number,
+    issueType: content.issueType?.name,
   };
 }
 

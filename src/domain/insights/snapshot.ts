@@ -87,6 +87,8 @@ export const SnapshotItemSchema = z.object({
   /** Native issue dependencies (`blockedBy`), with the blocker's own open/closed state. */
   blockedBy: z.array(SnapshotBlockerSchema).default([]),
   parentNumber: z.number().int().positive().optional(),
+  /** Native issue type name (Epic, Task, ...), when the issue has one. */
+  issueType: z.string().optional(),
 });
 export type SnapshotItem = z.infer<typeof SnapshotItemSchema>;
 

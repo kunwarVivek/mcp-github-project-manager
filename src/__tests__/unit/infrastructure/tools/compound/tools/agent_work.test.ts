@@ -15,6 +15,14 @@ const holder = vi.hoisted(() => ({
   defaultProject: "P1" as string | undefined,
   /** What `check_work_status` reads from GitHub. */
   workStatus: {} as Record<string, unknown>,
+  /** Projects whose cached insights snapshot was dropped (undefined = all). */
+  invalidations: [] as Array<string | undefined>,
+}));
+
+vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () => ({
+  getSnapshotService: () => ({
+    invalidate: (projectId?: string) => holder.invalidations.push(projectId),
+  }),
 }));
 
 vi.mock("../../../../../../infrastructure/tools/agent-orchestration-tools", () => ({
@@ -59,6 +67,7 @@ type Checkout = Record<string, Mock>;
 
 beforeEach(() => {
   holder.defaultProject = "P1";
+  holder.invalidations = [];
 });
 
 const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
@@ -127,6 +136,24 @@ describe("agent_work lifecycle outcomes", () => {
     ]);
     expectCallable(outcome.nextActions);
     expect(outputOf("checkout_task").safeParse(outcome).success).toBe(true);
+  });
+
+  it("a claim change drops the cached insights snapshot so the next read is fresh; a read does not", async () => {
+    checkout.checkoutTask.mockResolvedValue({ success: true, issueNumber: 42, message: "ok" });
+    checkout.releaseTask.mockResolvedValue({ success: true, message: "released" });
+
+    await outcomeOf({
+      action: "checkout_task",
+      agentId: "w1",
+      projectId: "P1",
+      strategy: "highest_priority",
+    });
+    await outcomeOf({ action: "release_task", agentId: "w1", taskId: "42" });
+    expect(holder.invalidations).toHaveLength(2);
+
+    holder.invalidations = [];
+    await outcomeOf({ action: "get_my_state", agentId: "w1", staleAfterMinutes: 30 });
+    expect(holder.invalidations).toHaveLength(0);
   });
 
   it("a refusal is ok:false with its stable code and the message, not an exception", async () => {

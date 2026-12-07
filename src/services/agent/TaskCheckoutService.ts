@@ -409,11 +409,6 @@ export class TaskCheckoutService {
   private readonly workProducts: WorkProductStore;
   private readonly opsPolicy: OpsPolicyProvider;
   private readonly logger: ILogger;
-  /** Project field ids and options by project: stable between setups, so one read serves many claims. */
-  private readonly fieldMaps = new Map<
-    string,
-    { map: Map<string, FieldNode>; expiresAt: number }
-  >();
 
   /**
    * @param factory - GitHub repository factory for API access.
@@ -663,9 +658,12 @@ export class TaskCheckoutService {
       // or re-claimed task must hand it to the agent that now does the rework.
       const reworkRead = this.getReworkFeedback(candidate.issue.number).catch(() => undefined);
 
+      // The board projection and the agent record are independent writes, so they
+      // run together; a failure of either discards the claim (and the record's pointer).
       try {
+        // After the first use in a process this is a no-op; a project that cannot be
+        // provisioned is refused before the registry record is touched.
         await this.fieldProvisioner.ensure(projectItem.project.id);
-        await this.claimProjectItem(projectItem, issueNumber, agentId, claimedAt, claim.kind);
       } catch (error) {
         await this.abandonClaim(issueNumber, agentId);
         if (
@@ -676,22 +674,41 @@ export class TaskCheckoutService {
         }
         throw error;
       }
-
-      // 4. Update agent record. Field-level, on the record as stored now: a
-      //    debit or budget change that landed since it was read is kept.
-      await this.agentStore
-        .updateAgent(agentId, (fresh) => ({
-          ...fresh,
-          currentTaskId: String(candidate.issue.number),
-          currentTaskTitle: candidate.issue.title,
-          status: "working",
-          lastHeartbeat: claimedAt,
-          reworkReservation: undefined,
-        }))
-        .catch(async (error: unknown) => {
-          await this.abandonClaim(issueNumber, agentId);
+      const projectionWrite = this.claimProjectItem(
+        projectItem,
+        issueNumber,
+        agentId,
+        claimedAt,
+        claim.kind
+      );
+      // Field-level, on the record as stored now: a debit or budget change that
+      // landed since it was read is kept.
+      const recordWrite = this.agentStore.updateAgent(agentId, (fresh) => ({
+        ...fresh,
+        currentTaskId: String(candidate.issue.number),
+        currentTaskTitle: candidate.issue.title,
+        status: "working",
+        lastHeartbeat: claimedAt,
+        reworkReservation: undefined,
+      }));
+      const [projected, recorded] = await Promise.allSettled([projectionWrite, recordWrite]);
+      if (projected.status === "rejected" || recorded.status === "rejected") {
+        await this.abandonClaim(issueNumber, agentId);
+        if (recorded.status === "fulfilled") {
+          await this.dropLostTaskPointer(agentId, String(issueNumber));
+        }
+        if (projected.status === "rejected") {
+          const error: unknown = projected.reason;
+          if (
+            error instanceof MissingAgentFieldError ||
+            error instanceof AgentFieldProvisioningError
+          ) {
+            return { success: false, code: "PROJECT_FIELDS_MISSING", message: error.message };
+          }
           throw error;
-        });
+        }
+        throw (recorded as PromiseRejectedResult).reason;
+      }
 
       // 5. Enriched context
       const context = await contextRead;
@@ -2817,13 +2834,13 @@ export class TaskCheckoutService {
 
   /** Project fields by name; cached for a few minutes (`fresh` re-reads after a setup changed them). */
   private async loadFieldMap(projectId: string, fresh = false): Promise<Map<string, FieldNode>> {
-    const cached = this.fieldMaps.get(projectId);
+    const cached = fieldMaps.get(projectId);
     if (!fresh && cached && cached.expiresAt > Date.now()) return cached.map;
     const resp = await this.factory.graphql<ListFieldsResponse>(LIST_FIELDS_QUERY, {
       projectId,
     });
     const map = new Map(resp.node.fields.nodes.map((f) => [f.name, f]));
-    this.fieldMaps.set(projectId, { map, expiresAt: Date.now() + FIELD_MAP_TTL_MS });
+    fieldMaps.set(projectId, { map, expiresAt: Date.now() + FIELD_MAP_TTL_MS });
     return map;
   }
 
@@ -2864,7 +2881,7 @@ export class TaskCheckoutService {
         variables
       );
     } catch (error) {
-      this.fieldMaps.delete(projectId);
+      fieldMaps.delete(projectId);
       throw error;
     }
   }
@@ -2879,6 +2896,13 @@ interface FieldWrite {
 
 /** How long a project's field ids are trusted before they are read again. */
 const FIELD_MAP_TTL_MS = 5 * 60_000;
+
+/**
+ * Project field ids and options by project: stable between setups. Process-wide like
+ * {@link AgentFieldProvisioner}'s memo, because the tool executors build a service per
+ * call: a per-instance cache would never be hit by the next checkout, heartbeat or release.
+ */
+const fieldMaps = new Map<string, { map: Map<string, FieldNode>; expiresAt: number }>();
 
 /** The issues held for the rework of another agent (an unexpired rejection hold). */
 function tasksReservedForOthers(agents: readonly Agent[], agentId: string): Set<number> {

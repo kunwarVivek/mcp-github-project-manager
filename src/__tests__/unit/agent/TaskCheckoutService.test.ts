@@ -2245,6 +2245,24 @@ describe("TaskCheckoutService", () => {
         expect(mockAgentStore.writes).toHaveLength(0);
       });
 
+      it("a board write that fails leaves the agent idle with no claim, though the record write ran alongside it", async () => {
+        issuesFixture = [makeIssue({ number: 1 })];
+        const base = graphqlMock.getMockImplementation();
+        graphqlMock.mockImplementation(async (query: string, vars: GraphqlVars) => {
+          if (typeof vars.itemId === "string" && /ProjectV2ItemFieldValue/.test(query)) {
+            throw new Error("GitHub is down");
+          }
+          return base?.(query, vars);
+        });
+
+        await expect(service.checkoutTask("agent-1", { projectId: "project-1" })).rejects.toThrow();
+
+        expect(persistedClaims.size).toBe(0);
+        const agent = await mockAgentStore.getAgent("agent-1");
+        expect(agent?.currentTaskId).toBeUndefined();
+        expect(agent?.status).not.toBe("working");
+      });
+
       it("returns the actionable setup_fields / admin error when the token may not create fields", async () => {
         issuesFixture = [makeIssue({ number: 1 })];
         createFieldMock.mockRejectedValue(

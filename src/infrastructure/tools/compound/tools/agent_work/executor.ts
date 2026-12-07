@@ -10,6 +10,7 @@ import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { withoutAction } from "../../shared/routing";
+import { getSnapshotService } from "../../shared/services";
 import { agentManageTool } from "../agent_manage/schema";
 import {
   checkoutActions,
@@ -86,7 +87,22 @@ async function submitWorkProductActions(taskId: string): Promise<ActionOutcome["
   ];
 }
 
+/** Actions that change which task is claimed or in review: the next insights/brief read must not serve the pre-write snapshot. */
+const SNAPSHOT_INVALIDATING: ReadonlySet<string> = new Set([
+  "checkout_task",
+  "release_task",
+  "complete_task",
+  "approve_task",
+  "reject_task",
+]);
+
 export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
+  const outcome = await runAgentWork(args);
+  if (SNAPSHOT_INVALIDATING.has(args.action)) getSnapshotService().invalidate();
+  return outcome;
+}
+
+async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
   switch (args.action) {
     case "register": {
       const result = await new AgentRegistrationService(getSharedAgentStore()).register(

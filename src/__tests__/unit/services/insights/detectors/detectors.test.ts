@@ -723,4 +723,23 @@ describe("every insight names the call that resolves it", () => {
     );
     expect(settle?.args).toMatchObject({ agentId: "sub1" });
   });
+
+  it("unowned_ready_work counts the tasks of an epic, not the epic itself", () => {
+    const [insight] = detect(
+      withHealthy({
+        items: [
+          ...healthySnapshot().items,
+          item({ number: 500, status: "Todo", issueType: "Epic" }),
+          item({ number: 501, status: "Todo", parentNumber: 500 }),
+          item({ number: 502, status: "Todo", parentNumber: 500 }),
+        ],
+        agents: [
+          ...healthySnapshot().agents,
+          agent({ id: "a2", status: "idle", role: "engineer" }),
+        ],
+      }),
+      "unowned_ready_work"
+    );
+    expect(insight?.evidence.find((e) => e.metric === "unowned_ready_items")?.value).toBe(2);
+  });
 });

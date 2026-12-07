@@ -2,6 +2,7 @@ import { classifySnapshotFleet } from "../../../domain/insights/fleet-health";
 import { resolveRootCause } from "../../../domain/insights/grouping";
 import type { ProjectSnapshot, SnapshotItem } from "../../../domain/insights/snapshot";
 import type { Insight, InsightSubject } from "../../../domain/insights/types";
+import { isWorkContainer } from "../../agent/ClaimableWork";
 import type { Detector } from "./policy";
 import {
   buildInsight,
@@ -163,9 +164,20 @@ export const detectStalledItem: Detector = (snapshot, policy, now) => {
 /** Ready, unblocked, unassigned work waiting while agents sit idle (or waiting too long). */
 export const detectUnownedReadyWork: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
+  // Containers (epic/PRD, or a parent of open items) are not claimable work: their sub-issues are.
+  const openParents = new Set(
+    snapshot.items.flatMap((i) =>
+      i.state === "open" && i.parentNumber !== undefined ? [i.parentNumber] : []
+    )
+  );
   const ready = snapshot.items.filter(
     (i) =>
       isReady(i) &&
+      !isWorkContainer({
+        labels: i.labels,
+        issueType: i.issueType,
+        openSubIssues: openParents.has(i.number) ? 1 : 0,
+      }) &&
       i.assignees.length === 0 &&
       i.claimedBy === undefined &&
       openBlockers(i).length === 0
