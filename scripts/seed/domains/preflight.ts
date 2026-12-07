@@ -1,5 +1,7 @@
+import { listPage } from "../journeys/support";
 import { isRecord } from "../runtime/client";
 import { defineDomain } from "../runtime/dag";
+import { put } from "../state";
 
 export const domain = defineDomain({
   name: "preflight",
@@ -23,27 +25,18 @@ export const domain = defineDomain({
       throw new Error("system/health_check reported no GitHub rate limit");
     }
 
-    // Cheap product read proving the scratch repo is reachable with this token.
+    // Cheap product read proving the scratch repo is reachable with this token,
+    // and that a list answers with the ListResult envelope.
     const { data: labels } = await ctx.client.call("manage_labels", { action: "list", limit: 1 });
-    if (labels === undefined) {
-      throw new Error(`manage_labels/list returned no data for ${ctx.owner}/${ctx.repo}`);
-    }
+    listPage(labels, `manage_labels/list for ${ctx.owner}/${ctx.repo}`);
 
     const reading = await ctx.budget.read();
-    ctx.shared.set("owner", ctx.owner);
-    ctx.shared.set("repo", ctx.repo);
-    ctx.shared.set("preflight", {
-      authenticated: true,
-      // PRODUCT GAP: no action exposes the authenticated viewer (login), so
-      // only the repository the token can read is recorded.
-      viewer: null,
-      restRateLimit: { remaining: rate.remaining, limit: rate.limit },
-      budget: reading,
-      aiAvailable: ai?.available === true,
-      aiModels: ai && isRecord(ai.models) ? ai.models : null,
-    });
+    const aiAvailable = ai?.available === true;
+    put(ctx.shared, "preflight.owner", ctx.owner);
+    put(ctx.shared, "preflight.repo", ctx.repo);
+    put(ctx.shared, "preflight.aiAvailable", aiAvailable);
     ctx.log(
-      `auth ok; ${ctx.owner}/${ctx.repo} reachable; ${reading.source} remaining ${reading.remaining}/${reading.limit}; ai=${ai?.available === true}`
+      `auth ok; ${ctx.owner}/${ctx.repo} reachable; ${reading.source} remaining ${reading.remaining}/${reading.limit}; ai=${aiAvailable}`
     );
   },
 });

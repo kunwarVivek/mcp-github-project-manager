@@ -2,7 +2,8 @@ import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { pollUntil } from "../runtime/util";
 import { need } from "../state";
-import { arr, num, rec, str } from "./read-helpers";
+import { num } from "./read-helpers";
+import { act, arr, checkNextActions, dataOf, entity, parseNextActions, rec, str } from "./support";
 
 /**
  * PM planning the next sprint: "how much can the team take, and does the sprint
@@ -19,23 +20,20 @@ export const journey = defineJourney({
     let velocityBasis: number | null = null;
 
     await j.step("Decision: how fast has the team been - velocity is readable", async () => {
-      const { data } = await ctx.client.call("analytics", {
-        action: "sprint_velocity",
-        projectId,
-        lastN: 6,
-      });
-      const v = rec(data, "sprint velocity");
+      const v = await entity(ctx, "analytics", { action: "sprint_velocity", projectId, lastN: 6 });
       j.expect(
         v.unit === "items" || v.unit === "points",
         `velocity unit should be items|points, got ${String(v.unit)}`
       );
-      const iterations = arr(v.iterations, "velocity iterations");
+      const iterations = arr(v.iterations, "velocity iterations").map((it, i) =>
+        rec(it, `iterations[${i}]`)
+      );
       j.expect(
         iterations.length >= 1,
         "velocity reports no iterations although the project has sprints"
       );
       for (const it of iterations) {
-        const title = str(it, "title", "iteration");
+        const title = str(it.title, "iteration title");
         j.expect(
           num(it, "completedItems", title) <= num(it, "committedItems", title),
           `${title}: completed items exceed committed items`
@@ -59,8 +57,8 @@ export const journey = defineJourney({
 
     await j.step("Decision: how much to commit - capacity reflects who is available", async () => {
       const velocity = velocityBasis ?? 20;
-      const capacity = async (secondMemberAvailability: number) => {
-        const { data } = await ctx.client.call("ai_plan", {
+      const capacity = (secondMemberAvailability: number) =>
+        entity(ctx, "ai_plan", {
           action: "calculate_capacity",
           velocity,
           sprintDurationDays: 14,
@@ -69,8 +67,6 @@ export const journey = defineJourney({
             { name: "Engineer B", availabilityPercent: secondMemberAvailability },
           ],
         });
-        return rec(data, "capacity");
-      };
       const full = await capacity(100);
       const reduced = await capacity(50);
       for (const [label, c] of [
@@ -89,6 +85,9 @@ export const journey = defineJourney({
           2,
           `${label}: member count`
         );
+        // Pure computation: no model was involved, and the answer says so.
+        const meta = rec(c.meta, `${label} meta`);
+        j.equal(meta.degraded, false, `${label} capacity is not a degraded answer`);
       }
       const fullAvail = num(
         rec(full.teamAvailability, "teamAvailability"),
@@ -116,81 +115,98 @@ export const journey = defineJourney({
       numbers: number[];
       count: number;
     }> => {
-      const { data } = await ctx.client.call("manage_sprints", {
-        action: "get_current",
-        projectId,
-        includeIssues: true,
-      });
-      const sprint = rec(data, "current sprint");
+      const sprint = dataOf(
+        await act(ctx, "manage_sprints", { action: "get_current", projectId, includeIssues: true }),
+        "current sprint"
+      );
       const details = Array.isArray(sprint.issueDetails)
-        ? arr(sprint.issueDetails, "issueDetails")
+        ? arr(sprint.issueDetails, "issueDetails").map((d, i) => rec(d, `issueDetails[${i}]`))
         : [];
       return {
-        sprintId: str(sprint, "id", "current sprint"),
+        sprintId: str(sprint.id, "current sprint id"),
         numbers: details.map((d) => num(d, "number", "sprint issue")),
         count: Array.isArray(sprint.issues) ? sprint.issues.length : 0,
       };
     };
 
-    let target: { sprintId: string; nodeId: string; number: number; baseCount: number } | undefined;
+    await j.step(
+      "Decision: what fits next - the plan preview explains what it leaves out",
+      async () => {
+        const brief = await entity(ctx, "analytics", { action: "sprint_plan_preview", projectId });
+        const plan = rec(brief.plan, "plan");
+        j.expect(typeof brief.generatedAt === "string", "the preview says when it was made");
+        const notReady = rec(brief.notReady, "notReady");
+        for (const key of ["blocked", "claimed", "inReview"]) {
+          j.expect(typeof notReady[key] === "number", `notReady.${key} counts the work held back`);
+        }
+        for (const exclusion of arr(brief.exclusions, "exclusions").map((e, i) =>
+          rec(e, `exclusions[${i}]`)
+        )) {
+          str(exclusion.ref, `exclusion ref`);
+          str(exclusion.reason, `exclusion ${String(exclusion.ref)} reason`);
+        }
+        j.expect(plan !== undefined, "the preview carries a plan");
+        // Committing the plan is a write: its calls are validated against the published specs, not run.
+        await checkNextActions(
+          ctx,
+          parseNextActions(brief.nextActions, "sprint_plan_preview nextActions"),
+          "sprint_plan_preview",
+          {
+            execute: false,
+          }
+        );
+      }
+    );
+
+    let target: { sprintId: string; number: number; baseCount: number } | undefined;
     await j.step("Decision: add one story to the sprint - the sprint holds it", async () => {
       const before = await currentIssueNumbers();
-      const candidate = tasks.find(
-        (t) => t.nodeId && t.itemId && !before.numbers.includes(t.number)
-      );
+      const candidate = tasks.find((t) => t.itemId && !before.numbers.includes(t.number));
       j.expect(
-        candidate !== undefined && candidate.nodeId !== undefined,
-        "no seeded task outside the current sprint to add (needs nodeId and itemId)"
+        candidate !== undefined,
+        "no seeded task outside the current sprint to add (needs itemId)"
       );
-      if (!candidate?.nodeId) return;
+      if (!candidate) return;
       target = {
         sprintId: before.sprintId,
-        nodeId: candidate.nodeId,
         number: candidate.number,
         baseCount: before.count,
       };
-      const { data } = await ctx.client.call("manage_sprints", {
-        action: "add_issues",
-        projectId,
-        sprintId: before.sprintId,
-        issueIds: [candidate.nodeId],
-      });
-      const result = rec(data, "add_issues");
-      j.equal(
-        num(result, "addedIssues", "add_issues"),
-        1,
-        "add_issues should add exactly one issue"
+      const added = dataOf(
+        await act(ctx, "manage_sprints", {
+          action: "add_issues",
+          projectId,
+          sprintId: before.sprintId,
+          issueIds: [String(candidate.number)],
+        }),
+        "add_issues"
       );
       j.equal(
-        result.success,
-        true,
-        `add_issues reported failures: ${JSON.stringify(result.failed)}`
+        arr(added.succeeded, "add_issues.succeeded").length,
+        1,
+        "add_issues should add exactly one issue"
       );
       const after = await pollUntil("sprint contains added issue", currentIssueNumbers, (s) =>
         s.numbers.includes(candidate.number)
       );
       j.equal(after.count, before.count + 1, "sprint scope should grow by exactly one");
-      const { data: m } = await ctx.client.call("manage_sprints", {
+      const m = await entity(ctx, "manage_sprints", {
         action: "get_metrics",
         projectId,
         sprintId: before.sprintId,
       });
-      j.equal(
-        num(rec(m, "metrics"), "totalIssues", "metrics"),
-        before.count + 1,
-        "sprint metrics total after add"
-      );
+      j.equal(num(m, "totalIssues", "metrics"), before.count + 1, "sprint metrics total after add");
     });
 
     await j.step("Decision: take it back out - the sprint returns to its prior scope", async () => {
       j.expect(target !== undefined, "nothing was added, so nothing to remove");
       if (!target) return;
-      const { number, nodeId, sprintId, baseCount } = target;
-      await ctx.client.call("manage_sprints", {
+      const { number, sprintId, baseCount } = target;
+      await act(ctx, "manage_sprints", {
         action: "remove_issues",
         projectId,
         sprintId,
-        issueIds: [nodeId],
+        issueIds: [String(number)],
       });
       const after = await pollUntil(
         "sprint no longer contains issue",
@@ -198,16 +214,12 @@ export const journey = defineJourney({
         (s) => !s.numbers.includes(number)
       );
       j.equal(after.count, baseCount, "sprint scope should return to its original size");
-      const { data: m } = await ctx.client.call("manage_sprints", {
+      const m = await entity(ctx, "manage_sprints", {
         action: "get_metrics",
         projectId,
         sprintId,
       });
-      j.equal(
-        num(rec(m, "metrics"), "totalIssues", "metrics"),
-        baseCount,
-        "sprint metrics total after remove"
-      );
+      j.equal(num(m, "totalIssues", "metrics"), baseCount, "sprint metrics total after remove");
     });
 
     // Leave the shared sprint as it was found even when an assertion above failed.
@@ -215,11 +227,11 @@ export const journey = defineJourney({
       if (!target) return;
       const now = await currentIssueNumbers();
       if (now.numbers.includes(target.number)) {
-        await ctx.client.call("manage_sprints", {
+        await act(ctx, "manage_sprints", {
           action: "remove_issues",
           projectId,
           sprintId: target.sprintId,
-          issueIds: [target.nodeId],
+          issueIds: [String(target.number)],
         });
       }
     });

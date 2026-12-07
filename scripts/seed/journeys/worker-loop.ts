@@ -3,20 +3,25 @@ import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { need } from "../state";
 import {
   type AgentHandle,
+  act,
   addToProject,
   agentRecord,
+  arr,
   bodyWithCriteria,
+  checkNextActions,
   createIssue,
+  dataOf,
   ensureLabel,
+  expectRefusal,
   int,
-  listOf,
-  ok,
-  okRaw,
+  listAll,
+  type NextAction,
+  outcome,
   rec,
   registerAgent,
+  send,
   type TaskFixture,
   teardown,
-  verdict,
 } from "./support";
 
 const JOURNEY = "worker-loop";
@@ -83,7 +88,7 @@ export const journey = defineJourney({
         );
         issueNumbers.push(blocker.number, blockedIssue.number, readyIssue.number);
 
-        await ok(ctx, "manage_issues", {
+        await act(ctx, "manage_issues", {
           action: "add_blocker",
           issueId: String(blockedIssue.number),
           blockingIssueId: String(blocker.number),
@@ -91,12 +96,12 @@ export const journey = defineJourney({
         const [blocked, ready] = await addToProject(ctx, JOURNEY, [blockedIssue, readyIssue]);
         j.expect(blocked && ready, "fixtures were not added to the project");
 
-        const deps = await okRaw(ctx, "manage_issues", {
+        const deps = await listAll(ctx, "manage_issues", {
           action: "list_dependencies",
           issueId: String(blockedIssue.number),
           dependencyDirection: "blocked_by",
         });
-        const blockers = listOf(deps, "dependencies", "items").map((d, i) =>
+        const blockers = deps.items.map((d, i) =>
           int(rec(d, `dependency[${i}]`).blockingIssueNumber, "blockingIssueNumber")
         );
         j.expect(
@@ -116,53 +121,109 @@ export const journey = defineJourney({
         strategy: "oldest_first",
       };
 
+      /** What the worker sees when it asks "where am I and what next?". */
+      const myState = async () => {
+        const result = await act(ctx, "agent_work", {
+          action: "get_my_state",
+          agentId: f.worker.agentId,
+        });
+        const data = dataOf(result, "get_my_state");
+        const agent = rec(data.agent, "state.agent");
+        const task = data.task === null ? null : rec(data.task, "state.task");
+        const heartbeat = rec(data.heartbeat, "state.heartbeat");
+        return { result, agent, task, heartbeat, budget: data.budget, actions: result.nextActions };
+      };
+      const hasAction = (actions: NextAction[], name: string) =>
+        actions.some((a) => a.tool === "agent_work" && a.args.action === name);
+
+      await j.step(
+        "before any work: the worker is idle and the state recommends checking out a task",
+        async () => {
+          const s = await myState();
+          j.equal(s.agent.id, f.worker.agentId, "state describes this worker");
+          j.equal(s.agent.status, "idle", "a fresh worker is idle");
+          j.equal(s.task, null, "a fresh worker holds no task");
+          j.equal(s.heartbeat.isStale, false, "a worker that just registered is not stale");
+          j.expect(
+            s.actions.length >= 1 && hasAction([s.actions[0] as NextAction], "checkout_task"),
+            `an idle worker's first recommendation is checkout_task, got ${JSON.stringify(s.actions.map((a) => a.args.action))}`
+          );
+          // Claiming is a write (and would take any repo task): the call is validated, the step below claims.
+          await checkNextActions(ctx, s.actions, "idle get_my_state");
+        }
+      );
+
       await j.step(
         "ask for work: the task handed out is claimable, never the blocked one, with a branch to start on",
         async () => {
-          const claim = await verdict(ctx, "agent_work", claimArgs);
-          j.expect(claim.success, `checkout must hand out a task: ${claim.message}`);
+          const result = await act(ctx, "agent_work", claimArgs);
+          const claim = dataOf(result, "checkout");
+          j.equal(claim.success, true, `checkout must hand out a task: ${result.message}`);
           j.equal(
-            claim.data.issueNumber,
+            claim.issueNumber,
             f.ready.number,
             `the oldest task #${f.blocked.number} is blocked and must be skipped`
           );
           held.push({ agentId: f.worker.agentId, taskId: String(f.ready.number) });
           j.expect(
-            typeof claim.data.issueTitle === "string" && claim.data.issueTitle.length > 0,
+            typeof claim.issueTitle === "string" && claim.issueTitle.length > 0,
             "checkout must name the task"
           );
           j.expect(
-            typeof claim.data.issueBody === "string" &&
-              claim.data.issueBody.includes("Acceptance Criteria"),
+            typeof claim.issueBody === "string" && claim.issueBody.includes("Acceptance Criteria"),
             "checkout must carry the issue body, acceptance criteria included"
           );
           j.expect(
-            typeof claim.data.branchSuggestion === "string" &&
-              claim.data.branchSuggestion.length > 0,
+            typeof claim.branchSuggestion === "string" && claim.branchSuggestion.length > 0,
             "checkout must suggest a branch name"
           );
           j.expect(
-            Array.isArray(claim.data.labels) && claim.data.labels.includes(f.label),
+            Array.isArray(claim.labels) && claim.labels.includes(f.label),
             "checkout must report the task's labels"
           );
+          j.expect(typeof claim.claimedAt === "string", "checkout must say when the claim began");
           j.expect(
-            typeof claim.data.claimedAt === "string",
-            "checkout must say when the claim began"
+            result.nextActions.length >= 1,
+            "a successful checkout recommends how to start the work"
           );
+          await checkNextActions(ctx, result.nextActions, "checkout_task");
+        }
+      );
+
+      await j.step(
+        "while holding: the state names the held task and recommends heartbeat, submit or release",
+        async () => {
+          const s = await myState();
+          j.equal(s.agent.status, "working", "the worker is working");
+          j.expect(s.task !== null, "the worker holds a task");
+          if (s.task === null) return;
+          j.equal(s.task.taskId, String(f.ready.number), "the task is the one handed out");
+          j.equal(s.task.issueNumber, f.ready.number, "the task's issue number");
+          j.expect(
+            typeof s.task.title === "string" && s.task.title.length > 0,
+            "the held task has a title"
+          );
+          for (const name of ["heartbeat", "submit_for_review", "release_task"]) {
+            j.expect(
+              hasAction(s.actions, name),
+              `a working agent should be offered ${name}, got ${JSON.stringify(s.actions.map((a) => a.args.action))}`
+            );
+          }
+          await checkNextActions(ctx, s.actions, "holding get_my_state", { execute: true });
         }
       );
 
       await j.step(
         "understand the task: context lists the acceptance criteria as items to tick off",
         async () => {
-          const context = rec(
-            await ok(ctx, "agent_work", {
+          const context = dataOf(
+            await act(ctx, "agent_work", {
               action: "get_task_context",
-              issueNumber: f.ready.number,
+              taskId: String(f.ready.number),
             }),
             "task context"
           );
-          const criteria = listOf(context.acceptanceCriteria, "acceptanceCriteria");
+          const criteria = arr(context.acceptanceCriteria, "acceptanceCriteria");
           j.equal(criteria.length, 3, "one acceptance criterion per checklist item");
           j.expect(
             criteria.some((c) => typeof c === "string" && /idempotency key/i.test(c)),
@@ -178,14 +239,19 @@ export const journey = defineJourney({
       );
 
       await j.step(
-        "resume after a crash: asking again while holding returns the held task and claims nothing new",
+        "resume after a crash: asking again while holding is refused, names the held task and how to continue",
         async () => {
-          const again = await verdict(ctx, "agent_work", claimArgs);
-          j.equal(again.data.issueNumber, f.ready.number, "the held task is returned, not another");
+          const again = await expectRefusal(ctx, "agent_work", claimArgs, "TASK_ALREADY_HELD");
           j.expect(
-            typeof again.data.issueTitle === "string" && again.data.issueTitle.length > 0,
-            "the held task is named so the worker can pick it up"
+            again.message.includes(String(f.ready.number)),
+            `the refusal must name the held task #${f.ready.number}: "${again.message}"`
           );
+          j.expect(
+            /get_task_context/.test(again.message) &&
+              /release_task|complete_task/.test(again.message),
+            `the refusal must say how to continue or give the task up: "${again.message}"`
+          );
+          await checkNextActions(ctx, again.nextActions, "TASK_ALREADY_HELD");
           const record = await agentRecord(ctx, f.worker.agentId);
           j.expect(record, "worker vanished from the registry");
           j.equal(record.currentTaskId, String(f.ready.number), "the claim is unchanged");
@@ -193,27 +259,32 @@ export const journey = defineJourney({
         }
       );
 
-      await j.step("report progress: a heartbeat on the held task is accepted", async () => {
-        await ok(ctx, "agent_work", {
-          action: "heartbeat",
-          agentId: f.worker.agentId,
-          status: "working",
-          taskId: String(f.ready.number),
-          progress: 40,
-          progressSummary: "validation written, tests pending",
-        });
-      });
+      await j.step(
+        "report progress: the recommended heartbeat, with progress, is accepted",
+        async () => {
+          const s = await myState();
+          const beat = s.actions.find((a) => hasAction([a], "heartbeat"));
+          j.expect(beat !== undefined, "the state offered no heartbeat call");
+          if (!beat) return;
+          await act(ctx, beat.tool, {
+            ...beat.args,
+            progress: 40,
+            progressSummary: "validation written, tests pending",
+          });
+          const after = await myState();
+          j.equal(after.heartbeat.isStale, false, "a worker that just beat is not stale");
+        }
+      );
 
       await j.step(
         "give work back: release tells the truth, and a task not held is refused",
         async () => {
-          const released = await verdict(ctx, "agent_work", {
+          const released = await act(ctx, "agent_work", {
             action: "release_task",
             agentId: f.worker.agentId,
             taskId: String(f.ready.number),
             reason: "journey: handing back to test release",
           });
-          j.expect(released.success, `release of a held task must succeed: ${released.message}`);
           held.length = 0;
           j.expect(
             released.message.includes(String(f.ready.number)),
@@ -227,36 +298,61 @@ export const journey = defineJourney({
           );
           j.equal(record.status, "idle", "the worker is free again");
 
-          const again = await verdict(ctx, "agent_work", {
-            action: "release_task",
-            agentId: f.worker.agentId,
-            taskId: String(f.ready.number),
-          });
-          j.expect(!again.success, "releasing a task that is no longer held must be refused");
+          const again = outcome(
+            await send(ctx, "agent_work", {
+              action: "release_task",
+              agentId: f.worker.agentId,
+              taskId: String(f.ready.number),
+            })
+          );
+          j.expect(!again.ok, "releasing a task that is no longer held must be refused");
           j.expect(
             /does not own|not own|not hold|not held/i.test(again.message),
-            `the refusal must say the agent does not own the task: "${again.message}"`
+            `the refusal must say the agent does not own the task: [${again.code}] "${again.message}"`
           );
-          const foreign = await verdict(ctx, "agent_work", {
-            action: "release_task",
-            agentId: f.worker.agentId,
-            taskId: String(f.blocked.number),
-          });
-          j.expect(!foreign.success, "releasing a task that was never claimed must be refused");
+          const foreign = outcome(
+            await send(ctx, "agent_work", {
+              action: "release_task",
+              agentId: f.worker.agentId,
+              taskId: String(f.blocked.number),
+            })
+          );
+          j.expect(!foreign.ok, "releasing a task that was never claimed must be refused");
+          const idle = await myState();
+          j.equal(idle.task, null, "after release the state shows no held task");
         }
       );
 
       await j.step(
         "pick up again: the released task is back in the pool, the blocked one still is not",
         async () => {
-          const claim = await verdict(ctx, "agent_work", claimArgs);
-          j.expect(claim.success, `checkout after release must hand out work: ${claim.message}`);
+          const claim = dataOf(await act(ctx, "agent_work", claimArgs), "re-checkout");
           held.push({ agentId: f.worker.agentId, taskId: String(f.ready.number) });
           j.equal(
-            claim.data.issueNumber,
+            claim.issueNumber,
             f.ready.number,
             `released task #${f.ready.number} returns to the pool; blocked #${f.blocked.number} stays out`
           );
+        }
+      );
+
+      await j.step(
+        "hand over: submit for review, and the state says to wait for the verdict",
+        async () => {
+          const submitted = await act(ctx, "agent_work", {
+            action: "submit_for_review",
+            agentId: f.worker.agentId,
+            taskId: String(f.ready.number),
+            summary: "Implemented with tests; ready for review",
+          });
+          await checkNextActions(ctx, submitted.nextActions, "submit_for_review");
+          const s = await myState();
+          j.equal(s.agent.status, "needs_review", "a submitted worker waits for review");
+          j.expect(
+            s.actions.length >= 1 && hasAction([s.actions[0] as NextAction], "check_work_status"),
+            `an agent in review is told to check the verdict, got ${JSON.stringify(s.actions.map((a) => a.args.action))}`
+          );
+          await checkNextActions(ctx, s.actions, "in-review get_my_state");
         }
       );
     } finally {

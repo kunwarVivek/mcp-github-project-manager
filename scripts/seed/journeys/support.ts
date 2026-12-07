@@ -1,10 +1,20 @@
-import { isRecord, type Json, SeedToolError } from "../runtime/client";
+import { isRecord, type Json, type RawReply, SeedToolError } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { pollUntil, stepKey, tagged } from "../runtime/util";
 import { need } from "../state";
 
 /**
- * Shared fixtures for the agent-loop journeys (orchestrator, worker, reviewer).
+ * Shared fixtures and the response-contract-v2 helper layer (ADR-013) of the
+ * seed: domains and journeys read every tool answer through these.
+ *
+ * - `entity(...)`      a `get`-style answer: the entity itself, an error when missing.
+ * - `listItems(data)`  the items of a `ListResult`, after checking its envelope.
+ * - `listAll(...)`     every page of a list action, proving the walk never repeats an item.
+ * - `outcome(reply)`   an `ActionOutcome` {ok, code?, data, failures, nextActions}.
+ * - `act(...)`         a write that must succeed: an `ok:false` outcome FAILS the step.
+ * - `expectCode(...)`  a refusal the step expects, with its stable code.
+ * - `checkNextActions` every recommended call is valid for the tool's published spec,
+ *                      and the read ones are executed.
  *
  * The agent registry is repo-wide and holds agents from every past run, and the
  * claiming pool is the seed project's open items. A journey therefore never
@@ -37,81 +47,423 @@ export function rec(value: unknown, what: string): Json {
   return value;
 }
 
-/** A list answer may be a bare array or wrapped under one of `keys`. */
-export function listOf(data: unknown, ...keys: string[]): unknown[] {
-  if (Array.isArray(data)) return data;
-  if (isRecord(data)) {
-    for (const key of keys) {
-      const inner = data[key];
-      if (Array.isArray(inner)) return inner;
-    }
+export function arr(value: unknown, what: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`expected ${what} to be an array, got ${JSON.stringify(value)?.slice(0, 300)}`);
   }
-  throw new Error(
-    `expected a list${keys.length ? ` (or {${keys.join("|")}})` : ""}, got ${JSON.stringify(data)?.slice(0, 300)}`
-  );
+  return value;
 }
 
-/**
- * What a call told the caller. The product reports a refusal either as a typed
- * tool error or as `{success:false, message}`; a role cares about the verdict,
- * not which of the two carried it.
- */
-export interface Verdict {
-  success: boolean;
-  message: string;
-  /** Error code when the refusal came as a typed tool error. */
-  code?: string;
-  data: Json;
-}
+// ---------------------------------------------------------------------------
+// Entities
+// ---------------------------------------------------------------------------
 
-export async function verdict(
-  ctx: SeedContext,
-  tool: string,
-  args: Record<string, unknown>
-): Promise<Verdict> {
-  try {
-    const { data } = await ctx.client.call(tool, args);
-    const body = isRecord(data) ? data : {};
-    const message = typeof body.message === "string" ? body.message : "";
-    return { success: body.success !== false, message, data: body };
-  } catch (error) {
-    if (!(error instanceof SeedToolError)) throw error;
-    return { success: false, message: error.message, code: error.code, data: {} };
-  }
-}
-
-/** A call that must succeed; its payload as an object. */
-export async function ok(
+/** A read that returns the entity itself (`get`, health, briefs): must not be an error result. */
+export async function entity(
   ctx: SeedContext,
   tool: string,
   args: Record<string, unknown>
 ): Promise<Json> {
-  const v = await verdict(ctx, tool, args);
-  if (!v.success) {
+  const { data } = await ctx.client.call(tool, args);
+  return rec(data, `${tool}/${String(args.action)}`);
+}
+
+// ---------------------------------------------------------------------------
+// Lists (ListResult)
+// ---------------------------------------------------------------------------
+
+export interface Page {
+  items: Json[];
+  total?: number;
+  hasMore: boolean;
+  nextCursor?: string;
+  truncated: boolean;
+  view: string;
+}
+
+/** Parses a `ListResult` envelope and enforces its invariants (ADR-013). */
+export function listPage(data: unknown, what = "list"): Page {
+  const body = rec(data, what);
+  const items = arr(body.items, `${what}.items`).map((item, i) => rec(item, `${what}.items[${i}]`));
+  const info = rec(body.pageInfo, `${what}.pageInfo`);
+  if (typeof info.hasMore !== "boolean")
+    throw new Error(`${what}.pageInfo.hasMore is not a boolean`);
+  if (typeof body.truncated !== "boolean") throw new Error(`${what}.truncated is not a boolean`);
+  if (body.view !== "summary" && body.view !== "detail") {
+    throw new Error(`${what}.view should be summary|detail, got ${JSON.stringify(body.view)}`);
+  }
+  const nextCursor =
+    info.nextCursor === undefined ? undefined : str(info.nextCursor, `${what}.nextCursor`);
+  if (nextCursor !== undefined && !info.hasMore) {
+    throw new Error(`${what}: a nextCursor is offered but hasMore is false`);
+  }
+  if (info.hasMore && nextCursor === undefined && body.truncated !== true) {
+    throw new Error(`${what}: hasMore without a cursor must say truncated`);
+  }
+  const total = body.total === undefined ? undefined : int(body.total, `${what}.total`);
+  if (total !== undefined && total < items.length) {
+    throw new Error(`${what}: total ${total} is below the ${items.length} items returned`);
+  }
+  if (total !== undefined && total > items.length && !info.hasMore && !body.truncated) {
     throw new Error(
-      `${tool}/${String(args.action)} was refused${v.code ? ` [${v.code}]` : ""}: ${v.message}`
+      `${what}: total ${total} exceeds ${items.length} items yet the result claims to be complete`
     );
   }
-  return v.data;
+  return {
+    items,
+    ...(total !== undefined ? { total } : {}),
+    hasMore: info.hasMore,
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
+    truncated: body.truncated,
+    view: body.view,
+  };
+}
+
+/** The items of one `ListResult` payload. */
+export function listItems(data: unknown, what = "list"): Json[] {
+  return listPage(data, what).items;
+}
+
+export interface Walk {
+  items: Json[];
+  pages: number;
+  total?: number;
 }
 
 /**
- * A call that must succeed; its payload untouched. Use for list reads: `ok`
- * coerces the payload to an object, which turns a bare array into `{}`.
+ * Every page of a list action, following `pageInfo.nextCursor`. Fails when a
+ * page repeats an item of an earlier page, when the cursor does not advance, or
+ * when `hasMore` is true without a cursor (an unreachable remainder).
  */
-export async function okRaw(
+export async function listAll(
+  ctx: SeedContext,
+  tool: string,
+  args: Record<string, unknown>,
+  options: { maxPages?: number } = {}
+): Promise<Walk> {
+  const what = `${tool}/${String(args.action)}`;
+  const maxPages = options.maxPages ?? 25;
+  const seen = new Set<string>();
+  const items: Json[] = [];
+  let cursor: string | undefined;
+  let total: number | undefined;
+  for (let pages = 1; pages <= maxPages; pages++) {
+    const { data } = await ctx.client.call(tool, cursor ? { ...args, cursor } : args);
+    const page = listPage(data, `${what} page ${pages}`);
+    total = page.total ?? total;
+    for (const item of page.items) {
+      const key = JSON.stringify(item);
+      if (seen.has(key)) {
+        throw new Error(
+          `${what} page ${pages} repeats an item of an earlier page: ${key.slice(0, 200)}`
+        );
+      }
+      seen.add(key);
+      items.push(item);
+    }
+    if (!page.hasMore) return { items, pages, ...(total !== undefined ? { total } : {}) };
+    if (page.nextCursor === undefined) {
+      throw new Error(`${what} page ${pages}: hasMore is true but there is no nextCursor`);
+    }
+    if (page.nextCursor === cursor) throw new Error(`${what}: the cursor did not advance`);
+    cursor = page.nextCursor;
+  }
+  throw new Error(`${what}: more than ${maxPages} pages`);
+}
+
+// ---------------------------------------------------------------------------
+// Outcomes (ActionOutcome) and refusals
+// ---------------------------------------------------------------------------
+
+export interface NextAction {
+  tool: string;
+  args: Json;
+  effect: "read" | "write" | "destructive";
+  reason: string;
+}
+
+export interface Failure {
+  target: string;
+  reason: string;
+}
+
+export interface Outcome {
+  tool: string;
+  action: string;
+  ok: boolean;
+  /** Stable code of an `ok:false` outcome. */
+  code?: string;
+  data: unknown;
+  state?: Json;
+  failures: Failure[];
+  nextActions: NextAction[];
+  /** The explanation: `data.message`, else `state.message`, else the error text. */
+  message: string;
+}
+
+/** A write that was refused although the step needed it to succeed. */
+export class StepRefused extends Error {
+  readonly code: string;
+  readonly outcome: Outcome;
+
+  constructor(outcome: Outcome) {
+    super(
+      `${outcome.tool}/${outcome.action} was refused [${outcome.code ?? "unknown"}]: ${outcome.message}${
+        outcome.failures.length > 0
+          ? ` (failures: ${outcome.failures.map((f) => `${f.target}: ${f.reason}`).join("; ")})`
+          : ""
+      }`
+    );
+    this.name = "StepRefused";
+    this.code = outcome.code ?? "unknown";
+    this.outcome = outcome;
+  }
+}
+
+function toNextAction(value: unknown, what: string): NextAction {
+  const na = rec(value, what);
+  const args = rec(na.args, `${what}.args`);
+  if (typeof args.action !== "string") throw new Error(`${what}.args has no action`);
+  if (na.effect !== "read" && na.effect !== "write" && na.effect !== "destructive") {
+    throw new Error(
+      `${what}.effect should be read|write|destructive, got ${JSON.stringify(na.effect)}`
+    );
+  }
+  return {
+    tool: str(na.tool, `${what}.tool`),
+    args,
+    effect: na.effect,
+    reason: str(na.reason, `${what}.reason`),
+  };
+}
+
+export function parseNextActions(value: unknown, what: string): NextAction[] {
+  return arr(value, what).map((na, i) => toNextAction(na, `${what}[${i}]`));
+}
+
+function messageOf(data: unknown, state: Json | undefined, fallback: string): string {
+  if (isRecord(data) && typeof data.message === "string") return data.message;
+  if (state && typeof state.message === "string") return state.message;
+  return fallback;
+}
+
+/**
+ * The `ActionOutcome` of a reply. A refusal (`ok:false`) is returned, not
+ * thrown: the caller decides whether it is the step's failure or its subject.
+ * An error result that is not an outcome (invalid arguments, AI unavailable,
+ * policy denied) comes back as `ok:false` with its `_meta.error.code`. A
+ * successful result that is not an outcome, or an outcome that breaks the
+ * contract (`ok:true` with a code, `ok:false` without one), throws.
+ */
+export function outcome(res: RawReply): Outcome {
+  const base = { tool: res.tool, action: res.action };
+  const body = res.body;
+  if (isRecord(body) && typeof body.ok === "boolean") {
+    const state = isRecord(body.state) ? body.state : undefined;
+    const failures = Array.isArray(body.failures)
+      ? body.failures.map((f, i) => {
+          const failure = rec(f, `failures[${i}]`);
+          return {
+            target: str(failure.target, "failure.target"),
+            reason: str(failure.reason, "failure.reason"),
+          };
+        })
+      : [];
+    const code = typeof body.code === "string" ? body.code : undefined;
+    if (body.ok && code !== undefined) {
+      throw new Error(`${res.tool}/${res.action}: ok:true must not carry a code (got ${code})`);
+    }
+    if (!body.ok && code === undefined) {
+      throw new Error(`${res.tool}/${res.action}: ok:false must carry a stable code`);
+    }
+    if (body.ok && failures.length > 0) {
+      throw new Error(`${res.tool}/${res.action}: ok:true must not list failures`);
+    }
+    if (!body.ok && !res.isError) {
+      throw new Error(
+        `${res.tool}/${res.action}: ok:false must be flagged isError by the dispatcher`
+      );
+    }
+    return {
+      ...base,
+      ok: body.ok,
+      ...(code !== undefined ? { code } : {}),
+      data: body.data,
+      ...(state ? { state } : {}),
+      failures,
+      nextActions: parseNextActions(
+        body.nextActions ?? [],
+        `${res.tool}/${res.action} nextActions`
+      ),
+      message: messageOf(body.data, state, res.message),
+    };
+  }
+  if (res.isError) {
+    return {
+      ...base,
+      ok: false,
+      code: res.code ?? "unknown",
+      data: body,
+      failures: [],
+      nextActions: [],
+      message: res.message,
+    };
+  }
+  throw new Error(
+    `${res.tool}/${res.action} should answer with an ActionOutcome {ok, nextActions, ...}, got ${JSON.stringify(body)?.slice(0, 300)}`
+  );
+}
+
+/** Sends a call and returns the raw reply (error results included). */
+export function send(
   ctx: SeedContext,
   tool: string,
   args: Record<string, unknown>
-): Promise<unknown> {
-  const { data } = await ctx.client.call(tool, args);
-  if (isRecord(data) && data.success === false) {
+): Promise<RawReply> {
+  return ctx.client.invoke(tool, args);
+}
+
+/** A write that must succeed: an `ok:false` outcome (or any error result) fails the step. */
+export async function act(
+  ctx: SeedContext,
+  tool: string,
+  args: Record<string, unknown>
+): Promise<Outcome> {
+  const result = outcome(await send(ctx, tool, args));
+  if (!result.ok) throw new StepRefused(result);
+  return result;
+}
+
+/** A call the step expects to be refused with `code` (an `ok:false` outcome or an error result). */
+export async function expectRefusal(
+  ctx: SeedContext,
+  tool: string,
+  args: Record<string, unknown>,
+  code: string
+): Promise<Outcome> {
+  return expectCode(await send(ctx, tool, args), code);
+}
+
+/** Asserts a reply is the refusal `code`; returns its outcome for further assertions. */
+export function expectCode(res: RawReply, code: string): Outcome {
+  const result = outcome(res);
+  if (result.ok) {
     throw new Error(
-      `${tool}/${String(args.action)} was refused: ${typeof data.message === "string" ? data.message : ""}`
+      `${res.tool}/${res.action} should have been refused with ${code} but succeeded`
     );
   }
-  return data;
+  if (result.code !== code) {
+    throw new Error(
+      `${res.tool}/${res.action} should have been refused with ${code}, got ${result.code}: ${result.message.slice(0, 300)}`
+    );
+  }
+  return result;
 }
+
+/** The data of an outcome as an object. */
+export function dataOf(result: Outcome, what?: string): Json {
+  return rec(result.data, what ?? `${result.tool}/${result.action} data`);
+}
+
+// ---------------------------------------------------------------------------
+// Next actions: callable, spec-valid recommendations
+// ---------------------------------------------------------------------------
+
+interface ActionDetail {
+  effect: string;
+  required: string[];
+  optional: string[];
+}
+
+const catalogs = new WeakMap<SeedContext, Promise<Map<string, ActionDetail>>>();
+
+/** `tool.action` -> published effect and parameters, from `discover_tools`. */
+async function loadCatalog(ctx: SeedContext): Promise<Map<string, ActionDetail>> {
+  let cached = catalogs.get(ctx);
+  if (!cached) {
+    cached = (async () => {
+      const { data } = await ctx.client.call("discover_tools", {});
+      const map = new Map<string, ActionDetail>();
+      for (const [domain, entry] of Object.entries(rec(data, "discover_tools"))) {
+        if (domain === "aiStatus") continue;
+        const e = rec(entry, `catalog.${domain}`);
+        const tools = str(e.tool, `catalog.${domain}.tool`)
+          .split("/")
+          .map((t) => t.trim());
+        for (const detail of arr(e.actionDetails, `catalog.${domain}.actionDetails`)) {
+          const d = rec(detail, `catalog.${domain} action`);
+          const spec: ActionDetail = {
+            effect: str(d.effect, "effect"),
+            required: arr(d.required, "required").map(String),
+            optional: arr(d.optional, "optional").map(String),
+          };
+          // Action names are unique within a domain, so every tool of it can map the action.
+          for (const tool of tools) map.set(`${tool}.${str(d.action, "action")}`, spec);
+        }
+      }
+      return map;
+    })();
+    catalogs.set(ctx, cached);
+  }
+  return cached;
+}
+
+export interface ExecutedAction {
+  action: NextAction;
+  reply: RawReply;
+}
+
+/**
+ * Proves recommended calls are callable. Every action must name a published
+ * tool action, carry its declared effect, send only declared parameters and all
+ * the required ones; the `read` ones are then executed and must not fail
+ * (a recommendation that errors when an agent follows it is a product defect).
+ * Write and destructive ones are validated against the spec only: running them
+ * is the step's decision. Returns the executed reads.
+ */
+export async function checkNextActions(
+  ctx: SeedContext,
+  actions: readonly NextAction[],
+  what: string,
+  options: { execute?: boolean } = {}
+): Promise<ExecutedAction[]> {
+  const catalog = await loadCatalog(ctx);
+  const executed: ExecutedAction[] = [];
+  for (const [i, na] of actions.entries()) {
+    const label = `${what} nextActions[${i}] ${na.tool}.${String(na.args.action)}`;
+    const spec = catalog.get(`${na.tool}.${String(na.args.action)}`);
+    if (!spec) throw new Error(`${label}: no such published tool action`);
+    // A dryRun of a write is a preview an agent may follow freely: it may say `read`.
+    const preview = na.args.dryRun === true && na.effect === "read" && spec.effect !== "read";
+    if (spec.effect !== na.effect && !preview) {
+      throw new Error(
+        `${label}: effect ${na.effect} but the action is published as ${spec.effect}`
+      );
+    }
+    const known = new Set(["action", ...spec.required, ...spec.optional]);
+    const unknown = Object.keys(na.args).filter((k) => !known.has(k));
+    if (unknown.length > 0) {
+      throw new Error(`${label}: sends parameters the action does not take: ${unknown.join(", ")}`);
+    }
+    const missing = spec.required.filter((k) => na.args[k] === undefined);
+    if (missing.length > 0)
+      throw new Error(`${label}: lacks required parameters: ${missing.join(", ")}`);
+    if (na.effect === "read" && options.execute !== false) {
+      const reply = await send(ctx, na.tool, na.args);
+      if (reply.isError) {
+        throw new Error(
+          `${label}: following the recommendation fails [${reply.code}]: ${reply.message.slice(0, 300)}`
+        );
+      }
+      executed.push({ action: na, reply });
+    }
+  }
+  return executed;
+}
+
+// ---------------------------------------------------------------------------
+// Agents, issues, project items
+// ---------------------------------------------------------------------------
 
 export interface AgentHandle {
   agentId: string;
@@ -127,19 +479,15 @@ export async function registerAgent(
   options: { budgetTokens?: number } = {}
 ): Promise<AgentHandle> {
   const name = `${journey}-${key}-${ctx.runId}`;
-  const agent = rec(
-    (
-      await ctx.client.call("agent_work", {
-        action: "register",
-        name,
-        role,
-        runtime: "claude-code",
-        capabilities: ["typescript", "testing"],
-        ...(options.budgetTokens ? { budgetTokens: options.budgetTokens } : {}),
-      })
-    ).data,
-    `register ${name}`
-  );
+  const registered = await act(ctx, "agent_work", {
+    action: "register",
+    name,
+    role,
+    runtime: "claude-code",
+    capabilities: ["typescript", "testing"],
+    ...(options.budgetTokens ? { budgetTokens: options.budgetTokens } : {}),
+  });
+  const agent = dataOf(registered, `register ${name}`);
   const handle = { agentId: str(agent.id, `${name} id`), name, role };
   ctx.manifest.record({
     domain: `journey:${journey}`,
@@ -167,7 +515,10 @@ export async function ensureLabel(ctx: SeedContext, name: string, description: s
       description,
     });
   } catch (error) {
-    if (!(error instanceof SeedToolError) || !/already.?exist|422/i.test(error.message)) {
+    if (
+      !(error instanceof SeedToolError) ||
+      !/already.?exist|422|validation/i.test(error.message)
+    ) {
       throw error;
     }
   }
@@ -193,16 +544,14 @@ export async function createIssue(
   body: string,
   labels: string[]
 ): Promise<{ number: number; nodeId: string; title: string }> {
-  const created = rec(
-    (
-      await ctx.client.call("manage_issues", {
-        action: "create",
-        title: tagged(ctx, title),
-        description: `${body}\n\nSeed run: ${ctx.runId} (journey ${journey})`,
-        labels: [need(ctx.shared, "labels.runTag"), ...labels],
-        idempotencyKey: stepKey(ctx, `${journey}-${step}`),
-      })
-    ).data,
+  const created = dataOf(
+    await act(ctx, "manage_issues", {
+      action: "create",
+      title: tagged(ctx, title),
+      description: `${body}\n\nSeed run: ${ctx.runId} (journey ${journey})`,
+      labels: [need(ctx.shared, "labels.runTag"), ...labels],
+      idempotencyKey: stepKey(ctx, `${journey}-${step}`),
+    }),
     `create ${step}`
   );
   const issue = {
@@ -233,15 +582,13 @@ export async function addToProject(
   const projectId = need(ctx.shared, "project.id");
   const out: TaskFixture[] = [];
   for (const issue of issues) {
-    const added = rec(
-      (
-        await ctx.client.call("manage_project", {
-          action: "add_item",
-          projectId,
-          contentId: issue.nodeId,
-          contentType: "issue",
-        })
-      ).data,
+    const added = dataOf(
+      await act(ctx, "manage_project", {
+        action: "add_item",
+        projectId,
+        contentId: issue.nodeId,
+        contentType: "issue",
+      }),
       `add_item #${issue.number}`
     );
     const itemId = str(added.id, `item id of #${issue.number}`);
@@ -259,16 +606,13 @@ export async function addToProject(
   await pollUntil(
     "project item listing shows the journey's fixtures",
     async () => {
-      const { data } = await ctx.client.call("manage_project", {
+      const { items } = await listAll(ctx, "manage_project", {
         action: "list_items",
         projectId,
         limit: 100,
       });
       return new Set(
-        listOf(data, "items").flatMap((item) => {
-          const contentId = isRecord(item) ? item.contentId : undefined;
-          return typeof contentId === "string" ? [contentId] : [];
-        })
+        items.flatMap((item) => (typeof item.contentId === "string" ? [item.contentId] : []))
       );
     },
     (seen) => [...wanted].every((n) => seen.has(n)),
@@ -277,12 +621,14 @@ export async function addToProject(
   return out;
 }
 
-/** The registry record of one agent, read through the product. */
+/** The registry record (full view) of one agent, read through the product. */
 export async function agentRecord(ctx: SeedContext, agentId: string): Promise<Json | undefined> {
-  const { data } = await ctx.client.call("agent_manage", { action: "list" });
-  return listOf(data, "agents")
-    .map((a, i) => rec(a, `agents[${i}]`))
-    .find((a) => a.id === agentId);
+  const { items } = await listAll(ctx, "agent_manage", {
+    action: "list",
+    view: "detail",
+    limit: 100,
+  });
+  return items.find((a) => a.id === agentId);
 }
 
 /** Best-effort teardown: releases claims, deregisters agents, closes issues. Never throws. */
@@ -293,7 +639,7 @@ export async function teardown(
   issueNumbers: number[]
 ): Promise<void> {
   for (const c of claims) {
-    await verdict(ctx, "agent_work", {
+    await send(ctx, "agent_work", {
       action: "release_task",
       agentId: c.agentId,
       taskId: c.taskId,
@@ -301,10 +647,18 @@ export async function teardown(
     }).catch(() => undefined);
   }
   for (const agentId of agentIds) {
-    await verdict(ctx, "agent_manage", { action: "deregister", agentId }).catch(() => undefined);
+    const removed = await send(ctx, "agent_manage", { action: "deregister", agentId }).catch(
+      () => undefined
+    );
+    if (removed?.code === "BUDGET_EXHAUSTED") {
+      // Deregistering an exhausted budget is refused (a re-registration would start fresh):
+      // raise it first, as the refusal says.
+      await send(ctx, "agent_manage", { action: "set_budget", agentId, totalTokens: 1_000_000 });
+      await send(ctx, "agent_manage", { action: "deregister", agentId }).catch(() => undefined);
+    }
   }
   for (const n of issueNumbers) {
-    await verdict(ctx, "manage_issues", {
+    await send(ctx, "manage_issues", {
       action: "update",
       issueId: String(n),
       status: "closed",

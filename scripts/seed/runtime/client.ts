@@ -24,6 +24,8 @@ export class SeedToolError extends Error {
   readonly action: string;
   readonly code: string;
   readonly details: unknown;
+  /** The JSON body of the error result when it is one (an `ok:false` ActionOutcome), else undefined. */
+  readonly body: unknown;
 
   constructor(params: {
     tool: string;
@@ -31,6 +33,7 @@ export class SeedToolError extends Error {
     code: string;
     message: string;
     details?: unknown;
+    body?: unknown;
   }) {
     super(`${params.tool}/${params.action} failed [${params.code}]: ${params.message}`);
     this.name = "SeedToolError";
@@ -38,6 +41,7 @@ export class SeedToolError extends Error {
     this.action = params.action;
     this.code = params.code;
     this.details = params.details;
+    this.body = params.body;
   }
 }
 
@@ -53,9 +57,32 @@ export interface SeedClientOptions {
 interface Core {
   client: Client;
   callsLogPath?: string;
+  options: SeedClientOptions;
 }
 
-export type CallResult = CallRecord & { data: unknown };
+/** A successful tool answer: its parsed payload and how long it took. */
+export interface CallResult {
+  tool: string;
+  action: string;
+  ms: number;
+  data: unknown;
+}
+
+/**
+ * One tool answer, whether or not it is flagged `isError`. `body` is the parsed
+ * payload (for an error result: the JSON text when it is JSON, e.g. an
+ * `ok:false` ActionOutcome, else undefined); `message` is the first text block.
+ */
+export interface RawReply {
+  tool: string;
+  action: string;
+  isError: boolean;
+  /** `_meta.error.code` of an error result. */
+  code?: string;
+  message: string;
+  body: unknown;
+  ms: number;
+}
 
 /** Canonical object guard for the seed package. */
 export function isRecord(value: unknown): value is Json {
@@ -87,6 +114,7 @@ function errorEnvelope(result: { _meta?: unknown; content?: unknown }): {
   code: string;
   message: string;
   details: unknown;
+  body: unknown;
 } {
   const first = Array.isArray(result.content) ? result.content[0] : undefined;
   const message =
@@ -94,10 +122,17 @@ function errorEnvelope(result: { _meta?: unknown; content?: unknown }): {
   const meta = isRecord(result._meta) ? result._meta : undefined;
   const err = meta && isRecord(meta.error) ? meta.error : undefined;
   const rawCode = err?.code;
+  let body: unknown;
+  try {
+    body = JSON.parse(message);
+  } catch {
+    body = undefined;
+  }
   return {
     code: rawCode === undefined ? "unknown" : String(rawCode),
     message,
     details: err?.data,
+    body,
   };
 }
 
@@ -143,7 +178,7 @@ export class SeedClient {
 
     const client = new Client({ name: "seed", version: "1.0.0" });
     await client.connect(new StdioClientTransport({ command, args, env }));
-    return new SeedClient({ client, callsLogPath: options.callsLogPath }, "-");
+    return new SeedClient({ client, callsLogPath: options.callsLogPath, options }, "-");
   }
 
   scoped(domain: string): SeedClient {
@@ -151,10 +186,26 @@ export class SeedClient {
   }
 
   /**
-   * Call a compound tool. Returns the parsed payload plus the CallRecord
-   * fields; throws SeedToolError when the result is flagged `isError`.
+   * A second server process with extra env, same command and call log. For
+   * checks that need server configuration the main process was not started
+   * with (e.g. `INSIGHT_PROJECT_ID` for the attention resource). The caller closes it.
    */
-  async call(tool: string, args: Record<string, unknown>): Promise<CallResult> {
+  async sibling(env: Record<string, string>): Promise<SeedClient> {
+    const { options } = this.core;
+    const started = await SeedClient.start({ ...options, env: { ...options.env, ...env } });
+    return started.scoped(this.domain);
+  }
+
+  /** The SDK client of this connection, for the protocol surfaces that are not tools. */
+  get mcp(): Client {
+    return this.core.client;
+  }
+
+  /**
+   * Call a compound tool and return what it answered, flagged `isError` or not.
+   * Only a transport failure throws (SeedToolError, code `transport`).
+   */
+  async invoke(tool: string, args: Record<string, unknown>): Promise<RawReply> {
     const action = typeof args.action === "string" ? args.action : "-";
     const started = Date.now();
 
@@ -180,14 +231,14 @@ export class SeedClient {
       });
     }
 
-    const bytes = Buffer.byteLength(JSON.stringify(result), "utf8");
+    const ms = Date.now() - started;
     const record: CallRecord = {
       ts: new Date(started).toISOString(),
       domain: this.domain,
       tool,
       action,
-      ms: Date.now() - started,
-      bytes,
+      ms,
+      bytes: Buffer.byteLength(JSON.stringify(result), "utf8"),
       isError: result.isError === true,
     };
 
@@ -195,11 +246,38 @@ export class SeedClient {
       const envelope = errorEnvelope(result);
       record.errorCode = envelope.code;
       this.append(record);
-      throw new SeedToolError({ tool, action, ...envelope });
+      return {
+        tool,
+        action,
+        isError: true,
+        code: envelope.code,
+        message: envelope.message,
+        body: envelope.body,
+        ms,
+      };
     }
 
     this.append(record);
-    return { ...record, data: extractData(result) };
+    return { tool, action, isError: false, message: "", body: extractData(result), ms };
+  }
+
+  /**
+   * Call a compound tool. Returns the parsed payload plus the CallRecord
+   * fields; throws SeedToolError when the result is flagged `isError`
+   * (a refused `ok:false` outcome is one: use `invoke` to inspect it).
+   */
+  async call(tool: string, args: Record<string, unknown>): Promise<CallResult> {
+    const reply = await this.invoke(tool, args);
+    if (reply.isError) {
+      throw new SeedToolError({
+        tool,
+        action: reply.action,
+        code: reply.code ?? "unknown",
+        message: reply.message,
+        body: reply.body,
+      });
+    }
+    return { tool, action: reply.action, ms: reply.ms, data: reply.body };
   }
 
   async close(): Promise<void> {

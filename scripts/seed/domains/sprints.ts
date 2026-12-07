@@ -1,4 +1,5 @@
-import { isRecord } from "../runtime/client";
+import { act, arr, dataOf, entity, listAll, str } from "../journeys/support";
+import { isRecord, type Json } from "../runtime/client";
 import { defineDomain } from "../runtime/dag";
 import { pollUntil, stepKey, tagged } from "../runtime/util";
 import { need, put } from "../state";
@@ -10,24 +11,11 @@ function isoDay(offsetDays: number): string {
   return new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10);
 }
 
-function asList(data: unknown): unknown[] {
-  if (Array.isArray(data)) return data;
-  if (isRecord(data)) {
-    for (const key of ["sprints", "items", "issues", "data", "result"]) {
-      const value = data[key];
-      if (Array.isArray(value)) return value;
-    }
-  }
-  return [];
-}
-
-function numberField(data: unknown, key: string): number | undefined {
-  return isRecord(data) && typeof data[key] === "number" ? data[key] : undefined;
-}
-
-function idOf(data: unknown, what: string): string {
-  if (isRecord(data) && typeof data.id === "string" && data.id) return data.id;
-  throw new Error(`${what} returned no sprint id: ${JSON.stringify(data).slice(0, 300)}`);
+/** Issue numbers of the issues a metrics answer lists (empty when the issues were not requested). */
+function issueNumbers(metrics: Json): unknown[] {
+  return (Array.isArray(metrics.issues) ? metrics.issues : []).map((i) =>
+    isRecord(i) ? i.number : undefined
+  );
 }
 
 export const domain = defineDomain({
@@ -43,25 +31,25 @@ export const domain = defineDomain({
     if (chosen.length < count) {
       throw new Error(`sprints needs ${count} tasks from work-breakdown, found ${chosen.length}`);
     }
-    const nodeIds = chosen.map((task) => {
-      if (!task.nodeId)
-        throw new Error(`task #${task.number} has no nodeId; cannot add to a sprint`);
-      return task.nodeId;
-    });
+    // A sprint names its issues by number, as digit strings.
+    const issueIds = chosen.map((task) => String(task.number));
 
     // Sprint 1 starts today so it is the current sprint; Sprint 2 follows it.
     // Sequential: GitHub keeps one iteration per start date and drops overlaps.
     const created = async (step: string, title: string, startOffset: number) => {
-      const { data } = await ctx.client.call("manage_sprints", {
-        action: "create",
-        projectId,
-        title: tagged(ctx, title),
-        description: `Seed ${ctx.runId}: ${title}`,
-        startDate: isoDay(startOffset),
-        endDate: isoDay(startOffset + SPRINT_DAYS - 1),
-        idempotencyKey: stepKey(ctx, step),
-      });
-      const id = idOf(data, `manage_sprints/create ${title}`);
+      const sprint = dataOf(
+        await act(ctx, "manage_sprints", {
+          action: "create",
+          projectId,
+          title: tagged(ctx, title),
+          description: `Seed ${ctx.runId}: ${title}`,
+          startDate: isoDay(startOffset),
+          endDate: isoDay(startOffset + SPRINT_DAYS - 1),
+          idempotencyKey: stepKey(ctx, step),
+        }),
+        `manage_sprints/create ${title}`
+      );
+      const id = str(sprint.id, `manage_sprints/create ${title} id`);
       ctx.manifest.record({
         domain: "sprints",
         kind: "sprint",
@@ -79,8 +67,8 @@ export const domain = defineDomain({
     const next = await created("sprint-2", "Sprint 2", SPRINT_DAYS);
     put(ctx.shared, "sprints.next", next);
 
-    const listed = await ctx.client.call("manage_sprints", { action: "list", projectId });
-    const ids = asList(listed.data).map((s) => (isRecord(s) ? s.id : undefined));
+    const { items: listed } = await listAll(ctx, "manage_sprints", { action: "list", projectId });
+    const ids = listed.map((s) => s.id);
     for (const sprint of [current, next]) {
       if (!ids.includes(sprint.id)) {
         throw new Error(
@@ -89,38 +77,37 @@ export const domain = defineDomain({
       }
     }
 
-    // add to the current sprint
-    const added = await ctx.client.call("manage_sprints", {
-      action: "add_issues",
-      projectId,
-      sprintId: current.id,
-      issueIds: nodeIds,
-    });
-    const addedCount = numberField(added.data, "addedIssues");
-    if (addedCount !== count) {
+    // add to the current sprint: the outcome names every issue it assigned
+    const added = dataOf(
+      await act(ctx, "manage_sprints", {
+        action: "add_issues",
+        projectId,
+        sprintId: current.id,
+        issueIds,
+      }),
+      "manage_sprints/add_issues"
+    );
+    const succeeded = arr(added.succeeded, "add_issues.succeeded");
+    if (succeeded.length !== count) {
       throw new Error(
-        `manage_sprints/add_issues expected addedIssues=${count}, observed ${JSON.stringify(added.data).slice(0, 400)}`
+        `manage_sprints/add_issues expected ${count} succeeded issues, observed ${JSON.stringify(added).slice(0, 400)}`
       );
     }
 
-    const metricsOf = async (includeIssues: boolean) =>
-      (
-        await ctx.client.call("manage_sprints", {
-          action: "get_metrics",
-          projectId,
-          sprintId: current.id,
-          includeIssues,
-        })
-      ).data;
+    const metricsOf = (includeIssues: boolean) =>
+      entity(ctx, "manage_sprints", {
+        action: "get_metrics",
+        projectId,
+        sprintId: current.id,
+        includeIssues,
+      });
 
     const afterAdd = await pollUntil(
       "sprint metrics after add_issues",
       () => metricsOf(true),
-      (m) => numberField(m, "totalIssues") === count
+      (m) => m.totalIssues === count
     );
-    const members = asList(isRecord(afterAdd) ? afterAdd.issues : undefined).map((i) =>
-      isRecord(i) ? i.number : undefined
-    );
+    const members = issueNumbers(afterAdd);
     for (const task of chosen) {
       if (members.length > 0 && !members.includes(task.number)) {
         throw new Error(
@@ -129,34 +116,30 @@ export const domain = defineDomain({
       }
     }
 
-    const cur = await ctx.client.call("manage_sprints", {
-      action: "get_current",
-      projectId,
-      includeIssues: false,
-    });
-    if (!isRecord(cur.data) || cur.data.id !== current.id) {
+    const cur = dataOf(
+      await act(ctx, "manage_sprints", { action: "get_current", projectId, includeIssues: false }),
+      "manage_sprints/get_current"
+    );
+    if (cur.id !== current.id) {
       throw new Error(
-        `manage_sprints/get_current expected ${current.id}, observed ${JSON.stringify(cur.data).slice(0, 300)}`
+        `manage_sprints/get_current expected ${current.id}, observed ${JSON.stringify(cur).slice(0, 300)}`
       );
     }
 
     // remove the last task and verify totals drop
     const removed = chosen[chosen.length - 1];
-    const removeNode = nodeIds[nodeIds.length - 1];
-    await ctx.client.call("manage_sprints", {
+    await act(ctx, "manage_sprints", {
       action: "remove_issues",
       projectId,
       sprintId: current.id,
-      issueIds: [removeNode],
+      issueIds: [String(removed.number)],
     });
     const afterRemove = await pollUntil(
       "sprint metrics after remove_issues",
       () => metricsOf(true),
-      (m) => numberField(m, "totalIssues") === count - 1
+      (m) => m.totalIssues === count - 1
     );
-    const left = asList(isRecord(afterRemove) ? afterRemove.issues : undefined).map((i) =>
-      isRecord(i) ? i.number : undefined
-    );
+    const left = issueNumbers(afterRemove);
     if (left.includes(removed.number)) {
       throw new Error(`task #${removed.number} still in sprint after remove_issues`);
     }

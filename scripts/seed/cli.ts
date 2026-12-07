@@ -277,6 +277,7 @@ async function cmdJourney(options: Options): Promise<number> {
 /** A cleanup call that fails because the entity is already gone counts as done. */
 function isAlreadyGone(error: SeedToolError): boolean {
   if (error.code === "-31002" || error.code === "-32001") return true;
+  if (error.code === "NOT_FOUND" || error.code === "AGENT_NOT_FOUND") return true;
   return /not found|already (deleted|closed|removed)|does not exist|could not resolve|404/i.test(
     error.message
   );

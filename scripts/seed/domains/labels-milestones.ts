@@ -1,4 +1,6 @@
-import { isRecord, SeedToolError } from "../runtime/client";
+import { act, dataOf, int, listAll, send, str } from "../journeys/support";
+import type { Json } from "../runtime/client";
+import type { SeedContext } from "../runtime/context";
 import { runLabel } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
 import { stepKey, tagged } from "../runtime/util";
@@ -30,26 +32,15 @@ const SCENARIO_LABELS: readonly LabelSpec[] = [
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function labelNames(data: unknown): Set<string> {
-  const items = isRecord(data) ? data.items : undefined;
-  if (!Array.isArray(items)) {
-    throw new Error(`manage_labels/list returned no items: ${JSON.stringify(data)?.slice(0, 300)}`);
-  }
-  const names = new Set<string>();
-  for (const item of items) {
-    if (isRecord(item) && typeof item.name === "string") names.add(item.name.toLowerCase());
-  }
-  return names;
+/** Lower-cased names of every label of the repository, all pages. */
+async function labelNames(ctx: SeedContext): Promise<Set<string>> {
+  const { items } = await listAll(ctx, "manage_labels", { action: "list", limit: 100 });
+  return new Set(items.map((item) => str(item.name, "label name").toLowerCase()));
 }
 
-function milestoneRef(data: unknown, title: string, dueOn: string): MilestoneRef {
-  if (!isRecord(data) || typeof data.number !== "number") {
-    throw new Error(
-      `manage_milestones/create returned no milestone number: ${JSON.stringify(data)?.slice(0, 300)}`
-    );
-  }
+function milestoneRef(data: Json, title: string, dueOn: string): MilestoneRef {
   return {
-    number: data.number,
+    number: int(data.number, "manage_milestones/create number"),
     nodeId: typeof data.id === "string" ? data.id : undefined,
     title,
     dueOn,
@@ -71,33 +62,27 @@ export const domain = defineDomain({
       { name: tag, color: "ededed", description: `Seed run ${ctx.runId}` },
       ...SCENARIO_LABELS,
     ];
-    const { data: existing } = await ctx.client.call("manage_labels", {
-      action: "list",
-      limit: 100,
-    });
-    const present = labelNames(existing);
+    const present = await labelNames(ctx);
 
     for (const label of wanted) {
       if (present.has(label.name.toLowerCase())) continue;
-      try {
-        await ctx.client.call("manage_labels", {
-          action: "create",
-          name: label.name,
-          color: label.color,
-          description: label.description,
-        });
-      } catch (error) {
-        // 422 already_exists beyond the first 100 listed labels is success.
-        if (!(error instanceof SeedToolError) || !/already.?exist|422/i.test(error.message)) {
-          throw error;
-        }
+      const created = await send(ctx, "manage_labels", {
+        action: "create",
+        name: label.name,
+        color: label.color,
+        description: label.description,
+      });
+      // A label that already exists is success (the list above can lag a concurrent run).
+      if (created.isError && !/already.?exist|422|validation/i.test(created.message)) {
+        throw new Error(
+          `manage_labels/create ${label.name} failed [${created.code}]: ${created.message}`
+        );
       }
       ctx.manifest.record({ domain: "labels-milestones", kind: "label", id: label.name });
     }
 
     // Verify through the product, not from our own bookkeeping.
-    const { data: after } = await ctx.client.call("manage_labels", { action: "list", limit: 100 });
-    const have = labelNames(after);
+    const have = await labelNames(ctx);
     const missing = wanted.filter((l) => !have.has(l.name.toLowerCase())).map((l) => l.name);
     if (missing.length > 0) {
       throw new Error(
@@ -131,13 +116,16 @@ export const domain = defineDomain({
     const created: MilestoneRef[] = [];
     for (const spec of specs) {
       const dueOn = new Date(Date.now() + spec.dueMs).toISOString();
-      const { data } = await ctx.client.call("manage_milestones", {
-        action: "create",
-        title: spec.title,
-        description: spec.description,
-        dueDate: dueOn,
-        idempotencyKey: stepKey(ctx, spec.step),
-      });
+      const data = dataOf(
+        await act(ctx, "manage_milestones", {
+          action: "create",
+          title: spec.title,
+          description: spec.description,
+          dueDate: dueOn,
+          idempotencyKey: stepKey(ctx, spec.step),
+        }),
+        "manage_milestones/create"
+      );
       const ref = milestoneRef(data, spec.title, dueOn);
       ctx.manifest.record({
         domain: "labels-milestones",
@@ -145,7 +133,7 @@ export const domain = defineDomain({
         id: String(ref.number),
         number: ref.number,
         nodeId: ref.nodeId,
-        url: isRecord(data) && typeof data.url === "string" ? data.url : undefined,
+        url: typeof data.url === "string" ? data.url : undefined,
         cleanup: {
           tool: "manage_milestones",
           args: { action: "delete", milestoneId: String(ref.number) },
@@ -155,15 +143,14 @@ export const domain = defineDomain({
       created.push(ref);
     }
 
-    const { data: listed } = await ctx.client.call("manage_milestones", {
+    const { items: listed } = await listAll(ctx, "manage_milestones", {
       action: "list",
       status: "open",
+      limit: 100,
     });
-    const listedNumbers = new Set<number>();
-    if (Array.isArray(listed)) {
-      for (const m of listed)
-        if (isRecord(m) && typeof m.number === "number") listedNumbers.add(m.number);
-    }
+    const listedNumbers = new Set<number>(
+      listed.flatMap((m) => (typeof m.number === "number" ? [m.number] : []))
+    );
     for (const ref of created) {
       if (!listedNumbers.has(ref.number)) {
         throw new Error(

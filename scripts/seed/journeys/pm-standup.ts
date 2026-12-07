@@ -1,8 +1,42 @@
+import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { pollUntil } from "../runtime/util";
 import { need } from "../state";
-import { arr, isClosedStatus, num, rec, str, stringList } from "./read-helpers";
+import { isClosedStatus, num, str, stringList } from "./read-helpers";
+import {
+  act,
+  arr,
+  checkNextActions,
+  dataOf,
+  entity,
+  expectRefusal,
+  listAll,
+  listPage,
+  parseNextActions,
+  rec,
+  str as text,
+} from "./support";
+
+const HEALTH_VERDICTS = ["on_track", "at_risk", "off_track", "done", "unknown"];
+const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+
+/** The digest of `insights list` for a role, with its envelope checked. */
+async function digest(
+  ctx: SeedContext,
+  projectId: string,
+  extra: Json = {}
+): Promise<{ body: Json; items: Json[] }> {
+  const body = await entity(ctx, "insights", { action: "list", projectId, ...extra });
+  const items = arr(body.items, "digest.items").map((i, n) => rec(i, `digest.items[${n}]`));
+  return { body, items };
+}
+
+/** An insight that is safe to hide for good: about something only this run created. */
+function isRunScoped(insight: Json): boolean {
+  const subject = rec(insight.subject, "insight.subject");
+  return insight.family !== "platform" && subject.kind !== "repo";
+}
 
 /**
  * PM, 9 a.m.: "what needs my attention today". The PM decides what to unblock,
@@ -23,6 +57,160 @@ export const journey = defineJourney({
     const now = new Date();
 
     await j.step(
+      "Decision: what needs me first - insights are ranked, evidenced and carry calls I can send",
+      async () => {
+        const { body, items } = await digest(ctx, projectId, { role: "pm" });
+        j.equal(body.role, "pm", "the digest is for the PM");
+        j.expect(
+          items.length >= 1,
+          "the PM has nothing to look at although the seed holds blocked and unowned work"
+        );
+        let last = 100;
+        for (const insight of items) {
+          const id = str(insight, "id", "insight");
+          const score = num(insight, "score", id);
+          j.expect(
+            score <= last,
+            `insights are ranked strongest first: ${id} scores ${score} after ${last}`
+          );
+          last = score;
+          j.expect(
+            insight.severity !== undefined && String(insight.severity) in SEVERITY_RANK,
+            `${id}: unknown severity ${String(insight.severity)}`
+          );
+          j.expect(
+            String(insight.headline).length > 0 && String(insight.headline).length <= 100,
+            `${id}: headline must be 1-100 characters`
+          );
+          const evidence = arr(insight.evidence, `${id}.evidence`);
+          j.expect(
+            evidence.length >= 1 && evidence.length <= 3,
+            `${id}: an insight carries 1-3 pieces of evidence, got ${evidence.length}`
+          );
+          for (const e of evidence) {
+            j.expect(
+              typeof rec(e, "evidence").metric === "string",
+              `${id}: evidence names the metric it measured`
+            );
+          }
+          arr(insight.relatedSubjects, `${id}.relatedSubjects`); // grouped subjects are always listed
+          j.expect(
+            stringList(insight.roles).includes("pm"),
+            `${id}: shown to the PM but not addressed to the pm role`
+          );
+          j.expect(arr(insight.next, `${id}.next`).length >= 1, `${id}: offers no next call`);
+        }
+        j.expect(
+          typeof rec(body.suppressed, "suppressed").count === "number",
+          "what the digest hid is counted, never silent"
+        );
+        // Every recommended call is valid for the tool it targets, and the reads work when followed.
+        for (const insight of items.slice(0, 3)) {
+          await checkNextActions(
+            ctx,
+            parseNextActions(insight.next, `next of ${String(insight.id)}`),
+            `insight ${String(insight.id)}`
+          );
+        }
+        // Filters narrow the digest, they do not change what an insight is.
+        const first = rec(items[0], "first insight");
+        const typed = await digest(ctx, projectId, { role: "pm", types: [String(first.type)] });
+        j.expect(
+          typed.items.length >= 1 && typed.items.every((i) => i.type === first.type),
+          `types:[${String(first.type)}] must return only that type`
+        );
+        const critical = await digest(ctx, projectId, { role: "pm", minSeverity: "critical" });
+        j.expect(
+          critical.items.every((i) => i.severity === "critical"),
+          "minSeverity:critical must hide everything below critical"
+        );
+        j.expect(
+          critical.items.length <= items.length,
+          "raising the severity floor cannot add insights"
+        );
+      }
+    );
+
+    await j.step(
+      "Decision: park one for later - snooze hides it, unsnooze brings it back",
+      async () => {
+        const { items } = await digest(ctx, projectId, { role: "pm", limit: 50 });
+        const candidate = items.find(isRunScoped);
+        j.expect(candidate !== undefined, "no run-scoped insight to snooze among the PM's digest");
+        if (!candidate) return;
+        const id = str(candidate, "id", "candidate insight");
+        const until = new Date(Date.now() + 3_600_000).toISOString();
+        const snoozed = await act(ctx, "insights", {
+          action: "snooze",
+          projectId,
+          insightId: id,
+          until,
+          note: `seed ${ctx.runId}: parked during the standup journey`,
+        });
+        j.expect(
+          snoozed.nextActions.some((n) => n.args.action === "unsnooze"),
+          "a snooze offers the call that undoes it"
+        );
+        const hidden = await digest(ctx, projectId, { role: "pm", limit: 50 });
+        j.expect(!hidden.items.some((i) => i.id === id), `snoozed insight ${id} is still listed`);
+        const suppressed = rec(hidden.body.suppressed, "suppressed");
+        j.expect(
+          num(suppressed, "count", "suppressed") >= 1,
+          "the snoozed insight is counted as suppressed"
+        );
+
+        const unsnoozed = dataOf(
+          await act(ctx, "insights", { action: "unsnooze", insightId: id }),
+          "unsnooze"
+        );
+        j.equal(unsnoozed.removed, true, "unsnooze reports it removed the snooze");
+        const back = await digest(ctx, projectId, { role: "pm", limit: 50 });
+        j.expect(
+          back.items.some((i) => i.id === id),
+          `unsnoozed insight ${id} did not come back`
+        );
+        // Unsnoozing what is not snoozed succeeds: the end state is the one asked for.
+        await act(ctx, "insights", { action: "unsnooze", insightId: id });
+      }
+    );
+
+    await j.step(
+      "Decision: I have handled one - ack makes it disappear, an unknown id is refused",
+      async () => {
+        const { items } = await digest(ctx, projectId, { role: "pm", limit: 50 });
+        const candidate = [...items].reverse().find(isRunScoped);
+        j.expect(candidate !== undefined, "no run-scoped insight to acknowledge");
+        if (!candidate) return;
+        const id = str(candidate, "id", "candidate insight");
+        const acked = dataOf(
+          await act(ctx, "insights", {
+            action: "ack",
+            projectId,
+            insightId: id,
+            note: `seed ${ctx.runId}: handled`,
+          }),
+          "ack"
+        );
+        j.expect(isRecord(acked.ack), "ack returns the acknowledgement it recorded");
+        const after = await digest(ctx, projectId, { role: "pm", limit: 50 });
+        j.expect(
+          !after.items.some((i) => i.id === id),
+          `acknowledged insight ${id} is still listed`
+        );
+        j.expect(
+          num(rec(after.body.suppressed, "suppressed"), "count", "suppressed") >= 1,
+          "the acknowledged insight is counted as suppressed"
+        );
+        await expectRefusal(
+          ctx,
+          "insights",
+          { action: "ack", projectId, insightId: "no-such-insight" },
+          "INSIGHT_NOT_FOUND"
+        );
+      }
+    );
+
+    await j.step(
       "Decision: which blocker to unblock first - the chain's root is visible",
       async () => {
         j.expect(
@@ -31,13 +219,14 @@ export const journey = defineJourney({
         );
         // Walk blocked_by from the most-blocked issue; every hop must name the previous issue.
         for (let i = chain.length - 1; i >= 1; i--) {
-          const { data } = await ctx.client.call("manage_issues", {
+          const { items } = await listAll(ctx, "manage_issues", {
             action: "list_dependencies",
             issueId: String(chain[i]),
             dependencyDirection: "blocked_by",
+            view: "detail",
           });
-          const blockers = arr(data, `blocked_by of #${chain[i]}`, "dependencies", "items").map(
-            (d) => num(d, "blockingIssueNumber", `blocker of #${chain[i]}`)
+          const blockers = items.map((d) =>
+            num(d, "blockingIssueNumber", `blocker of #${chain[i]}`)
           );
           j.expect(
             blockers.includes(chain[i - 1]),
@@ -49,11 +238,11 @@ export const journey = defineJourney({
         // earliest chain link still open; none of its blockers may be open.
         let frontier: number | undefined;
         for (const [i, number] of chain.entries()) {
-          const { data: issue } = await ctx.client.call("manage_issues", {
+          const issue = await entity(ctx, "manage_issues", {
             action: "get",
             issueId: String(number),
           });
-          if (!isClosedStatus(rec(issue, `chain issue #${number}`).status)) {
+          if (!isClosedStatus(issue.status)) {
             frontier = i;
             break;
           }
@@ -62,17 +251,13 @@ export const journey = defineJourney({
           frontier !== undefined,
           `every issue in the blocked chain [${chain.join(", ")}] is closed, so there is nothing to unblock`
         );
-        const { data: frontierDeps } = await ctx.client.call("manage_issues", {
+        const { items: frontierDeps } = await listAll(ctx, "manage_issues", {
           action: "list_dependencies",
           issueId: String(chain[frontier as number]),
           dependencyDirection: "blocked_by",
+          view: "detail",
         });
-        const open = arr(
-          frontierDeps,
-          "blocked_by of the chain frontier",
-          "dependencies",
-          "items"
-        ).filter((d) => d.state !== "CLOSED" && d.state !== "closed");
+        const open = frontierDeps.filter((d) => d.state !== "CLOSED" && d.state !== "closed");
         j.equal(
           open.length,
           0,
@@ -84,14 +269,13 @@ export const journey = defineJourney({
     await j.step(
       "Decision: what does the root blocker hold up - blocking edges agree",
       async () => {
-        const { data } = await ctx.client.call("manage_issues", {
+        const { items } = await listAll(ctx, "manage_issues", {
           action: "list_dependencies",
           issueId: String(chain[0]),
           dependencyDirection: "blocking",
+          view: "detail",
         });
-        const blocked = arr(data, "blocking of root", "dependencies", "items").map((d) =>
-          num(d, "issueNumber", "blocking edge")
-        );
+        const blocked = items.map((d) => num(d, "issueNumber", "blocking edge"));
         j.expect(
           blocked.includes(chain[1]),
           `root #${chain[0]} should be reported as blocking #${chain[1]}, got [${blocked.join(", ")}]`
@@ -103,24 +287,26 @@ export const journey = defineJourney({
     await j.step(
       "Decision: which milestone to escalate - overdue / at-risk is flagged consistently",
       async () => {
-        const { data: overdueData } = await ctx.client.call("manage_milestones", {
-          action: "get_overdue",
-          limit: 50,
-        });
-        const { data: upcomingData } = await ctx.client.call("manage_milestones", {
-          action: "get_upcoming",
-          daysAhead: 30,
-          limit: 50,
-        });
-        const overdue = arr(overdueData, "overdue milestones", "milestones").map((m) => m.title);
-        const upcoming = arr(upcomingData, "upcoming milestones", "milestones").map((m) => m.title);
+        const overdue = listPage(
+          (await ctx.client.call("manage_milestones", { action: "get_overdue", limit: 50 })).data,
+          "overdue milestones"
+        ).items.map((m) => m.title);
+        const upcoming = listPage(
+          (
+            await ctx.client.call("manage_milestones", {
+              action: "get_upcoming",
+              daysAhead: 30,
+              limit: 50,
+            })
+          ).data,
+          "upcoming milestones"
+        ).items.map((m) => m.title);
 
         for (const ref of [mvp, ga]) {
-          const { data } = await ctx.client.call("manage_milestones", {
+          const m = await entity(ctx, "manage_milestones", {
             action: "get_metrics",
             milestoneId: String(ref.number),
           });
-          const m = rec(data, `metrics of ${ref.title}`);
           const total = num(m, "totalIssues", ref.title);
           const open = num(m, "openIssues", ref.title);
           const closed = num(m, "closedIssues", ref.title);
@@ -157,16 +343,68 @@ export const journey = defineJourney({
       }
     );
 
+    await j.step(
+      "Decision: will the milestones land - the health forecast agrees with the counts",
+      async () => {
+        const brief = await entity(ctx, "analytics", { action: "milestone_health", projectId });
+        j.expect(typeof brief.generatedAt === "string", "the brief says when it was made");
+        const snapshot = rec(brief.snapshot, "brief.snapshot");
+        j.equal(
+          typeof snapshot.complete,
+          "boolean",
+          "the brief says whether its read was complete"
+        );
+        const milestones = arr(brief.milestones, "milestones").map((m, i) =>
+          rec(m, `milestones[${i}]`)
+        );
+        for (const ref of [mvp, ga]) {
+          const health = milestones.find((m) => rec(m.milestone, "milestone").title === ref.title);
+          j.expect(health !== undefined, `${ref.title} is open but missing from milestone_health`);
+          if (!health) continue;
+          j.expect(
+            HEALTH_VERDICTS.includes(String(health.verdict)),
+            `${ref.title}: unknown verdict ${String(health.verdict)}`
+          );
+          j.expect(String(health.rationale).length > 0, `${ref.title}: a verdict always says why`);
+          const metrics = await entity(ctx, "manage_milestones", {
+            action: "get_metrics",
+            milestoneId: String(ref.number),
+          });
+          const progress = rec(health.progress, "progress");
+          j.equal(
+            progress.open,
+            num(metrics, "openIssues", ref.title),
+            `${ref.title}: health and metrics agree on open items`
+          );
+          j.equal(
+            progress.closed,
+            num(metrics, "closedIssues", ref.title),
+            `${ref.title}: health and metrics agree on closed items`
+          );
+          j.expect(
+            health.daysRemaining !== undefined || health.daysOverdue !== undefined,
+            `${ref.title} has a due date, so the brief says how many days remain or are overdue`
+          );
+        }
+        await checkNextActions(
+          ctx,
+          parseNextActions(brief.nextActions, "milestone_health nextActions"),
+          "milestone_health"
+        );
+      }
+    );
+
     await j.step("Decision: which overdue milestones the project board agrees on", async () => {
-      const { data } = await ctx.client.call("analytics", { action: "project_summary", projectId });
-      const s = rec(data, "project summary");
+      const s = await entity(ctx, "analytics", { action: "project_summary", projectId });
       j.equal(
         num(s, "openItems", "summary") + num(s, "closedItems", "summary"),
         num(s, "itemCount", "summary"),
         "summary: open + closed items must equal itemCount"
       );
       if (s.truncated !== true) {
-        const flagged = arr(s.overdueMilestones, "overdueMilestones").map((m) => m.title);
+        const flagged = arr(s.overdueMilestones, "overdueMilestones").map(
+          (m) => rec(m, "milestone").title
+        );
         for (const title of overdueWithWork) {
           j.expect(
             flagged.includes(title),
@@ -177,54 +415,55 @@ export const journey = defineJourney({
     });
 
     await j.step("Decision: who gets the unowned high-priority work - it is findable", async () => {
-      const { data } = await ctx.client.call("manage_issues", {
-        action: "list",
-        status: "open",
-        assignee: "none",
-        sort: "created",
-        direction: "desc",
-        limit: 100,
-      });
-      const issues = arr(data, "unassigned issues", "issues", "items");
-      for (const issue of issues) {
+      const page = listPage(
+        (
+          await ctx.client.call("manage_issues", {
+            action: "list",
+            status: "open",
+            assignee: "none",
+            sort: "created",
+            direction: "desc",
+            limit: 100,
+          })
+        ).data,
+        "unassigned issues"
+      );
+      for (const issue of page.items) {
         j.equal(
           stringList(issue.assignees).length,
           0,
           `#${String(issue.number)} is assigned but came back for assignee=none`
         );
       }
-      const highUnowned = issues.filter((i) => {
+      const highUnowned = page.items.filter((i) => {
         const labels = stringList(i.labels);
         return labels.includes(runTag) && labels.some((l) => /^priority[:/ -]?high$/i.test(l));
       });
       j.expect(
         highUnowned.length >= 1,
-        `no open, unassigned, priority:high issue of run ${runTag} among ${issues.length} unassigned issues`
+        `no open, unassigned, priority:high issue of run ${runTag} among ${page.items.length} unassigned issues`
       );
     });
 
     await j.step("Decision: is the sprint on course - scope and progress add up", async () => {
-      const { data } = await ctx.client.call("manage_sprints", {
-        action: "get_current",
-        projectId,
-        includeIssues: true,
-      });
-      const sprint = rec(data, "current sprint");
-      const sprintId = str(sprint, "id", "current sprint");
-      const scope = Array.isArray(sprint.issues) ? (sprint.issues as unknown[]) : [];
+      const sprint = dataOf(
+        await act(ctx, "manage_sprints", { action: "get_current", projectId, includeIssues: true }),
+        "current sprint"
+      );
+      const sprintId = text(sprint.id, "current sprint id");
+      const scope = Array.isArray(sprint.issues) ? sprint.issues : [];
       const details = Array.isArray(sprint.issueDetails)
-        ? arr(sprint.issueDetails, "issueDetails")
+        ? arr(sprint.issueDetails, "issueDetails").map((d, i) => rec(d, `issueDetails[${i}]`))
         : [];
       j.expect(scope.length > 0, `current sprint ${sprintId} has no issues in scope`);
       j.equal(details.length, scope.length, "issueDetails must resolve every issue in scope");
 
-      const { data: metricsData } = await pollUntil(
+      const metrics = await pollUntil(
         "sprint metrics",
-        () => ctx.client.call("manage_sprints", { action: "get_metrics", projectId, sprintId }),
-        (r) => num(rec(r.data, "metrics"), "totalIssues", "metrics") === scope.length,
+        () => entity(ctx, "manage_sprints", { action: "get_metrics", projectId, sprintId }),
+        (m) => m.totalIssues === scope.length,
         { timeoutMs: 20_000 }
       );
-      const metrics = rec(metricsData, "sprint metrics");
       const total = num(metrics, "totalIssues", "metrics");
       const completed = num(metrics, "completedIssues", "metrics");
       j.equal(
@@ -241,6 +480,46 @@ export const journey = defineJourney({
       j.expect(
         Math.abs(num(metrics, "completionPercentage", "metrics") - expectedPct) <= 1,
         `completionPercentage ${String(metrics.completionPercentage)} != ${completed}/${total}`
+      );
+
+      // The health brief judges the same sprint and its numbers agree with the metrics above.
+      const brief = await entity(ctx, "analytics", {
+        action: "sprint_health",
+        projectId,
+        sprintId,
+      });
+      const health = rec(brief.health, "sprint health");
+      j.equal(
+        rec(health.sprint, "health.sprint").id,
+        sprintId,
+        "sprint_health judges the sprint asked for"
+      );
+      j.expect(
+        HEALTH_VERDICTS.includes(String(health.verdict)),
+        `unknown sprint verdict ${String(health.verdict)}`
+      );
+      j.expect(String(health.rationale).length > 0, "a sprint verdict says why");
+      j.equal(
+        num(health, "completed", "health") + num(health, "remaining", "health"),
+        num(health, "scope", "health"),
+        "sprint_health: completed + remaining must equal scope"
+      );
+      if (health.unit === "items") {
+        j.equal(
+          health.scope,
+          total,
+          "sprint_health scope (items) agrees with the sprint metrics total"
+        );
+        j.equal(
+          health.completed,
+          completed,
+          "sprint_health completed agrees with the sprint metrics"
+        );
+      }
+      await checkNextActions(
+        ctx,
+        parseNextActions(brief.nextActions, "sprint_health nextActions"),
+        "sprint_health"
       );
     });
   },

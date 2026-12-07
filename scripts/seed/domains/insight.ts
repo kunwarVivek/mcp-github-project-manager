@@ -1,5 +1,15 @@
-import type { Json } from "../runtime/client";
-import { isRecord, SeedToolError } from "../runtime/client";
+import {
+  act,
+  arr,
+  dataOf,
+  entity,
+  listAll,
+  listPage,
+  outcome,
+  rec,
+  send,
+} from "../journeys/support";
+import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
 import { pollUntil, tagged } from "../runtime/util";
@@ -11,14 +21,11 @@ import { maybe, need } from "../state";
  * the AI-degradation contract. Only reads and one status update (additive).
  */
 
+/** An AI-backed writer that is unavailable must say so quickly, not time out. */
+const AI_UNAVAILABLE_BUDGET_MS = 10_000;
+
 function fail(message: string): never {
   throw new Error(message);
-}
-
-function expectRecord(value: unknown, label: string): Json {
-  if (!isRecord(value))
-    fail(`${label}: expected an object, got ${JSON.stringify(value)?.slice(0, 300)}`);
-  return value;
 }
 
 function num(value: unknown, label: string): number {
@@ -28,25 +35,8 @@ function num(value: unknown, label: string): number {
   return value;
 }
 
-function arr(value: unknown, label: string): unknown[] {
-  if (!Array.isArray(value))
-    fail(`${label}: expected an array, got ${JSON.stringify(value)?.slice(0, 300)}`);
-  return value;
-}
-
-/** Milestone list actions return a bare array or wrap it; accept both. */
-function milestoneList(data: unknown, label: string): Json[] {
-  const list = Array.isArray(data)
-    ? data
-    : isRecord(data)
-      ? (["milestones", "items", "data"].map((k) => data[k]).find(Array.isArray) ?? undefined)
-      : undefined;
-  return arr(list, label).map((entry, i) => expectRecord(entry, `${label}[${i}]`));
-}
-
-async function analytics(ctx: SeedContext, projectId: string, extra: Json) {
-  const { data } = await ctx.client.call("analytics", { projectId, ...extra });
-  return expectRecord(data, `analytics/${String(extra.action)}`);
+function analytics(ctx: SeedContext, projectId: string, extra: Json) {
+  return entity(ctx, "analytics", { projectId, ...extra });
 }
 
 async function analyticsSection(ctx: SeedContext, projectId: string, completed: number) {
@@ -67,13 +57,13 @@ async function analyticsSection(ctx: SeedContext, projectId: string, completed: 
     );
   }
   if (summary.truncated === true) fail("project_summary was truncated on a seed-sized project");
-  if (Object.keys(expectRecord(summary.byStatus, "byStatus")).length === 0) {
+  if (Object.keys(rec(summary.byStatus, "byStatus")).length === 0) {
     fail("project_summary.byStatus is empty: items carry no Status value");
   }
 
   const velocity = await analytics(ctx, projectId, { action: "sprint_velocity" });
   const iterations = arr(velocity.iterations, "sprint_velocity.iterations").map((it, i) =>
-    expectRecord(it, `sprint_velocity.iterations[${i}]`)
+    rec(it, `sprint_velocity.iterations[${i}]`)
   );
   if (iterations.length === 0)
     fail("sprint_velocity: no iterations although the seed created sprints");
@@ -112,7 +102,7 @@ async function analyticsSection(ctx: SeedContext, projectId: string, completed: 
     );
   }
   const bucketSum = arr(through.buckets, "throughput.buckets").reduce<number>(
-    (n, b) => n + num(expectRecord(b, "bucket").closedItems, "bucket.closedItems"),
+    (n, b) => n + num(rec(b, "bucket").closedItems, "bucket.closedItems"),
     0
   );
   if (bucketSum !== totalClosed)
@@ -130,11 +120,10 @@ async function milestoneSection(ctx: SeedContext) {
     fail('seed state "milestones.mvp"/"milestones.ga" missing: labels-milestones did not run');
 
   for (const ref of refs) {
-    const { data } = await ctx.client.call("manage_milestones", {
+    const m = await entity(ctx, "manage_milestones", {
       action: "get_metrics",
       milestoneId: String(ref.number),
     });
-    const m = expectRecord(data, `get_metrics(${ref.title})`);
     const open = num(m.openIssues, "openIssues");
     const closed = num(m.closedIssues, "closedIssues");
     const total = num(m.totalIssues, "totalIssues");
@@ -155,17 +144,23 @@ async function milestoneSection(ctx: SeedContext) {
     }
   }
 
-  const { data: upcomingData } = await ctx.client.call("manage_milestones", {
-    action: "get_upcoming",
-    daysAhead: 365,
-    limit: 50,
-  });
-  const upcoming = milestoneList(upcomingData, "get_upcoming");
-  const { data: overdueData } = await ctx.client.call("manage_milestones", {
-    action: "get_overdue",
-    limit: 50,
-  });
-  const overdue = milestoneList(overdueData, "get_overdue");
+  // Both lists are ListResults; more than `limit` would say so (truncated, total) instead of dropping milestones.
+  const upcomingPage = listPage(
+    (
+      await ctx.client.call("manage_milestones", {
+        action: "get_upcoming",
+        daysAhead: 365,
+        limit: 50,
+      })
+    ).data,
+    "get_upcoming"
+  );
+  const overduePage = listPage(
+    (await ctx.client.call("manage_milestones", { action: "get_overdue", limit: 50 })).data,
+    "get_overdue"
+  );
+  const upcoming = upcomingPage.items;
+  const overdue = overduePage.items;
   for (const m of upcoming) {
     if (m.isOverdue === true) fail(`get_upcoming returned overdue milestone ${String(m.title)}`);
   }
@@ -187,13 +182,15 @@ async function milestoneSection(ctx: SeedContext) {
 
 async function statusUpdateSection(ctx: SeedContext, projectId: string, full: boolean) {
   const body = tagged(ctx, "Instant Refunds weekly status: on track");
-  const { data: created } = await ctx.client.call("manage_status_updates", {
-    action: "create",
-    projectId,
-    body,
-    status: "ON_TRACK",
-  });
-  const c = expectRecord(created, "status update create");
+  const c = dataOf(
+    await act(ctx, "manage_status_updates", {
+      action: "create",
+      projectId,
+      body,
+      status: "ON_TRACK",
+    }),
+    "status update create"
+  );
   const id = c.id;
   if (typeof id !== "string" || id === "") fail("status update create returned no id");
   if (c.status !== "ON_TRACK")
@@ -201,26 +198,24 @@ async function statusUpdateSection(ctx: SeedContext, projectId: string, full: bo
   ctx.manifest.record({ domain: "insight", kind: "status-update", id });
   if (!full) return;
 
-  const list = await pollUntil(
+  // Newest first: the update just posted heads the list once GitHub shows it.
+  await pollUntil(
     "status update visible in list",
     async () => {
       const { data } = await ctx.client.call("manage_status_updates", {
         action: "list",
         projectId,
-        first: 10,
+        limit: 10,
       });
-      return expectRecord(data, "status update list");
+      return listPage(data, "status update list");
     },
-    (l) => Array.isArray(l.statusUpdates) && l.statusUpdates.some((u) => isRecord(u) && u.id === id)
+    (page) => page.items.some((u) => u.id === id)
   );
-  if (num(list.totalCount, "list.totalCount") < 1)
-    fail("status update list: totalCount < 1 after create");
 
-  const { data: got } = await ctx.client.call("manage_status_updates", {
-    action: "get",
-    statusUpdateId: id,
-  });
-  const g = expectRecord(got, "status update get");
+  const g = dataOf(
+    await act(ctx, "manage_status_updates", { action: "get", statusUpdateId: id }),
+    "status update get"
+  );
   if (g.id !== id || g.body !== body || g.status !== "ON_TRACK") {
     fail(
       `status update get mismatch: expected ${id}/ON_TRACK/"${body}", got ${JSON.stringify(g).slice(0, 300)}`
@@ -230,25 +225,30 @@ async function statusUpdateSection(ctx: SeedContext, projectId: string, full: bo
 
 async function eventsSection(ctx: SeedContext) {
   const { data } = await ctx.client.call("manage_events", { action: "get_recent", limit: 5 });
-  const r = expectRecord(data, "get_recent");
-  const events = arr(r.events, "get_recent.events");
-  if (r.success !== true) fail(`get_recent: success=${String(r.success)}`);
-  if (r.count !== events.length)
-    fail(`get_recent: count ${String(r.count)} != events.length ${events.length}`);
-  // Empty is allowed: events only accumulate when the webhook server is on.
-  for (const e of events) expectRecord(e, "event");
+  const page = listPage(data, "get_recent");
+  if (page.items.length > 5) fail(`get_recent returned ${page.items.length} events for limit 5`);
+  // Empty is allowed: the stream only holds events the server published or received.
+  for (const e of page.items) {
+    if (typeof e.id !== "string" || typeof e.type !== "string" || typeof e.time !== "string") {
+      fail(`event summary lacks id/type/time: ${JSON.stringify(e).slice(0, 200)}`);
+    }
+  }
 }
 
 async function discoverySection(ctx: SeedContext) {
-  const { data } = await ctx.client.call("discover_tools", {});
-  const catalog = expectRecord(data, "discover_tools");
+  const catalog = await entity(ctx, "discover_tools", {});
   const tools = new Set<string>(["discover_tools"]);
   for (const [domain, entry] of Object.entries(catalog)) {
     if (domain === "aiStatus") continue;
-    const e = expectRecord(entry, `catalog.${domain}`);
+    const e = rec(entry, `catalog.${domain}`);
     if (typeof e.tool !== "string") fail(`catalog.${domain}: no tool name`);
-    if (arr(e.actions, `catalog.${domain}.actions`).length === 0)
-      fail(`catalog.${domain}: empty action list`);
+    const actions = arr(e.actions, `catalog.${domain}.actions`);
+    if (actions.length === 0) fail(`catalog.${domain}: empty action list`);
+    // Every tool is a per-action spec tool: each action says its effect and parameters.
+    const details = arr(e.actionDetails, `catalog.${domain}.actionDetails`);
+    if (details.length !== actions.length) {
+      fail(`catalog.${domain}: ${details.length} action details for ${actions.length} actions`);
+    }
     for (const t of e.tool.split("/")) tools.add(t.trim());
   }
   if (tools.size !== 21) {
@@ -256,51 +256,86 @@ async function discoverySection(ctx: SeedContext) {
       `discover_tools advertises ${tools.size} tools, expected 21: ${[...tools].sort().join(", ")}`
     );
   }
-  if (!isRecord(catalog.aiStatus)) fail("discover_tools: aiStatus missing from the full catalog");
+  if (!("aiStatus" in catalog)) fail("discover_tools: aiStatus missing from the full catalog");
 }
 
-async function expectTypedAiError(ctx: SeedContext, tool: string, args: Json): Promise<void> {
-  try {
-    await ctx.client.call(tool, args);
-  } catch (error) {
-    if (!(error instanceof SeedToolError)) throw error;
-    if (!error.code) fail(`${tool}/${String(args.action)}: error has no code`);
-    if (!/API_KEY|AI_[A-Z]+_(MODEL|PROVIDER)/.test(error.message)) {
+/**
+ * Without an AI provider every model-backed writer answers AI_UNAVAILABLE at
+ * once, naming what to configure; the read-only planners that need no model
+ * still answer. With one, the writers preview (apply:false) and change nothing.
+ */
+async function aiSection(ctx: SeedContext, projectId: string) {
+  const aiAvailable = maybe(ctx.shared, "preflight.aiAvailable") === true;
+  const task = maybe(ctx.shared, "work.tasks")?.[0];
+  const calls: Array<{ tool: string; args: Json }> = [
+    {
+      tool: "ai_generate",
+      args: {
+        action: "draft_prd",
+        projectIdea: "Instant refunds for card payments, settled within seconds",
+        projectName: "Instant Refunds",
+        author: "seed",
+        apply: false,
+      },
+    },
+    {
+      tool: "ai_analyze",
+      args: {
+        action: "triage_issue",
+        projectId,
+        issueId: task ? String(task.number) : "1",
+        issueNumber: task?.number ?? 1,
+        issueTitle: task?.title ?? "Seed issue",
+        apply: false,
+      },
+    },
+  ];
+
+  for (const { tool, args } of calls) {
+    const reply = await send(ctx, tool, args);
+    const label = `${tool}/${String(args.action)}`;
+    if (aiAvailable) {
+      const result = outcome(reply);
+      if (!result.ok) {
+        // A provider that cannot answer (e.g. client sampling, which this
+        // client does not offer) must fail typed and flagged degraded, with
+        // nothing written. Stop after one such call: repeating it would only
+        // trip the server's circuit breaker for the rest of the run.
+        const meta = isRecord(result.data) && isRecord(result.data.meta) ? result.data.meta : {};
+        if (result.code !== "AI_CALL_FAILED" || meta.degraded !== true) {
+          fail(
+            `${label} preview failed with a provider configured: [${result.code}] ${result.message.slice(0, 300)}`
+          );
+        }
+        ctx.log(
+          `${label}: provider ${String(meta.provider)} could not answer (typed AI_CALL_FAILED, degraded)`
+        );
+        break;
+      }
+      if (isPersisted(result.data))
+        fail(
+          `${label} with apply:false stored something: ${JSON.stringify(result.data).slice(0, 200)}`
+        );
+      continue;
+    }
+    const result = outcome(reply);
+    if (result.ok) fail(`${label} succeeded although no AI provider is configured`);
+    if (result.code !== "AI_UNAVAILABLE") {
       fail(
-        `${tool}/${String(args.action)} failed [${error.code}] without naming the env vars to set: ${error.message.slice(0, 300)}`
+        `${label} should answer AI_UNAVAILABLE without a provider, got [${String(result.code)}] ${result.message.slice(0, 300)}`
       );
     }
-    return;
+    if (reply.ms > AI_UNAVAILABLE_BUDGET_MS) {
+      fail(
+        `${label} took ${reply.ms} ms to say the AI is unavailable (budget ${AI_UNAVAILABLE_BUDGET_MS} ms)`
+      );
+    }
+    if (!/API_KEY|AI_[A-Z]+_(MODEL|PROVIDER)|provider/i.test(reply.message)) {
+      fail(
+        `${label} says AI_UNAVAILABLE without naming what to configure: ${reply.message.slice(0, 300)}`
+      );
+    }
   }
-  fail(`${tool}/${String(args.action)} succeeded although no AI provider is configured`);
-}
-
-async function aiDegradationSection(ctx: SeedContext) {
-  const pre = ctx.shared.get("preflight");
-  const aiAvailable = isRecord(pre) && pre.aiAvailable === true;
-  if (aiAvailable) {
-    ctx.log("AI provider configured; skipping degradation probes");
-    return;
-  }
-  const task = maybe(ctx.shared, "work.tasks")?.[0];
-
-  await expectTypedAiError(ctx, "ai_generate", {
-    action: "generate_prd",
-    projectIdea: "Instant refunds for card payments",
-    projectName: "Instant Refunds",
-    author: "seed",
-  });
-  await expectTypedAiError(ctx, "ai_generate", {
-    action: "parse_prd",
-    prdContent: "# Instant Refunds\n\n## Goals\n- Refund card payments within seconds\n",
-  });
-  await expectTypedAiError(ctx, "ai_analyze", {
-    action: "triage_issue",
-    projectId: maybe(ctx.shared, "project.id") ?? "PVT_seed",
-    issueId: task?.nodeId ?? "I_seed",
-    issueNumber: task?.number ?? 1,
-    issueTitle: task?.title ?? "Seed issue",
-  });
 
   // Heuristic (non-AI) planning must still answer without a provider.
   const { data } = await ctx.client.call("ai_plan", {
@@ -312,7 +347,12 @@ async function aiDegradationSection(ctx: SeedContext) {
       { name: "engineer-b", availabilityPercent: 80 },
     ],
   });
-  expectRecord(data, "ai_plan/calculate_capacity without AI");
+  rec(data, "ai_plan/calculate_capacity without AI");
+}
+
+/** A PRD preview carries no issue number: it was not stored. */
+function isPersisted(data: unknown): boolean {
+  return isRecord(data) && data.issueNumber !== undefined;
 }
 
 export const domain = defineDomain({
@@ -331,6 +371,7 @@ export const domain = defineDomain({
         fail("project_summary: itemCount is 0 for the seed project");
       await statusUpdateSection(ctx, projectId, false);
       await discoverySection(ctx);
+      await aiSection(ctx, projectId);
       return;
     }
 
@@ -339,6 +380,8 @@ export const domain = defineDomain({
     await statusUpdateSection(ctx, projectId, true);
     await eventsSection(ctx);
     await discoverySection(ctx);
-    await aiDegradationSection(ctx);
+    await aiSection(ctx, projectId);
+    // A paging walk over the status history ends and never repeats an update.
+    await listAll(ctx, "manage_status_updates", { action: "list", projectId, limit: 5 });
   },
 });

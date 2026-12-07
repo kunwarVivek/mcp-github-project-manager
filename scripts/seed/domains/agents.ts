@@ -1,4 +1,16 @@
-import { isRecord, type Json, SeedToolError } from "../runtime/client";
+import {
+  act,
+  dataOf,
+  entity,
+  listAll,
+  type Outcome,
+  outcome,
+  rec,
+  agentRecord as registryRecord,
+  send,
+  str,
+} from "../journeys/support";
+import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
 import { pollUntil, sleep, tagged } from "../runtime/util";
@@ -33,47 +45,18 @@ interface Claim {
   result: Json;
 }
 
-function rec(value: unknown, what: string): Json {
-  if (!isRecord(value)) {
-    throw new Error(`${what}: expected an object, got ${JSON.stringify(value)?.slice(0, 300)}`);
-  }
-  return value;
-}
-
-function str(value: unknown, what: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`${what}: expected a non-empty string, got ${JSON.stringify(value)}`);
-  }
-  return value;
-}
-
 function expect(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
+/** An action that must succeed: its `data`. A refusal (`ok:false`) fails the wave. */
 async function call(
   ctx: SeedContext,
   tool: Tool,
   action: string,
   args: Record<string, unknown>
 ): Promise<Json> {
-  const { data } = await ctx.client.call(tool, { action, ...args });
-  return rec(data, `${tool}/${action}`);
-}
-
-/** An action that reports failure as `{success:false}` instead of throwing. */
-async function callOk(
-  ctx: SeedContext,
-  tool: Tool,
-  action: string,
-  args: Record<string, unknown>
-): Promise<Json> {
-  const result = await call(ctx, tool, action, args);
-  expect(
-    result.success !== false,
-    `${tool}/${action} refused: ${String(result.message ?? JSON.stringify(result).slice(0, 300))}`
-  );
-  return result;
+  return dataOf(await act(ctx, tool, { action, ...args }), `${tool}/${action}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -81,10 +64,7 @@ async function callOk(
 // ---------------------------------------------------------------------------
 
 async function agentRecord(ctx: SeedContext, agentId: string): Promise<Json> {
-  const listed = await call(ctx, "agent_manage", "list", {});
-  const agents = Array.isArray(listed.agents) ? listed.agents : [];
-  const found = agents.find((a) => isRecord(a) && a.id === agentId);
-  return rec(found, `agent ${agentId} in registry`);
+  return rec(await registryRecord(ctx, agentId), `agent ${agentId} in registry`);
 }
 
 async function expectIdle(ctx: SeedContext, agent: AgentRef, step: string): Promise<void> {
@@ -110,7 +90,7 @@ async function expectStatus(
 }
 
 async function issueStatus(ctx: SeedContext, issueNumber: number): Promise<unknown> {
-  const issue = await call(ctx, "manage_issues", "get", { issueId: String(issueNumber) });
+  const issue = await entity(ctx, "manage_issues", { action: "get", issueId: String(issueNumber) });
   return issue.status;
 }
 
@@ -134,9 +114,13 @@ async function registerAgent(
   capabilities: string[]
 ): Promise<AgentRef> {
   const name = `acme-${slug}-${ctx.runId}`;
-  const listed = await call(ctx, "agent_manage", "list", { role });
-  const agents = Array.isArray(listed.agents) ? listed.agents : [];
-  const existing = agents.find((a) => isRecord(a) && a.name === name);
+  const { items: agents } = await listAll(ctx, "agent_manage", {
+    action: "list",
+    role,
+    view: "detail",
+    limit: 100,
+  });
+  const existing = agents.find((a) => a.name === name);
 
   let agentId: string;
   if (isRecord(existing)) {
@@ -175,31 +159,36 @@ async function registerAgent(
 // Task claiming
 // ---------------------------------------------------------------------------
 
-function claimOf(result: Json, who: string): Claim {
+function claimOf(result: Outcome, who: string): Claim {
+  const data = isRecord(result.data) ? result.data : {};
   expect(
-    result.success === true && typeof result.issueNumber === "number",
-    `${who}: checkout should claim a task, got success=${String(result.success)}: ${String(result.message)}`
+    result.ok && typeof data.issueNumber === "number",
+    `${who}: checkout should claim a task, got ok=${String(result.ok)} [${String(result.code)}]: ${result.message}`
   );
-  const number = result.issueNumber as number;
+  const number = data.issueNumber as number;
   return {
     number,
     taskId: String(number),
-    title: typeof result.issueTitle === "string" ? result.issueTitle : "",
-    result,
+    title: typeof data.issueTitle === "string" ? data.issueTitle : "",
+    result: data,
   };
 }
 
-function checkout(
+/** A checkout attempt: the outcome, whether the task was handed out or the pool refused. */
+async function checkout(
   ctx: SeedContext,
   agent: AgentRef,
   projectId: string,
   extra: Record<string, unknown> = {}
-): Promise<Json> {
-  return call(ctx, "agent_work", "checkout_task", {
-    agentId: agent.agentId,
-    projectId,
-    ...extra,
-  });
+): Promise<Outcome> {
+  return outcome(
+    await send(ctx, "agent_work", {
+      action: "checkout_task",
+      agentId: agent.agentId,
+      projectId,
+      ...extra,
+    })
+  );
 }
 
 /**
@@ -221,7 +210,7 @@ async function claimOutsideChain(
   if (!chain.includes(claim.number)) return claim;
 
   ctx.log(`checkout offered chain task #${claim.number}; swapping for a non-chain task`);
-  await callOk(ctx, "agent_work", "release_task", {
+  await call(ctx, "agent_work", "release_task", {
     agentId: agent.agentId,
     taskId: claim.taskId,
     reason: "seed: keep the blocked chain for the dependency wave",
@@ -229,33 +218,33 @@ async function claimOutsideChain(
   const replacement = tasks.find((n) => !chain.includes(n));
   expect(replacement !== undefined, "work.tasks holds no task outside the blocked chain");
   return claimOf(
-    await callOk(ctx, "agent_manage", "assign_task", {
+    await act(ctx, "agent_manage", {
+      action: "assign_task",
       agentId: agent.agentId,
       projectId,
-      issueNumber: replacement,
+      taskId: String(replacement),
     }),
     `${agent.name} assign_task #${replacement}`
   );
 }
 
+/** The refusal `code` of a call, with a message that matches every pattern (it names the fix). */
 async function expectRefusal(
-  attempt: () => Promise<Json>,
+  attempt: () => Promise<Outcome>,
+  code: string,
   mustMention: RegExp[],
   what: string
 ): Promise<string> {
-  let message: string;
-  try {
-    const result = await attempt();
-    expect(result.success === false, `${what}: expected a refusal but the call succeeded`);
-    message = String(result.message ?? "");
-  } catch (error) {
-    if (!(error instanceof SeedToolError)) throw error;
-    message = error.message;
-  }
+  const result = await attempt();
+  expect(!result.ok, `${what}: expected a refusal but the call succeeded`);
+  expect(result.code === code, `${what}: expected refusal ${code}, got ${String(result.code)}`);
   for (const pattern of mustMention) {
-    expect(pattern.test(message), `${what}: refusal should match ${pattern}, got: ${message}`);
+    expect(
+      pattern.test(result.message),
+      `${what}: refusal should match ${pattern}, got: ${result.message}`
+    );
   }
-  return message;
+  return result.message;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +272,6 @@ async function submitWork(
   const product = await call(ctx, "agent_manage", "submit_work_product", {
     agentId: agent.agentId,
     taskId: claim.taskId,
-    issueNumber: claim.number,
     branch,
     ...(prNumber !== undefined ? { prNumber } : {}),
     commitShas: [],
@@ -307,7 +295,7 @@ async function waveHappyPath(ctx: SeedContext, fleet: Fleet, chain: number[], ta
   await expectStatus(ctx, engA, "working", "after checkout");
 
   const taskContext = await call(ctx, "agent_work", "get_task_context", {
-    issueNumber: claim.number,
+    taskId: claim.taskId,
   });
   const contextIssue = rec(taskContext.issue, "task context issue");
   expect(
@@ -315,7 +303,7 @@ async function waveHappyPath(ctx: SeedContext, fleet: Fleet, chain: number[], ta
     `task context should describe the claimed task "${claim.title}", got "${String(contextIssue.title)}"`
   );
 
-  await callOk(ctx, "agent_work", "heartbeat", {
+  await call(ctx, "agent_work", "heartbeat", {
     agentId: engA.agentId,
     status: "working",
     taskId: claim.taskId,
@@ -330,7 +318,7 @@ async function waveHappyPath(ctx: SeedContext, fleet: Fleet, chain: number[], ta
     { passed: 12, failed: 0, total: 12 },
     "Implemented refund initiation endpoint with idempotency and 12 passing tests"
   );
-  await callOk(ctx, "agent_work", "submit_for_review", {
+  await call(ctx, "agent_work", "submit_for_review", {
     agentId: engA.agentId,
     taskId: claim.taskId,
     summary: "Ready for review",
@@ -347,7 +335,6 @@ async function waveHappyPath(ctx: SeedContext, fleet: Fleet, chain: number[], ta
   );
 
   const validation = await call(ctx, "agent_work", "validate_work_product", {
-    agentId: reviewer.agentId,
     taskId: claim.taskId,
   });
   expect(
@@ -355,7 +342,7 @@ async function waveHappyPath(ctx: SeedContext, fleet: Fleet, chain: number[], ta
     `validate_work_product should recommend approval of clean work, got ${JSON.stringify(validation).slice(0, 400)}`
   );
 
-  await callOk(ctx, "agent_work", "approve_task", {
+  await call(ctx, "agent_work", "approve_task", {
     reviewerId: reviewer.agentId,
     taskId: claim.taskId,
     summary: "Meets the acceptance criteria",
@@ -398,16 +385,17 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
   );
   if (head.number !== root) {
     ctx.log(`pool offered #${head.number} before chain root #${root}; assigning the root directly`);
-    await callOk(ctx, "agent_work", "release_task", {
+    await call(ctx, "agent_work", "release_task", {
       agentId: engB.agentId,
       taskId: head.taskId,
       reason: "seed: take the chain root",
     });
     head = claimOf(
-      await callOk(ctx, "agent_manage", "assign_task", {
+      await act(ctx, "agent_manage", {
+        action: "assign_task",
         agentId: engB.agentId,
         projectId,
-        issueNumber: root,
+        taskId: String(root),
       }),
       `${engB.name} assign_task chain root #${root}`
     );
@@ -420,13 +408,13 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
       labels: [BLOCKED_LABEL],
     });
     expect(
-      none.success === false,
-      `with the root in progress every other chain task is blocked; ${engA.name} must not receive #${String(none.issueNumber)}`
+      !none.ok && none.code === "NO_TASK_AVAILABLE",
+      `with the root in progress every other chain task is blocked; ${engA.name} must be refused NO_TASK_AVAILABLE, got ok=${String(none.ok)} [${String(none.code)}] ${JSON.stringify(none.data).slice(0, 200)}`
     );
     await expectIdle(ctx, engA, "after a checkout that found nothing claimable");
   }
 
-  await callOk(ctx, "agent_work", "heartbeat", {
+  await call(ctx, "agent_work", "heartbeat", {
     agentId: engB.agentId,
     status: "blocked",
     taskId: head.taskId,
@@ -434,7 +422,7 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
   });
   await expectStatus(ctx, engB, "blocked", "after reporting blocked");
 
-  await callOk(ctx, "agent_work", "complete_task", {
+  await call(ctx, "agent_work", "complete_task", {
     agentId: engB.agentId,
     taskId: head.taskId,
     summary: "Root of the blocked chain completed",
@@ -450,7 +438,7 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
   const next = await pollUntil(
     `${engA.name} claims the task unblocked by #${head.number}`,
     () => checkout(ctx, engA, projectId, { skipBlocked: true, strategy: "oldest_first", ...scope }),
-    (result) => result.success === true,
+    (result) => result.ok,
     { timeoutMs: 30_000, everyMs: 6_000 }
   );
   const nextClaim = claimOf(next, `${engA.name} after unblock`);
@@ -464,7 +452,7 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
       `completing #${root} should make #${second} claimable, got #${nextClaim.number}`
     );
   }
-  await callOk(ctx, "agent_work", "complete_task", {
+  await call(ctx, "agent_work", "complete_task", {
     agentId: engA.agentId,
     taskId: nextClaim.taskId,
     summary: "Second task of the chain completed",
@@ -489,7 +477,7 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
     { passed: 5, failed: 2, total: 7 },
     "First attempt at the refund task, two tests still failing"
   );
-  await callOk(ctx, "agent_work", "submit_for_review", {
+  await call(ctx, "agent_work", "submit_for_review", {
     agentId: engA.agentId,
     taskId: claim.taskId,
   });
@@ -503,7 +491,6 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
   );
 
   const validation = await call(ctx, "agent_work", "validate_work_product", {
-    agentId: reviewer.agentId,
     taskId: claim.taskId,
   });
   expect(
@@ -511,7 +498,7 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
     `validate_work_product should recommend rejecting failing tests, got ${JSON.stringify(validation).slice(0, 400)}`
   );
 
-  await callOk(ctx, "agent_work", "reject_task", {
+  await call(ctx, "agent_work", "reject_task", {
     reviewerId: reviewer.agentId,
     taskId: claim.taskId,
     feedback: REVIEW_FEEDBACK,
@@ -527,7 +514,7 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
   // the parent's rejection feedback and prior work product.
   const decomposed = await call(ctx, "agent_manage", "decompose_task", {
     projectId,
-    issueNumber: claim.number,
+    taskId: claim.taskId,
     subtasks: [
       {
         title: tagged(ctx, "Refund idempotency key handling"),
@@ -541,7 +528,7 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
       },
     ],
   });
-  const subtasks = Array.isArray(decomposed.subtasks) ? decomposed.subtasks : [];
+  const subtasks = Array.isArray(decomposed.created) ? decomposed.created : [];
   expect(
     subtasks.length === 2,
     `decompose_task should create 2 sub-issues, got ${JSON.stringify(decomposed).slice(0, 300)}`
@@ -593,7 +580,7 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
     typeof feedback.body === "string" && feedback.body.includes(REVIEW_FEEDBACK),
     `checkout should hand the reviewer's feedback to the engineer, got ${JSON.stringify(feedback).slice(0, 300)}`
   );
-  await callOk(ctx, "agent_work", "complete_task", {
+  await call(ctx, "agent_work", "complete_task", {
     agentId: engA.agentId,
     taskId: rework.taskId,
     summary: "Rework done: regression test for duplicate refunds added",
@@ -633,9 +620,23 @@ async function waveStale(ctx: SeedContext, fleet: Fleet) {
   );
   await expectStatus(ctx, engB, "working", "after a dry run");
 
-  const real = await call(ctx, "agent_manage", "reclaim_stale", {
-    staleAfterMinutes: STALE_TIMEOUT_MINUTES,
-  });
+  // The sweep covers the whole repo-wide registry: a stale claim of an earlier run whose board
+  // claim cannot be cleared makes it RECLAIM_PARTIAL. That is acceptable only when the failures
+  // are not this run's agent.
+  const realOutcome = outcome(
+    await send(ctx, "agent_manage", {
+      action: "reclaim_stale",
+      staleAfterMinutes: STALE_TIMEOUT_MINUTES,
+    })
+  );
+  if (!realOutcome.ok) {
+    expect(
+      realOutcome.code === "RECLAIM_PARTIAL" &&
+        !realOutcome.failures.some((f) => f.target.startsWith(`${engB.agentId}/`)),
+      `reclaim_stale failed for ${engB.name}: [${String(realOutcome.code)}] ${JSON.stringify(realOutcome.failures)}`
+    );
+  }
+  const real = rec(realOutcome.data, "reclaim_stale data");
   const realDetails = Array.isArray(real.details) ? real.details : [];
   expect(
     realDetails.some((d) => isRecord(d) && d.agentId === engB.agentId && d.taskId === claim.taskId),
@@ -658,7 +659,7 @@ async function waveStale(ctx: SeedContext, fleet: Fleet) {
     again.number === claim.number,
     `reclaimed task #${claim.number} should be first in the pool again, got #${again.number}`
   );
-  await callOk(ctx, "agent_work", "release_task", {
+  await call(ctx, "agent_work", "release_task", {
     agentId: engA.agentId,
     taskId: again.taskId,
     reason: "seed: stale-reclaim check finished",
@@ -688,6 +689,7 @@ async function waveBudget(ctx: SeedContext, fleet: Fleet) {
 
   await expectRefusal(
     () => checkout(ctx, reviewer, projectId, { reviewQueue: true }),
+    "BUDGET_EXHAUSTED",
     [/budget/i, /set_budget/],
     "checkout with an exhausted budget"
   );
@@ -736,12 +738,10 @@ export const domain = defineDomain({
     put(ctx.shared, "agents.engineerB", engB);
     put(ctx.shared, "agents.reviewer", reviewer);
 
-    const listed = await call(ctx, "agent_manage", "list", {});
-    const registered = Array.isArray(listed.agents)
-      ? listed.agents.filter(
-          (a) => isRecord(a) && typeof a.name === "string" && a.name.endsWith(ctx.runId)
-        )
-      : [];
+    const { items: listed } = await listAll(ctx, "agent_manage", { action: "list", limit: 100 });
+    const registered = listed.filter(
+      (a) => typeof a.name === "string" && a.name.endsWith(ctx.runId)
+    );
     expect(
       registered.length === 4,
       `registry should list this run's 4 agents, found ${registered.length}`

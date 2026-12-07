@@ -1,3 +1,4 @@
+import { act, dataOf, entity, int, listAll, str } from "../journeys/support";
 import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
@@ -26,39 +27,6 @@ const PRIORITY_LABELS: Record<(typeof PRIORITY_NAMES)[number], string> = {
 };
 const WORKSTREAMS = ["API", "Ledger", "Notify"] as const;
 const POINTS = [1, 2, 3, 5, 8];
-
-function str(value: unknown, what: string): string {
-  if (typeof value !== "string" || value === "") {
-    throw new Error(`expected ${what} to be a non-empty string, got ${JSON.stringify(value)}`);
-  }
-  return value;
-}
-
-function int(value: unknown, what: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value)) {
-    throw new Error(`expected ${what} to be an integer, got ${JSON.stringify(value)}`);
-  }
-  return value;
-}
-
-function rec(value: unknown, what: string): Json {
-  if (!isRecord(value)) throw new Error(`expected ${what} to be an object, got ${typeof value}`);
-  return value;
-}
-
-/** A list answer may be a bare array or wrapped under one of `keys`. */
-function listOf(data: unknown, ...keys: string[]): unknown[] {
-  if (Array.isArray(data)) return data;
-  if (isRecord(data)) {
-    for (const key of keys) {
-      const inner = data[key];
-      if (Array.isArray(inner)) return inner;
-    }
-  }
-  throw new Error(
-    `expected a list${keys.length ? ` (or {${keys.join("|")}})` : ""}, got ${JSON.stringify(data).slice(0, 300)}`
-  );
-}
 
 function sameSet(actual: Iterable<number>, expected: Iterable<number>): boolean {
   const a = [...new Set(actual)].sort((x, y) => x - y);
@@ -153,7 +121,6 @@ export const domain = defineDomain({
   estimatePoints: { smoke: 110, full: 380 },
   async run(ctx) {
     const { owner, repo } = ctx;
-    const call = ctx.client.call.bind(ctx.client);
     const plan = buildPlan(ctx.tier);
 
     const runTag = need(ctx.shared, "labels.runTag");
@@ -196,15 +163,17 @@ export const domain = defineDomain({
           `milestone ${milestone.title} has no node id; manage_issues/create needs one`
         );
       }
-      const { data } = await call("manage_issues", {
-        action: "create",
-        title: tagged(ctx, title),
-        description: `${body}\n\nSeed run: ${ctx.runId}`,
-        labels,
-        ...(milestone ? { milestoneId: milestone.nodeId } : {}),
-        idempotencyKey: stepKey(ctx, step),
-      });
-      const issue = rec(data, `manage_issues/create ${step}`);
+      const issue = dataOf(
+        await act(ctx, "manage_issues", {
+          action: "create",
+          title: tagged(ctx, title),
+          description: `${body}\n\nSeed run: ${ctx.runId}`,
+          labels,
+          ...(milestone ? { milestoneId: milestone.nodeId } : {}),
+          idempotencyKey: stepKey(ctx, step),
+        }),
+        `manage_issues/create ${step}`
+      );
       const ref: IssueRef = {
         number: int(issue.number, `${step} number`),
         nodeId: str(issue.id, `${step} node id`),
@@ -290,13 +259,16 @@ export const domain = defineDomain({
     // ── 2. Project items (serial) + eventual-consistency gate ─────────
     const all: IssueRef[] = [prd, ...epics, ...stories, ...tasks];
     for (const issue of all) {
-      const { data } = await call("manage_project", {
-        action: "add_item",
-        projectId,
-        contentId: issue.nodeId,
-        contentType: "issue",
-      });
-      issue.itemId = str(rec(data, `add_item #${issue.number}`).id, `item id of #${issue.number}`);
+      const added = dataOf(
+        await act(ctx, "manage_project", {
+          action: "add_item",
+          projectId,
+          contentId: issue.nodeId,
+          contentType: "issue",
+        }),
+        `add_item #${issue.number}`
+      );
+      issue.itemId = str(added.id, `item id of #${issue.number}`);
       ctx.manifest.record({
         domain: "work-breakdown",
         kind: "project-item",
@@ -310,14 +282,16 @@ export const domain = defineDomain({
     put(ctx.shared, "work.stories", stories);
     put(ctx.shared, "work.tasks", tasks);
 
-    const listItems = async (): Promise<Json[]> => {
-      const { data } = await call("manage_project", {
-        action: "list_items",
-        projectId,
-        limit: 100,
-      });
-      return listOf(data, "items").map((item, i) => rec(item, `list_items[${i}]`));
-    };
+    // The detail view carries the field values by name (summary calls them `fields`).
+    const listItems = async (): Promise<Json[]> =>
+      (
+        await listAll(ctx, "manage_project", {
+          action: "list_items",
+          projectId,
+          limit: 100,
+          view: "detail",
+        })
+      ).items;
     const wantedNodes = new Set(all.map((i) => i.nodeId));
     await pollUntil(
       "project item listing shows every added issue",
@@ -342,7 +316,7 @@ export const domain = defineDomain({
         edges.push({ parent: epics[t.parent], child: tasks[i] });
     }
     for (const [i, edge] of edges.entries()) {
-      await call("manage_issues", {
+      await act(ctx, "manage_issues", {
         action: "add_sub_issue",
         owner,
         repo,
@@ -366,7 +340,13 @@ export const domain = defineDomain({
       };
       expectedFields.set(task.number, expected);
       const set = (fieldId: string, value: unknown) =>
-        call("manage_project", { action: "set_field_value", projectId, itemId, fieldId, value });
+        act(ctx, "manage_project", {
+          action: "set_field_value",
+          projectId,
+          itemId,
+          fieldId,
+          value,
+        });
       await set(priorityField, expected.Priority);
       await set(pointsField, expected.Points);
       if (workstreamField && expected.Workstream) await set(workstreamField, expected.Workstream);
@@ -374,7 +354,7 @@ export const domain = defineDomain({
 
     // ── 5. Native blockers, root blocker first ────────────────────────
     for (const [blockedIdx, blockerIdx] of plan.blockers) {
-      await call("manage_issues", {
+      await act(ctx, "manage_issues", {
         action: "add_blocker",
         issueId: String(tasks[blockedIdx].number),
         blockingIssueId: String(tasks[blockerIdx].number),
@@ -392,13 +372,16 @@ export const domain = defineDomain({
     const comments: { issue: number; id: number; body: string }[] = [];
     for (const [i, target] of commentTargets.entries()) {
       const body = `Design note ${i + 1} for #${target.number} (seed ${ctx.runId}): edge cases reviewed with Risk and Support.`;
-      const { data } = await call("manage_issues", {
-        action: "create_comment",
-        issueNumber: target.number,
-        body,
-        idempotencyKey: stepKey(ctx, `comment-${i + 1}`),
-      });
-      const id = int(rec(data, "create_comment").id, "comment id");
+      const posted = dataOf(
+        await act(ctx, "manage_issues", {
+          action: "create_comment",
+          issueNumber: target.number,
+          body,
+          idempotencyKey: stepKey(ctx, `comment-${i + 1}`),
+        }),
+        "create_comment"
+      );
+      const id = int(posted.id, "comment id");
       comments.push({ issue: target.number, id, body });
       ctx.manifest.record({
         domain: "work-breakdown",
@@ -411,7 +394,7 @@ export const domain = defineDomain({
     // An edit proves update_comment; the read-back below asserts the new text.
     const edited = comments[0];
     edited.body = `${edited.body} (edited by PM)`;
-    await call("manage_issues", {
+    await act(ctx, "manage_issues", {
       action: "update_comment",
       commentId: edited.id,
       body: edited.body,
@@ -422,14 +405,16 @@ export const domain = defineDomain({
       draftIssueId: string;
     }
     const draft = async (step: string, title: string): Promise<Draft> => {
-      const { data } = await call("manage_issues", {
-        action: "create_draft",
-        projectId,
-        title: tagged(ctx, title),
-        body: "Time-boxed investigation; convert to an issue if it proves feasible.",
-        idempotencyKey: stepKey(ctx, step),
-      });
-      const created = rec(data, `create_draft ${step}`);
+      const created = dataOf(
+        await act(ctx, "manage_issues", {
+          action: "create_draft",
+          projectId,
+          title: tagged(ctx, title),
+          body: "Time-boxed investigation; convert to an issue if it proves feasible.",
+          idempotencyKey: stepKey(ctx, step),
+        }),
+        `create_draft ${step}`
+      );
       const d = {
         itemId: str(created.itemId, "draft project item id"),
         draftIssueId: str(created.draftIssueId, "draft issue id"),
@@ -451,25 +436,30 @@ export const domain = defineDomain({
     };
     const spikeA = await draft("draft-1", "Spike: card-network refund rails");
     const newTitle = tagged(ctx, "Spike: card-network refund rails (scoped)");
-    const { data: updatedDraft } = await call("manage_issues", {
-      action: "update_draft",
-      draftIssueId: spikeA.draftIssueId,
-      title: newTitle,
-    });
-    const draftTitle = str(rec(updatedDraft, "update_draft").title, "updated draft title");
+    const updatedDraft = dataOf(
+      await act(ctx, "manage_issues", {
+        action: "update_draft",
+        draftIssueId: spikeA.draftIssueId,
+        title: newTitle,
+      }),
+      "update_draft"
+    );
+    const draftTitle = str(updatedDraft.title, "updated draft title");
     if (draftTitle !== newTitle) {
       throw new Error(`update_draft: expected title "${newTitle}", observed "${draftTitle}"`);
     }
     if (ctx.tier === "full") {
       // The spike proved feasible: the PM converts it to a real issue.
       const spikeB = await draft("draft-2", "Spike: real-time payout partner SLAs");
-      const { data: convertedData } = await call("manage_issues", {
-        action: "convert_draft",
-        itemId: spikeB.itemId,
-        owner: ctx.owner,
-        repo: ctx.repo,
-      });
-      const converted = rec(convertedData, "convert_draft");
+      const converted = dataOf(
+        await act(ctx, "manage_issues", {
+          action: "convert_draft",
+          itemId: spikeB.itemId,
+          owner: ctx.owner,
+          repo: ctx.repo,
+        }),
+        "convert_draft"
+      );
       const issueNumber = int(converted.issueNumber, "converted issue number");
       ctx.manifest.record({
         domain: "work-breakdown",
@@ -483,12 +473,15 @@ export const domain = defineDomain({
       });
       // A spike that did not pan out is deleted from the board.
       const spikeC = await draft("draft-3", "Spike: chargeback auto-dispute");
-      const { data: deleted } = await call("manage_issues", {
-        action: "delete_draft",
-        projectId,
-        itemId: spikeC.itemId,
-      });
-      if (rec(deleted, "delete_draft").success !== true) {
+      const deleted = dataOf(
+        await act(ctx, "manage_issues", {
+          action: "delete_draft",
+          projectId,
+          itemId: spikeC.itemId,
+        }),
+        "delete_draft"
+      );
+      if (deleted.success !== true) {
         throw new Error(`delete_draft: expected success=true, observed ${JSON.stringify(deleted)}`);
       }
     }
@@ -496,11 +489,10 @@ export const domain = defineDomain({
     // ── 7. Read-back verification through the product ─────────────────
     // Issues exist with the expected labels and milestone state.
     for (const issue of all) {
-      const { data } = await call("manage_issues", {
+      const got = await entity(ctx, "manage_issues", {
         action: "get",
         issueId: String(issue.number),
       });
-      const got = rec(data, `get #${issue.number}`);
       const labels = Array.isArray(got.labels)
         ? got.labels.filter((l): l is string => typeof l === "string")
         : [];
@@ -517,16 +509,14 @@ export const domain = defineDomain({
     for (const e of edges)
       children.set(e.parent.number, [...(children.get(e.parent.number) ?? []), e.child.number]);
     for (const [parentNumber, expectedChildren] of children) {
-      const { data } = await call("manage_issues", {
+      const { items: subIssues } = await listAll(ctx, "manage_issues", {
         action: "list_sub_issues",
         owner,
         repo,
         issueNumber: parentNumber,
-        first: 50,
+        limit: 50,
       });
-      const listed = listOf(rec(data, `list_sub_issues #${parentNumber}`).subIssues).map((s, i) =>
-        int(rec(s, `subIssues[${i}]`).number, "sub-issue number")
-      );
+      const listed = subIssues.map((s) => int(s.number, "sub-issue number"));
       if (!sameSet(listed, expectedChildren)) {
         throw new Error(
           `sub-issues of #${parentNumber}: expected ${JSON.stringify(expectedChildren)}, observed ${JSON.stringify(listed)}`
@@ -534,13 +524,14 @@ export const domain = defineDomain({
       }
     }
     const probe = edges[edges.length - 1];
-    const { data: parentData } = await call("manage_issues", {
-      action: "get_parent_issue",
-      owner,
-      repo,
-      issueNumber: probe.child.number,
-    });
-    const parent = rec(parentData, "get_parent_issue").parent;
+    const parent = (
+      await entity(ctx, "manage_issues", {
+        action: "get_parent_issue",
+        owner,
+        repo,
+        issueNumber: probe.child.number,
+      })
+    ).parent;
     const parentNumber = isRecord(parent) ? parent.number : undefined;
     if (parentNumber !== probe.parent.number) {
       throw new Error(
@@ -555,14 +546,13 @@ export const domain = defineDomain({
       expectedBlockedBy.set(n, [...(expectedBlockedBy.get(n) ?? []), tasks[blockerIdx].number]);
     }
     for (const [issueNumber, expected] of expectedBlockedBy) {
-      const { data } = await call("manage_issues", {
+      const { items: edges } = await listAll(ctx, "manage_issues", {
         action: "list_dependencies",
         issueId: String(issueNumber),
         dependencyDirection: "blocked_by",
+        view: "detail",
       });
-      const listed = listOf(data, "dependencies").map((d, i) =>
-        int(rec(d, `dependency[${i}]`).blockingIssueNumber, "blockingIssueNumber")
-      );
+      const listed = edges.map((d) => int(d.blockingIssueNumber, "blockingIssueNumber"));
       if (!sameSet(listed, expected)) {
         throw new Error(
           `blocked_by of #${issueNumber}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(listed)}`
@@ -570,14 +560,13 @@ export const domain = defineDomain({
       }
     }
     const chainRoot = tasks[plan.chain[0]].number;
-    const { data: blockingData } = await call("manage_issues", {
+    const { items: blockingEdges } = await listAll(ctx, "manage_issues", {
       action: "list_dependencies",
       issueId: String(chainRoot),
       dependencyDirection: "blocking",
+      view: "detail",
     });
-    const blockedByRoot = listOf(blockingData, "dependencies").map((d, i) =>
-      int(rec(d, `blocking[${i}]`).issueNumber, "issueNumber")
-    );
+    const blockedByRoot = blockingEdges.map((d) => int(d.issueNumber, "issueNumber"));
     const expectedBlocked = plan.blockers
       .filter(([, b]) => b === plan.chain[0])
       .map(([t]) => tasks[t].number);
@@ -591,8 +580,11 @@ export const domain = defineDomain({
     const byIssue = new Map<number, typeof comments>();
     for (const c of comments) byIssue.set(c.issue, [...(byIssue.get(c.issue) ?? []), c]);
     for (const [issueNumber, expected] of byIssue) {
-      const { data } = await call("manage_issues", { action: "list_comments", issueNumber });
-      const listed = listOf(data, "comments").map((c, i) => rec(c, `comment[${i}]`));
+      const { items: listed } = await listAll(ctx, "manage_issues", {
+        action: "list_comments",
+        issueNumber,
+        view: "detail",
+      });
       for (const c of expected) {
         const found = listed.find((l) => l.id === c.id);
         if (!found) throw new Error(`comment ${c.id} missing on #${issueNumber}`);

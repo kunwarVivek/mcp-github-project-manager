@@ -1,33 +1,10 @@
-import { isRecord, type Json, SeedToolError } from "../runtime/client";
+import { type Json, SeedToolError } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 
-/** Shared read helpers for the pm/em/admin journeys. Not a journey: registry.ts does not list it. */
-
-export function rec(value: unknown, label: string): Json {
-  if (!isRecord(value)) {
-    throw new Error(`${label}: expected an object, got ${JSON.stringify(value)?.slice(0, 200)}`);
-  }
-  return value;
-}
-
-/** An array payload: the value itself, or the first of `keys` holding an array. */
-export function arr(value: unknown, label: string, ...keys: string[]): Json[] {
-  let list: unknown = value;
-  if (!Array.isArray(list) && isRecord(list)) {
-    for (const key of keys) {
-      if (Array.isArray(list[key] as unknown)) {
-        list = list[key];
-        break;
-      }
-    }
-  }
-  if (!Array.isArray(list)) {
-    throw new Error(
-      `${label}: expected a list, got ${JSON.stringify(value)?.slice(0, 200)} (looked in ${keys.join(", ") || "the payload"})`
-    );
-  }
-  return list.map((entry, i) => rec(entry, `${label}[${i}]`));
-}
+/**
+ * Field readers for the pm/em/admin journeys. Contract helpers (lists, outcomes,
+ * refusals) live in support.ts; this file is not a journey: registry.ts does not list it.
+ */
 
 export function num(obj: Json, key: string, label: string): number {
   const value = obj[key];
@@ -48,7 +25,7 @@ export function str(obj: Json, key: string, label: string): string {
 }
 
 export function isClosedStatus(status: unknown): boolean {
-  return status === "closed" || status === "completed";
+  return status === "closed" || status === "completed" || status === "CLOSED";
 }
 
 export function stringList(value: unknown): string[] {
