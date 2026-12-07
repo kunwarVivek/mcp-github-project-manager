@@ -13,11 +13,25 @@ You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any M
 | Surface | Detail |
 |---|---|
 | Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->195<!-- /count --> actions, `action`-routed |
-| Resources | 6 read-only GitHub-backed views |
-| Prompts | 6 reusable AI templates |
-| Transport | MCP v2 over stdio (webhook/SSE optional) |
+| Resources | 6 read-only GitHub-backed views plus `github://attention/{role}` |
+| Prompts | 12: 6 AI templates and 6 role rituals (`pm_standup`, `worker_loop`, …) |
+| Transport | MCP v2 over stdio; optional HTTP listener: remote MCP (`/mcp`), A2A, AG-UI, dashboard, webhooks, SSE |
 | Storage | GitHub issues, project fields, comments — no external infra |
-| Runtime | Node >= 22.12.0 · MIT license |
+| Runtime | Node >= 22.15.0 · MIT license |
+
+## What's new in 6.0
+
+6.0 is a breaking release; upgrading from 5.x? Read the **[6.0 migration guide](docs/MIGRATION-6.0.md)** first.
+
+- **Strict, typed tool contract.** Every action declares its inputs (unknown parameters are refused), lists are `ListResult`s with cursor paging, mutations are `ActionOutcome`s with stable refusal codes, per-target failures and ready-to-send `nextActions`. Destructive and bulk actions take `dryRun`; AI writers preview unless `apply: true`.
+- **A work loop that arbitrates and reviews.** Claims are arbitrated on the registry branch, `complete_task` needs a different agent's approval, and a work product must name a PR that closes the issue. Both gates are team policy: `system update_policy`.
+- **Role-ranked attention.** The new `insights` tool, `analytics` briefs and the `github://attention/{role}` resource tell an exec, PM, EM, orchestrator, worker or reviewer what needs attention now, with the calls to act on it.
+- **More ways in.** Optional remote MCP over HTTP, an A2A v1 adapter, an AG-UI stream, a read-only dashboard API with a web UI, and the GitHub Copilot coding agent as an external worker.
+- **Pay only for the tools your role uses.** `MCP_TOOL_PRESET` (or `/mcp?preset=` per remote session) lists a role's tools: a worker connects with 34 KB of tool schema instead of 248 KB. Set `PROJECT_ID` once and project-scoped actions stop needing `projectId`.
+- **Operable.** `system doctor`, a queryable audit log (on by default), `MCP_READ_ONLY` / `MCP_DENY_ACTIONS`, a repository allow-list, and decision state kept on GitHub rather than in the process.
+- **Renamed:** `manage_iterations` is part of `manage_sprints`; `WEBHOOK_*` HTTP variables are `HTTP_*`; `AGENT_STALE_AFTER_MINUTES` is team policy.
+
+Full list: [CHANGELOG](CHANGELOG.md#600---2026-12-08).
 
 ## Why this exists
 
@@ -25,11 +39,11 @@ You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any M
 - **Budgets must be enforced somewhere the agent cannot skip.** Each agent has a token budget with warning thresholds and a hard stop; the server debits itself, and `record_usage` covers the agent's own runtime spend.
 - **AI plans are worthless if they never become issues.** `ai_generate` runs idea → PRD → tasks → materialized GitHub issues, grouped into milestones and sprints.
 - **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->195<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
-- **State should live where the work already is.** The agent registry is a file on a dedicated branch (compare-and-swap writes), task claims are project fields, work products are issue comments — no new infrastructure to operate.
+- **State should live where the work already is.** The agent registry is a file on a dedicated branch (compare-and-swap writes), task claims are arbitrated on the same branch (the project board shows them), work products are issue comments — no new infrastructure to operate.
 
 ## Quick start
 
-Requires Node.js **>= 22.12.0** (Node 24 recommended).
+Requires Node.js **>= 22.15.0** (Node 24 recommended).
 
 ```bash
 # 1. Install (global, or use npx / pnpm dlx / docker compose — see below)
@@ -95,9 +109,9 @@ Every tool takes an `action` string that routes to the underlying operation, so 
 
 | Tool | Group | Actions | Covers |
 |---|---|---|---|
-| `manage_project` | core | 38 | Projects v2: CRUD, close/reopen, fields, views, items, templates, repo/team linking, collaborators |
+| `manage_project` | core | 37 | Projects v2: CRUD, close/reopen, fields, views, items, templates, repo/team linking, collaborators |
 | `manage_issues` | core | 22 | Issue CRUD, comments, drafts, advanced search, sub-issues, native blockers, issue types |
-| `manage_prs` | core | 7 | Create, list, update, merge, reviews |
+| `manage_prs` | core | 7 | Create, get, list, update, merge (`dryRun`), reviews |
 | `manage_milestones` | core | 7 | CRUD, metrics, overdue and upcoming |
 | `manage_sprints` | core | 13 | Create, update, delete (`dryRun` or `confirm: true`), plan, add/remove issues, metrics, items, iteration config, find by date, assign items |
 | `manage_labels` | core | 2 | Create and list repository labels |
@@ -106,14 +120,15 @@ Every tool takes an `action` string that routes to the underlying operation, so 
 | `manage_branches` | core | 4 | Branch protection rules and branch listing |
 | `manage_releases` | core | 6 | Releases: create, list, get, update, delete, latest |
 | `manage_workflows` | core | 6 | GitHub Actions: list, dispatch, run status/logs, cancel |
-| `manage_events` | events | 3 | Subscribe, recent events, replay |
-| `ai_generate` | ai | 9 | PRD generate/enhance/parse, features, next task, complexity, expand, traceability, materialize |
+| `manage_events` | events | 3 | Subscribe (SSE), recent events, replay (CloudEvents) |
+| `ai_generate` | ai | 10 | PRD as an issue (draft, get, revise), tasks from a PRD, features, next task, complexity, expand, traceability, materialize |
 | `ai_analyze` | ai | 8 | Issue enrichment, triage, label suggestion, duplicate and related detection |
-| `ai_plan` | ai | 6 | Capacity, backlog priority, risk, sprint composition, roadmap, visualization |
-| `agent_work` | agents | 12 | Register, checkout, release, complete, heartbeat, review, task context |
-| `agent_manage` | agents | 18 | Registry, activity, work products, budgets, usage, PM coordination, convergence |
-| `system` | system | 2 | Health check (live GitHub rate-limit probe), project field setup |
+| `ai_plan` | ai | 7 | Capacity, backlog priority, risk, sprint composition, roadmap, project roadmap, visualization |
+| `agent_work` | agents | 13 | Register, my state, checkout, release, complete, heartbeat, review (submit, approve, reject), task context, handoff |
+| `agent_manage` | agents | 24 | Registry, activity, work products, budgets, usage, attention and fleet budget, claims, PM coordination, convergence, Copilot delegation |
+| `system` | system | 5 | Health check, doctor, audit query, team policy (read and update) |
 | `analytics` | core | 10 | Read-only velocity, burndown, cycle time, throughput, project summary, plus milestone / sprint health, release readiness, status draft, sprint plan preview briefs |
+| `insights` | core | 5 | What needs attention, ranked for a role: list, list all, ack, snooze, unsnooze |
 | `discover_tools` | system | meta | Runtime discovery of tools, actions, and parameters |
 
 Call shape — one discriminator, action-specific parameters:
@@ -125,11 +140,11 @@ Call shape — one discriminator, action-specific parameters:
 { "tool": "discover_tools", "arguments": { "domain": "sprints" } }
 ```
 
-`discover_tools` takes an optional `domain` (projects, issues, pull_requests, milestones, sprints, labels, automation, events, status_updates, analytics, ai_generation, ai_analysis, ai_planning, agents, system) or a free-text `query`. It stays exposed even when tool groups are filtered.
+`discover_tools` takes an optional `domain` (projects, issues, pull_requests, milestones, sprints, labels, automation, events, status_updates, analytics, ai_generation, ai_analysis, ai_planning, agents, system, insights) or a free-text `query`. It stays exposed even when tool groups are filtered.
 
 Cross-cutting contract: create actions accept an optional `idempotencyKey` (a retry within 24 h replays the first result instead of duplicating it); list actions that page return an additive `nextCursor` to pass back as `cursor`; every tool advertises `_meta.schemaVersion`. See [docs/TOOLS.md](docs/TOOLS.md#cross-cutting-parameters).
 
-Alongside the tools the server exposes **6 read-only resources** (`github://config`, `github://projects`, `github://sprints/current`, `github://milestones`, `github://agents`, `github://tools`) and **6 prompts** (`review-prd`, `explain-task-complexity`, `suggest-issue-labels`, `analyze-sprint-risk`, `generate-release-notes`, `triage-issue`).
+Alongside the tools the server exposes **6 read-only resources** (`github://config`, `github://projects`, `github://sprints/current`, `github://milestones`, `github://agents`, `github://tools`), the role-ranked `github://attention/{role}` resource, and **12 prompts**: six AI templates (`review-prd`, `explain-task-complexity`, `suggest-issue-labels`, `analyze-sprint-risk`, `generate-release-notes`, `triage-issue`) and six role rituals (`pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage`, `review_queue`, `worker_loop`).
 
 Full parameter reference: [docs/TOOLS.md](docs/TOOLS.md).
 
@@ -153,12 +168,13 @@ The AI tools are optional. Without a provider key, everything else works unchang
 { "tool": "agent_work", "arguments": { "action": "register", "name": "claude-eng-1", "role": "engineer", "runtime": "claude-code", "capabilities": ["typescript", "testing"] } }
 { "tool": "agent_work", "arguments": { "action": "checkout_task", "agentId": "agent-abc123", "strategy": "highest_priority" } }
 { "tool": "agent_work", "arguments": { "action": "get_task_context", "issueNumber": 42 } }
-{ "tool": "agent_work", "arguments": { "action": "heartbeat", "agentId": "agent-abc123", "status": "working", "taskId": "issue-42", "progress": 60, "currentBranch": "feat/42-add-login-form" } }
-{ "tool": "agent_manage", "arguments": { "action": "submit_work_product", "agentId": "agent-abc123", "taskId": "issue-42", "issueNumber": 42, "branch": "feat/42-add-login-form", "prNumber": 99, "summary": "Added login form with validation" } }
-{ "tool": "agent_work", "arguments": { "action": "complete_task", "agentId": "agent-abc123", "taskId": "issue-42", "summary": "Implemented and tested" } }
+{ "tool": "agent_work", "arguments": { "action": "heartbeat", "agentId": "agent-abc123", "status": "working", "taskId": "42", "progress": 60, "currentBranch": "feat/42-add-login-form" } }
+{ "tool": "agent_manage", "arguments": { "action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "branch": "feat/42-add-login-form", "prNumber": 99, "summary": "Added login form with validation" } }
+{ "tool": "agent_work", "arguments": { "action": "submit_for_review", "agentId": "agent-abc123", "taskId": "42", "summary": "Implemented and tested" } }
+{ "tool": "agent_work", "arguments": { "action": "approve_task", "reviewerId": "reviewer-1", "taskId": "42", "summary": "LGTM" } }
 ```
 
-A runnable version of this loop (worker + reviewer, every id threaded from the previous response, non-zero exit on any failure) lives in [`examples/basic/agent-loop.ts`](examples/basic/agent-loop.ts); `--plan` prints the call sequence with symbolic references.
+The review and linked-PR gates are team policy (`system update_policy`; see the [migration guide](docs/MIGRATION-6.0.md#4-the-work-loop)); `complete_task` closes directly only when they are off. A runnable version of this loop (worker + reviewer, every id threaded from the previous response, non-zero exit on any failure) lives in [`examples/basic/agent-loop.ts`](examples/basic/agent-loop.ts); `--plan` prints the call sequence with symbolic references.
 
 Checkout strategies: `highest_priority`, `oldest_first`, `skills_match`, `milestone_deadline`, `ai`. Budgets are set with `agent_manage` and `action: "set_budget"`; reset periods are `daily`, `weekly`, `monthly`, or `never`.
 
@@ -167,9 +183,11 @@ Where the state lives — no external database:
 | Data | GitHub-native storage |
 |---|---|
 | Agent registry | `registry.json` on the `agent-registry` branch (Contents API, sha compare-and-swap) |
-| Task claims | Project custom fields (`agent_claimed_by`, `agent_status`, `agent_pr_number`, …) |
+| Task claims | `claims.json` on the same branch (arbiter); project custom fields (`agent_claimed_by`, `agent_status`, `agent_pr_number`, …) show them on the board |
 | Work products | Structured issue comments |
-| Budgets and heartbeats | Agent records in the registry |
+| Budgets | Agent records in the registry; unpaid debits in `unpaid-debits.json` |
+| Heartbeats | Claimed project item (`agent_heartbeat_at`, `agent_progress`) |
+| Team policy (stale limits, review and PR gates) | `ops/policy.json` on the same branch |
 
 ## Configuration
 
@@ -185,6 +203,9 @@ Where the state lives — no external database:
 | `MCP_TOOL_GROUPS` | no | Expose only some groups: `core`, `ai`, `agents`, `events`, `system` (default `all`) |
 | `SECRETS_DIR` | no | Read secrets from files named after the variable (Docker/k8s convention) |
 | `WEBHOOK_SECRET`, `HTTP_PORT`, `SSE_ENABLED` | no | Webhook/SSE transport; signature validation fails closed |
+| `MCP_HTTP_ENABLED`, `A2A_ENABLED` (+ `A2A_PROJECT_ID`), `AGUI_ENABLED`, `DASHBOARD_ENABLED`, `COPILOT_AGENT_ENABLED` | no | Opt-in HTTP surfaces and the Copilot worker (all default off; the HTTP ones need inbound auth) |
+| `MCP_READ_ONLY`, `MCP_DENY_ACTIONS`, `GITHUB_REPO_ALLOWLIST` | no | Refuse writes or named actions; allow extra repositories |
+| `REMOTE_ORCHESTRATOR_PRINCIPALS`, `PROJECT_ID`, `INSIGHT_PUSH_INTERVAL_MS` | no | Remote principals that may act as any agent; the default project (used when `projectId` is omitted); the insight push |
 | `HTTP_HOST`, `EVENTS_AUTH_TOKEN`, `HTTP_TRUSTED_PROXIES` | no | HTTP hardening: binds `127.0.0.1` by default; `/events/*` needs the bearer token (or OAuth 2.1 settings below); `X-Forwarded-For` trusted only from listed proxies |
 | `SYNC_ENABLED`, `CACHE_DIRECTORY`, `MAX_CACHE_ENTRIES` | no | Bidirectional sync and cache tuning |
 | `RATE_LIMIT_FLOOR` | no | Remaining GraphQL points below which requests back off proactively (default 100) |
@@ -269,6 +290,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/contributing/index.md](d
 
 | Guide | What it covers |
 |---|---|
+| [Migrating to 6.0](docs/MIGRATION-6.0.md) | Breaking changes from 5.x with before/after examples |
 | [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->195<!-- /count --> actions, per-action parameters |
 | [Configuration](docs/CONFIGURATION.md) | Every environment variable and per-role AI setup |
 | [Deployment](docs/deployment.md) | Install paths, Docker, MCP client configuration |

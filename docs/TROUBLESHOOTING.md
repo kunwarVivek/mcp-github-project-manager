@@ -251,7 +251,7 @@ none. Credentials are resolved in one place, `resolveGitHubAuth()`.
 
 3. **Check Node.js version:**
    ```bash
-   # Requires Node.js 22.12+ (24 is the supported target)
+   # Requires Node.js 22.15+ (24 is the supported target)
    node --version
    ```
 

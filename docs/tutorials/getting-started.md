@@ -7,7 +7,7 @@ and driving the first project-management operations.
 
 Before you begin, make sure you have:
 
-- Node.js 22.12+ (24 recommended)
+- Node.js 22.15+ (24 recommended)
 - npm or pnpm
 - A GitHub account with appropriate permissions
 - A GitHub Personal Access Token with required scopes:

@@ -22,7 +22,7 @@ The body is an AG-UI `RunAgentInput`; `forwardedProps` selects what to watch:
 ```
 
 - `role`: `exec`, `pm`, `em`, `orchestrator`, `worker` or `reviewer` (required).
-- `projectId`: the GitHub Project (v2 node id). Optional when `INSIGHT_PROJECT_ID` is set.
+- `projectId`: the GitHub Project (v2 node id). Optional when `PROJECT_ID` is set.
 - Invalid body, role or missing project: `400` with `{ "error": ... }`. No or bad credential: `401`.
 
 ## Stream
@@ -72,7 +72,7 @@ Viewers of the same role and project share one channel: one state computation, o
 out to all of them. All channels share one subscription to the domain-event stream, held only
 while someone is connected. Event bursts are coalesced into one recomputation per
 `AGUI_DEBOUNCE_MS`; recomputation reuses the short-lived project snapshot, so it is usually
-one GitHub read. Set `INSIGHT_PUSH_INTERVAL_MS` and `INSIGHT_PROJECT_ID` so the insight scheduler
+one GitHub read. Set `INSIGHT_PUSH_INTERVAL_MS` and `PROJECT_ID` so the insight scheduler
 publishes `insight.raised` / `insight.worsened` and the dashboard updates without GitHub webhooks.
 
 The AG-UI stream turns off the server-wide socket timeout (`HTTP_TIMEOUT_MS`) for its own

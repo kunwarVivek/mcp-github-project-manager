@@ -11,7 +11,7 @@ See [TOOLS.md](TOOLS.md) for the full reference.
 
 ### Prerequisites
 
-- Node.js 22.12+ (24 is the supported target)
+- Node.js 22.15+ (24 is the supported target)
 - npm or pnpm
 - A GitHub account with appropriate permissions
 - A GitHub Personal Access Token with the following scopes:

@@ -8,7 +8,7 @@ A read-only web dashboard at `/ui`, one view per role, on the same HTTP listener
 ```bash
 DASHBOARD_ENABLED=true
 AGUI_ENABLED=true            # optional: live updates
-INSIGHT_PROJECT_ID=PVT_...   # the project the views read
+PROJECT_ID=PVT_...   # the project the views read
 EVENTS_AUTH_TOKEN=...        # or OAUTH_*: inbound auth is required
 pnpm run build               # builds the server and the UI (build/ui)
 ```

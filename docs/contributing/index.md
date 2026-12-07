@@ -21,7 +21,7 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 
 ### Prerequisites
 
-- Node.js 22.12+ (24 recommended)
+- Node.js 22.15+ (24 recommended)
 - npm or pnpm
 - Git
 - A GitHub account

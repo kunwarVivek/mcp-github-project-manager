@@ -20,5 +20,5 @@ Only `GET` is accepted. Every response is `Cache-Control: no-store`.
 | `/doctor` | the `system` `doctor` report |
 
 Lists take `limit` (1-100, default 30) and `cursor` (the previous page's `pageInfo.nextCursor`).
-`projectId` (query) overrides `INSIGHT_PROJECT_ID`; with neither set, project-scoped endpoints
-answer 400 naming `INSIGHT_PROJECT_ID`. Response types: `src/domain/dashboard/api.ts`.
+`projectId` (query) overrides `PROJECT_ID`; with neither set, project-scoped endpoints
+answer 400 naming `PROJECT_ID`. Response types: `src/domain/dashboard/api.ts`.

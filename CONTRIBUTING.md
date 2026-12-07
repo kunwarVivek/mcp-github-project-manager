@@ -84,7 +84,7 @@ pnpm import                       # regenerate pnpm-lock.yaml from it
 ```
 
 Requirements: **Node 24** (the supported target — see `.node-version`; the
-floor is 22.12) and pnpm **>= 10** if you use pnpm. The package manager is
+floor is 22.15) and pnpm **>= 10** if you use pnpm. The package manager is
 deliberately *not* pinned in `package.json`, so nobody is forced onto a
 particular version.
 
