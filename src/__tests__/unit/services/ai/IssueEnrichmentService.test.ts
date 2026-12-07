@@ -2,6 +2,7 @@ import { generateObject } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { IssueEnrichmentService } from "../../../../services/IssueEnrichmentService";
+import type { IssueService } from "../../../../services/IssueService";
 import type { ProjectLinkingService } from "../../../../services/ProjectLinkingService";
 import { ProjectManagementService } from "../../../../services/ProjectManagementService";
 import { partialFake } from "../../../helpers/aiFakes";
@@ -323,59 +324,81 @@ describe("IssueEnrichmentService", () => {
   });
 
   describe("applyEnrichment", () => {
-    it("should apply enrichment to issue when autoApply is true", async () => {
-      const enrichment: import("../../../../services/IssueEnrichmentService").IssueEnrichmentResult =
-        {
-          issueId: "issue-123",
-          suggestedLabels: ["bug", "critical"],
-          suggestedPriority: "high" as const,
-          suggestedType: "bug" as const,
-          complexity: "moderate" as const,
-          estimatedEffort: "3 days",
-          relatedIssues: [],
-          reasoning: "Critical bug requiring immediate attention",
-        };
+    const enrichment: import("../../../../services/IssueEnrichmentService").IssueEnrichmentResult =
+      {
+        issueId: "issue-123",
+        suggestedLabels: ["bug", "critical"],
+        suggestedPriority: "high" as const,
+        suggestedType: "bug" as const,
+        complexity: "moderate" as const,
+        estimatedEffort: "3 days",
+        relatedIssues: [],
+        reasoning: "Critical bug requiring immediate attention",
+      };
 
-      mockProjectService.updateProjectItem.mockResolvedValue({
-        success: true,
-      });
+    const serviceWithIssue = (labels: string[]) => {
+      const getIssue = vi.fn().mockResolvedValue({ id: "issue-123", labels });
+      const updateIssue = vi.fn().mockResolvedValue({});
+      const svc = new IssueEnrichmentService(
+        AIServiceFactory.getInstance(),
+        partialFake<ProjectManagementService>({
+          issues: partialFake<IssueService>({ getIssue, updateIssue }),
+        })
+      );
+      return { svc, updateIssue };
+    };
 
-      const result = await service.applyEnrichment({
+    it("writes suggested labels and a priority label to the issue and reports them", async () => {
+      const { svc, updateIssue } = serviceWithIssue(["existing"]);
+
+      const result = await svc.applyEnrichment({
         projectId: "project-123",
         issueNumber: 42,
         enrichment,
         applyLabels: true,
       });
 
-      expect(result.applied).toBeDefined();
-      expect(Array.isArray(result.applied)).toBe(true);
+      expect(updateIssue).toHaveBeenCalledWith("issue-123", {
+        labels: ["existing", "bug", "critical", "priority:high"],
+      });
+      expect(result.applied).toEqual(["labels"]);
+      expect(result.addedLabels).toEqual(["bug", "critical", "priority:high"]);
     });
 
-    it("should complete even when labels not applied", async () => {
-      const enrichment: import("../../../../services/IssueEnrichmentService").IssueEnrichmentResult =
-        {
-          issueId: "issue-123",
-          suggestedLabels: ["bug"],
-          suggestedPriority: "high" as const,
-          suggestedType: "bug" as const,
-          complexity: "simple" as const,
-          estimatedEffort: "1 day",
-          relatedIssues: [],
-          reasoning: "Test",
-        };
+    it("replaces a stale priority label instead of stacking two", async () => {
+      const { svc, updateIssue } = serviceWithIssue(["priority:low", "bug", "critical"]);
 
-      mockProjectService.updateProjectItem.mockRejectedValue(new Error("Failed to update issue"));
+      await svc.applyEnrichment({ projectId: "p", issueNumber: 42, enrichment, applyLabels: true });
 
-      // Service doesn't throw, just returns empty applied array
-      const result = await service.applyEnrichment({
-        projectId: "project-123",
+      expect(updateIssue.mock.calls[0][1].labels).toEqual(["bug", "critical", "priority:high"]);
+    });
+
+    it("reports nothing applied and writes nothing when the issue already matches", async () => {
+      const { svc, updateIssue } = serviceWithIssue(["bug", "critical", "priority:high"]);
+
+      const result = await svc.applyEnrichment({
+        projectId: "p",
         issueNumber: 42,
         enrichment,
-        applyLabels: false, // Don't apply labels
+        applyLabels: true,
       });
 
-      expect(result.applied).toBeDefined();
+      expect(result).toEqual({ applied: [], addedLabels: [] });
+      expect(updateIssue).not.toHaveBeenCalled();
+    });
+
+    it("does not touch the issue when labels are not to be applied", async () => {
+      const { svc, updateIssue } = serviceWithIssue([]);
+
+      const result = await svc.applyEnrichment({
+        projectId: "p",
+        issueNumber: 42,
+        enrichment,
+        applyLabels: false,
+      });
+
       expect(result.applied).toEqual([]);
+      expect(updateIssue).not.toHaveBeenCalled();
     });
   });
 

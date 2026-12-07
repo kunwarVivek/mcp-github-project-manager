@@ -59,6 +59,7 @@ describe("WorkProductService", () => {
     submit: Mock<() => Promise<void>>;
     listForIssue: Mock<() => Promise<WorkProduct[]>>;
   };
+  let itemFieldValues: Array<{ field: { name: string }; text: string }>;
   let graphqlMock: Mock<(query: string, vars: Record<string, unknown>) => Promise<unknown>>;
   let octokit: {
     rest: { issues: { listForRepo: Mock<() => Promise<{ data: unknown[] }>> } };
@@ -66,6 +67,7 @@ describe("WorkProductService", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    itemFieldValues = [];
 
     octokit = {
       rest: {
@@ -84,7 +86,13 @@ describe("WorkProductService", () => {
           repository: {
             issue: {
               projectItems: {
-                nodes: [{ id: "item-42", project: { id: "project-1" } }],
+                nodes: [
+                  {
+                    id: "item-42",
+                    project: { id: "project-1" },
+                    fieldValues: { nodes: itemFieldValues },
+                  },
+                ],
               },
             },
           },
@@ -122,6 +130,24 @@ describe("WorkProductService", () => {
       expect.stringContaining("updateProjectV2ItemFieldValue"),
       expect.objectContaining({ value: expect.anything() })
     );
+  });
+
+  it("stamps the claim time from the claimed item so cycle time is claim to submission", async () => {
+    itemFieldValues = [{ field: { name: "agent_claimed_at" }, text: "2025-12-31T22:00:00.000Z" }];
+
+    await service.submitWorkProduct(makeProduct());
+
+    expect(mockStore.submit).toHaveBeenCalledWith(
+      42,
+      expect.objectContaining({ claimedAt: "2025-12-31T22:00:00.000Z" })
+    );
+  });
+
+  it("submits without a claim time when the item records none", async () => {
+    await service.submitWorkProduct(makeProduct());
+
+    const submitted = mockStore.submit.mock.calls[0] as unknown as [number, WorkProduct];
+    expect(submitted[1].claimedAt).toBeUndefined();
   });
 
   it("lists work products for an issue", async () => {

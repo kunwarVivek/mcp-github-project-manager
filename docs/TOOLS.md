@@ -124,7 +124,7 @@ Manage GitHub Projects v2: create, configure, and organize projects with fields,
 
 | Action | Additional Parameters | Description |
 |--------|----------------------|-------------|
-| `create` | `title` (req), `owner` (req), `shortDescription`, `visibility` | Create a new project |
+| `create` | `title` (req), `owner` (req; user or organization login that owns the project), `shortDescription`, `visibility` | Create a new project |
 | `list` | `status`, `limit` | List projects |
 | `get` | `projectId` (req) | Get project details |
 | `update` | `projectId` (req), `title`, `shortDescription`, `visibility`, `closed` (`true` closes, `false` reopens) or `status` (`"closed"` closes; `"active"`/`"open"` reopens; anything else is an error) | Update project |
@@ -266,7 +266,7 @@ Manage GitHub issues: CRUD, comments, draft issues, advanced search, and sub-iss
 | Action | Additional Parameters | Description |
 |--------|----------------------|-------------|
 | `create` | `title` (req), `body`, `labels`, `assignees`, `milestone`, `idempotencyKey` | Create issue |
-| `list` | `state`, `labels`, `milestone`, `assignee`, `limit` | List issues |
+| `list` | `state`, `labels`, `milestone`, `assignee`, `limit` | List issues. Returns `{items, totalCount, truncated}`; `totalCount` is for the same filters and `truncated` is true when more issues exist than `limit` returned |
 | `get` | `issueNumber` (req) | Get issue details |
 | `update` | `issueNumber` (req), `title`, `body`, `state`, `labels`, `assignees`, `milestone` | Update issue |
 | `create_comment` | `issueNumber` (req), `body` (req) | Add comment |
@@ -375,31 +375,33 @@ Manage sprints: create, plan, track progress, and analyze velocity.
 
 **Action enum:** `create` | `list` | `get_current` | `update` | `add_issues` | `remove_issues` | `get_metrics` | `plan` | `delete`
 
+Every sprint action requires `projectId`: a sprint is an iteration of that project's iteration field, and there is no "newest project" fallback.
+
 ### Per-Action Parameters
 
 | Action | Additional Parameters | Description |
 |--------|----------------------|-------------|
-| `create` | `title` (req), `startDate` (req), `endDate` (req), `goals`, `idempotencyKey` | Create sprint |
-| `list` | `status`, `limit` | List sprints |
-| `get_current` | — | Get the current active sprint |
-| `update` | `sprintId` (req), `title`, `status`, `goals` | Update sprint |
-| `add_issues` | `sprintId` (req), `issueNumbers` (req) | Add issues to sprint |
-| `remove_issues` | `sprintId` (req), `issueNumbers` (req) | Remove issues from sprint |
-| `get_metrics` | `sprintId` (req) | Get sprint metrics (velocity, burndown) |
-| `plan` | `sprintId` (req), `capacity`, `teamSkills` | AI-assisted sprint planning |
-| `delete` | `sprintId` (req), `confirm` (req, must be `true`) | Delete a sprint from its project and clear it from every assigned item (destructive, irreversible) |
+| `create` | `projectId` (req), `title` (req), `startDate` (req), `endDate` (req), `description`, `issueIds`, `idempotencyKey` | Create sprint; with `issueIds` the result carries `failedIssues` |
+| `list` | `projectId` (req), `status` | List the project's sprints |
+| `get_current` | `projectId` (req), `includeIssues` | Get the current active sprint |
+| `update` | `projectId` (req), `sprintId` (req), `title`, `startDate`, `endDate`, `status`, `issueIds` | Update sprint; persists title/startDate/endDate on the stable iteration id. Rejects overlapping dates, a `description` (iterations have none) and a `status` that contradicts the dates |
+| `add_issues` | `projectId` (req), `sprintId` (req), `issueIds` (req; issue numbers such as `"42"` or issue node ids) | Add issues to sprint |
+| `remove_issues` | `projectId` (req), `sprintId` (req), `issueIds` (req; issue numbers or node ids) | Remove issues from sprint |
+| `get_metrics` | `projectId` (req), `sprintId` (req), `includeIssues` | Get sprint metrics (velocity, burndown) |
+| `plan` | `projectId` (req), `sprint` (req: {title, startDate, endDate, goals}), `issueIds` (issue numbers) | Plan a sprint: creates the iteration and assigns the iteration field value to the issues (never milestones); result carries `failedIssues` |
+| `delete` | `projectId` (req), `sprintId` (req), `confirm` (req, must be `true`) | Delete a sprint from its project and clear it from every assigned item (destructive, irreversible) |
 
 ### Examples
 
 ```json
 // Create a sprint
-{"tool": "manage_sprints", "arguments": {"action": "create", "title": "Sprint 5", "startDate": "2026-08-04", "endDate": "2026-08-18"}}
+{"tool": "manage_sprints", "arguments": {"action": "create", "projectId": "PVT_...", "title": "Sprint 5", "startDate": "2026-08-04", "endDate": "2026-08-18"}}
 
 // List sprints
-{"tool": "manage_sprints", "arguments": {"action": "list", "status": "active"}}
+{"tool": "manage_sprints", "arguments": {"action": "list", "projectId": "PVT_...", "status": "active"}}
 
-// Plan a sprint with AI
-{"tool": "manage_sprints", "arguments": {"action": "plan", "sprintId": "sprint-5", "capacity": 40, "teamSkills": ["typescript", "react"]}}
+// Plan a sprint from issues 42 and 43
+{"tool": "manage_sprints", "arguments": {"action": "plan", "projectId": "PVT_...", "sprint": {"title": "Sprint 5", "startDate": "2026-08-04", "endDate": "2026-08-18", "goals": ["Ship login"]}, "issueIds": ["42", "43"]}}
 ```
 
 ---
@@ -568,7 +570,7 @@ AI-powered generation: PRDs, task breakdowns, feature addition, and traceability
 | `analyze_complexity` | `taskTitle` (req), `taskDescription`, `teamExperience`, `includeBreakdown`, `includeRisks` | Analyze task complexity |
 | `expand_task` | `taskTitle` (req), `taskDescription`, `currentComplexity`, `targetComplexity`, `includeEstimates`, `includeDependencies` | Break down complex task |
 | `create_traceability_matrix` | `projectId` (req), `prdContent`, `features`, `tasks`, `validateCompleteness` | Create requirements traceability matrix |
-| `materialize_tasks` | `projectId` (req), `labelPrefix`, `prdContent`, `tasks` (array of {id, title, description, complexity, estimatedHours, priority, dependencies, acceptanceCriteria, tags}) | Materialize AI-generated tasks into GitHub issues grouped into milestones/sprints with dependency-driven phase ordering |
+| `materialize_tasks` | `projectId` (req), `labelPrefix`, `prdContent`, `dryRun`, `tasks` (req, non-empty; array of {id, title, description, complexity, estimatedHours, priority, dependencies, acceptanceCriteria, tags}) | Materialize AI-generated tasks into GitHub issues grouped into milestones/sprints with dependency-driven phase ordering. Missing `projectId` or empty `tasks` is an error. Re-running the same input reuses existing issues/milestones/sprints (`skipped[]`). `dryRun` returns the plan and writes nothing. Result adds `dependencies: {created, skipped, failed}` and `labels: {created, existing, failed}` |
 
 ### Examples
 
@@ -585,7 +587,7 @@ AI-powered generation: PRDs, task breakdowns, feature addition, and traceability
 
 ```json
 // Materialize tasks into project hierarchy
-{"tool": "ai_generate", "arguments": {"action": "materialize_tasks", "projectId": "PVT_...", "labelPrefix": "sprint-1", "tasks": [{"id": "t1", "title": "Setup project", "description": "Initialize", "priority": "high", "dependencies": []}]}}
+{"tool": "ai_generate", "arguments": {"action": "materialize_tasks", "projectId": "PVT_...", "labelPrefix": "sprint-1", "dryRun": true, "tasks": [{"id": "t1", "title": "Setup project", "description": "Initialize", "priority": "high", "dependencies": []}]}}
 ```
 
 ---
@@ -600,7 +602,7 @@ AI-powered analysis: issue enrichment, triage, label suggestions, and duplicate 
 
 | Action | Additional Parameters | Description |
 |--------|----------------------|-------------|
-| `enrich_issue` | `issueTitle` (req), `issueDescription`, `projectContext`, `autoApply` | AI-enrich a single issue (labels, priority, type, complexity, effort) |
+| `enrich_issue` | `issueTitle` (req), `issueDescription`, `projectContext`, `autoApply`, `issueNumber` (req with `autoApply`, positive integer, validated before the model call) | AI-enrich a single issue (labels, priority, type, complexity, effort). With `autoApply` the result also carries `applied: {applied, addedLabels}` — what was actually written |
 | `enrich_issue_sections` | `issueTitle` (req), `issueDescription`, `projectContext`, `repositoryLabels` | Enrich an issue into structured sections (Problem / Solution / Context / Impact / AcceptanceCriteria) with per-section confidence |
 | `enrich_bulk` | `issueIds` (req) | Bulk enrich multiple issues |
 | `triage_issue` | `issueTitle` (req), `issueDescription`, `projectContext` | AI triage a single issue |
@@ -689,7 +691,7 @@ Agent task lifecycle: register, check out tasks, report progress, and complete w
 | `approve_task` | `reviewerId` (req), `taskId` (req), `summary` | Approve a reviewed task (completes + closes) |
 | `reject_task` | `reviewerId` (req), `taskId` (req), `feedback` | Reject a reviewed task (returns to pool with feedback) |
 | `validate_work_product` | `agentId` (req), `taskId` (req) | Inspect work product against acceptance criteria — returns findings + recommendation (approve/reject/needs_work) |
-| `get_handoff_context` | `taskId` (req) | Cross-agent context for subtasks: parent issue, prior work product, rejection feedback, acceptance criteria |
+| `get_handoff_context` | `taskId` (req, issue number as a digit string, e.g. `"42"`) | Cross-agent context for subtasks: parent issue, prior work product, rejection feedback (newest `## Agent Work Rejected` comment across all pages, on the parent as `parentContext.rejectionFeedback` and on the task's own issue as top-level `reworkFeedback`), acceptance criteria |
 
 ### Examples
 
@@ -701,13 +703,13 @@ Agent task lifecycle: register, check out tasks, report progress, and complete w
 {"tool": "agent_work", "arguments": {"action": "checkout_task", "agentId": "agent-abc123", "strategy": "highest_priority"}}
 
 // Send a heartbeat
-{"tool": "agent_work", "arguments": {"action": "heartbeat", "agentId": "agent-abc123", "status": "working", "taskId": "issue-42", "progress": 60, "progressSummary": "Tests passing, working on edge cases"}}
+{"tool": "agent_work", "arguments": {"action": "heartbeat", "agentId": "agent-abc123", "status": "working", "taskId": "42", "progress": 60, "progressSummary": "Tests passing, working on edge cases"}}
 
 // Validate a work product against acceptance criteria
-{"tool": "agent_work", "arguments": {"action": "validate_work_product", "agentId": "reviewer-agent-1", "taskId": "issue-42"}}
+{"tool": "agent_work", "arguments": {"action": "validate_work_product", "agentId": "reviewer-agent-1", "taskId": "42"}}
 
 // Get handoff context for a subtask
-{"tool": "agent_work", "arguments": {"action": "get_handoff_context", "taskId": "issue-43"}}
+{"tool": "agent_work", "arguments": {"action": "get_handoff_context", "taskId": "43"}}
 ```
 
 ---
@@ -724,22 +726,22 @@ Agent administration: list agents, manage budgets, view activity, submit work pr
 |--------|----------------------|-------------|
 | `list` | `role`, `status` | List registered agents |
 | `deregister` | `agentId` (req) | Remove agent (cascades to children) |
-| `get_activity` | `agentId` | Get agent activity dashboard: `lastHeartbeat` (newer of the claimed item's `agent_heartbeat_at` and the registry beat), `heartbeatSource` (`project_item` \| `registry`), `currentTask.progress`/`branch`. `heartbeatHistory` is no longer returned. |
+| `get_activity` | `includeOffline`, `staleAfterMinutes` (default 30) | Get agent activity dashboard: `lastHeartbeat` (newer of the claimed item's `agent_heartbeat_at` and the registry beat), `heartbeatSource` (`project_item` \| `registry`), `currentTask.progress`/`branch`, `isStale` (same rule as `get_swarm_status`, blocked agents included) and `completedToday` (work products submitted since 00:00 UTC). `heartbeatHistory` is no longer returned. |
 | `submit_work_product` | `agentId` (req), `taskId` (req), `issueNumber` (req), `branch`, `prNumber`, `commitShas`, `filesChanged`, `testsPassed`, `testsFailed`, `testsTotal`, `summary` | Submit work product |
 | `get_budget` | `agentId` (req) | Check token budget status |
 | `set_budget` | `agentId` (req), `totalTokens` (req), `warningFraction` or `warningThreshold`, `hardStop`, `resetPeriod` | Configure token budget (`warningThreshold` is accepted as a compatibility alias for `warningFraction`) |
-| `reclaim_stale` | `timeoutMinutes` | Reclaim tasks from agents with stale heartbeats (default 30 min). Also run automatically by the server-side **auto-reclaim scheduler** (see below). |
+| `reclaim_stale` | `staleAfterMinutes` (default 30), `dryRun` | Reclaim tasks from agents with stale heartbeats. `dryRun` lists the claims that would be reclaimed. Also run automatically by the server-side **auto-reclaim scheduler** (see below). |
 | `record_usage` | `agentId` (req), `tokensUsed` (req) | Report token usage against an agent's budget |
 | `get_metrics` | `staleAfterMinutes` | Aggregate + per-agent metrics (throughput, cycle time, budget burn, staleness) |
 | `setup_fields` | `projectId` (req) | Idempotently provision the agent orchestration fields (`agent_claimed_by`, `agent_claimed_at`, `agent_status`, `agent_work_branch`, `agent_pr_number`, `agent_heartbeat_at`, `agent_progress`) on a project |
 | `assign_task` | `agentId` (req), `projectId` (req), `issueNumber` (req) | PM assigns a specific issue to a specific agent, bypassing self-service checkout |
 | `get_swarm_status` | `staleAfterMinutes` | Dashboard of all agents: tasks, heartbeats, budgets, blocked/stale detection |
-| `rebalance_workload` | `projectId` (req), `staleAfterMinutes`, `agentIds`, `roleFilter`, `maxAssignments` | Reclaim stale work, then redistribute available project tasks to eligible idle agents via smart assignment |
+| `rebalance_workload` | `projectId` (req), `staleAfterMinutes` (default 30), `agentIds`, `roleFilter`, `maxAssignments`, `dryRun` | Reclaim stale work, then redistribute available project tasks to eligible idle agents via smart assignment. `dryRun` previews both stages without writing. Result keeps `reclaimed`, `reclaimedTasks`, `assigned`, `assignments`, `totalIdleAgents`, `totalOpenIssues` and adds `dryRun`, `skippedAgents`, `stageErrors`; `success` is false when either stage failed |
 | `decompose_task` | `projectId` (req), `issueNumber` (req), `subtasks` (req: array of {title, description, acceptanceCriteria?}) | PM splits a rejected task into sub-issues linked to parent |
-| `smart_assign` | `projectId` (req), `agentIds`, `roleFilter`, `maxAssignments` | Capability-matched, budget-aware task assignment |
-| `converge_project` | `projectId` (req), `reviewerId` | Auto-approve passing work and auto-reject failing work through normal lifecycle cleanup when `reviewerId` is supplied; otherwise applies equivalent claim/status cleanup before fallback comments |
-| `converge_until_done` | `projectId` (req), `iteration`, `maxIterations` | Multi-iteration convergence: progress report + next actions |
-| `cleanup_registry` | `staleAfterMinutes` | Remove stale agents with no heartbeat |
+| `smart_assign` | `projectId` (req), `agentIds`, `roleFilter`, `maxAssignments`, `staleAfterMinutes` (default 30), `dryRun` | Capability-matched, budget-aware task assignment over the whole project board. Already-claimed issues are never offered; agents that are stale, busy or budget-exhausted are reported in `skippedAgents[{agentId, agentName, reason, detail}]`. `dryRun` plans the assignments without claiming anything. Result includes `totalClaimedIssues` and `dryRun` |
+| `converge_project` | `projectId` (req), `reviewerId`, `dryRun` | Auto-approve passing work and auto-reject failing work through normal lifecycle cleanup when `reviewerId` is supplied; otherwise applies equivalent claim/status cleanup before fallback comments. Reads the whole board. `dryRun` reports what would be approved/rejected/decomposed and writes nothing. Report: `approved`, `rejected`, `decomposed`, `unchanged` (first 20) with `unchangedCount`, `dryRun`, and `errors[{issue, step, message}]` — a failed step is never counted as done |
+| `converge_until_done` | `projectId` (req), `iteration`, `maxIterations` | Multi-iteration convergence: progress report + next actions. `progress` has `total`, `closed`, `open`, `withWorkProduct`, `passing`, `failing`, `unclaimed`, `inProgress`, `unknown`; `nextActions` recommends `smart_assign` only for unclaimed issues; `errors[]` lists unreadable work products |
+| `cleanup_registry` | `staleAfterMinutes` (default 30), `dryRun` | Remove stale agents with no heartbeat. Agents holding a task or with an exhausted budget are never removed; removal cascades to descendants like `deregister`. Result: `{dryRun, staleAfterMinutes, cleaned, wouldRemove, remaining, removed[], skipped[], failed[], summary}` |
 
 > **Auto-reclaim scheduler:** the server runs a background sweep every
 > `AGENT_RECLAIM_INTERVAL_MS` (default 5 min, enabled by default) that reclaims
@@ -756,7 +758,7 @@ Agent administration: list agents, manage budgets, view activity, submit work pr
 {"tool": "agent_manage", "arguments": {"action": "list"}}
 
 // Submit work product
-{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "issue-42", "issueNumber": 42, "branch": "feat/42-login", "prNumber": 99, "summary": "Added login form"}}
+{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "issueNumber": 42, "branch": "feat/42-login", "prNumber": 99, "summary": "Added login form"}}
 
 // Set agent budget
 {"tool": "agent_manage", "arguments": {"action": "set_budget", "agentId": "agent-abc123", "totalTokens": 500000, "warningFraction": 0.8, "hardStop": true, "resetPeriod": "daily"}}
@@ -773,11 +775,14 @@ Agent administration: list agents, manage budgets, view activity, submit work pr
 ```
 
 ```json
-// Capability-matched, budget-aware assignment
-{"tool": "agent_manage", "arguments": {"action": "smart_assign", "projectId": "PVT_kwDOAB...", "roleFilter": "engineer", "maxAssignments": 5}}
+// Capability-matched, budget-aware assignment (preview only)
+{"tool": "agent_manage", "arguments": {"action": "smart_assign", "projectId": "PVT_kwDOAB...", "roleFilter": "engineer", "maxAssignments": 5, "dryRun": true}}
 
-// Converge a project: auto-approve, auto-reject, auto-decompose
-{"tool": "agent_manage", "arguments": {"action": "converge_project", "projectId": "PVT_kwDOAB..."}}
+// Converge a project: auto-approve, auto-reject, auto-decompose (preview only)
+{"tool": "agent_manage", "arguments": {"action": "converge_project", "projectId": "PVT_kwDOAB...", "dryRun": true}}
+
+// Remove stale agents (preview only)
+{"tool": "agent_manage", "arguments": {"action": "cleanup_registry", "staleAfterMinutes": 30, "dryRun": true}}
 ```
 
 ---
@@ -917,7 +922,7 @@ Manage branches and branch protection rules.
 | Action | Additional Parameters | Description |
 |--------|----------------------|-------------|
 | `get_protection` | `branch` (req) | Get branch protection rules |
-| `update_protection` | `branch` (req), `required_status_checks`, `enforce_admins`, `required_pull_request_reviews`, `restrictions` | Update protection |
+| `update_protection` | `branch` (req), `required_status_checks`, `enforce_admins`, `required_pull_request_reviews`, `restrictions`, `required_linear_history`, `allow_force_pushes`, `allow_deletions`, `block_creations`, `required_conversation_resolution`, `lock_branch`, `allow_fork_syncing` | Update protection. Omitted fields keep their current value (the current protection is read first and merged); pass `null` to a nullable field to clear it. Returns `{protection, changed}` where `changed` is a before/after diff of the top-level keys that differ |
 | `delete_protection` | `branch` (req) | Delete branch protection (destructive) |
 | `list_branches` | `owner`, `repo` | List repository branches |
 

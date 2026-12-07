@@ -11,7 +11,7 @@ import type {
 import { parseResourceStatus, toStatusString } from "../../../domain/utils/StatusParser";
 import type { GitHubConfig } from "../GitHubConfig";
 import type { OctokitInstance } from "../types";
-import { MAX_CONNECTION_PAGES } from "../util/paginate";
+import { collectConnection, MAX_CONNECTION_PAGES } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
 import { GitHubIssueRepository } from "./GitHubIssueRepository";
 
@@ -49,8 +49,9 @@ interface ListMilestonesResponse {
   repository: {
     milestones: {
       nodes: GitHubMilestone[];
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
     };
-  };
+  } | null;
 }
 
 export class GitHubMilestoneRepository extends BaseGitHubRepository implements MilestoneRepository {
@@ -227,9 +228,13 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
 
   async findAll(): Promise<Milestone[]> {
     const query = `
-      query($owner: String!, $repo: String!) {
+      query($owner: String!, $repo: String!, $after: String) {
         repository(owner: $owner, name: $repo) {
-          milestones(first: 100, orderBy: { field: CREATED_AT, direction: DESC }) {
+          milestones(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
               id
               number
@@ -245,14 +250,20 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       }
     `;
 
-    const response = await this.graphql<ListMilestonesResponse>(query, {
-      owner: this.owner,
-      repo: this.repo,
-    });
-
-    return response.repository.milestones.nodes.map((milestone) =>
-      this.mapGitHubMilestoneToMilestone(milestone)
+    const milestones = await collectConnection<GitHubMilestone>(
+      async (after) => {
+        const response = await this.graphql<ListMilestonesResponse>(query, {
+          owner: this.owner,
+          repo: this.repo,
+          after,
+        });
+        return response.repository?.milestones;
+      },
+      this.logger,
+      `Milestones of ${this.owner}/${this.repo}`
     );
+
+    return milestones.map((milestone) => this.mapGitHubMilestoneToMilestone(milestone));
   }
 
   /** Milestones (any state) due on or before `before`. */

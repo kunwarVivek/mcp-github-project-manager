@@ -335,6 +335,20 @@ describe("SprintRiskAssessor", () => {
     });
 
     describe("edge cases", () => {
+      it("assesses a sprint without capacity: no throw, no invented capacity risk", async () => {
+        const result = await assessor.assessRisks({
+          sprintItems: [
+            createBacklogItem({ id: "1", points: 13 }),
+            createBacklogItem({ id: "2", points: 8 }),
+          ],
+        });
+
+        expect(result.risks.some((r) => r.category === "capacity")).toBe(false);
+        // Other (capacity-independent) risks are still reported.
+        expect(result.risks.some((r) => r.category === "technical")).toBe(true);
+        expect(Number.isFinite(result.confidence.score)).toBe(true);
+      });
+
       it("should handle empty sprint", async () => {
         const result = await assessor.assessRisks({
           sprintItems: [],

@@ -48,13 +48,15 @@ export class ProjectStatusService {
   async createProject(data: {
     title: string;
     shortDescription?: string;
+    /** User or organization login that owns the project; defaults to the configured owner. */
+    owner?: string;
     visibility?: "private" | "public";
   }): Promise<Project> {
     return safeCall(async () => {
       const projectData: CreateProject = {
         title: data.title,
         shortDescription: data.shortDescription,
-        owner: this.factory.getConfig().owner,
+        owner: data.owner || this.factory.getConfig().owner,
         visibility: data.visibility || "private",
       };
 

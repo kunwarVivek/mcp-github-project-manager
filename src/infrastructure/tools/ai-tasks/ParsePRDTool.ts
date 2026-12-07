@@ -198,10 +198,21 @@ async function executeParsePRD(rawArgs: unknown): Promise<MCPResponse> {
     });
   } catch (error) {
     logger.error(`Error in parse_prd tool: ${error}`);
-    return ToolResultFormatter.formatSuccess("parse_prd", {
-      error: `Failed to parse PRD: ${redactSecretPatterns(error instanceof Error ? error.message : "Unknown error")}`,
-      success: false,
-    });
+    // A failed call is an error result, never a success carrying an error:
+    // the dispatcher maps a throw to `isError: true`.
+    const message = redactSecretPatterns(error instanceof Error ? error.message : "Unknown error");
+    if (
+      message.includes("AI service is not available") ||
+      message.includes("API key") ||
+      message.includes("provider")
+    ) {
+      throw new Error(
+        `parse_prd needs an AI provider and none is available (${message}). ` +
+          "Set one of ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY, PERPLEXITY_API_KEY or " +
+          "GOOGLE_VERTEX_PROJECT and restart the server."
+      );
+    }
+    throw new Error(`Failed to parse PRD: ${message}`);
   }
 }
 

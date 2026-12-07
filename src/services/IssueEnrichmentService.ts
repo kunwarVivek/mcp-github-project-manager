@@ -109,16 +109,45 @@ export class IssueEnrichmentService {
     return results;
   }
 
+  /**
+   * Write an enrichment to the issue: suggested labels plus the priority as a
+   * `priority:<level>` label (the convention `createIssue` uses). Labels are
+   * only added, never removed. Returns what actually changed.
+   */
   async applyEnrichment(params: {
     projectId: string;
     issueNumber: number;
     enrichment: IssueEnrichmentResult;
     applyLabels?: boolean;
-  }): Promise<{ applied: string[] }> {
-    const applied: string[] = [];
-    if (params.applyLabels && params.enrichment.suggestedLabels.length > 0) {
-      applied.push("labels");
+  }): Promise<{ applied: string[]; addedLabels: string[] }> {
+    const { enrichment } = params;
+    if (params.applyLabels === false) {
+      return { applied: [], addedLabels: [] };
     }
-    return { applied };
+
+    const issue = await this.projectService.issues.getIssue(enrichment.issueId);
+    if (!issue) {
+      throw new Error(
+        `Issue ${enrichment.issueId} (#${params.issueNumber}) not found; enrichment not applied`
+      );
+    }
+
+    const wanted = [
+      ...enrichment.suggestedLabels.map((l) => l.trim()).filter((l) => l.length > 0),
+      `priority:${enrichment.suggestedPriority}`,
+    ];
+    // Replace a stale priority label rather than stacking two.
+    const kept = issue.labels.filter(
+      (l) => !(l.startsWith("priority:") && l !== `priority:${enrichment.suggestedPriority}`)
+    );
+    const merged = [...new Set([...kept, ...wanted])];
+    const addedLabels = merged.filter((l) => !issue.labels.includes(l));
+    const removedLabels = issue.labels.filter((l) => !merged.includes(l));
+    if (addedLabels.length === 0 && removedLabels.length === 0) {
+      return { applied: [], addedLabels: [] };
+    }
+
+    await this.projectService.issues.updateIssue(enrichment.issueId, { labels: merged });
+    return { applied: ["labels"], addedLabels };
   }
 }

@@ -307,8 +307,15 @@ export class GitHubStateSyncService {
         break;
       }
       case ResourceType.SPRINT: {
+        const projectId = this.factory.getConfig().projectId;
+        if (!projectId) {
+          this.logger.debug("Skipping sprint sync: no default projectId configured", {
+            resourceId,
+          });
+          break;
+        }
         const sprintRepo = this.factory.createSprintRepository();
-        const sprint = await sprintRepo.findById(resourceId);
+        const sprint = await sprintRepo.findById(resourceId, projectId);
         if (sprint) {
           await this.cache.set(type, resourceId, sprint);
           await this.updateMetadata(type, resourceId, sprint);
@@ -380,8 +387,15 @@ export class GitHubStateSyncService {
    * Sync all sprints
    */
   private async syncSprints(): Promise<void> {
+    // Sprints are iterations of a specific project; without a configured
+    // project there is nothing to sync.
+    const projectId = this.factory.getConfig().projectId;
+    if (!projectId) {
+      this.logger.debug("Skipping sprint sync: no default projectId configured");
+      return;
+    }
     const sprintRepo = this.factory.createSprintRepository();
-    const sprints = await sprintRepo.findAll();
+    const sprints = await sprintRepo.findAll(undefined, projectId);
 
     for (const sprint of sprints) {
       await this.cache.set(ResourceType.SPRINT, sprint.id, sprint);

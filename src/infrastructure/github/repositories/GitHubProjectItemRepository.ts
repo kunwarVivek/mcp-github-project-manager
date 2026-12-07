@@ -1,3 +1,4 @@
+import { AGENT_FIELDS } from "../../../domain/agent-orchestration-types";
 import { BaseGitHubRepository } from "./BaseRepository";
 
 // ============================================================================
@@ -48,9 +49,82 @@ const RESOLVE_REPOSITORY_ID_QUERY = `
   }
 `;
 
+const PROJECT_ISSUE_ITEMS_PAGE_SIZE = 100;
+/** Hard stop for a malformed cursor chain: 100 pages x 100 items. */
+const PROJECT_ISSUE_ITEMS_MAX_PAGES = 100;
+
+const LIST_PROJECT_ISSUE_ITEMS_QUERY = `
+  query ListProjectIssueItems($projectId: ID!, $first: Int!, $after: String) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        items(first: $first, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id
+            content {
+              ... on Issue {
+                number
+                title
+                state
+                body
+                labels(first: 20) { nodes { name } }
+              }
+            }
+            fieldValues(first: 30) {
+              nodes {
+                ... on ProjectV2ItemFieldTextValue { field { ... on ProjectV2Field { name } } text }
+                ... on ProjectV2ItemFieldSingleSelectValue { field { ... on ProjectV2SingleSelectField { name } } name }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
 // ============================================================================
 // Types
 // ============================================================================
+
+/** An issue on a project board, with the agent-claim state stored on its item. */
+export interface ProjectIssueItem {
+  itemId: string;
+  number: number;
+  title: string;
+  state: string;
+  body: string;
+  labels: string[];
+  /** Agent id from `agent_claimed_by`; absent when unclaimed. */
+  claimedBy?: string;
+  /** `agent_status` option name (`unclaimed`, `in_progress`, `review`, ...), if set. */
+  agentStatus?: string;
+}
+
+interface ListProjectIssueItemsResponse {
+  node: {
+    items: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: Array<{
+        id: string;
+        content: {
+          number: number;
+          title: string;
+          state: string;
+          body: string | null;
+          labels: { nodes: Array<{ name: string }> };
+        } | null;
+        fieldValues: {
+          nodes: Array<{
+            field?: { name?: string };
+            text?: string;
+            name?: string;
+          } | null>;
+        };
+      }>;
+    };
+  } | null;
+}
 
 /** The issue a draft was converted into, and the project item that now wraps it. */
 export interface ConvertedDraftIssue {
@@ -148,5 +222,60 @@ export class GitHubProjectItemRepository extends BaseGitHubRepository {
     }
 
     await this.graphql(UPDATE_ITEM_POSITION_MUTATION, { input });
+  }
+
+  /**
+   * Every issue on a project board, following cursors to the last page.
+   * Draft issues and pull requests are skipped (they carry no issue content).
+   *
+   * @throws Error if the project node does not exist.
+   */
+  async listAllIssueItems(projectId: string): Promise<ProjectIssueItem[]> {
+    const issues: ProjectIssueItem[] = [];
+    let after: string | null = null;
+
+    for (let page = 0; page < PROJECT_ISSUE_ITEMS_MAX_PAGES; page++) {
+      const response: ListProjectIssueItemsResponse =
+        await this.graphql<ListProjectIssueItemsResponse>(LIST_PROJECT_ISSUE_ITEMS_QUERY, {
+          projectId,
+          first: PROJECT_ISSUE_ITEMS_PAGE_SIZE,
+          after,
+        });
+      if (!response.node?.items) {
+        throw new Error(`Project '${projectId}' not found`);
+      }
+
+      const { nodes, pageInfo } = response.node.items;
+      for (const node of nodes) {
+        const content = node.content;
+        if (!content || content.number == null) continue;
+
+        let claimedBy: string | undefined;
+        let agentStatus: string | undefined;
+        for (const value of node.fieldValues.nodes) {
+          if (!value?.field?.name) continue;
+          if (value.field.name === AGENT_FIELDS.CLAIMED_BY && value.text) claimedBy = value.text;
+          if (value.field.name === AGENT_FIELDS.STATUS && value.name) agentStatus = value.name;
+        }
+
+        issues.push({
+          itemId: node.id,
+          number: content.number,
+          title: content.title,
+          state: content.state,
+          body: content.body ?? "",
+          labels: content.labels.nodes.map((l) => l.name),
+          claimedBy,
+          agentStatus,
+        });
+      }
+
+      if (!pageInfo.hasNextPage || !pageInfo.endCursor) return issues;
+      after = pageInfo.endCursor;
+    }
+
+    throw new Error(
+      `Project '${projectId}' has more than ${PROJECT_ISSUE_ITEMS_MAX_PAGES * PROJECT_ISSUE_ITEMS_PAGE_SIZE} items; refusing to read an unbounded board`
+    );
   }
 }

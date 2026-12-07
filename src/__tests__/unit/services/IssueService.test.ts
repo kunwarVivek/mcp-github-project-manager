@@ -52,6 +52,7 @@ describe("IssueService", () => {
     // Create mock repositories
     mockIssueRepo = {
       findAll: vi.fn(),
+      findPage: vi.fn(),
       findById: vi.fn(),
       findByMilestone: vi.fn(),
       create: vi.fn(),
@@ -123,50 +124,70 @@ describe("IssueService", () => {
   });
 
   describe("listIssues", () => {
+    const page = (issues: Issue[], totalCount = issues.length) => ({
+      issues,
+      totalCount,
+      truncated: totalCount > issues.length,
+    });
+
     it("should return plain Issue array", async () => {
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue, mockClosedIssue]);
+      mockIssueRepo.findPage.mockResolvedValue(page([mockIssue, mockClosedIssue]));
 
       const result = await service.listIssues({ status: "all" });
 
-      expect(result).toHaveLength(2);
-      // Services now return plain objects for MCP compatibility
-      expect(result[0]).toEqual(mockIssue);
-      expect(result[1]).toEqual(mockClosedIssue);
+      expect(result).toEqual([mockIssue, mockClosedIssue]);
     });
 
-    it("should filter by status", async () => {
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue, mockClosedIssue]);
+    it("should push status, labels, assignee, milestone, sort and limit to GitHub", async () => {
+      mockIssueRepo.findPage.mockResolvedValue(page([]));
 
-      const openIssues = await service.listIssues({ status: "open" });
-      expect(openIssues).toHaveLength(1);
-      expect(openIssues[0].status).toBe(ResourceStatus.ACTIVE);
+      await service.listIssues({
+        status: "closed",
+        labels: ["bug"],
+        assignee: "user1",
+        milestone: "M_1",
+        sort: "updated",
+        direction: "asc",
+        limit: 250,
+      });
 
-      const closedIssues = await service.listIssues({ status: "closed" });
-      expect(closedIssues).toHaveLength(1);
-      expect(closedIssues[0].status).toBe(ResourceStatus.CLOSED);
+      expect(mockIssueRepo.findPage).toHaveBeenCalledWith({
+        state: "closed",
+        labels: ["bug"],
+        assignee: "user1",
+        milestoneId: "M_1",
+        sort: "updated",
+        direction: "asc",
+        limit: 250,
+      });
     });
 
-    it("should filter by labels", async () => {
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue, mockClosedIssue]);
+    it("should default to open issues, newest first, 30 at a time", async () => {
+      mockIssueRepo.findPage.mockResolvedValue(page([]));
 
-      const result = await service.listIssues({ labels: ["bug"] });
-      expect(result).toHaveLength(1);
-      expect(result[0].labels).toContain("bug");
+      await service.listIssues();
+
+      expect(mockIssueRepo.findPage).toHaveBeenCalledWith(
+        expect.objectContaining({ state: "open", sort: "created", direction: "desc", limit: 30 })
+      );
     });
 
-    it("should filter by assignee", async () => {
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue, mockClosedIssue]);
+    it("should ask for every status when status is all", async () => {
+      mockIssueRepo.findPage.mockResolvedValue(page([]));
 
-      const result = await service.listIssues({ assignee: "user1" });
-      expect(result).toHaveLength(1);
-      expect(result[0].assignees).toContain("user1");
+      await service.listIssues({ status: "all" });
+
+      expect(mockIssueRepo.findPage).toHaveBeenCalledWith(
+        expect.objectContaining({ state: "all" })
+      );
     });
 
-    it("should limit results", async () => {
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue, mockClosedIssue]);
+    it("listIssuesPage should report totalCount and truncated", async () => {
+      mockIssueRepo.findPage.mockResolvedValue(page([mockIssue], 450));
 
-      const result = await service.listIssues({ limit: 1 });
-      expect(result).toHaveLength(1);
+      const result = await service.listIssuesPage({ limit: 1 });
+
+      expect(result).toEqual({ issues: [mockIssue], totalCount: 450, truncated: true });
     });
   });
 

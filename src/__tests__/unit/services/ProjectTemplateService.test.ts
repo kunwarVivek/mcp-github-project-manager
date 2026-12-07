@@ -5,7 +5,13 @@ import { type AsyncFn, asFactory } from "../../helpers/mockTypes";
 describe("ProjectTemplateService", () => {
   let service: ProjectTemplateService;
   let mockProjectRepo: Record<
-    "findById" | "createView" | "listViews" | "updateView" | "updateField" | "deleteView",
+    | "findById"
+    | "listFields"
+    | "createView"
+    | "listViews"
+    | "updateView"
+    | "updateField"
+    | "deleteView",
     Mock<AsyncFn>
   >;
   let mockTemplateRepo: Record<
@@ -23,6 +29,7 @@ describe("ProjectTemplateService", () => {
 
     mockProjectRepo = {
       findById: vi.fn(),
+      listFields: vi.fn(),
       createView: vi.fn(),
       listViews: vi.fn(async () => []),
       updateView: vi.fn(async () => ({ id: "VIEW_1", name: "Board", layout: "board" })),
@@ -145,36 +152,21 @@ describe("ProjectTemplateService", () => {
   });
 
   describe("listProjectFields", () => {
-    it("should list project fields successfully", async () => {
-      const mockFields = [
+    it("lists the fields the repository pages out of the project", async () => {
+      const fields = [
         { id: "FIELD_1", name: "Status", type: "single_select" as const },
         { id: "FIELD_2", name: "Priority", type: "single_select" as const },
       ];
-
-      mockProjectRepo.findById.mockResolvedValueOnce({
-        id: "PROJECT_123",
-        fields: mockFields,
-      });
+      mockProjectRepo.listFields.mockResolvedValueOnce(fields);
 
       const result = await service.listProjectFields({ projectId: "PROJECT_123" });
 
-      expect(result).toEqual(mockFields);
-      expect(mockProjectRepo.findById).toHaveBeenCalledWith("PROJECT_123");
+      expect(result).toEqual(fields);
+      expect(mockProjectRepo.listFields).toHaveBeenCalledWith("PROJECT_123");
     });
 
-    it("should return empty array when project has no fields", async () => {
-      mockProjectRepo.findById.mockResolvedValueOnce({
-        id: "PROJECT_123",
-        fields: undefined,
-      });
-
-      const result = await service.listProjectFields({ projectId: "PROJECT_123" });
-
-      expect(result).toEqual([]);
-    });
-
-    it("should throw error when project not found", async () => {
-      mockProjectRepo.findById.mockResolvedValueOnce(null);
+    it("surfaces a missing project as an error instead of an empty list", async () => {
+      mockProjectRepo.listFields.mockRejectedValueOnce(new Error("project not found"));
 
       await expect(service.listProjectFields({ projectId: "NONEXISTENT" })).rejects.toThrow();
     });

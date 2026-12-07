@@ -372,7 +372,7 @@ export const manageSprintsSchema = z
       .string()
       .optional()
       .describe(
-        "Project ID (required for create — sprints are iteration fields on a specific project)"
+        "Project ID (required for EVERY sprint action — a sprint is an iteration of this project's iteration field)"
       ),
     // Create
     title: z.string().optional(),
@@ -674,6 +674,7 @@ export const aiGenerateSchema = z
       .boolean()
       .optional()
       .describe("Whether to add created issues to the specified projectId"),
+    dryRun: z.boolean().optional().describe("materialize_tasks: return the plan and write nothing"),
   })
   .describe(
     "AI Generation — PRD generation/enhancement/parsing, feature management, task analysis, task materialization"
@@ -972,7 +973,9 @@ export type AiPlanArgs = z.infer<typeof aiPlanSchema>;
 
 const agentIdSchema = z.string().min(1, "Agent ID is required");
 const reviewerIdSchema = z.string().min(1, "Reviewer ID is required");
-const taskIdSchema = z.string().min(1, "Task/Issue ID is required");
+const taskIdSchema = z
+  .string()
+  .regex(/^\d+$/, 'taskId must be the issue number as a digit string, e.g. "42"');
 const projectIdSchema = z.string().min(1, "Project ID is required");
 const issueNumberSchema = z.number().int().positive("Issue number required");
 
@@ -1046,6 +1049,10 @@ export const agentManageSchema = z
         .optional()
         .describe("Filter reassignment to specific agent IDs"),
       roleFilter: z.string().optional().describe("Filter reassignment to agents with this role"),
+      dryRun: z
+        .boolean()
+        .optional()
+        .describe("Preview the reclaim and the assignments without writing"),
     }),
     z.object({
       action: z.literal("decompose_task"),
@@ -1071,6 +1078,8 @@ export const agentManageSchema = z
         .optional()
         .describe("Filter smart_assign to specific agent IDs"),
       roleFilter: z.string().optional().describe("Filter smart_assign to agents with this role"),
+      staleAfterMinutes: z.number().positive().default(30),
+      dryRun: z.boolean().optional().describe("Plan assignments without claiming anything"),
     }),
     z.object({
       action: z.literal("converge_project"),
@@ -1080,6 +1089,10 @@ export const agentManageSchema = z
         .describe(
           "Reviewer agent to attribute approve/reject lifecycle actions to, when available"
         ),
+      dryRun: z
+        .boolean()
+        .optional()
+        .describe("Report what would be approved/rejected/decomposed without writing"),
     }),
     z.object({
       action: z.literal("converge_until_done"),
@@ -1089,7 +1102,11 @@ export const agentManageSchema = z
     }),
     z.object({
       action: z.literal("cleanup_registry"),
-      staleAfterMinutes: z.number().positive().default(60),
+      staleAfterMinutes: z.number().positive().default(30),
+      dryRun: z
+        .boolean()
+        .optional()
+        .describe("Report which stale agents would be removed without removing them"),
     }),
   ])
   .describe(

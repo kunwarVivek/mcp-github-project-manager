@@ -34,6 +34,7 @@ export class GitHubRepositoryFactory {
   private readonly errorHandler: GitHubErrorHandler;
   private readonly config: GitHubConfig;
   private readonly executor: GitHubRequestExecutor;
+  private readonly authInfo: Pick<GitHubAuth, "mode" | "source">;
 
   private constructor(
     auth: GitHubAuth,
@@ -42,6 +43,7 @@ export class GitHubRepositoryFactory {
     options: RepositoryFactoryOptions
   ) {
     this.config = GitHubConfig.create(owner, repo);
+    this.authInfo = { mode: auth.mode, source: auth.source };
     this.errorHandler = new GitHubErrorHandler();
 
     // The single Octokit construction site in the codebase. How requests are
@@ -65,6 +67,11 @@ export class GitHubRepositoryFactory {
    */
   getRateLimitManager(): RateLimitManager {
     return this.executor.rateLimiter;
+  }
+
+  /** How the factory authenticates and where the credential came from. Never secret material. */
+  getAuthInfo(): Pick<GitHubAuth, "mode" | "source"> {
+    return this.authInfo;
   }
 
   /**

@@ -690,6 +690,7 @@ describe("Platform Validation E2E", () => {
       const sprints = list(
         await utils.callTool("manage_sprints", {
           action: "list",
+          projectId,
         })
       );
       expect(Array.isArray(sprints)).toBe(true);

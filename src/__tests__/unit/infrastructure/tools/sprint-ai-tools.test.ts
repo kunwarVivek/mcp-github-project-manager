@@ -403,6 +403,16 @@ describe("Sprint AI MCP Tools", () => {
       });
     });
 
+    describe("executeAssessSprintRisk without capacity", () => {
+      it("returns an assessment instead of throwing", async () => {
+        const result = await executeAssessSprintRisk({
+          sprintItems: [{ id: "1", title: "Task 1", points: 5 }],
+        } as Parameters<typeof executeAssessSprintRisk>[0]);
+
+        expect(result).toHaveProperty("overallRisk");
+      });
+    });
+
     describe("executeSuggestSprintComposition", () => {
       it("should execute and return result", async () => {
         const result = await executeSuggestSprintComposition({
@@ -416,6 +426,30 @@ describe("Sprint AI MCP Tools", () => {
         expect(result).toHaveProperty("totalPoints");
         expect(result).toHaveProperty("capacityUtilization");
         expect(result).toHaveProperty("reasoning");
+      });
+
+      it("honours availabilityPercent: a half-available team has less capacity", async () => {
+        const base = {
+          backlogItems: [{ id: "1", title: "Task 1", points: 5 }],
+          velocity: 20,
+          sprintDurationDays: 10,
+          riskTolerance: "medium" as const,
+        };
+        const member = (availabilityPercent: number) =>
+          ({ name: "Ana", availabilityPercent }) as unknown as NonNullable<
+            Parameters<typeof executeSuggestSprintComposition>[0]["teamMembers"]
+          >[number];
+
+        const full = await executeSuggestSprintComposition({
+          ...base,
+          teamMembers: [member(100)],
+        });
+        const half = await executeSuggestSprintComposition({
+          ...base,
+          teamMembers: [member(50)],
+        });
+
+        expect(half.capacityUtilization).toBeGreaterThan(full.capacityUtilization);
       });
     });
   });

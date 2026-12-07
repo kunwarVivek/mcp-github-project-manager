@@ -46,20 +46,32 @@ vi.mock("../../../../../infrastructure/tools/tool-factory", () => ({
 
 const PRD = `# Product\n${"The system lets users plan sprints and track delivery. ".repeat(4)}`;
 
+/** Tools that signal failure by throwing (the dispatcher maps a throw to `isError: true`). */
+const asThrown = async (call: () => Promise<MCPResponse>): Promise<unknown> => {
+  try {
+    await call();
+  } catch (error) {
+    return { content: [{ type: "text", text: (error as Error).message }], isError: true };
+  }
+  throw new Error("expected the tool to fail with an error, but it returned a result");
+};
+
 const CASES: ReadonlyArray<{
   tool: string;
-  run: () => Promise<MCPResponse>;
+  run: () => Promise<unknown>;
   returned: string;
 }> = [
   {
     tool: "add_feature",
-    returned: "Failed to add feature",
+    returned: "add_feature needs an AI provider",
     run: () =>
-      executeAddFeature({
-        featureIdea: "Dark mode toggle",
-        description: "Users can switch the interface between light and dark themes",
-        requestedBy: "tester",
-      }),
+      asThrown(() =>
+        executeAddFeature({
+          featureIdea: "Dark mode toggle",
+          description: "Users can switch the interface between light and dark themes",
+          requestedBy: "tester",
+        })
+      ),
   },
   {
     tool: "analyze_task_complexity",
@@ -103,8 +115,8 @@ const CASES: ReadonlyArray<{
   },
   {
     tool: "parse_prd",
-    returned: "Failed to parse PRD",
-    run: () => executeParsePRD({ prdContent: PRD }),
+    returned: "parse_prd needs an AI provider",
+    run: () => asThrown(() => executeParsePRD({ prdContent: PRD })),
   },
 ];
 

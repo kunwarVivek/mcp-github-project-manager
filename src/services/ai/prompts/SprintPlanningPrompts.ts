@@ -185,7 +185,7 @@ const SPRINT_RISK_USER_PROMPT = `Assess risks for this sprint composition:
 Sprint Metrics:
 - Total points: {{totalPoints}}
 - Recommended capacity: {{recommendedCapacity}}
-- Utilization: {{utilizationPercent}}%
+- Utilization: {{utilizationPercent}}
 - Items with dependencies: {{dependencyCount}}
 
 Sprint Items:
@@ -203,7 +203,7 @@ Please identify:
 export function riskPromptVariables(params: {
   sprintItems: Array<{ id: string; title: string; points?: number; dependencies?: string[] }>;
   totalPoints: number;
-  recommendedCapacity: number;
+  recommendedCapacity?: number;
   dependencyCount: number;
 }): PromptVariables {
   const itemsList = params.sprintItems
@@ -213,12 +213,14 @@ export function riskPromptVariables(params: {
     )
     .join("\n");
 
-  const utilizationPercent = Math.round((params.totalPoints / params.recommendedCapacity) * 100);
+  const utilizationPercent = params.recommendedCapacity
+    ? `${Math.round((params.totalPoints / params.recommendedCapacity) * 100)}%`
+    : "unknown (no capacity provided)";
 
   return {
     totalPoints: String(params.totalPoints),
-    recommendedCapacity: String(params.recommendedCapacity),
-    utilizationPercent: String(utilizationPercent),
+    recommendedCapacity: String(params.recommendedCapacity ?? "unknown"),
+    utilizationPercent,
     dependencyCount: String(params.dependencyCount),
     itemsList,
   };

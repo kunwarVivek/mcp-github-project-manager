@@ -258,6 +258,7 @@ describe("Tool Integration Workflows E2E", () => {
           ],
         },
         issueIds: workflowIssueIds.slice(0, 2), // First 2 issues
+        projectId: workflowProjectId,
       });
 
       expect(sprintResponse.id).toBeDefined();
@@ -422,6 +423,7 @@ describe("Tool Integration Workflows E2E", () => {
         action: "get_metrics",
         sprintId: workflowSprintId,
         includeIssues: true,
+        projectId: workflowProjectId,
       });
 
       expect(sprintMetricsResponse.id).toBe(workflowSprintId);
@@ -574,6 +576,7 @@ describe("Tool Integration Workflows E2E", () => {
           action: "get_metrics",
           sprintId: workflowSprintId,
           includeIssues: false,
+          projectId: workflowProjectId,
         });
         expect(sprintMetrics.id).toBe(workflowSprintId);
       }

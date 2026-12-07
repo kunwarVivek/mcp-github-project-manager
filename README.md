@@ -65,9 +65,13 @@ Register it with an MCP client:
 }
 ```
 
+**Claude Desktop:** paste the block above into `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows: `%APPDATA%\Claude\claude_desktop_config.json`; or Settings → Developer → Edit Config), then fully quit and reopen Claude Desktop. Omit `GITHUB_TOKEN` if you already ran `gh auth login` or `auth login`. Logs (macOS): `~/Library/Logs/Claude/mcp-server-github-project-manager.log`.
+
 ```bash
 # Claude Code CLI
-claude mcp add github-project-manager -- npx -y mcp-github-project-manager
+claude mcp add github-project-manager \
+  -e GITHUB_OWNER=your-org-or-user -e GITHUB_REPO=your-repo -e GITHUB_TOKEN=ghp_... \
+  -- npx -y mcp-github-project-manager
 
 # Docker
 docker compose up --build

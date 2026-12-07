@@ -66,6 +66,8 @@ const LIST_ITEMS_QUERY = `
         items(first: $limit) {
           nodes {
             id
+            createdAt
+            updatedAt
             content {
               ... on Issue {
                 id
@@ -91,6 +93,15 @@ const LIST_ITEMS_QUERY = `
                 }
                 ... on ProjectV2ItemFieldDateValue {
                   date
+                  field {
+                    ... on ProjectV2Field {
+                      id
+                      name
+                    }
+                  }
+                }
+                ... on ProjectV2ItemFieldNumberValue {
+                  number
                   field {
                     ... on ProjectV2Field {
                       id
@@ -239,11 +250,14 @@ interface ListItemsResponse {
     items: {
       nodes: Array<{
         id: string;
+        createdAt: string;
+        updatedAt: string;
         content?: { id: string; title: string; __typename: string };
         fieldValues: {
           nodes: Array<{
             text?: string;
             date?: string;
+            number?: number;
             name?: string;
             field: { id: string; name: string };
           }>;
@@ -315,16 +329,24 @@ export class GitHubProjectLinkingRepository
 
     return response.node.items.nodes.map((item) => {
       const fieldValues: Record<string, unknown> = {};
+      const fieldValuesByName: Record<string, unknown> = {};
       for (const fieldValue of item.fieldValues?.nodes ?? []) {
         if (!fieldValue?.field) continue;
-        const fieldId = fieldValue.field.id;
+        const { id: fieldId, name: fieldName } = fieldValue.field;
+        let value: unknown;
         if ("text" in fieldValue) {
-          fieldValues[fieldId] = fieldValue.text;
+          value = fieldValue.text;
         } else if ("date" in fieldValue) {
-          fieldValues[fieldId] = fieldValue.date;
+          value = fieldValue.date;
+        } else if ("number" in fieldValue) {
+          value = fieldValue.number;
         } else if ("name" in fieldValue) {
-          fieldValues[fieldId] = fieldValue.name;
+          value = fieldValue.name;
+        } else {
+          continue;
         }
+        fieldValues[fieldId] = value;
+        if (fieldName) fieldValuesByName[fieldName] = value;
       }
 
       let contentType = ResourceType.ISSUE;
@@ -340,9 +362,9 @@ export class GitHubProjectLinkingRepository
         contentType,
         projectId,
         fieldValues,
-        // GitHub's API doesn't expose item timestamps here.
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        fieldValuesByName,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
       };
     });
   }

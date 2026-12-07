@@ -1,10 +1,19 @@
-import { IntegrationError } from "../../../domain/errors";
+import { IntegrationError, ValidationError } from "../../../domain/errors";
 import {
   ResourceNotFoundError,
   ResourceStatus,
   ResourceType,
 } from "../../../domain/resource-types";
-import type { Issue, IssueId, Sprint, SprintId, SprintRepository } from "../../../domain/types";
+import type {
+  CreateSprint,
+  Issue,
+  IssueId,
+  Sprint,
+  SprintId,
+  SprintIssueOutcome,
+  SprintItem,
+  SprintRepository,
+} from "../../../domain/types";
 import type { GitHubConfig } from "../GitHubConfig"; // Import the class, not the interface
 import { projectFieldUnionSelection } from "../project-field-fragments";
 import type { OctokitInstance } from "../types";
@@ -18,26 +27,107 @@ interface IterationNode {
   duration: number;
 }
 
-interface IterationProjectNode {
-  id: string;
-  fields: {
-    nodes: Array<{
-      id?: string;
-      name?: string;
-      configuration?: {
-        iterations: IterationNode[];
-      };
-    }>;
-  };
+/** One iteration field of a project, with its iterations. */
+interface IterationFieldInfo {
+  fieldId: string;
+  fieldName: string;
+  iterations: IterationNode[];
 }
 
-interface ListIterationFieldsResponse {
-  repository: {
-    projectsV2: {
-      nodes: IterationProjectNode[];
-    };
-  };
+interface IterationFieldNode {
+  id?: string;
+  name?: string;
+  configuration?: { iterations: IterationNode[] };
 }
+
+/** A project item that carries an issue, with its value on the iteration field. */
+interface ProjectIssueItem extends SprintItem {
+  iterationId: string | null;
+}
+
+const ITERATION_FIELD_QUERY = (projectFields: string) => `
+  query($id: ID!) {
+    node(id: $id) {
+      ... on ProjectV2 {
+        id
+        fields(first: 100) {
+          nodes {
+            ${projectFields}
+          }
+        }
+      }
+    }
+  }
+`;
+
+const ITERATIONS_SELECTION = projectFieldUnionSelection({
+  iteration: `configuration {
+    ... on ProjectV2IterationFieldConfiguration {
+      iterations { id title startDate duration }
+    }
+  }`,
+});
+
+const UPDATE_ITERATION_FIELD_MUTATION = `
+  mutation($input: UpdateProjectV2FieldInput!) {
+    updateProjectV2Field(input: $input) {
+      projectV2Field {
+        ... on ProjectV2IterationField {
+          id
+          configuration {
+            ... on ProjectV2IterationFieldConfiguration {
+              iterations { id title startDate duration }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+/** Items of a project with their value on the (named) iteration field; paginated. */
+const SPRINT_ITEMS_QUERY = `
+  query($projectId: ID!, $fieldName: String!, $after: String) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        items(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id
+            content { ... on Issue { id number state } }
+            sprintValue: fieldValueByName(name: $fieldName) {
+              ... on ProjectV2ItemFieldIterationValue { iterationId }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const ADD_ITEM_MUTATION = `
+  mutation($input: AddProjectV2ItemByIdInput!) {
+    addProjectV2ItemById(input: $input) {
+      item { id content { ... on Issue { id number state } } }
+    }
+  }
+`;
+
+const SET_ITERATION_MUTATION = `
+  mutation($input: UpdateProjectV2ItemFieldValueInput!) {
+    updateProjectV2ItemFieldValue(input: $input) {
+      projectV2Item { id }
+    }
+  }
+`;
+
+const CLEAR_ITERATION_MUTATION = `
+  mutation($input: ClearProjectV2ItemFieldValueInput!) {
+    clearProjectV2ItemFieldValue(input: $input) {
+      projectV2Item { id }
+    }
+  }
+`;
 
 // Note: GitHub Projects V2 API doesn't support creating individual iterations
 // Iterations are managed through the project's iteration field configuration
@@ -88,6 +178,43 @@ export function nextIterationStart(
   return lastEnd.getTime() > start.getTime() ? lastEnd : start;
 }
 
+const isoDay = (date: Date): string => date.toISOString().split("T")[0];
+
+/**
+ * GitHub silently DROPS an iteration that overlaps another one. Returns the
+ * first overlapping pair (iterations occupy `[start, start + duration)`, so
+ * back-to-back sprints do not overlap), or null.
+ */
+export function findIterationOverlap(
+  iterations: IterationNode[]
+): [IterationNode, IterationNode] | null {
+  const spans = iterations
+    .map((iteration) => {
+      const start = startOfDayUtc(iteration.startDate).getTime();
+      return { iteration, start, end: start + iteration.duration * DAY_MS };
+    })
+    .sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i].start < spans[i - 1].end) {
+      return [spans[i - 1].iteration, spans[i].iteration];
+    }
+  }
+  return null;
+}
+
+function describeIteration(iteration: IterationNode): string {
+  const start = startOfDayUtc(iteration.startDate);
+  return `"${iteration.title}" (${isoDay(start)} to ${isoDay(addDaysUtc(start, iteration.duration))})`;
+}
+
+interface SprintContext {
+  projectId: string;
+  field: IterationFieldInfo;
+  items: ProjectIssueItem[];
+}
+
+const isIssueNumber = (ref: string): boolean => /^\d+$/.test(ref);
+
 export class GitHubSprintRepository extends BaseGitHubRepository implements SprintRepository {
   private readonly factory: { createIssueRepository: () => GitHubIssueRepository };
 
@@ -101,11 +228,148 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     };
   }
 
-  async create(
-    data: Omit<Sprint, "id" | "createdAt" | "updatedAt" | "type"> & { projectId?: string }
-  ): Promise<Sprint> {
+  /**
+   * A sprint is an iteration of ONE project's iteration field, so every
+   * operation needs an explicit project. There is deliberately no "newest
+   * project" fallback: it let any later-created project steal sprint
+   * operations.
+   */
+  private resolveProjectId(projectId?: string): string {
+    const resolved = projectId || this.config.projectId;
+    if (!resolved) {
+      throw new ValidationError(
+        "projectId is required: sprints are iterations of a specific GitHub project's iteration field"
+      );
+    }
+    return resolved;
+  }
+
+  /** All iteration fields of a project (normally one), each with its iterations. */
+  private async loadIterationFields(projectId: string): Promise<IterationFieldInfo[]> {
+    const response = await this.graphql<{
+      node: { id?: string; fields?: { nodes: IterationFieldNode[] } } | null;
+    }>(ITERATION_FIELD_QUERY(ITERATIONS_SELECTION), { id: projectId });
+
+    if (!response.node?.fields) {
+      throw new ResourceNotFoundError(ResourceType.PROJECT, projectId);
+    }
+    const result: IterationFieldInfo[] = [];
+    for (const field of response.node.fields.nodes ?? []) {
+      if (field.configuration?.iterations && field.id) {
+        result.push({
+          fieldId: field.id,
+          fieldName: field.name ?? "Sprint",
+          iterations: field.configuration.iterations,
+        });
+      }
+    }
+    return result;
+  }
+
+  /** Every issue item of the project (paginated) with its value on `fieldName`. */
+  private async loadIssueItems(projectId: string, fieldName: string): Promise<ProjectIssueItem[]> {
+    const items: ProjectIssueItem[] = [];
+    let after: string | null = null;
+    do {
+      const response: {
+        node: {
+          items?: {
+            pageInfo: { hasNextPage: boolean; endCursor: string | null };
+            nodes: Array<{
+              id: string;
+              content: { id?: string; number?: number; state?: string } | null;
+              sprintValue: { iterationId?: string } | null;
+            } | null>;
+          };
+        } | null;
+      } = await this.graphql(SPRINT_ITEMS_QUERY, { projectId, fieldName, after });
+
+      const page = response.node?.items;
+      if (!page) {
+        throw new ResourceNotFoundError(ResourceType.PROJECT, projectId);
+      }
+      for (const node of page.nodes) {
+        const content = node?.content;
+        if (node && content?.id && content.number !== undefined) {
+          items.push({
+            itemId: node.id,
+            issueId: content.id,
+            issueNumber: content.number,
+            state: content.state ?? "OPEN",
+            iterationId: node.sprintValue?.iterationId ?? null,
+          });
+        }
+      }
+      after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+    } while (after);
+    return items;
+  }
+
+  /** Locate the iteration field that owns `sprintId` and load its items. */
+  private async loadSprintContext(
+    sprintId: SprintId,
+    projectId?: string,
+    withItems = true
+  ): Promise<SprintContext> {
+    const resolved = this.resolveProjectId(projectId);
+    const fields = await this.loadIterationFields(resolved);
+    const field = fields.find((candidate) =>
+      candidate.iterations.some((iteration) => iteration.id === sprintId)
+    );
+    if (!field) {
+      throw new ResourceNotFoundError(ResourceType.SPRINT, sprintId);
+    }
+    const items = withItems ? await this.loadIssueItems(resolved, field.fieldName) : [];
+    return { projectId: resolved, field, items };
+  }
+
+  /**
+   * `updateProjectV2Field` REPLACES the iteration list. Always send the full
+   * list WITH ids (GitHub keeps iterations whose id it recognises) and return
+   * what GitHub actually stored - it drops iterations silently.
+   */
+  private async writeIterations(
+    fieldId: string,
+    iterations: IterationNode[]
+  ): Promise<IterationNode[]> {
+    const anchor = iterations
+      .slice()
+      .sort(
+        (a, b) => startOfDayUtc(a.startDate).getTime() - startOfDayUtc(b.startDate).getTime()
+      )[0];
+    const response = await this.graphql<{
+      updateProjectV2Field: {
+        projectV2Field: { configuration?: { iterations: IterationNode[] } } | null;
+      } | null;
+    }>(UPDATE_ITERATION_FIELD_MUTATION, {
+      input: {
+        fieldId,
+        iterationConfiguration: {
+          startDate: anchor?.startDate ?? isoDay(new Date()),
+          duration: anchor?.duration ?? 14,
+          iterations: iterations.map((iteration) => ({
+            ...(iteration.id ? { id: iteration.id } : {}),
+            title: iteration.title,
+            startDate: iteration.startDate,
+            duration: iteration.duration,
+          })),
+        },
+      },
+    });
+    const stored = response.updateProjectV2Field?.projectV2Field?.configuration?.iterations;
+    if (!stored) {
+      throw new IntegrationError(
+        "GitHub did not return the iteration configuration after updating the field",
+        "github"
+      );
+    }
+    return stored;
+  }
+
+  async create(data: CreateSprint): Promise<Sprint> {
+    const projectId = this.resolveProjectId(data.projectId);
     // Find the target project's iteration field, creating one if needed
-    const { fieldId, existingIterations } = await this.ensureIterationField(data.projectId);
+    const { fieldId, existingIterations } = await this.ensureIterationField(projectId);
 
     // Where the new iteration may start.
     //
@@ -122,179 +386,40 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     const endDate = startOfDayUtc(data.endDate);
     const durationDays = Math.max(
       7,
-      Math.round((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24))
-    );
-    // GitHub iteration duration is in DAYS (despite what docs sometimes suggest)
-    const durationValue = durationDays;
-
-    // Append new iteration to existing ones via updateProjectV2Field
-    // The API replaces all iterations, so we must include existing ones -
-    // WITH their ids, so GitHub keeps them instead of recreating them.
-    const allIterations = [
-      ...existingIterations.map((iter) => ({
-        id: iter.id,
-        title: iter.title,
-        startDate: iter.startDate,
-        duration: iter.duration,
-      })),
-      {
-        title: data.title,
-        startDate: startDate.toISOString().split("T")[0],
-        duration: durationValue,
-      },
-    ];
-
-    const mutation = `
-      mutation($input: UpdateProjectV2FieldInput!) {
-        updateProjectV2Field(input: $input) {
-          projectV2Field {
-            ... on ProjectV2IterationField {
-              id
-              configuration {
-                ... on ProjectV2IterationFieldConfiguration {
-                  iterations { id title startDate duration }
-                }
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    const response = await this.graphql<{
-      updateProjectV2Field: {
-        projectV2Field: {
-          id: string;
-          configuration: {
-            iterations: Array<{ id: string; title: string; startDate: string; duration: number }>;
-          };
-        };
-      };
-    }>(mutation, {
-      input: {
-        fieldId,
-        iterationConfiguration: {
-          startDate: allIterations[0].startDate,
-          duration: durationValue,
-          iterations: allIterations,
-        },
-      },
-    });
-
-    // Find the newly created iteration by title match
-    const created = response.updateProjectV2Field.projectV2Field.configuration.iterations.find(
-      (i) => i.title === data.title
+      Math.round((endDate.getTime() - startDate.getTime()) / DAY_MS)
     );
 
+    const existingIds = new Set(existingIterations.map((iteration) => iteration.id));
+    const stored = await this.writeIterations(fieldId, [
+      ...existingIterations,
+      { id: "", title: data.title, startDate: isoDay(startDate), duration: durationDays },
+    ]);
+
+    // The new iteration is the one whose id GitHub just minted.
+    const created =
+      stored.find((iteration) => !existingIds.has(iteration.id)) ??
+      stored.find((iteration) => iteration.title === data.title);
     if (!created) {
       throw new Error(`Iteration "${data.title}" was not found after creation`);
     }
 
-    const createdStart = new Date(created.startDate);
-    const createdEnd = new Date(createdStart);
-    createdEnd.setDate(createdEnd.getDate() + created.duration);
-
-    return {
-      id: created.id,
-      title: created.title,
-      description: data.description || "",
-      startDate: createdStart.toISOString(),
-      endDate: createdEnd.toISOString(),
-      status: this.determineSprintStatus(createdStart, createdEnd),
-      issues: data.issues || [],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
+    const sprint = this.toSprint(created, projectId, []);
+    return { ...sprint, description: data.description || "" };
   }
 
-  /**
-   * Find or create the iteration field on a project.
-   * If targetProjectId is provided, queries that specific project.
-   * Otherwise falls back to the most recently created project.
-   */
-  private async ensureIterationField(targetProjectId?: string): Promise<{
+  /** Find or create the iteration field on the given project. */
+  private async ensureIterationField(targetProjectId: string): Promise<{
     fieldId: string;
     projectId: string;
-    existingIterations: Array<{ id: string; title: string; startDate: string; duration: number }>;
+    existingIterations: IterationNode[];
   }> {
-    let projectNode: IterationProjectNode | undefined;
-
-    if (targetProjectId) {
-      // Query the specific project by node ID
-      const query = `
-        query($id: ID!) {
-          node(id: $id) {
-            ... on ProjectV2 {
-              id
-              fields(first: 100) {
-                nodes {
-                  ${projectFieldUnionSelection({
-                    iteration: `configuration {
-                      ... on ProjectV2IterationFieldConfiguration {
-                        iterations { id title startDate duration }
-                      }
-                    }`,
-                  })}
-                }
-              }
-            }
-          }
-        }
-      `;
-      const result = await this.graphql<{ node: IterationProjectNode | null }>(query, {
-        id: targetProjectId,
-      });
-      projectNode = result.node || undefined;
-    } else {
-      // Fallback: most recent project
-      const query = `
-        query($owner: String!, $repo: String!) {
-          repository(owner: $owner, name: $repo) {
-            projectsV2(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) {
-              nodes {
-                id
-                fields(first: 100) {
-                  nodes {
-                    ${projectFieldUnionSelection({
-                      iteration: `configuration {
-                        ... on ProjectV2IterationFieldConfiguration {
-                          iterations { id title startDate duration }
-                        }
-                      }`,
-                    })}
-                  }
-                }
-              }
-            }
-          }
-        }
-      `;
-      const result = await this.graphql<ListIterationFieldsResponse>(query, {
-        owner: this.owner,
-        repo: this.repo,
-      });
-      projectNode = result.repository?.projectsV2?.nodes?.[0];
-    }
-
-    if (!projectNode) {
-      throw new Error("No GitHub Project V2 found. Create a project first.");
-    }
-
-    // Look for an existing iteration field
-    const iterField = projectNode.fields.nodes.find(
-      (f) => f.configuration?.iterations !== undefined
-    );
-
+    const fields = await this.loadIterationFields(targetProjectId);
+    const iterField = fields[0];
     if (iterField) {
-      if (!iterField.id) {
-        throw new Error(
-          `Iteration field in project ${projectNode.id} was returned without an id; cannot add a sprint to it`
-        );
-      }
       return {
-        fieldId: iterField.id,
-        projectId: projectNode.id,
-        existingIterations: iterField.configuration?.iterations || [],
+        fieldId: iterField.fieldId,
+        projectId: targetProjectId,
+        existingIterations: iterField.iterations,
       };
     }
 
@@ -318,20 +443,15 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
 
     const createResult = await this.graphql<{
       createProjectV2Field: {
-        projectV2Field: {
-          id: string;
-          configuration: {
-            iterations: Array<{ id: string; title: string; startDate: string; duration: number }>;
-          };
-        };
+        projectV2Field: { id: string; configuration?: { iterations: IterationNode[] } };
       };
     }>(createMutation, {
       input: {
-        projectId: projectNode.id,
+        projectId: targetProjectId,
         dataType: "ITERATION",
         name: "Sprint",
         iterationConfiguration: {
-          startDate: new Date().toISOString().split("T")[0],
+          startDate: isoDay(new Date()),
           duration: 14,
           iterations: [],
         },
@@ -340,37 +460,94 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
 
     return {
       fieldId: createResult.createProjectV2Field.projectV2Field.id,
-      projectId: projectNode.id,
+      projectId: targetProjectId,
       existingIterations:
         createResult.createProjectV2Field.projectV2Field.configuration?.iterations || [],
     };
   }
 
-  async update(id: SprintId, data: Partial<Sprint>): Promise<Sprint> {
-    const sprint = await this.findById(id);
-    if (!sprint) {
-      throw new Error("Sprint not found");
+  /**
+   * Persist title / start date / duration of an iteration via the field's
+   * iteration configuration (ids stay stable). Description and status have no
+   * GitHub storage: status is derived from the dates, so a status that
+   * contradicts them is rejected rather than silently ignored. `issues`
+   * replaces the sprint's membership.
+   */
+  async update(id: SprintId, data: Partial<Sprint>, projectId?: string): Promise<Sprint> {
+    const context = await this.loadSprintContext(id, projectId, false);
+    const target = context.field.iterations.find((iteration) => iteration.id === id);
+    if (!target) {
+      throw new ResourceNotFoundError(ResourceType.SPRINT, id);
+    }
+    if (data.description !== undefined) {
+      throw new ValidationError(
+        "GitHub iterations have no description; sprint description cannot be updated"
+      );
     }
 
-    // GitHub Projects V2 doesn't support updating iteration metadata (title/dates) via API
-    // but issue assignments ARE supported via updateSprintIssues()
-    const updatedSprint: Sprint = {
-      ...sprint,
-      ...(data.title && { title: data.title }),
-      ...(data.description && { description: data.description }),
-      ...(data.startDate && { startDate: data.startDate }),
-      ...(data.endDate && { endDate: data.endDate }),
-      ...(data.status && { status: data.status }),
-      ...(data.issues && { issues: data.issues }),
-      updatedAt: new Date().toISOString(),
-    };
+    const startDate = data.startDate
+      ? startOfDayUtc(data.startDate)
+      : startOfDayUtc(target.startDate);
+    let duration = target.duration;
+    if (data.endDate) {
+      duration = Math.round((startOfDayUtc(data.endDate).getTime() - startDate.getTime()) / DAY_MS);
+      if (duration < 1) {
+        throw new ValidationError("Sprint endDate must be after its startDate");
+      }
+    }
+    const title = data.title ?? target.title;
 
-    // Write issue assignments to GitHub via GraphQL mutations
+    if (data.status) {
+      const derived = this.determineSprintStatus(startDate, addDaysUtc(startDate, duration));
+      if (data.status !== derived) {
+        throw new ValidationError(
+          `Sprint status is derived from its dates (currently "${derived}"); it cannot be set to "${data.status}". Change startDate/endDate instead`
+        );
+      }
+    }
+
+    const changed =
+      title !== target.title ||
+      isoDay(startDate) !== isoDay(startOfDayUtc(target.startDate)) ||
+      duration !== target.duration;
+
+    if (changed) {
+      const proposed = context.field.iterations.map((iteration) =>
+        iteration.id === id
+          ? { ...iteration, title, startDate: isoDay(startDate), duration }
+          : iteration
+      );
+      const overlap = findIterationOverlap(proposed);
+      if (overlap) {
+        throw new ValidationError(
+          `Sprint ${describeIteration(overlap[0])} overlaps ${describeIteration(overlap[1])}; GitHub silently drops overlapping iterations. Choose non-overlapping dates`
+        );
+      }
+      const stored = await this.writeIterations(context.field.fieldId, proposed);
+      const after = stored.find((iteration) => iteration.id === id);
+      if (
+        !after ||
+        after.title !== title ||
+        isoDay(startOfDayUtc(after.startDate)) !== isoDay(startDate) ||
+        after.duration !== duration
+      ) {
+        throw new IntegrationError(
+          `Sprint ${id} was not updated: GitHub did not store the requested title/dates`,
+          "github"
+        );
+      }
+    }
+
     if (data.issues) {
-      await this.updateSprintIssues(id, data.issues);
+      const items = await this.loadIssueItems(context.projectId, context.field.fieldName);
+      await this.replaceMembership({ ...context, items }, id, data.issues);
     }
 
-    return updatedSprint;
+    const updated = await this.findById(id, context.projectId);
+    if (!updated) {
+      throw new ResourceNotFoundError(ResourceType.SPRINT, id);
+    }
+    return updated;
   }
 
   /**
@@ -380,61 +557,12 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
    * iteration lose that field value. The response is verified, because GitHub
    * drops iterations silently - success is never reported without effect.
    */
-  async delete(id: SprintId): Promise<void> {
-    const fields = await this.loadIterationFields();
-    const owner = fields.find((field) => field.iterations.some((iteration) => iteration.id === id));
-    if (!owner) {
-      throw new ResourceNotFoundError(ResourceType.SPRINT, id);
-    }
+  async delete(id: SprintId, projectId?: string): Promise<void> {
+    const { field } = await this.loadSprintContext(id, projectId, false);
+    const remaining = field.iterations.filter((iteration) => iteration.id !== id);
 
-    const target = owner.iterations.find((iteration) => iteration.id === id);
-    const remaining = owner.iterations.filter((iteration) => iteration.id !== id);
-    const anchor = remaining[0] ?? target;
-    if (!anchor) {
-      throw new ResourceNotFoundError(ResourceType.SPRINT, id);
-    }
-
-    const mutation = `
-      mutation($input: UpdateProjectV2FieldInput!) {
-        updateProjectV2Field(input: $input) {
-          projectV2Field {
-            ... on ProjectV2IterationField {
-              id
-              configuration {
-                ... on ProjectV2IterationFieldConfiguration {
-                  iterations { id title startDate duration }
-                }
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    const response = await this.graphql<{
-      updateProjectV2Field: {
-        projectV2Field: {
-          configuration?: { iterations: Array<{ id: string }> };
-        } | null;
-      } | null;
-    }>(mutation, {
-      input: {
-        fieldId: owner.fieldId,
-        iterationConfiguration: {
-          startDate: anchor.startDate,
-          duration: anchor.duration,
-          iterations: remaining.map((iteration) => ({
-            id: iteration.id,
-            title: iteration.title,
-            startDate: iteration.startDate,
-            duration: iteration.duration,
-          })),
-        },
-      },
-    });
-
-    const after = response.updateProjectV2Field?.projectV2Field?.configuration?.iterations;
-    if (!after || after.some((iteration) => iteration.id === id)) {
+    const stored = await this.writeIterations(field.fieldId, remaining);
+    if (stored.some((iteration) => iteration.id === id)) {
       throw new IntegrationError(
         `Sprint ${id} was not deleted: GitHub still lists the iteration after updating the field`,
         "github"
@@ -442,73 +570,29 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     }
   }
 
-  async findById(id: SprintId): Promise<Sprint | null> {
+  async findById(id: SprintId, projectId?: string): Promise<Sprint | null> {
     // Iteration ids are not node ids, so there is no direct node lookup; the
-    // iteration field configuration (one query) is the source of truth.
-    for (const field of await this.loadIterationFields()) {
+    // iteration field configuration is the source of truth.
+    const resolved = this.resolveProjectId(projectId);
+    for (const field of await this.loadIterationFields(resolved)) {
       const iteration = field.iterations.find((candidate) => candidate.id === id);
       if (iteration) {
-        return this.toSprint(iteration);
+        const items = await this.loadIssueItems(resolved, field.fieldName);
+        return this.toSprint(iteration, resolved, this.issuesOf(items, id));
       }
     }
     return null;
   }
 
-  /** Iteration fields of the repository's first project, in a single query. */
-  private async loadIterationFields(): Promise<
-    Array<{ fieldId: string; projectId: string; iterations: IterationNode[] }>
-  > {
-    const query = `
-      query($owner: String!, $repo: String!) {
-        repository(owner: $owner, name: $repo) {
-          projectsV2(first: 1) {
-            nodes {
-              id
-              fields(first: 100) {
-                nodes {
-                  ${projectFieldUnionSelection({
-                    iteration: `configuration {
-                      ... on ProjectV2IterationFieldConfiguration {
-                        iterations {
-                          id
-                          title
-                          startDate
-                          duration
-                        }
-                      }
-                    }`,
-                  })}
-                }
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    const response = await this.graphql<ListIterationFieldsResponse>(query, {
-      owner: this.owner,
-      repo: this.repo,
-    });
-
-    const project = response.repository?.projectsV2?.nodes?.[0];
-    const result: Array<{ fieldId: string; projectId: string; iterations: IterationNode[] }> = [];
-    for (const field of project?.fields?.nodes ?? []) {
-      if (field.configuration?.iterations && field.id) {
-        result.push({
-          fieldId: field.id,
-          projectId: project?.id ?? "",
-          iterations: field.configuration.iterations,
-        });
-      }
-    }
-    return result;
+  private issuesOf(items: ProjectIssueItem[], sprintId: SprintId): IssueId[] {
+    return items
+      .filter((item) => item.iterationId === sprintId)
+      .map((item) => String(item.issueNumber));
   }
 
-  private toSprint(iteration: IterationNode): Sprint {
-    const startDate = new Date(iteration.startDate);
-    const endDate = new Date(startDate);
-    endDate.setDate(endDate.getDate() + iteration.duration);
+  private toSprint(iteration: IterationNode, projectId: string, issues: IssueId[]): Sprint {
+    const startDate = startOfDayUtc(iteration.startDate);
+    const endDate = addDaysUtc(startDate, iteration.duration);
 
     return {
       id: iteration.id,
@@ -517,28 +601,30 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
       startDate: startDate.toISOString(),
       endDate: endDate.toISOString(),
       status: this.determineSprintStatus(startDate, endDate),
-      issues: [], // Issues would need separate query
+      issues,
+      projectId,
       createdAt: startDate.toISOString(),
       updatedAt: new Date().toISOString(),
     };
   }
 
-  async findAll(options?: { status?: ResourceStatus }): Promise<Sprint[]> {
-    const fields = await this.loadIterationFields();
-    const sprints = fields.flatMap((field) =>
-      field.iterations.map((iteration) => this.toSprint(iteration))
-    );
-
-    if (options?.status) {
-      return sprints.filter((sprint) => sprint.status === options.status);
+  async findAll(options?: { status?: ResourceStatus }, projectId?: string): Promise<Sprint[]> {
+    const resolved = this.resolveProjectId(projectId);
+    const sprints: Sprint[] = [];
+    for (const field of await this.loadIterationFields(resolved)) {
+      if (field.iterations.length === 0) continue;
+      const items = await this.loadIssueItems(resolved, field.fieldName);
+      for (const iteration of field.iterations) {
+        sprints.push(this.toSprint(iteration, resolved, this.issuesOf(items, iteration.id)));
+      }
     }
 
-    return sprints;
+    return options?.status ? sprints.filter((sprint) => sprint.status === options.status) : sprints;
   }
 
-  async findCurrent(): Promise<Sprint | null> {
+  async findCurrent(projectId?: string): Promise<Sprint | null> {
     const now = new Date();
-    const sprints = await this.findAll();
+    const sprints = await this.findAll(undefined, projectId);
 
     // Find a sprint that contains the current date
     return (
@@ -550,83 +636,49 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     );
   }
 
-  async addIssue(sprintId: SprintId, issueId: IssueId): Promise<Sprint> {
-    const sprint = await this.findById(sprintId);
+  async addIssue(sprintId: SprintId, issueId: IssueId, projectId?: string): Promise<Sprint> {
+    const outcome = await this.addIssues(sprintId, [issueId], projectId);
+    if (outcome.failed.length > 0) {
+      throw new Error(outcome.failed[0].reason);
+    }
+    const sprint = await this.findById(sprintId, projectId);
     if (!sprint) {
-      throw new Error("Sprint not found");
+      throw new ResourceNotFoundError(ResourceType.SPRINT, sprintId);
     }
-
-    // Check if issue is already in the sprint
-    if (sprint.issues.includes(issueId)) {
-      return sprint;
-    }
-
-    // Add the issue to the sprint
-    await this.addIssuesToSprint(sprintId, [issueId]);
-
-    // Return the updated sprint
-    return {
-      ...sprint,
-      issues: [...sprint.issues, issueId],
-      updatedAt: new Date().toISOString(),
-    };
+    return sprint;
   }
 
-  async removeIssue(sprintId: SprintId, issueId: IssueId): Promise<Sprint> {
-    const sprint = await this.findById(sprintId);
+  async removeIssue(sprintId: SprintId, issueId: IssueId, projectId?: string): Promise<Sprint> {
+    const outcome = await this.removeIssues(sprintId, [issueId], projectId);
+    if (outcome.failed.length > 0) {
+      throw new Error(outcome.failed[0].reason);
+    }
+    const sprint = await this.findById(sprintId, projectId);
     if (!sprint) {
-      throw new Error("Sprint not found");
+      throw new ResourceNotFoundError(ResourceType.SPRINT, sprintId);
     }
-
-    // Check if issue is not in the sprint
-    if (!sprint.issues.includes(issueId)) {
-      return sprint;
-    }
-
-    // Remove the issue from the sprint
-    const removeQuery = `
-      mutation($input: UpdateProjectV2ItemFieldValueInput!) {
-        updateProjectV2ItemFieldValue(input: $input) {
-          projectV2Item {
-            id
-          }
-        }
-      }
-    `;
-
-    await this.graphql(removeQuery, {
-      input: {
-        projectId: this.config.projectId,
-        itemId: `Issue_${issueId}`,
-        fieldId: sprintId,
-        value: null,
-      },
-    });
-
-    // Return the updated sprint
-    return {
-      ...sprint,
-      issues: sprint.issues.filter((id) => id !== issueId),
-      updatedAt: new Date().toISOString(),
-    };
+    return sprint;
   }
 
-  async getIssues(sprintId: SprintId): Promise<Issue[]> {
-    const sprint = await this.findById(sprintId);
-    if (!sprint) {
-      throw new Error("Sprint not found");
-    }
+  /** The sprint's issue items (paginated), for metrics. */
+  async getSprintItems(sprintId: SprintId, projectId?: string): Promise<SprintItem[]> {
+    const { items } = await this.loadSprintContext(sprintId, projectId);
+    return items
+      .filter((item) => item.iterationId === sprintId)
+      .map(({ itemId, issueId, issueNumber, state }) => ({ itemId, issueId, issueNumber, state }));
+  }
 
-    if (sprint.issues.length === 0) {
+  async getIssues(sprintId: SprintId, projectId?: string): Promise<Issue[]> {
+    const items = await this.getSprintItems(sprintId, projectId);
+    if (items.length === 0) {
       return [];
     }
 
     // Use factory to create an issue repository
     const issueRepo = this.factory.createIssueRepository();
-
-    const issues = await Promise.all(sprint.issues.map((issueId) => issueRepo.findById(issueId)));
-
-    // Filter out any null results
+    const issues = await Promise.all(
+      items.map((item) => issueRepo.findById(String(item.issueNumber)))
+    );
     return issues.filter((issue): issue is Issue => issue !== null);
   }
 
@@ -638,123 +690,148 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
   }
 
   /**
-   * Assign issues to a sprint iteration.
-   *
-   * Requires three distinct IDs:
-   * - projectId: the project node ID (PVT_...)
-   * - iterationFieldId: the iteration FIELD id (PVTIF_...) — NOT the instance id
-   * - iterationId: the specific iteration instance id (e.g. "dfd5195e")
-   * - itemId: the ProjectV2Item id (PVTI_...) — NOT the issue id
-   *
-   * The caller must provide iterationFieldId and projectId. issueIds are
-   * resolved to project item IDs by querying the project.
+   * Put issues into a sprint: ensure each has an item in the project, then
+   * set the iteration field value on that item. `issueIds` are issue numbers
+   * (digit strings) or issue node ids. Failures are reported per issue.
    */
-  async addIssuesToSprint(
-    sprintId: string,
+  async addIssues(
+    sprintId: SprintId,
     issueIds: IssueId[],
-    iterationFieldId?: string,
     projectId?: string
+  ): Promise<SprintIssueOutcome> {
+    const context = await this.loadSprintContext(sprintId, projectId);
+    return this.applyAdd(context, sprintId, issueIds);
+  }
+
+  /** Take issues out of a sprint by clearing the iteration field value on their items. */
+  async removeIssues(
+    sprintId: SprintId,
+    issueIds: IssueId[],
+    projectId?: string
+  ): Promise<SprintIssueOutcome> {
+    const context = await this.loadSprintContext(sprintId, projectId);
+    return this.applyRemove(context, sprintId, issueIds);
+  }
+
+  private findItem(items: ProjectIssueItem[], ref: string): ProjectIssueItem | undefined {
+    return isIssueNumber(ref)
+      ? items.find((item) => item.issueNumber === Number(ref))
+      : items.find((item) => item.issueId === ref);
+  }
+
+  private async applyAdd(
+    context: SprintContext,
+    sprintId: SprintId,
+    issueIds: IssueId[]
+  ): Promise<SprintIssueOutcome> {
+    const outcome: SprintIssueOutcome = { succeeded: [], failed: [] };
+    for (const ref of issueIds) {
+      try {
+        let item = this.findItem(context.items, ref);
+        if (!item) {
+          const contentId = isIssueNumber(ref) ? await this.resolveIssueNodeId(Number(ref)) : ref;
+          const added = await this.graphql<{
+            addProjectV2ItemById: {
+              item: {
+                id: string;
+                content: { id?: string; number?: number; state?: string } | null;
+              };
+            };
+          }>(ADD_ITEM_MUTATION, {
+            input: { projectId: context.projectId, contentId },
+          });
+          const node = added.addProjectV2ItemById.item;
+          if (!node.content?.id || node.content.number === undefined) {
+            throw new Error(`${ref} is not an issue and cannot be put in a sprint`);
+          }
+          item = {
+            itemId: node.id,
+            issueId: node.content.id,
+            issueNumber: node.content.number,
+            state: node.content.state ?? "OPEN",
+            iterationId: null,
+          };
+          context.items.push(item);
+        }
+        if (item.iterationId !== sprintId) {
+          await this.graphql(SET_ITERATION_MUTATION, {
+            input: {
+              projectId: context.projectId,
+              itemId: item.itemId,
+              fieldId: context.field.fieldId,
+              value: { iterationId: sprintId },
+            },
+          });
+          item.iterationId = sprintId;
+        }
+        outcome.succeeded.push(ref);
+      } catch (error) {
+        outcome.failed.push({
+          issue: ref,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return outcome;
+  }
+
+  private async applyRemove(
+    context: SprintContext,
+    sprintId: SprintId,
+    issueIds: IssueId[]
+  ): Promise<SprintIssueOutcome> {
+    const outcome: SprintIssueOutcome = { succeeded: [], failed: [] };
+    for (const ref of issueIds) {
+      try {
+        const item = this.findItem(context.items, ref);
+        if (!item) {
+          throw new Error(`Issue ${ref} is not an item of project ${context.projectId}`);
+        }
+        if (item.iterationId !== sprintId) {
+          throw new Error(`Issue ${ref} is not in sprint ${sprintId}`);
+        }
+        await this.graphql(CLEAR_ITERATION_MUTATION, {
+          input: {
+            projectId: context.projectId,
+            itemId: item.itemId,
+            fieldId: context.field.fieldId,
+          },
+        });
+        item.iterationId = null;
+        outcome.succeeded.push(ref);
+      } catch (error) {
+        outcome.failed.push({
+          issue: ref,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return outcome;
+  }
+
+  /** Make `issueIds` the exact membership of the sprint. */
+  private async replaceMembership(
+    context: SprintContext,
+    sprintId: SprintId,
+    issueIds: IssueId[]
   ): Promise<void> {
-    // Resolve the iteration field ID and project ID if not provided
-    if (!iterationFieldId || !projectId) {
-      const fieldInfo = await this.ensureIterationField();
-      iterationFieldId = iterationFieldId || fieldInfo.fieldId;
-      projectId = projectId || fieldInfo.projectId;
+    const wanted = new Set(
+      issueIds.map((ref) => this.findItem(context.items, ref)?.itemId ?? `ref:${ref}`)
+    );
+    const stale = context.items
+      .filter((item) => item.iterationId === sprintId && !wanted.has(item.itemId))
+      .map((item) => String(item.issueNumber));
+
+    const removed = await this.applyRemove(context, sprintId, stale);
+    const added = await this.applyAdd(context, sprintId, issueIds);
+    const failed = [...removed.failed, ...added.failed];
+    if (failed.length > 0) {
+      throw new IntegrationError(
+        `Sprint ${sprintId} membership only partly updated; failed: ${failed
+          .map((f) => `${f.issue} (${f.reason})`)
+          .join("; ")}`,
+        "github"
+      );
     }
-
-    // Resolve issue node IDs → project item IDs by querying the project
-    const itemIds = await this.resolveProjectItemIds(projectId, issueIds);
-
-    const mutation = `
-      mutation($input: UpdateProjectV2ItemFieldValueInput!) {
-        updateProjectV2ItemFieldValue(input: $input) {
-          projectV2Item { id }
-        }
-      }
-    `;
-
-    for (const { itemId } of itemIds) {
-      await this.graphql(mutation, {
-        input: {
-          projectId,
-          itemId, // PVTI_... (project item, not issue)
-          fieldId: iterationFieldId, // PVTIF_... (iteration field, not instance)
-          value: { iterationId: sprintId }, // iteration instance ID
-        },
-      });
-    }
-  }
-
-  /**
-   * Resolve issue IDs to their ProjectV2Item IDs within a project.
-   * An issue must have been added to the project via addProjectItem first.
-   */
-  private async resolveProjectItemIds(
-    projectId: string,
-    issueIds: string[]
-  ): Promise<Array<{ issueId: string; itemId: string }>> {
-    const query = `
-      query($projectId: ID!) {
-        node(id: $projectId) {
-          ... on ProjectV2 {
-            items(first: 100) {
-              nodes {
-                id
-                content {
-                  ... on Issue { id }
-                }
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    const response = await this.graphql<{
-      node: { items: { nodes: Array<{ id: string; content: { id: string } | null }> } } | null;
-    }>(query, { projectId });
-
-    const issueSet = new Set(issueIds);
-    const results: Array<{ issueId: string; itemId: string }> = [];
-
-    for (const item of response.node?.items?.nodes || []) {
-      if (item.content && issueSet.has(item.content.id)) {
-        results.push({ issueId: item.content.id, itemId: item.id });
-      }
-    }
-
-    return results;
-  }
-
-  private async updateSprintIssues(sprintId: string, issueIds: IssueId[]): Promise<void> {
-    const sprint = await this.findById(sprintId);
-    if (!sprint) {
-      throw new Error("Sprint not found");
-    }
-
-    // Remove existing issues
-    const removeQuery = `
-      mutation($input: UpdateProjectV2ItemFieldValueInput!) {
-        updateProjectV2ItemFieldValue(input: $input) {
-          projectV2Item {
-            id
-          }
-        }
-      }
-    `;
-
-    for (const issueId of sprint.issues) {
-      await this.graphql(removeQuery, {
-        input: {
-          projectId: this.config.projectId,
-          itemId: `Issue_${issueId}`,
-          fieldId: sprintId,
-          value: null,
-        },
-      });
-    }
-
-    // Add new issues
-    await this.addIssuesToSprint(sprintId, issueIds);
   }
 }

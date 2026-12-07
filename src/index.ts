@@ -51,6 +51,7 @@ import { type ILogger, logger, redactSecretPatterns } from "./infrastructure/log
 import { registerPrompts as registerPromptTemplates } from "./infrastructure/mcp/prompts";
 import { registerResources as registerResourceHandlers } from "./infrastructure/mcp/resources";
 import { ToolDispatcher } from "./infrastructure/mcp/ToolDispatcher";
+import { guardUnknownTools } from "./infrastructure/mcp/unknown-tool";
 import {
   auditLogConfigFromEnv,
   type MutationAuditLog,
@@ -289,7 +290,14 @@ class GitHubProjectManagerServer {
     // handler. The registry stays the source of truth; every tool shares the
     // dispatcher below, which carries the shutdown gate, in-flight tracking,
     // and result formatting that used to live in the single CallTool handler.
-    for (const tool of this.toolRegistry.getToolsForMCP()) {
+    const tools = this.toolRegistry.getToolsForMCP();
+    // The SDK answers an unknown tool name itself with a bare "not found"; the
+    // guard must be in place before the first registerTool installs tools/call.
+    guardUnknownTools(
+      this.server.server,
+      tools.map((t) => t.name)
+    );
+    for (const tool of tools) {
       this.server.registerTool(
         tool.name,
         {

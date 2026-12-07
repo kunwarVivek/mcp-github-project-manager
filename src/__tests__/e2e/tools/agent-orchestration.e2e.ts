@@ -467,18 +467,22 @@ describe("Agent Orchestration Tools E2E", () => {
     }
   });
 
-  it("should route granular agent tool names through the registry (aliases)", async () => {
+  it("should not list granular agent tool names and should point a legacy call at its compound action", async () => {
     if (!utils) {
       console.log("Skipping: utils not initialized (missing credentials)");
       return;
     }
 
-    // Granular names are callable even though they are not listed
     const tools = await utils.listTools();
     const names = tools.map((t) => t.name);
     for (const granular of ["register_agent", "checkout_task", "get_agent_metrics"]) {
       expect(names).not.toContain(granular);
     }
+
+    // A legacy name is not executed; the error names the call that replaces it.
+    await expect(utils.callToolRaw("register_agent", {})).rejects.toThrow(
+      /agent_work.*"action": "register"/
+    );
   });
 
   it("should reject invalid checkout strategy enums", async () => {
@@ -1085,7 +1089,7 @@ describe("Agent Orchestration Tools E2E", () => {
     }
 
     // Simulate a crash: stop heartbeating and wait past the reclaim threshold.
-    // timeoutMinutes=0.01 → 600ms; we wait 2.5s to guarantee staleness.
+    // staleAfterMinutes=0.01 → 600ms; we wait 2.5s to guarantee staleness.
     // setup.ts runs the test process on fake timers, so swap to real timers
     // for the sleep (the server process uses its own real clock).
     vi.useRealTimers();
@@ -1093,7 +1097,7 @@ describe("Agent Orchestration Tools E2E", () => {
     vi.useFakeTimers();
 
     const reclaimed = data<Reclaimed>(
-      await utils.callTool("agent_manage", { action: "reclaim_stale", timeoutMinutes: 0.01 })
+      await utils.callTool("agent_manage", { action: "reclaim_stale", staleAfterMinutes: 0.01 })
     );
     expect(reclaimed.reclaimed).toBeGreaterThanOrEqual(1);
 
@@ -1594,7 +1598,7 @@ describe("Agent Orchestration Tools E2E", () => {
       vi.useFakeTimers();
 
       const reclaimed = data<Reclaimed>(
-        await utils.callTool("agent_manage", { action: "reclaim_stale", timeoutMinutes: 0.01 })
+        await utils.callTool("agent_manage", { action: "reclaim_stale", staleAfterMinutes: 0.01 })
       );
       expect(reclaimed.reclaimed).toBeGreaterThanOrEqual(1);
 

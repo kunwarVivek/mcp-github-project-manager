@@ -113,6 +113,29 @@ export interface Issue {
   projectIds?: string[];
 }
 
+/** Filters GitHub applies when listing issues. */
+export interface IssueListFilters {
+  /** Defaults to "open". */
+  state?: "open" | "closed" | "all";
+  /** An issue must carry every label. */
+  labels?: string[];
+  assignee?: string;
+  milestoneId?: MilestoneId;
+  sort?: "created" | "updated";
+  direction?: "asc" | "desc";
+  /** Defaults to 30; capped at 1000. */
+  limit?: number;
+}
+
+/** A page of issues with the total that match the filters. */
+export interface IssuePage {
+  issues: Issue[];
+  /** Every issue that matches the filters, not just those returned. */
+  totalCount: number;
+  /** True when more issues match than `issues` holds. */
+  truncated: boolean;
+}
+
 export interface CreateIssue {
   title: string;
   description: string;
@@ -272,12 +295,17 @@ export interface Sprint {
   startDate: string;
   endDate: string;
   status: ResourceStatus;
+  /** Issue numbers (as digit strings) whose project item holds this iteration. */
   issues: IssueId[];
+  /** The Projects v2 project whose iteration field this sprint belongs to. */
+  projectId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface CreateSprint {
+  /** Project whose iteration field receives the sprint. */
+  projectId?: string;
   title: string;
   description: string;
   startDate: string;
@@ -287,16 +315,51 @@ export interface CreateSprint {
   goals?: string[];
 }
 
+/** A project item (issue) that sits in a sprint's iteration. */
+export interface SprintItem {
+  itemId: string;
+  issueId: string;
+  issueNumber: number;
+  /** GitHub issue state, upper case: OPEN | CLOSED. */
+  state: string;
+}
+
+export interface SprintIssueFailure {
+  issue: IssueId;
+  reason: string;
+}
+
+/** Per-issue outcome of a bulk sprint membership change. */
+export interface SprintIssueOutcome {
+  succeeded: IssueId[];
+  failed: SprintIssueFailure[];
+}
+
+/**
+ * Every operation is scoped to ONE project (`projectId`): a sprint is an
+ * iteration of that project's iteration field.
+ */
 export interface SprintRepository {
   create(data: CreateSprint): Promise<Sprint>;
-  update(id: SprintId, data: Partial<Sprint>): Promise<Sprint>;
-  delete(id: SprintId): Promise<void>;
-  findById(id: SprintId): Promise<Sprint | null>;
-  findAll(options?: { status?: ResourceStatus }): Promise<Sprint[]>;
-  findCurrent(): Promise<Sprint | null>;
-  addIssue(sprintId: SprintId, issueId: IssueId): Promise<Sprint>;
-  removeIssue(sprintId: SprintId, issueId: IssueId): Promise<Sprint>;
-  getIssues(sprintId: SprintId): Promise<Issue[]>;
+  update(id: SprintId, data: Partial<Sprint>, projectId?: string): Promise<Sprint>;
+  delete(id: SprintId, projectId?: string): Promise<void>;
+  findById(id: SprintId, projectId?: string): Promise<Sprint | null>;
+  findAll(options?: { status?: ResourceStatus }, projectId?: string): Promise<Sprint[]>;
+  findCurrent(projectId?: string): Promise<Sprint | null>;
+  addIssue(sprintId: SprintId, issueId: IssueId, projectId?: string): Promise<Sprint>;
+  removeIssue(sprintId: SprintId, issueId: IssueId, projectId?: string): Promise<Sprint>;
+  addIssues(
+    sprintId: SprintId,
+    issueIds: IssueId[],
+    projectId?: string
+  ): Promise<SprintIssueOutcome>;
+  removeIssues(
+    sprintId: SprintId,
+    issueIds: IssueId[],
+    projectId?: string
+  ): Promise<SprintIssueOutcome>;
+  getSprintItems(sprintId: SprintId, projectId?: string): Promise<SprintItem[]>;
+  getIssues(sprintId: SprintId, projectId?: string): Promise<Issue[]>;
 }
 
 // Helper function to create resources (referenced in ProjectManagementService)
@@ -412,6 +475,8 @@ export interface ProjectItem {
   contentType: ResourceType;
   projectId: ProjectId;
   fieldValues: Record<FieldId, unknown>;
+  /** The same values keyed by human-readable field name. */
+  fieldValuesByName?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 }

@@ -15,12 +15,15 @@ describe("MilestoneService", () => {
   let mockMilestoneRepo: {
     findById: MockedFunction<MilestoneRepository["findById"]>;
     findAll: MockedFunction<MilestoneRepository["findAll"]>;
+    getOverdue: MockedFunction<() => Promise<Milestone[]>>;
+    findByDueDate: MockedFunction<(before: Date) => Promise<Milestone[]>>;
     create: MockedFunction<MilestoneRepository["create"]>;
     update: MockedFunction<MilestoneRepository["update"]>;
     delete: MockedFunction<MilestoneRepository["delete"]>;
   };
   let mockIssueRepo: {
     findAll: MockedFunction<IssueRepository["findAll"]>;
+    findByMilestone: MockedFunction<IssueRepository["findByMilestone"]>;
   };
 
   const now = new Date();
@@ -61,6 +64,8 @@ describe("MilestoneService", () => {
     mockMilestoneRepo = {
       findById: vi.fn(),
       findAll: vi.fn(),
+      getOverdue: vi.fn(),
+      findByDueDate: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
@@ -68,6 +73,7 @@ describe("MilestoneService", () => {
 
     mockIssueRepo = {
       findAll: vi.fn(),
+      findByMilestone: vi.fn(),
     };
 
     // Create mock factory
@@ -84,7 +90,7 @@ describe("MilestoneService", () => {
     it("should return metrics for a milestone", async () => {
       const closedIssue = { ...mockIssue, id: "issue-2", status: ResourceStatus.CLOSED };
       mockMilestoneRepo.findById.mockResolvedValue(mockMilestone);
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue, closedIssue]);
+      mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue, closedIssue]);
 
       const result = await service.getMilestoneMetrics("milestone-1");
 
@@ -98,7 +104,7 @@ describe("MilestoneService", () => {
 
     it("should calculate 0% completion when no issues", async () => {
       mockMilestoneRepo.findById.mockResolvedValue(mockMilestone);
-      mockIssueRepo.findAll.mockResolvedValue([]);
+      mockIssueRepo.findByMilestone.mockResolvedValue([]);
 
       const result = await service.getMilestoneMetrics("milestone-1");
 
@@ -109,7 +115,7 @@ describe("MilestoneService", () => {
     it("should mark milestone as overdue when past due date", async () => {
       const overdueMilestone = { ...mockMilestone, dueDate: pastDate };
       mockMilestoneRepo.findById.mockResolvedValue(overdueMilestone);
-      mockIssueRepo.findAll.mockResolvedValue([]);
+      mockIssueRepo.findByMilestone.mockResolvedValue([]);
 
       const result = await service.getMilestoneMetrics("milestone-1");
 
@@ -118,7 +124,7 @@ describe("MilestoneService", () => {
 
     it("should include issues when requested", async () => {
       mockMilestoneRepo.findById.mockResolvedValue(mockMilestone);
-      mockIssueRepo.findAll.mockResolvedValue([mockIssue]);
+      mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue]);
 
       const result = await service.getMilestoneMetrics("milestone-1", true);
 
@@ -131,20 +137,51 @@ describe("MilestoneService", () => {
 
       await expect(service.getMilestoneMetrics("non-existent")).rejects.toThrow(DomainError);
     });
+
+    it("should report negative days remaining and daysOverdue for an overdue milestone", async () => {
+      mockMilestoneRepo.findById.mockResolvedValue({ ...mockMilestone, dueDate: pastDate });
+      mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue]);
+
+      const result = await service.getMilestoneMetrics("milestone-1");
+
+      expect(result.isOverdue).toBe(true);
+      expect(result.daysRemaining).toBeLessThan(0);
+      expect(result.daysOverdue).toBe(7);
+    });
+
+    it("should flag a milestone due soon and mostly open as at risk", async () => {
+      const soon = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString();
+      mockMilestoneRepo.findById.mockResolvedValue({ ...mockMilestone, dueDate: soon });
+      mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue]);
+
+      const result = await service.getMilestoneMetrics("milestone-1");
+
+      expect(result.isAtRisk).toBe(true);
+      expect(result.daysOverdue).toBeUndefined();
+    });
+
+    it("should not flag a distant milestone as at risk", async () => {
+      mockMilestoneRepo.findById.mockResolvedValue(mockMilestone);
+      mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue]);
+
+      const result = await service.getMilestoneMetrics("milestone-1");
+
+      expect(result.isAtRisk).toBe(false);
+    });
   });
 
   describe("getOverdueMilestones", () => {
-    it("should return only overdue milestones", async () => {
+    it("should return the repository's overdue milestones with metrics", async () => {
       const overdueMilestone = { ...mockMilestone, id: "overdue-1", dueDate: pastDate };
-      const futureMilestone = { ...mockMilestone, id: "future-1", dueDate: futureDate };
-      mockMilestoneRepo.findAll.mockResolvedValue([overdueMilestone, futureMilestone]);
-      mockMilestoneRepo.findById.mockResolvedValue(overdueMilestone);
-      mockIssueRepo.findAll.mockResolvedValue([]);
+      mockMilestoneRepo.getOverdue.mockResolvedValue([overdueMilestone]);
+      mockIssueRepo.findAll.mockResolvedValue([{ ...mockIssue, milestoneId: "overdue-1" }]);
 
       const result = await service.getOverdueMilestones();
 
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe("overdue-1");
+      expect(result[0].totalIssues).toBe(1);
+      expect(result[0].daysRemaining).toBeLessThan(0);
     });
 
     it("should exclude completed milestones from overdue", async () => {
@@ -153,43 +190,63 @@ describe("MilestoneService", () => {
         dueDate: pastDate,
         status: ResourceStatus.COMPLETED,
       };
-      mockMilestoneRepo.findAll.mockResolvedValue([completedOverdue]);
+      mockMilestoneRepo.getOverdue.mockResolvedValue([completedOverdue]);
 
       const result = await service.getOverdueMilestones();
 
       expect(result).toHaveLength(0);
     });
 
-    it("should respect limit parameter", async () => {
+    it("should respect limit and load issues once, grouped per milestone", async () => {
       const overdue1 = { ...mockMilestone, id: "overdue-1", dueDate: pastDate };
       const overdue2 = { ...mockMilestone, id: "overdue-2", dueDate: pastDate };
-      mockMilestoneRepo.findAll.mockResolvedValue([overdue1, overdue2]);
-      mockMilestoneRepo.findById.mockResolvedValue(overdue1);
+      mockMilestoneRepo.getOverdue.mockResolvedValue([overdue1, overdue2]);
       mockIssueRepo.findAll.mockResolvedValue([]);
 
-      const result = await service.getOverdueMilestones(1);
+      expect(await service.getOverdueMilestones(1)).toHaveLength(1);
 
-      expect(result).toHaveLength(1);
+      const both = await service.getOverdueMilestones(5);
+      expect(both).toHaveLength(2);
+      expect(mockIssueRepo.findAll).toHaveBeenCalledTimes(2); // once per call, not per milestone
+      expect(mockIssueRepo.findByMilestone).not.toHaveBeenCalled();
+      expect(mockMilestoneRepo.findAll).not.toHaveBeenCalled();
+    });
+
+    it("should attribute issues to the right milestone", async () => {
+      const m1 = { ...mockMilestone, id: "m1", dueDate: pastDate };
+      const m2 = { ...mockMilestone, id: "m2", dueDate: pastDate };
+      mockMilestoneRepo.getOverdue.mockResolvedValue([m1, m2]);
+      mockIssueRepo.findAll.mockResolvedValue([
+        { ...mockIssue, id: "a", milestoneId: "m1" },
+        { ...mockIssue, id: "b", milestoneId: "m2", status: ResourceStatus.CLOSED },
+        { ...mockIssue, id: "c", milestoneId: "m2" },
+      ]);
+
+      const [r1, r2] = await service.getOverdueMilestones();
+
+      expect(r1.totalIssues).toBe(1);
+      expect(r2.totalIssues).toBe(2);
+      expect(r2.closedIssues).toBe(1);
     });
   });
 
   describe("getUpcomingMilestones", () => {
     it("should return milestones within days ahead window", async () => {
       const upcomingMilestone = { ...mockMilestone, id: "upcoming-1", dueDate: futureDate };
-      const farMilestone = { ...mockMilestone, id: "far-1", dueDate: farFutureDate };
-      mockMilestoneRepo.findAll.mockResolvedValue([upcomingMilestone, farMilestone]);
-      mockMilestoneRepo.findById.mockResolvedValue(upcomingMilestone);
+      mockMilestoneRepo.findByDueDate.mockResolvedValue([upcomingMilestone]);
       mockIssueRepo.findAll.mockResolvedValue([]);
 
       const result = await service.getUpcomingMilestones(30);
 
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe("upcoming-1");
+      const horizon = mockMilestoneRepo.findByDueDate.mock.calls[0][0];
+      expect(horizon.getTime()).toBeGreaterThan(now.getTime() + 29 * 24 * 60 * 60 * 1000);
+      expect(horizon.getTime()).toBeLessThan(now.getTime() + 31 * 24 * 60 * 60 * 1000);
     });
 
     it("should exclude overdue milestones", async () => {
-      const overdueMilestone = { ...mockMilestone, dueDate: pastDate };
-      mockMilestoneRepo.findAll.mockResolvedValue([overdueMilestone]);
+      mockMilestoneRepo.findByDueDate.mockResolvedValue([{ ...mockMilestone, dueDate: pastDate }]);
 
       const result = await service.getUpcomingMilestones();
 
@@ -202,7 +259,7 @@ describe("MilestoneService", () => {
         dueDate: futureDate,
         status: ResourceStatus.COMPLETED,
       };
-      mockMilestoneRepo.findAll.mockResolvedValue([completedUpcoming]);
+      mockMilestoneRepo.findByDueDate.mockResolvedValue([completedUpcoming]);
 
       const result = await service.getUpcomingMilestones();
 

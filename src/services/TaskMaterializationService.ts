@@ -1,0 +1,664 @@
+import { createHash } from "node:crypto";
+import { DependencyGraph } from "../analysis/DependencyGraph";
+import { type TaskComplexity, type TaskPriority, TaskStatus } from "../domain/ai-task-types";
+import type { ProjectManagementService } from "./ProjectManagementService";
+
+export interface MaterializeTaskInput {
+  id?: string;
+  title: string;
+  description: string;
+  complexity?: number;
+  estimatedHours?: number;
+  priority?: string;
+  dependencies?: Array<{ id: string; type?: string; description?: string }>;
+  acceptanceCriteria?: Array<{ id?: string; description: string; completed?: boolean }>;
+  tags?: string[];
+}
+
+export interface MaterializeTasksParams {
+  tasks?: MaterializeTaskInput[];
+  projectId?: string;
+  labelPrefix?: string;
+  addToProject?: boolean;
+  prdContent?: string;
+  /** Return the plan (phases, issues that would be created or reused) and write nothing. */
+  dryRun?: boolean;
+}
+
+export interface MaterializePlannedTask {
+  taskId: string;
+  title: string;
+  phase: number;
+  phaseName: string;
+  /** `create` = a new issue; `exists` = an issue from an earlier run is reused. */
+  action: "create" | "exists";
+  existingIssueNumber?: number;
+}
+
+export interface MaterializeResult {
+  dryRun: boolean;
+  summary: string;
+  phases: number;
+  executionOrder: string[];
+  criticalPath: string[];
+  plan: MaterializePlannedTask[];
+  milestones: Array<{ id: string; number: number; title: string; phase: number }>;
+  sprints: Array<{ id: string; title: string; phase: number }>;
+  issues: Array<{ id: string; number: number; title: string; phase: number; milestone: string }>;
+  /** Tasks whose issue already existed from an earlier run; nothing was written for them. */
+  skipped: Array<{ title: string; issueNumber: number }>;
+  errors?: Array<{ title: string; error: string }>;
+  /**
+   * Native "blocked by" edges between the materialized issues. Written
+   * idempotently: an edge that already exists is reported under `skipped`.
+   */
+  dependencies: {
+    created: MaterializedEdge[];
+    skipped: Array<MaterializedEdge & { reason: string }>;
+    failed: Array<{ task: string; blockedBy: string; error: string }>;
+  };
+  /** Labels the issues apply: created here, already present, or failed to create. */
+  labels: {
+    created: string[];
+    existing: string[];
+    failed: Array<{ label: string; error: string }>;
+  };
+  projectId: string;
+}
+
+/** One blocked-by edge: `task` (issue #`issueNumber`) is blocked by `blockedBy`. */
+export interface MaterializedEdge {
+  task: string;
+  blockedBy: string;
+  issueNumber: number;
+  blockedByIssueNumber: number;
+}
+
+const PHASE_NAMES = [
+  "Foundation",
+  "Core Implementation",
+  "Integration",
+  "Polish & Testing",
+  "Delivery",
+];
+
+/**
+ * Idempotency marker embedded in every materialized issue body. It is derived
+ * from project + label prefix + normalized title, so re-running the same plan
+ * finds the issue it created before and reuses it.
+ */
+export function materializeKey(projectId: string, labelPrefix: string, title: string): string {
+  return createHash("sha1")
+    .update(`${projectId}\n${labelPrefix}\n${title.trim().toLowerCase()}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/** Labels one task's issue is created with. */
+function labelsForTask(
+  task: MaterializeTaskInput,
+  labelPrefix: string,
+  phaseIdx: number
+): string[] {
+  const labels: string[] = [labelPrefix, `phase:${phaseIdx + 1}`];
+  if (task.priority) labels.push(`priority:${task.priority}`);
+  if (task.tags) labels.push(...task.tags.slice(0, 3));
+  return labels;
+}
+
+const emptyDependencies = (): MaterializeResult["dependencies"] => ({
+  created: [],
+  skipped: [],
+  failed: [],
+});
+const emptyLabels = (): MaterializeResult["labels"] => ({ created: [], existing: [], failed: [] });
+
+const markerOf = (key: string) => `<!-- materialize-key:${key} -->`;
+
+/**
+ * Plan and materialize generated tasks as a GitHub project hierarchy:
+ * dependency analysis -> phases (milestones) -> sprints -> issues -> project items.
+ * Re-running with the same input reuses existing milestones, sprints and issues.
+ */
+export class TaskMaterializationService {
+  constructor(private readonly pms: ProjectManagementService) {}
+
+  async materialize(args: MaterializeTasksParams): Promise<MaterializeResult> {
+    const { tasks, projectId, labelPrefix = "ai-generated", prdContent } = args;
+    const dryRun = args.dryRun === true;
+
+    if (!projectId) {
+      throw new Error(
+        "projectId is required: agents can only claim issues that are items of a project"
+      );
+    }
+    if (!tasks || tasks.length === 0) {
+      throw new Error("tasks must contain at least one task to materialize");
+    }
+
+    const svc = this.pms;
+    const errors: Array<{ title: string; error: string }> = [];
+
+    // ── 1. Dependency graph, bottom-up order ──────────────────────
+    const graph = new DependencyGraph();
+    const taskMap = new Map<string, MaterializeTaskInput>();
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      const taskId = task.id || `task-${i}`;
+      taskMap.set(taskId, task);
+      graph.addTask({
+        id: taskId,
+        title: task.title,
+        description: task.description,
+        complexity: (task.complexity || 5) as TaskComplexity,
+        estimatedHours: task.estimatedHours || 8,
+        priority: (task.priority || "medium") as TaskPriority,
+        status: TaskStatus.PENDING,
+        dependencies: (task.dependencies || []).map((d) => ({
+          id: d.id,
+          type: (d.type || "blocks") as "blocks" | "depends_on" | "related_to",
+          description: d.description,
+        })),
+        acceptanceCriteria: (task.acceptanceCriteria || []).map((ac, n) => ({
+          id: ac.id || `ac-${n}`,
+          description: ac.description,
+          completed: ac.completed ?? false,
+        })),
+        tags: task.tags || [],
+        aiGenerated: true,
+        subtasks: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    // Only the caller's explicit dependencies are used: implicit keyword
+    // detection creates bidirectional edges (cycles) for overlapping tasks.
+    const analysis = graph.analyze();
+
+    let phases: string[][];
+    if (analysis.cycles.length > 0) {
+      phases = [Array.from(taskMap.keys())];
+      errors.push({
+        title: "Dependency analysis",
+        error: `Circular dependencies detected: ${analysis.cycles.map((c) => c.join("→")).join("; ")}. All tasks placed in a single phase.`,
+      });
+    } else if (analysis.parallelGroups.length > 0) {
+      phases = analysis.parallelGroups;
+    } else {
+      phases = [Array.from(taskMap.keys())];
+    }
+
+    // ── 2. Look up what an earlier run already created ───────────
+    const existingByKey = new Map<string, { id: string; number: number }>();
+    const markerRe = /<!-- materialize-key:([0-9a-f]{16}) -->/;
+    const allIssues = await svc.issues.listIssues({ status: "all", limit: 100000 });
+    for (const issue of allIssues) {
+      const m = markerRe.exec(issue.description ?? "");
+      if (m) existingByKey.set(m[1], { id: issue.id, number: issue.number });
+    }
+
+    const plan: MaterializePlannedTask[] = [];
+    phases.forEach((phaseTaskIds, phaseIdx) => {
+      for (const taskId of phaseTaskIds) {
+        const task = taskMap.get(taskId);
+        if (!task) continue;
+        const existing = existingByKey.get(materializeKey(projectId, labelPrefix, task.title));
+        plan.push({
+          taskId,
+          title: task.title,
+          phase: phaseIdx,
+          phaseName: PHASE_NAMES[phaseIdx] || `Phase ${phaseIdx + 1}`,
+          action: existing ? "exists" : "create",
+          existingIssueNumber: existing?.number,
+        });
+      }
+    });
+
+    const base = {
+      phases: phases.length,
+      executionOrder: analysis.executionOrder,
+      criticalPath: analysis.criticalPath,
+      plan,
+      projectId,
+    };
+
+    if (dryRun) {
+      const toCreate = plan.filter((p) => p.action === "create").length;
+      return {
+        ...base,
+        dryRun: true,
+        summary: `Dry run: ${toCreate} issue(s) would be created and ${plan.length - toCreate} reused across ${phases.length} phase(s); nothing was written`,
+        milestones: [],
+        sprints: [],
+        issues: [],
+        skipped: [],
+        dependencies: emptyDependencies(),
+        labels: emptyLabels(),
+        errors: errors.length > 0 ? errors : undefined,
+      };
+    }
+
+    // ── 2b. Pre-create the labels the new issues apply ───────────
+    // An issue create silently drops a label that does not exist, so every
+    // missing label is created first (once, however many issues use it).
+    const labelReport = emptyLabels();
+    const wanted = new Set<string>();
+    plan.forEach((p) => {
+      const task = taskMap.get(p.taskId);
+      if (task && p.action === "create") {
+        for (const l of labelsForTask(task, labelPrefix, p.phase)) wanted.add(l);
+      }
+    });
+    if (wanted.size > 0) {
+      let present: Set<string> | undefined;
+      try {
+        present = new Set(
+          (await svc.labels.listLabels({ limit: 100 })).map((l) => l.name.toLowerCase())
+        );
+      } catch (e) {
+        errors.push({
+          title: "Label lookup",
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+      for (const label of wanted) {
+        if (present?.has(label.toLowerCase())) {
+          labelReport.existing.push(label);
+          continue;
+        }
+        try {
+          await svc.labels.createLabel({ name: label });
+          labelReport.created.push(label);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          // A label beyond the first listing page already exists: GitHub answers 422.
+          if (/already[_ ]exists/i.test(message)) labelReport.existing.push(label);
+          else labelReport.failed.push({ label, error: message });
+        }
+      }
+    }
+
+    // ── 3. Create (or reuse) milestones, sprints and issues ──────
+    const prdSections = prdContent ? extractPRDSections(prdContent) : null;
+    const existingMilestones = await svc.milestones.listMilestones("all");
+    const existingSprints = await svc.sprints.listSprints("all");
+
+    const createdMilestones: MaterializeResult["milestones"] = [];
+    const createdSprints: MaterializeResult["sprints"] = [];
+    const createdIssues: MaterializeResult["issues"] = [];
+    const skipped: MaterializeResult["skipped"] = [];
+
+    for (let phaseIdx = 0; phaseIdx < phases.length; phaseIdx++) {
+      const phaseTaskIds = phases[phaseIdx];
+      const phaseName = PHASE_NAMES[phaseIdx] || `Phase ${phaseIdx + 1}`;
+      const sprintStart = new Date(Date.now() + phaseIdx * 14 * 24 * 60 * 60 * 1000);
+      const sprintEnd = new Date(sprintStart.getTime() + 14 * 24 * 60 * 60 * 1000);
+
+      // Deterministic titles make milestones and sprints reusable across runs.
+      const milestoneTitle = `${phaseName} — ${labelPrefix}`;
+      let milestoneNodeId: string | undefined;
+      try {
+        const found = existingMilestones.find((m) => m.title === milestoneTitle);
+        const milestone =
+          found ??
+          (await svc.milestones.createMilestone({
+            title: milestoneTitle,
+            description: `Phase ${phaseIdx + 1}/${phases.length}: ${phaseTaskIds.length} task(s). ${phaseIdx > 0 ? "Requires prior phase completion." : "No dependencies — start here."}`,
+            dueDate: sprintEnd.toISOString(),
+          }));
+        milestoneNodeId = milestone.id; // GraphQL createIssue needs the node ID
+        createdMilestones.push({
+          id: milestone.id,
+          number: milestone.number,
+          title: milestone.title,
+          phase: phaseIdx,
+        });
+      } catch (e) {
+        errors.push({
+          title: `Milestone: ${phaseName}`,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+
+      const sprintTitle = `${phaseName} Sprint — ${labelPrefix}`;
+      let sprintId: string | undefined;
+      try {
+        const found = existingSprints.find((s) => s.title === sprintTitle);
+        const sprint =
+          found ??
+          (await svc.sprints.createSprint({
+            title: sprintTitle,
+            description: `Sprint for ${phaseName} phase`,
+            startDate: sprintStart.toISOString(),
+            endDate: sprintEnd.toISOString(),
+            issueIds: [],
+            projectId,
+          }));
+        sprintId = sprint.id;
+        createdSprints.push({ id: sprint.id, title: sprint.title, phase: phaseIdx });
+      } catch (e) {
+        errors.push({
+          title: `Sprint: ${phaseName}`,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+
+      const phaseIssueIds: string[] = [];
+      for (const taskId of phaseTaskIds) {
+        const task = taskMap.get(taskId);
+        if (!task) continue;
+
+        const key = materializeKey(projectId, labelPrefix, task.title);
+        const existing = existingByKey.get(key);
+        if (existing) {
+          skipped.push({ title: task.title, issueNumber: existing.number });
+          continue;
+        }
+
+        try {
+          const issueBody = this.buildIssueBody({
+            task,
+            taskMap,
+            phaseIdx,
+            phaseName,
+            phaseCount: phases.length,
+            prdSections,
+            labelPrefix,
+            key,
+          });
+
+          const labels = labelsForTask(task, labelPrefix, phaseIdx);
+
+          const issue = await svc.issues.createIssue({
+            title: task.title,
+            description: issueBody,
+            labels,
+            priority: task.priority,
+            milestoneId: milestoneNodeId,
+          });
+          existingByKey.set(key, { id: issue.id, number: issue.number });
+
+          // Add to the project so agents can claim it via checkout_task
+          if (args.addToProject !== false) {
+            try {
+              await svc.linking.addProjectItem({
+                projectId,
+                contentId: issue.id,
+                contentType: "issue",
+              });
+            } catch (addErr) {
+              errors.push({
+                title: task.title,
+                error: `Issue #${issue.number} created but project-add failed: ${addErr instanceof Error ? addErr.message : String(addErr)}`,
+              });
+            }
+          }
+
+          phaseIssueIds.push(issue.id);
+          createdIssues.push({
+            id: issue.id,
+            number: issue.number,
+            title: issue.title,
+            phase: phaseIdx,
+            milestone: phaseName,
+          });
+        } catch (createErr) {
+          errors.push({
+            title: task.title,
+            error: createErr instanceof Error ? createErr.message : String(createErr),
+          });
+        }
+      }
+
+      if (sprintId && phaseIssueIds.length > 0) {
+        try {
+          await svc.sprints.addIssuesToSprint({ sprintId, issueIds: phaseIssueIds });
+        } catch (sprintErr) {
+          errors.push({
+            title: `Sprint assignment: ${phaseName}`,
+            error: sprintErr instanceof Error ? sprintErr.message : String(sprintErr),
+          });
+        }
+      }
+    }
+
+    // ── 4. Native blocked-by edges ────────────────────────────────
+    const dependencies = await this.wireDependencies({
+      tasks: taskMap,
+      existingByKey,
+      projectId,
+      labelPrefix,
+      hasCycles: analysis.cycles.length > 0,
+    });
+
+    return {
+      ...base,
+      dryRun: false,
+      summary: `Created ${createdIssues.length} issue(s), reused ${skipped.length} existing, across ${phases.length} phase(s) (${createdMilestones.length} milestones, ${createdSprints.length} sprints); ${dependencies.created.length} dependency edge(s) created, ${dependencies.skipped.length} skipped, ${dependencies.failed.length} failed`,
+      milestones: createdMilestones,
+      sprints: createdSprints,
+      issues: createdIssues,
+      skipped,
+      dependencies,
+      labels: labelReport,
+      errors: errors.length > 0 ? errors : undefined,
+    };
+  }
+
+  /**
+   * Records each task's `dependencies` as native "blocked by" edges between
+   * the issues. Edges already present are skipped, so a re-run adds nothing.
+   * `related_to` is not a blocking relation and creates no edge.
+   */
+  private async wireDependencies(p: {
+    tasks: Map<string, MaterializeTaskInput>;
+    existingByKey: Map<string, { id: string; number: number }>;
+    projectId: string;
+    labelPrefix: string;
+    hasCycles: boolean;
+  }): Promise<MaterializeResult["dependencies"]> {
+    const report = emptyDependencies();
+    const issueOf = (taskId: string) => {
+      const t = p.tasks.get(taskId);
+      return t
+        ? p.existingByKey.get(materializeKey(p.projectId, p.labelPrefix, t.title))
+        : undefined;
+    };
+
+    for (const [taskId, task] of p.tasks) {
+      const blocked = issueOf(taskId);
+      const edges = (task.dependencies || []).filter((d) => d.type !== "related_to");
+      if (edges.length === 0) continue;
+      if (!blocked) {
+        for (const d of edges) {
+          report.failed.push({
+            task: task.title,
+            blockedBy: d.id,
+            error: "the task's issue was not created, so no edge could be written",
+          });
+        }
+        continue;
+      }
+
+      let known: Set<number> | undefined;
+      for (const d of edges) {
+        const blockerTask = p.tasks.get(d.id);
+        const blocker = issueOf(d.id);
+        if (!blockerTask || !blocker) {
+          report.failed.push({
+            task: task.title,
+            blockedBy: blockerTask?.title ?? d.id,
+            error: blockerTask
+              ? "the blocking task's issue was not created"
+              : `dependency "${d.id}" is not a task in this plan`,
+          });
+          continue;
+        }
+        const edge: MaterializedEdge = {
+          task: task.title,
+          blockedBy: blockerTask.title,
+          issueNumber: blocked.number,
+          blockedByIssueNumber: blocker.number,
+        };
+        if (p.hasCycles) {
+          report.skipped.push({
+            ...edge,
+            reason: "circular dependencies: a blocked-by edge inside a cycle can never clear",
+          });
+          continue;
+        }
+        try {
+          if (!known) {
+            known = new Set(
+              (await this.pms.issues.listIssueBlockers(blocked.id)).map(
+                (e) => e.blockingIssueNumber
+              )
+            );
+          }
+          if (known.has(blocker.number)) {
+            report.skipped.push({ ...edge, reason: "edge already exists" });
+            continue;
+          }
+          await this.pms.issues.addIssueBlocker(blocked.id, blocker.id);
+          known.add(blocker.number);
+          report.created.push(edge);
+        } catch (e) {
+          report.failed.push({
+            task: task.title,
+            blockedBy: blockerTask.title,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+    }
+    return report;
+  }
+
+  /** Progressive-disclosure issue body: deliverable, context, deps, PRD slice, validation. */
+  private buildIssueBody(p: {
+    task: MaterializeTaskInput;
+    taskMap: Map<string, MaterializeTaskInput>;
+    phaseIdx: number;
+    phaseName: string;
+    phaseCount: number;
+    prdSections: Map<string, string> | null;
+    labelPrefix: string;
+    key: string;
+  }): string {
+    const { task, taskMap, phaseIdx, phaseName, phaseCount, prdSections, labelPrefix, key } = p;
+    const deps = (task.dependencies || []).map((d) => {
+      const depTask = taskMap.get(d.id);
+      return depTask
+        ? `- [ ] **${depTask.title}** must be complete (${d.type || "blocks"})`
+        : `- [ ] ${d.id} (${d.type || "dependency"})`;
+    });
+
+    const relevantContext = prdSections
+      ? findRelevantPRDSections(task.title, task.description, task.tags || [], prdSections)
+      : null;
+
+    const validationCriteria =
+      task.acceptanceCriteria && task.acceptanceCriteria.length > 0
+        ? task.acceptanceCriteria.map((ac) => `- [ ] ${ac.description}`)
+        : [
+            "- [ ] Implementation matches the task description",
+            "- [ ] Unit/integration tests cover the changed functionality",
+            "- [ ] No regressions — existing tests pass",
+            "- [ ] Code reviewed and approved",
+          ];
+
+    return [
+      "## Deliverable",
+      "",
+      task.description,
+      "",
+      "## Implementation Context",
+      "",
+      "| Property | Value |",
+      "|----------|-------|",
+      `| **Phase** | ${phaseName} (${phaseIdx + 1}/${phaseCount}) |`,
+      `| **Complexity** | ${task.complexity || 5}/10 |`,
+      `| **Estimated hours** | ${task.estimatedHours || "TBD"} |`,
+      `| **Priority** | ${task.priority || "medium"} |`,
+      deps.length > 0 ? ["", "## Dependencies (must complete first)", "", ...deps].join("\n") : "",
+      relevantContext
+        ? [
+            "",
+            "## Relevant PRD Context",
+            "",
+            "<details><summary>Click to expand relevant requirements</summary>",
+            "",
+            relevantContext,
+            "",
+            "</details>",
+          ].join("\n")
+        : "",
+      "",
+      "## Validation Criteria",
+      "",
+      ...validationCriteria,
+      "",
+      "---",
+      `*Auto-generated by PM planning — ${labelPrefix}*`,
+      markerOf(key),
+    ].join("\n");
+  }
+}
+
+// ── Progressive disclosure helpers ──────────────────────────────
+
+/** Split a PRD into titled sections for targeted extraction. */
+function extractPRDSections(prd: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  const headingRegex = /^#{1,3}\s+(.+)$/gm;
+  let lastHeading = "Overview";
+  let lastIndex = 0;
+  let match: RegExpExecArray | null = headingRegex.exec(prd);
+
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      sections.set(lastHeading, prd.slice(lastIndex, match.index).trim());
+    }
+    lastHeading = match[1].trim();
+    lastIndex = match.index + match[0].length;
+    match = headingRegex.exec(prd);
+  }
+  if (lastIndex < prd.length) {
+    sections.set(lastHeading, prd.slice(lastIndex).trim());
+  }
+  return sections;
+}
+
+/** Find PRD sections relevant to a specific task via keyword overlap. */
+function findRelevantPRDSections(
+  title: string,
+  description: string,
+  tags: string[],
+  sections: Map<string, string>
+): string {
+  const taskWords = new Set(
+    `${title} ${description} ${tags.join(" ")}`
+      .toLowerCase()
+      .split(/\W+/)
+      .filter((w) => w.length > 3)
+  );
+
+  const scored: Array<[string, string, number]> = [];
+  for (const [heading, content] of sections) {
+    const sectionWords = `${heading} ${content}`.toLowerCase().split(/\W+/);
+    const overlap = sectionWords.filter((w) => taskWords.has(w)).length;
+    if (overlap > 0) {
+      scored.push([heading, content, overlap]);
+    }
+  }
+
+  scored.sort((a, b) => b[2] - a[2]);
+  // Return top 3 most relevant sections, truncated
+  return scored
+    .slice(0, 3)
+    .map(
+      ([heading, content]) =>
+        `### ${heading}\n${content.slice(0, 500)}${content.length > 500 ? "..." : ""}`
+    )
+    .join("\n\n");
+}

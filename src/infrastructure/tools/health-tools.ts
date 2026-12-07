@@ -34,6 +34,12 @@ export const ToolMetricsSchema = z.object({
   lastCalledAt: z.string().optional(),
 });
 
+const RateLimitBucketSchema = z.object({
+  remaining: z.number(),
+  limit: z.number(),
+  resetAt: z.string().optional(),
+});
+
 export const HealthStatusOutputSchema = z.object({
   status: z.enum(["healthy", "degraded", "unhealthy"]),
   timestamp: z.string(),
@@ -41,10 +47,34 @@ export const HealthStatusOutputSchema = z.object({
   services: z.object({
     github: z.object({
       connected: z.boolean(),
+      authentication: z
+        .object({
+          mode: z.enum(["app-installation", "token", "oauth-user"]),
+          source: z.string(),
+        })
+        .optional(),
+      viewer: z.string().optional(),
       rateLimit: z
         .object({
           remaining: z.number(),
           limit: z.number(),
+        })
+        .optional(),
+      rateLimits: z
+        .object({ core: RateLimitBucketSchema, graphql: RateLimitBucketSchema.optional() })
+        .optional(),
+      error: z
+        .object({
+          kind: z.enum([
+            "not_configured",
+            "bad_credentials",
+            "missing_scope",
+            "rate_limited",
+            "network",
+            "unknown",
+          ]),
+          status: z.number().optional(),
+          message: z.string(),
         })
         .optional(),
     }),

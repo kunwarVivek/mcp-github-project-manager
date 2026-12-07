@@ -29,6 +29,7 @@ type MockResourceCache = {
 
 type MockGitHubFactory = {
   getOctokit: Mock;
+  getAuthInfo: Mock;
 };
 
 describe("HealthService", () => {
@@ -38,13 +39,20 @@ describe("HealthService", () => {
 
   beforeEach(() => {
     mockGitHubFactory = {
+      getAuthInfo: vi.fn().mockReturnValue({ mode: "token", source: "env" }),
       getOctokit: vi.fn().mockReturnValue({
         rest: {
           rateLimit: {
             get: vi.fn().mockResolvedValue({
-              data: { rate: { remaining: 4999, limit: 5000 } },
+              data: {
+                resources: {
+                  core: { remaining: 4999, limit: 5000, reset: 1_800_000_000 },
+                  graphql: { remaining: 4200, limit: 5000, reset: 1_800_000_600 },
+                },
+              },
             }),
           },
+          users: { getAuthenticated: vi.fn().mockResolvedValue({ data: { login: "octo-bot" } }) },
         },
       }),
     };
@@ -97,6 +105,80 @@ describe("HealthService", () => {
       expect(status.services.github.rateLimit).toEqual({ remaining: 4999, limit: 5000 });
       expect(status.services.ai.available).toBe(true);
       expect(status.services.ai.circuitState).toBe("closed");
+    });
+
+    it("reports credential tier, viewer and both rate-limit buckets", async () => {
+      const healthService = new HealthService({
+        githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
+      });
+
+      const { github } = (await healthService.check()).services;
+
+      expect(github.authentication).toEqual({ mode: "token", source: "env" });
+      expect(github.viewer).toBe("octo-bot");
+      expect(github.rateLimits?.core).toEqual({
+        remaining: 4999,
+        limit: 5000,
+        resetAt: new Date(1_800_000_000 * 1000).toISOString(),
+      });
+      expect(github.rateLimits?.graphql).toEqual({
+        remaining: 4200,
+        limit: 5000,
+        resetAt: new Date(1_800_000_600 * 1000).toISOString(),
+      });
+      expect(JSON.stringify(github)).not.toMatch(/ghp_|token":/);
+    });
+
+    it("omits viewer for App installation tokens without calling users API", async () => {
+      mockGitHubFactory.getAuthInfo.mockReturnValue({
+        mode: "app-installation",
+        source: "github-app",
+      });
+      const octokit = mockGitHubFactory.getOctokit();
+      const healthService = new HealthService({
+        githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
+      });
+
+      const { github } = (await healthService.check()).services;
+
+      expect(github.connected).toBe(true);
+      expect(github.viewer).toBeUndefined();
+      expect(octokit.rest.users.getAuthenticated).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ status: 401, message: "Bad credentials" }, "bad_credentials"],
+      [
+        { status: 403, message: "Resource not accessible by personal access token" },
+        "missing_scope",
+      ],
+      [
+        {
+          status: 403,
+          message: "rate limit",
+          response: { headers: { "x-ratelimit-remaining": "0" } },
+        },
+        "rate_limited",
+      ],
+      [Object.assign(new Error("fetch failed"), {}), "network"],
+    ])("classifies a probe failure (%j) as %s", async (failure, kind) => {
+      mockGitHubFactory.getOctokit.mockReturnValue({
+        rest: { rateLimit: { get: vi.fn().mockRejectedValue(failure) } },
+      });
+      const healthService = new HealthService({
+        githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
+      });
+
+      const { github } = (await healthService.check()).services;
+
+      expect(github.connected).toBe(false);
+      expect(github.error?.kind).toBe(kind);
+      expect(github.authentication).toEqual({ mode: "token", source: "env" });
+    });
+
+    it("reports not_configured when no credential is available", async () => {
+      const { github } = (await new HealthService().check()).services;
+      expect(github.error?.kind).toBe("not_configured");
     });
 
     it("reports GitHub unhealthy when the rate-limit probe fails", async () => {

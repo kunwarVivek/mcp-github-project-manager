@@ -9,6 +9,7 @@ import {
   type MockedClass,
   vi,
 } from "vitest";
+import { ResourceStatus } from "../../../../../domain/resource-types";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
 
@@ -213,6 +214,19 @@ describe("GitHubIssueRepository", () => {
       stubGraphql();
       await repository.update("I_1", { labels: ["bug"] });
       expect(updateInput().labelIds).toEqual(["LA_bug"]);
+    });
+
+    it("a label-only update does not send a state, so a closed issue stays closed", async () => {
+      stubGraphql();
+      await repository.update("I_1", { labels: ["bug"] });
+      expect(updateInput()).not.toHaveProperty("state", "OPEN");
+      expect(updateInput().state).toBeUndefined();
+    });
+
+    it("an explicit status is still sent as the state", async () => {
+      stubGraphql();
+      await repository.update("I_1", { status: ResourceStatus.CLOSED });
+      expect(updateInput().state).toBe("CLOSED");
     });
   });
 });

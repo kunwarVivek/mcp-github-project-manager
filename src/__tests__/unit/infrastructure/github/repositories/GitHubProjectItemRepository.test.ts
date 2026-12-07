@@ -102,3 +102,80 @@ describe("GitHubProjectItemRepository", () => {
     });
   });
 });
+
+describe("GitHubProjectItemRepository.listAllIssueItems", () => {
+  const node = (number: number, fieldValues: unknown[] = []) => ({
+    id: `item-${number}`,
+    content: {
+      number,
+      title: `T${number}`,
+      state: "OPEN",
+      body: null,
+      labels: { nodes: [{ name: "x" }] },
+    },
+    fieldValues: { nodes: fieldValues },
+  });
+
+  it("follows cursors so boards larger than one page are read in full", async () => {
+    const graphql = vi
+      .fn()
+      .mockResolvedValueOnce({
+        node: { items: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [node(1)] } },
+      })
+      .mockResolvedValueOnce({
+        node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [node(2)] } },
+      });
+    const repository = new GitHubProjectItemRepository(
+      partialFake<OctokitInstance>({ graphql: graphql as never }),
+      new GitHubConfig("o", "r")
+    );
+
+    const items = await repository.listAllIssueItems("proj");
+
+    expect(items.map((i) => i.number)).toEqual([1, 2]);
+    expect(graphql).toHaveBeenCalledTimes(2);
+    expect(graphql.mock.calls[1][1]).toMatchObject({ projectId: "proj", after: "c1" });
+  });
+
+  it("reads the claim state stored on the item and skips drafts", async () => {
+    const graphql = vi.fn().mockResolvedValue({
+      node: {
+        items: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            node(7, [
+              { field: { name: "agent_claimed_by" }, text: "agent-a" },
+              { field: { name: "agent_status" }, name: "in_progress" },
+            ]),
+            { id: "draft", content: null, fieldValues: { nodes: [] } },
+          ],
+        },
+      },
+    });
+    const repository = new GitHubProjectItemRepository(
+      partialFake<OctokitInstance>({ graphql: graphql as never }),
+      new GitHubConfig("o", "r")
+    );
+
+    const items = await repository.listAllIssueItems("proj");
+
+    expect(items).toEqual([
+      expect.objectContaining({
+        number: 7,
+        claimedBy: "agent-a",
+        agentStatus: "in_progress",
+        body: "",
+      }),
+    ]);
+  });
+
+  it("fails when the project does not exist", async () => {
+    const graphql = vi.fn().mockResolvedValue({ node: null });
+    const repository = new GitHubProjectItemRepository(
+      partialFake<OctokitInstance>({ graphql: graphql as never }),
+      new GitHubConfig("o", "r")
+    );
+
+    await expect(repository.listAllIssueItems("nope")).rejects.toThrow(/not found/);
+  });
+});

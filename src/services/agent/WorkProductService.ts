@@ -43,6 +43,12 @@ interface ProjectItemNode {
   };
 }
 
+/** The ISO claim time stored in the item's `agent_claimed_at` text field, if it is set. */
+function claimedAtOf(item: ProjectItemNode): string | undefined {
+  const value = item.fieldValues.nodes.find((n) => n.field?.name === AGENT_FIELDS.CLAIMED_AT)?.text;
+  return value && !Number.isNaN(new Date(value).getTime()) ? value : undefined;
+}
+
 interface FindProjectItemResponse {
   repository: {
     issue: {
@@ -144,13 +150,23 @@ export class WorkProductService {
         throw new Error(`Invalid taskId — expected issue number, got: ${product.taskId}`);
       }
 
+      // Best-effort: locate the claimed project item. Its agent_claimed_at is
+      // the only surviving record of the claim time (it is cleared on
+      // completion), so stamp it on the product for cycle-time metrics.
+      const item = await this.findProjectItem(issueNumber).catch(() => undefined);
+      const claimedAt = item ? claimedAtOf(item) : undefined;
+      const stamped: WorkProduct =
+        claimedAt && !product.claimedAt ? { ...product, claimedAt } : product;
+
       // Persist the work product
-      await this.workProductStore.submit(issueNumber, product);
+      await this.workProductStore.submit(issueNumber, stamped);
 
       // Best-effort: update project fields if the issue is in a project
-      await this.updateProjectFields(issueNumber, product).catch(() => {
-        // Non-fatal — the work product is already persisted
-      });
+      if (item) {
+        await this.updateProjectFields(item, stamped).catch(() => {
+          // Non-fatal — the work product is already persisted
+        });
+      }
     });
   }
 
@@ -195,21 +211,19 @@ export class WorkProductService {
   // Private helpers
   // -----------------------------------------------------------------------
 
-  /** Update agent_work_branch, agent_pr_number, agent_status on the project item. */
-  private async updateProjectFields(issueNumber: number, product: WorkProduct): Promise<void> {
+  /** The first project item of an issue, with its text/number field values. */
+  private async findProjectItem(issueNumber: number): Promise<ProjectItemNode | undefined> {
     const config = this.factory.getConfig();
-
-    // Find the project item for this issue
     const itemResp = await this.factory.graphql<FindProjectItemResponse>(FIND_PROJECT_ITEM_QUERY, {
       owner: config.owner,
       repo: config.repo,
       issueNumber,
     });
+    return itemResp.repository.issue?.projectItems.nodes[0];
+  }
 
-    const items = itemResp.repository.issue?.projectItems.nodes;
-    if (!items || items.length === 0) return;
-
-    const item = items[0];
+  /** Update agent_work_branch, agent_pr_number, agent_status on the project item. */
+  private async updateProjectFields(item: ProjectItemNode, product: WorkProduct): Promise<void> {
     const projectId = item.project.id;
     const itemId = item.id;
 

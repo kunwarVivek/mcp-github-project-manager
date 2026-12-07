@@ -83,12 +83,13 @@ async function executeGeneratePRD(rawArgs: unknown): Promise<MCPResponse> {
       errorMessage.includes("provider");
 
     if (isAIUnavailable) {
-      const aiErrorSummary = formatAIUnavailableMessage("generate_prd", errorMessage);
-      return ToolResultFormatter.formatSuccess("generate_prd", {
-        content: [{ type: "text", text: aiErrorSummary }],
-        success: false,
-        aiAvailable: false,
-      });
+      // A PRD cannot be produced without a model: report a failed call
+      // (dispatcher maps a throw to `isError: true`), never a success.
+      throw new Error(
+        `generate_prd needs an AI provider and none is available (${errorMessage}). ` +
+          "Set one of ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY, PERPLEXITY_API_KEY or " +
+          "GOOGLE_VERTEX_PROJECT and restart the server."
+      );
     }
 
     // Non-AI errors are genuine failures. Swallowing them into a
@@ -98,61 +99,6 @@ async function executeGeneratePRD(rawArgs: unknown): Promise<MCPResponse> {
     // `{ isError: true }` per the MCP spec.
     throw error;
   }
-}
-
-/**
- * Helper function to format AI unavailable message
- */
-function formatAIUnavailableMessage(toolName: string, errorMessage: string): string {
-  return `# AI Service Unavailable
-
-## ${toolName} Tool Status: ⚠️ Temporarily Unavailable
-
-The AI-powered PRD generation feature is currently unavailable because no AI providers are configured.
-
-### What happened?
-${errorMessage}
-
-### How to fix this:
-
-1. **Configure at least one AI provider** by setting environment variables:
-   \`\`\`bash
-   # Anthropic Claude (Recommended)
-   export ANTHROPIC_API_KEY="your_anthropic_api_key_here"
-
-   # OpenAI GPT (Alternative)
-   export OPENAI_API_KEY="your_openai_api_key_here"
-
-   # Google Gemini (Alternative)
-   export GOOGLE_API_KEY="your_google_api_key_here"
-
-   # Google Gemini via Vertex AI (Application Default Credentials, no API key)
-   export GOOGLE_VERTEX_PROJECT="your_gcp_project_id"
-   export GOOGLE_VERTEX_LOCATION="us-central1"
-
-   # Perplexity (For research)
-   export PERPLEXITY_API_KEY="your_perplexity_api_key_here"
-   \`\`\`
-
-2. **Restart the MCP server** after setting the environment variables
-
-3. **Try the command again** once AI services are available
-
-### Alternative Options:
-
-While AI services are unavailable, you can still:
-- Use non-AI GitHub project management features
-- Create manual PRDs using templates
-- Manage existing projects and tasks
-- Use other MCP tools that don't require AI
-
-### Need Help?
-
-- Check the documentation for API key setup instructions
-- Verify your API keys are valid and have sufficient credits
-- Contact support if the issue persists
-
-The MCP server will continue to work normally for all non-AI features.`;
 }
 
 /** Result of `PRDGenerationService.validatePRDCompleteness`. */

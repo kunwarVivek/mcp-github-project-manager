@@ -1,3 +1,4 @@
+import { ResourceNotFoundError } from "../../../domain/errors";
 import { ResourceStatus, ResourceType } from "../../../domain/resource-types";
 import type {
   CreateProject,
@@ -62,10 +63,14 @@ interface GitHubProject {
   id: string;
   title: string;
   shortDescription: string | null;
+  number: number;
+  url: string;
   closed: boolean;
   createdAt: string;
   updatedAt: string;
   version?: number;
+  fields?: { nodes?: ListedProjectField[] };
+  views?: { nodes?: ProjectV2ViewNode[] };
 }
 
 interface ProjectsByOwnerResponse {
@@ -167,6 +172,129 @@ interface ProjectFieldResponse {
   } | null;
 }
 
+/** Field selection incl. options and iteration configuration, over the union. */
+const FIELD_DETAIL_SELECTION = projectFieldUnionSelection({
+  singleSelect: `options {
+    id
+    name
+    description
+    color
+  }`,
+  multiSelect: `multiSelectOptions {
+    id
+    name
+    description
+    color
+  }`,
+  iteration: `configuration {
+    duration
+    startDay
+    iterations {
+      id
+      title
+      startDate
+      duration
+    }
+  }`,
+});
+
+const LIST_PROJECT_FIELDS_DETAIL_QUERY = `
+  query($projectId: ID!, $after: String) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        fields(first: 100, after: $after) {
+          nodes {
+            __typename
+            ${FIELD_DETAIL_SELECTION}
+          }
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+        }
+      }
+    }
+  }
+`;
+
+/** The view selection shared by `findById` and `listViews`. */
+const VIEW_NODE_SELECTION = `
+  id
+  name
+  layout
+  filter
+  groupByFields(first: 10) {
+    nodes {
+      ${projectFieldUnionSelection()}
+    }
+  }
+  sortByFields(first: 10) {
+    nodes {
+      direction
+      field {
+        ${projectFieldUnionSelection()}
+      }
+    }
+  }
+  configuration {
+    visibleFields(first: 50) {
+      nodes {
+        ${projectFieldUnionSelection()}
+      }
+    }
+  }
+`;
+
+function mapViewNode(view: ProjectV2ViewNode): ProjectView {
+  return {
+    id: view.id,
+    name: view.name,
+    layout: fromGraphQLViewLayout(view.layout),
+    fields: [],
+    sortBy: (view.sortByFields?.nodes ?? []).map((sort) => ({
+      field: sort.field.name,
+      direction: fromGraphQLOrderDirection(sort.direction),
+    })),
+    groupByFields: (view.groupByFields?.nodes ?? []).map((field) => field.name),
+    filter: view.filter ?? null,
+    visibleFields: (view.configuration?.visibleFields?.nodes ?? []).map((field) => field.name),
+    filters: [],
+  };
+}
+
+/** Map API fields to domain fields, skipping built-ins that have no domain type. */
+function mapListedFields(fields: ListedProjectField[]): CustomField[] {
+  const mapped: CustomField[] = [];
+  for (const field of fields) {
+    // An empty node is a union member the selection did not cover.
+    if (!field?.id || !field.dataType) continue;
+    let type: CustomField["type"];
+    try {
+      type = mapFromGraphQLFieldType(field.dataType);
+    } catch {
+      continue;
+    }
+    const custom: CustomField = { id: field.id, name: field.name, type, description: "" };
+    const options = field.options ?? field.multiSelectOptions;
+    if (options) {
+      custom.options = options.map((opt) => ({
+        id: opt.id,
+        name: opt.name,
+        description: opt.description,
+        color: opt.color,
+      }));
+    }
+    if (field.dataType === "ITERATION" && field.configuration) {
+      custom.config = {
+        iterationDuration: field.configuration.duration,
+        iterationStart: field.configuration.iterations[0]?.startDate,
+      };
+    }
+    mapped.push(custom);
+  }
+  return mapped;
+}
+
 export class GitHubProjectRepository extends BaseGitHubRepository implements ProjectRepository {
   async create(data: CreateProject): Promise<Project> {
     // Step 1: Create project with valid CreateProjectV2Input schema
@@ -177,6 +305,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
             id
             title
             shortDescription
+            number
+            url
             closed
             createdAt
             updatedAt
@@ -188,15 +318,18 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
     // Build input according to official GitHub schema.
     // createProjectV2 requires node IDs (e.g. 'U_kgDO...', 'R_kgDO...'), not
     // the configured owner login / repo name — resolve them first.
-    const ownerId = await this.resolveOwnerNodeId(this.owner);
+    // The project belongs to the requested owner (user or organization),
+    // defaulting to the configured one.
+    const projectOwner = data.owner || this.owner;
+    const ownerId = await this.resolveOwnerNodeId(projectOwner);
 
     const createInput: { ownerId: string; title: string; repositoryId?: string } = {
       ownerId,
       title: data.title,
     };
 
-    // Add optional repositoryId if available
-    if (this.repo) {
+    // Link the configured repository only when it belongs to the project owner.
+    if (this.repo && projectOwner.toLowerCase() === this.owner.toLowerCase()) {
       createInput.repositoryId = await this.resolveRepositoryNodeId(this.owner, this.repo);
     }
 
@@ -206,8 +339,10 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
 
     let project = createResponse.createProjectV2.projectV2;
 
-    // Step 2: Update project with description if provided (shortDescription is not part of CreateProjectV2Input)
-    if (data.shortDescription) {
+    // Step 2: shortDescription and visibility are not part of CreateProjectV2Input.
+    // New projects are private, so only an explicit "public" needs a write.
+    const makePublic = data.visibility === "public";
+    if (data.shortDescription || makePublic) {
       const updateMutation = `
         mutation($input: UpdateProjectV2Input!) {
           updateProjectV2(input: $input) {
@@ -215,6 +350,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
               id
               title
               shortDescription
+              number
+              url
               closed
               createdAt
               updatedAt
@@ -227,6 +364,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
         input: {
           projectId: project.id,
           shortDescription: data.shortDescription,
+          ...(makePublic ? { public: true } : {}),
         },
       });
 
@@ -238,9 +376,9 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       type: ResourceType.PROJECT,
       title: project.title,
       description: project.shortDescription || "",
-      owner: this.owner,
-      number: parseInt(project.id.split("_").pop() || "0", 10),
-      url: `https://github.com/orgs/${this.owner}/projects/${parseInt(project.id.split("_").pop() || "0", 10)}`,
+      owner: projectOwner,
+      number: project.number,
+      url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
       visibility: data.visibility || "private",
       views: data.views || [],
@@ -259,6 +397,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
             id
             title
             shortDescription
+            number
+            url
             closed
             updatedAt
           }
@@ -272,6 +412,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
         title: data.title,
         shortDescription: data.description,
         closed: data.status === undefined ? undefined : data.status === ResourceStatus.CLOSED,
+        public: data.visibility === undefined ? undefined : data.visibility === "public",
       },
     });
 
@@ -283,10 +424,10 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       title: project.title,
       description: project.shortDescription || "",
       owner: this.owner,
-      number: parseInt(project.id.split("_").pop() || "0", 10),
-      url: `https://github.com/orgs/${this.owner}/projects/${parseInt(project.id.split("_").pop() || "0", 10)}`,
+      number: project.number,
+      url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
-      visibility: "private",
+      visibility: data.visibility ?? "private",
       views: [],
       fields: [],
       createdAt: new Date().toISOString(),
@@ -314,6 +455,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
   }
 
   async findById(id: ProjectId): Promise<Project | null> {
+    // Fields and views come back on the first page only (100 fields, 50
+    // views); `listFields` / `listViews` page to the end.
     const query = `
       query($id: ID!) {
         node(id: $id) {
@@ -321,9 +464,22 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
             id
             title
             shortDescription
+            number
+            url
             closed
             createdAt
             updatedAt
+            fields(first: 100) {
+              nodes {
+                __typename
+                ${FIELD_DETAIL_SELECTION}
+              }
+            }
+            views(first: 50) {
+              nodes {
+                ${VIEW_NODE_SELECTION}
+              }
+            }
           }
         }
       }
@@ -339,12 +495,12 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       title: project.title,
       description: project.shortDescription || "",
       owner: this.owner,
-      number: parseInt(project.id.split("_").pop() || "0", 10),
-      url: `https://github.com/orgs/${this.owner}/projects/${parseInt(project.id.split("_").pop() || "0", 10)}`,
+      number: project.number,
+      url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
       visibility: "private",
-      views: [],
-      fields: [],
+      views: (project.views?.nodes ?? []).map(mapViewNode),
+      fields: mapListedFields(project.fields?.nodes ?? []),
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       closed: project.closed,
@@ -360,6 +516,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
               id
               title
               shortDescription
+              number
+              url
               closed
               createdAt
               updatedAt
@@ -380,8 +538,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       title: project.title,
       description: project.shortDescription || "",
       owner: this.owner,
-      number: parseInt(project.id.split("_").pop() || "0", 10),
-      url: `https://github.com/orgs/${this.owner}/projects/${parseInt(project.id.split("_").pop() || "0", 10)}`,
+      number: project.number,
+      url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
       visibility: "private",
       views: [],
@@ -401,6 +559,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
               id
               title
               shortDescription
+              number
+              url
               closed
               createdAt
               updatedAt
@@ -413,6 +573,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
               id
               title
               shortDescription
+              number
+              url
               closed
               createdAt
               updatedAt
@@ -435,8 +597,8 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
         title: project.title,
         description: project.shortDescription || "",
         owner: owner,
-        number: parseInt(project.id.split("_").pop() || "0", 10),
-        url: `https://github.com/${owner}/projects/${parseInt(project.id.split("_").pop() || "0", 10)}`,
+        number: project.number,
+        url: project.url,
         status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
         visibility: "private",
         views: [],
@@ -519,35 +681,16 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
     options: { name?: string; viewId?: string } = {}
   ): Promise<ProjectView[]> {
     const query = `
-      query($projectId: ID!) {
+      query($projectId: ID!, $after: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
-            views(first: 50) {
+            views(first: 50, after: $after) {
               nodes {
-                id
-                name
-                layout
-                filter
-                groupByFields(first: 10) {
-                  nodes {
-                    ${projectFieldUnionSelection()}
-                  }
-                }
-                sortByFields(first: 10) {
-                  nodes {
-                    direction
-                    field {
-                      ${projectFieldUnionSelection()}
-                    }
-                  }
-                }
-                configuration {
-                  visibleFields(first: 50) {
-                    nodes {
-                      ${projectFieldUnionSelection()}
-                    }
-                  }
-                }
+                ${VIEW_NODE_SELECTION}
+              }
+              pageInfo {
+                hasNextPage
+                endCursor
               }
             }
           }
@@ -557,39 +700,63 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
 
     interface ListViewsResponse {
       node: {
-        views: {
-          nodes: ProjectV2ViewNode[];
-        };
+        views?: ConnectionPage<ProjectV2ViewNode>;
       } | null;
     }
 
     try {
-      const response = await this.graphql<ListViewsResponse>(query, { projectId });
-      const views = response.node?.views?.nodes ?? [];
-      const selected = views.filter(
-        (view) =>
-          (options.name === undefined || view.name === options.name) &&
-          (options.viewId === undefined || view.id === options.viewId)
+      const views = await collectConnection(
+        async (after) => {
+          const response = await this.graphql<ListViewsResponse>(query, { projectId, after });
+          return response.node?.views;
+        },
+        this.logger,
+        `Views of project ${projectId}`
       );
-
-      return selected.map((view) => ({
-        id: view.id,
-        name: view.name,
-        layout: fromGraphQLViewLayout(view.layout),
-        fields: [],
-        sortBy: (view.sortByFields?.nodes ?? []).map((sort) => ({
-          field: sort.field.name,
-          direction: fromGraphQLOrderDirection(sort.direction),
-        })),
-        groupByFields: (view.groupByFields?.nodes ?? []).map((field) => field.name),
-        filter: view.filter ?? null,
-        visibleFields: (view.configuration?.visibleFields?.nodes ?? []).map((field) => field.name),
-        filters: [],
-      }));
+      return views
+        .filter(
+          (view) =>
+            (options.name === undefined || view.name === options.name) &&
+            (options.viewId === undefined || view.id === options.viewId)
+        )
+        .map(mapViewNode);
     } catch (error) {
       this.logger.error(`Failed to list views for project ${projectId}`, error);
       throw this.handleGraphQLError(error);
     }
+  }
+
+  /**
+   * Every custom field of a project (text, number, date, single/multi select
+   * with their options, iteration), read to the end of the connection.
+   *
+   * GitHub's built-in fields that the API cannot create or edit (Title,
+   * Assignees, Labels, ...) have no domain field type and are left out;
+   * Status is a single-select field and is included.
+   *
+   * @throws ResourceNotFoundError when the project does not exist
+   */
+  async listFields(projectId: ProjectId): Promise<CustomField[]> {
+    let projectFound = true;
+    let fields: ListedProjectField[];
+    try {
+      fields = await collectConnection(
+        async (after) => {
+          const response = await this.graphql<{
+            node?: { fields?: ConnectionPage<ListedProjectField> } | null;
+          }>(LIST_PROJECT_FIELDS_DETAIL_QUERY, { projectId, after });
+          if (!response.node) projectFound = false;
+          return response.node?.fields;
+        },
+        this.logger,
+        `Fields of project ${projectId}`
+      );
+    } catch (error) {
+      this.logger.error(`Failed to list fields for project ${projectId}`, error);
+      throw this.handleGraphQLError(error);
+    }
+    if (!projectFound) throw new ResourceNotFoundError(ResourceType.PROJECT, projectId);
+    return mapListedFields(fields);
   }
 
   async updateView(

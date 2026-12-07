@@ -102,10 +102,19 @@ export class IssueTriagingService {
     projectContext?: string;
   }): Promise<{ triaged: number; results: TriageResult[] }> {
     const results: TriageResult[] = [];
-    const issues = await this.projectService.issues.listIssues({
-      status: "open",
-      limit: params.onlyUntriaged ? 100 : 50,
+    // Scope to the project: only issues that are items of `projectId` are triaged.
+    const projectItems = await this.projectService.linking.listProjectItems({
+      projectId: params.projectId,
+      limit: 200,
     });
+    const projectIssueIds = new Set(
+      projectItems.filter((item) => item.contentId).map((item) => item.contentId)
+    );
+    const openIssues = await this.projectService.issues.listIssues({
+      status: "open",
+      limit: 1000,
+    });
+    const issues = openIssues.filter((issue) => projectIssueIds.has(issue.id));
 
     const candidates = params.onlyUntriaged
       ? issues.filter((issue) => !issue.labels.includes("triaged"))
@@ -150,17 +159,22 @@ export class IssueTriagingService {
           }
         }
 
-        // Mark as triaged so re-runs skip this issue
-        const labelsWithTriaged = [...new Set([...issue.labels, "triaged"])];
-        await this.projectService.issues
-          .updateIssue(issue.id, { labels: labelsWithTriaged })
-          .catch((err) => {
-            this.logger.warn(`Could not add 'triaged' label to issue #${issue.number}`, err);
-          });
-
-        // Post audit comment only when actions were applied
+        // Writes (the `triaged` marker and the audit comment) happen only
+        // when the caller asked to apply; a plain triage is read-only.
         if (params.autoApply) {
           const appliedActions = triageResult.actions.filter((a) => a.applied);
+          // Label actions applied above changed the issue's labels; keep them
+          // when adding the marker instead of overwriting with the stale list.
+          const appliedLabels = appliedActions
+            .filter((a) => a.type === "label")
+            .map((a) => a.value);
+          const labelsWithTriaged = [...new Set([...issue.labels, ...appliedLabels, "triaged"])];
+          await this.projectService.issues
+            .updateIssue(issue.id, { labels: labelsWithTriaged })
+            .catch((err) => {
+              this.logger.warn(`Could not add 'triaged' label to issue #${issue.number}`, err);
+            });
+
           const actionSummary =
             appliedActions.length > 0
               ? `\n\n**Actions applied:**\n${appliedActions.map((a) => `- ${a.type}: ${a.value}`).join("\n")}`

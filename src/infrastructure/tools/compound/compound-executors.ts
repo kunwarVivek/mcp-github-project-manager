@@ -30,21 +30,24 @@ import { createGitHubFactory } from "../tool-factory";
 
 const logger = Logger.getInstance();
 
-import {
-  AGENT_FIELDS,
-  type BudgetStatus,
-  DEFAULT_HEARTBEAT_TIMEOUT_MINUTES,
-} from "../../../domain/agent-orchestration-types";
-import { type TaskComplexity, type TaskPriority, TaskStatus } from "../../../domain/ai-task-types";
+import { AGENT_FIELDS, type BudgetStatus } from "../../../domain/agent-orchestration-types";
+import { AgentAssignmentService } from "../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../services/agent/AgentContextService";
 import { AgentHeartbeatResolver } from "../../../services/agent/AgentHeartbeatResolver";
+import { AgentRegistryCleanupService } from "../../../services/agent/AgentRegistryCleanupService";
+import { isAgentStale, staleThresholdMs } from "../../../services/agent/AgentStaleness";
+import {
+  type ConvergeEffects,
+  ProjectConvergenceService,
+} from "../../../services/agent/ProjectConvergenceService";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 // Services for server-bound handler replication (enrich/triage/events)
 import { AIServiceFactory } from "../../../services/ai/AIServiceFactory";
 import { IssueEnrichmentService } from "../../../services/IssueEnrichmentService";
 import { IssueTriagingService } from "../../../services/IssueTriagingService";
 import { RoadmapPlanningService } from "../../../services/RoadmapPlanningService";
+import { TaskMaterializationService } from "../../../services/TaskMaterializationService";
 // PM coordination services
 import { AgentNotFoundError, type AgentStore } from "../../agent/AgentStore";
 import { ItemHeartbeatStore } from "../../agent/ItemHeartbeatStore";
@@ -349,6 +352,8 @@ const getTriagingService = memoOnPMS(
   (pms) => new IssueTriagingService(AIServiceFactory.getInstance(), pms)
 );
 
+const getMaterializationService = memoOnPMS((pms) => new TaskMaterializationService(pms));
+
 let _eventSubMgr: EventSubscriptionManager | null = null;
 function getEventSubscriptionManager(): EventSubscriptionManager {
   if (!_eventSubMgr) {
@@ -569,6 +574,7 @@ async function dispatchManageProject(
         await svc.projects.createProject({
           title: req(rest.title, "title"),
           shortDescription: rest.shortDescription ?? rest.description,
+          owner: rest.owner,
           visibility: rest.visibility,
         })
       );
@@ -825,18 +831,22 @@ async function dispatchManageIssues(
           type: rest.type,
         })
       );
-    case "list":
-      return toPlain(
-        await svc.issues.listIssues({
-          status: rest.status,
-          milestone: rest.milestone,
-          labels: rest.labels,
-          assignee: rest.assignee,
-          sort: rest.sort,
-          direction: rest.direction,
-          limit: rest.limit,
-        })
-      );
+    case "list": {
+      const page = await svc.issues.listIssuesPage({
+        status: rest.status,
+        milestone: rest.milestone,
+        labels: rest.labels,
+        assignee: rest.assignee,
+        sort: rest.sort,
+        direction: rest.direction,
+        limit: rest.limit,
+      });
+      return toPlain({
+        items: page.issues,
+        totalCount: page.totalCount,
+        truncated: page.truncated,
+      });
+    }
     case "get":
       return toPlain(await svc.issues.getIssue(req(rest.issueId, "issueId")));
     case "update":
@@ -1109,6 +1119,10 @@ async function dispatchManageSprints(
   const svc = getPMS();
   const req = <T>(value: T | undefined | null, field: string): T =>
     need(value, field, "manage_sprints", action);
+  const projectId = req(
+    rest.projectId,
+    "projectId (sprints are iterations of a specific GitHub project)"
+  );
 
   switch (action) {
     case "create":
@@ -1119,10 +1133,7 @@ async function dispatchManageSprints(
           startDate: req(rest.startDate, "startDate"),
           endDate: req(rest.endDate, "endDate"),
           issueIds: rest.issueIds,
-          projectId: req(
-            rest.projectId,
-            "projectId (sprints are iteration fields on a specific GitHub project)"
-          ),
+          projectId,
         })
       );
     case "update": {
@@ -1138,6 +1149,7 @@ async function dispatchManageSprints(
           endDate: rest.endDate,
           status: rest.status,
           issues: rest.issueIds,
+          projectId,
         })
       );
     }
@@ -1148,13 +1160,14 @@ async function dispatchManageSprints(
           `manage_sprints delete removes sprint ${sprintId} from its project and clears it from every assigned item; this cannot be undone. Pass confirm: true to proceed.`
         );
       }
-      return toPlain(await svc.sprints.deleteSprint({ sprintId }));
+      return toPlain(await svc.sprints.deleteSprint({ sprintId, projectId }));
     }
     case "add_issues":
       return toPlain(
         await svc.sprints.addIssuesToSprint({
           sprintId: req(rest.sprintId, "sprintId"),
           issueIds: req(rest.issueIds, "issueIds"),
+          projectId,
         })
       );
     case "remove_issues":
@@ -1162,6 +1175,7 @@ async function dispatchManageSprints(
         await svc.sprints.removeIssuesFromSprint({
           sprintId: req(rest.sprintId, "sprintId"),
           issueIds: req(rest.issueIds, "issueIds"),
+          projectId,
         })
       );
     case "plan": {
@@ -1181,18 +1195,20 @@ async function dispatchManageSprints(
             issues: [],
           },
           issueIds: issueNumbers,
+          projectId,
         })
       );
     }
     case "list":
-      return toPlain(await svc.sprints.listSprints(rest.status ?? "all"));
+      return toPlain(await svc.sprints.listSprints(rest.status ?? "all", projectId));
     case "get_current":
-      return toPlain(await svc.sprints.getCurrentSprint(rest.includeIssues ?? true));
+      return toPlain(await svc.sprints.getCurrentSprint(rest.includeIssues ?? true, projectId));
     case "get_metrics":
       return toPlain(
         await svc.sprints.getSprintMetrics(
           req(rest.sprintId, "sprintId"),
-          rest.includeIssues ?? false
+          rest.includeIssues ?? false,
+          projectId
         )
       );
 
@@ -1404,385 +1420,10 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
     case "create_traceability_matrix":
       return route(executeCreateTraceabilityMatrix, rest);
     case "materialize_tasks":
-      return executeMaterializeTasks(rest);
+      return getMaterializationService().materialize(rest);
     default:
       unknownAction("ai_generate", action);
   }
-}
-
-/**
- * Plan and materialize generated tasks as a structured GitHub project hierarchy.
- *
- * This is the PM's core planning action — the missing bridge between
- * "parse_prd → in-memory tasks" and "agent checkout_task → claims an issue."
- *
- * 1. Analyzes task dependencies via DependencyGraph → bottom-up execution order
- * 2. Groups into phases (milestones) by dependency depth — foundations first
- * 3. Creates sprints within each phase (real GitHub iterations)
- * 4. Creates issues with progressive context + validation criteria
- * 5. Adds issues to the project so agents can claim them via checkout_task
- *
- * Each issue body carries:
- * - Progressive context: only the PRD sections relevant to THAT task
- * - Concrete deliverable: the specific task to achieve
- * - Validation criteria: how the agent proves it's done
- * - Dependencies: which prior tasks must complete first
- */
-async function executeMaterializeTasks(args: {
-  tasks?: Array<{
-    id?: string;
-    title: string;
-    description: string;
-    complexity?: number;
-    estimatedHours?: number;
-    priority?: string;
-    dependencies?: Array<{ id: string; type?: string; description?: string }>;
-    acceptanceCriteria?: Array<{ id?: string; description: string; completed?: boolean }>;
-    tags?: string[];
-  }>;
-  projectId?: string;
-  labelPrefix?: string;
-  addToProject?: boolean;
-  prdContent?: string;
-}): Promise<unknown> {
-  const { tasks, projectId, labelPrefix = "ai-generated", prdContent } = args;
-
-  if (!tasks || tasks.length === 0) {
-    return { created: 0, milestones: [], sprints: [], issues: [], message: "No tasks provided" };
-  }
-  if (!projectId) {
-    return {
-      created: 0,
-      message: "projectId is required — agents can only claim issues inside a project",
-    };
-  }
-
-  const svc = getPMS();
-
-  // ── 1. Build dependency graph and analyze bottom-up order ─────
-  const { DependencyGraph } = await import("../../../analysis/DependencyGraph");
-  const graph = new DependencyGraph();
-  const taskMap = new Map<string, (typeof tasks)[0]>();
-
-  for (let i = 0; i < tasks.length; i++) {
-    const task = tasks[i];
-    const taskId = task.id || `task-${i}`;
-    taskMap.set(taskId, task);
-
-    graph.addTask({
-      id: taskId,
-      title: task.title,
-      description: task.description,
-      complexity: (task.complexity || 5) as TaskComplexity,
-      estimatedHours: task.estimatedHours || 8,
-      priority: (task.priority || "medium") as TaskPriority,
-      status: TaskStatus.PENDING,
-      dependencies: (task.dependencies || []).map((d) => ({
-        id: d.id,
-        type: (d.type || "blocks") as "blocks" | "depends_on" | "related_to",
-        description: d.description,
-      })),
-      acceptanceCriteria: (task.acceptanceCriteria || []).map((ac) => ({
-        id: ac.id || `ac-${Math.random().toString(36).slice(2, 6)}`,
-        description: ac.description,
-        completed: ac.completed ?? false,
-      })),
-      tags: task.tags || [],
-      aiGenerated: true,
-      subtasks: [],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-  }
-  const errors: Array<{ title: string; error: string }> = [];
-  // Rely on caller's explicit dependencies — detectImplicitDependencies()
-  // does all-pairs keyword scan that creates bidirectional edges (A→B AND B→A)
-  // for keyword-overlapping tasks, producing cycles that break topsort and
-  // collapse parallelGroups to []. Don't call it.
-  const analysis = graph.analyze();
-
-  // parallelGroups = bottom-up layers: [roots (no deps), ..., leaves]
-  let phases: string[][];
-  if (analysis.cycles.length > 0) {
-    // Cycles detected — surface them instead of silently collapsing
-    // Fall back to execution order chunked by dependency depth
-    const allIds = Array.from(taskMap.keys());
-    phases = [allIds]; // Last resort: single phase
-    errors.push({
-      title: "Dependency analysis",
-      error: `Circular dependencies detected: ${analysis.cycles.map((c) => c.join("→")).join("; ")}. All tasks placed in a single phase.`,
-    });
-  } else if (analysis.parallelGroups.length > 0) {
-    phases = analysis.parallelGroups;
-  } else {
-    phases = [Array.from(taskMap.keys())];
-  }
-
-  // ── 2. Extract PRD sections for progressive disclosure ────────
-  const prdSections = prdContent ? extractPRDSections(prdContent) : null;
-
-  const phaseNames = [
-    "Foundation",
-    "Core Implementation",
-    "Integration",
-    "Polish & Testing",
-    "Delivery",
-  ];
-  const createdMilestones: Array<{ id: string; number: number; title: string; phase: number }> = [];
-  const createdSprints: Array<{ id: string; title: string; phase: number }> = [];
-  const createdIssues: Array<{
-    id: string;
-    number: number;
-    title: string;
-    phase: number;
-    milestone: string;
-  }> = [];
-
-  // ── 3. Create milestones, sprints, and issues per phase ───────
-  for (let phaseIdx = 0; phaseIdx < phases.length; phaseIdx++) {
-    const phaseTaskIds = phases[phaseIdx];
-    const phaseName = phaseNames[phaseIdx] || `Phase ${phaseIdx + 1}`;
-    const sprintStart = new Date(Date.now() + phaseIdx * 14 * 24 * 60 * 60 * 1000);
-    const sprintEnd = new Date(sprintStart.getTime() + 14 * 24 * 60 * 60 * 1000);
-
-    // Create milestone for this phase
-    let milestoneNodeId: string | undefined;
-    try {
-      const milestone = await svc.milestones.createMilestone({
-        title: `${phaseName} — ${labelPrefix}-${Date.now().toString(36).slice(-4)}`,
-        description: `Phase ${phaseIdx + 1}/${phases.length}: ${phaseTaskIds.length} task(s). ${phaseIdx > 0 ? "Requires prior phase completion." : "No dependencies — start here."}`,
-        dueDate: sprintEnd.toISOString(),
-      });
-      milestoneNodeId = milestone.id; // GraphQL createIssue needs node ID, not number
-      createdMilestones.push({
-        id: milestone.id,
-        number: milestone.number,
-        title: milestone.title,
-        phase: phaseIdx,
-      });
-    } catch (e) {
-      errors.push({
-        title: `Milestone: ${phaseName}`,
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
-
-    // Create sprint (real GitHub iteration) for this phase
-    let sprintId: string | undefined;
-    try {
-      const sprint = await svc.sprints.createSprint({
-        title: `${phaseName} Sprint`,
-        description: `Sprint for ${phaseName} phase`,
-        startDate: sprintStart.toISOString(),
-        endDate: sprintEnd.toISOString(),
-        issueIds: [],
-        projectId,
-      });
-      sprintId = sprint.id;
-      createdSprints.push({ id: sprint.id, title: sprint.title, phase: phaseIdx });
-    } catch (e) {
-      errors.push({
-        title: `Sprint: ${phaseName}`,
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
-
-    // Create issues for each task in this phase
-    for (const taskId of phaseTaskIds) {
-      const task = taskMap.get(taskId);
-      if (!task) continue;
-
-      try {
-        // ── Build progressive-disclosure issue body ──────────
-        const deps = (task.dependencies || []).map((d) => {
-          const depTask = taskMap.get(d.id);
-          return depTask
-            ? `- [ ] **${depTask.title}** must be complete (${d.type || "blocks"})`
-            : `- [ ] ${d.id} (${d.type || "dependency"})`;
-        });
-
-        // Progressive context: extract only PRD sections relevant to this task
-        const relevantContext = prdSections
-          ? findRelevantPRDSections(task.title, task.description, task.tags || [], prdSections)
-          : null;
-
-        // Validation criteria from task's acceptance criteria or generated defaults
-        const validationCriteria =
-          task.acceptanceCriteria && task.acceptanceCriteria.length > 0
-            ? task.acceptanceCriteria.map((ac) => `- [ ] ${ac.description}`)
-            : [
-                `- [ ] Implementation matches the task description`,
-                `- [ ] Unit/integration tests cover the changed functionality`,
-                `- [ ] No regressions — existing tests pass`,
-                `- [ ] Code reviewed and approved`,
-              ];
-
-        const issueBody = [
-          `## Deliverable`,
-          ``,
-          task.description,
-          ``,
-          `## Implementation Context`,
-          ``,
-          `| Property | Value |`,
-          `|----------|-------|`,
-          `| **Phase** | ${phaseName} (${phaseIdx + 1}/${phases.length}) |`,
-          `| **Complexity** | ${task.complexity || 5}/10 |`,
-          `| **Estimated hours** | ${task.estimatedHours || "TBD"} |`,
-          `| **Priority** | ${task.priority || "medium"} |`,
-          deps.length > 0
-            ? [``, `## Dependencies (must complete first)`, ``, ...deps].join("\n")
-            : "",
-          relevantContext
-            ? [
-                ``,
-                `## Relevant PRD Context`,
-                ``,
-                `<details><summary>Click to expand relevant requirements</summary>`,
-                ``,
-                relevantContext,
-                ``,
-                `</details>`,
-              ].join("\n")
-            : "",
-          ``,
-          `## Validation Criteria`,
-          ``,
-          ...validationCriteria,
-          ``,
-          `---`,
-          `*Auto-generated by PM planning — ${labelPrefix}*`,
-        ]
-          .filter((line) => line !== undefined)
-          .join("\n");
-
-        const labels: string[] = [labelPrefix, `phase:${phaseIdx + 1}`];
-        if (task.priority) labels.push(`priority:${task.priority}`);
-        if (task.tags) labels.push(...task.tags.slice(0, 3));
-
-        const issue = await svc.issues.createIssue({
-          title: task.title,
-          description: issueBody,
-          labels,
-          priority: task.priority,
-          milestoneId: milestoneNodeId,
-        });
-
-        // Add to project so agents can claim via checkoutTask
-        try {
-          await svc.linking.addProjectItem({
-            projectId,
-            contentId: issue.id,
-            contentType: "issue",
-          });
-        } catch (addErr) {
-          errors.push({
-            title: task.title,
-            error: `Issue #${issue.number} created but project-add failed: ${addErr instanceof Error ? addErr.message : String(addErr)}`,
-          });
-        }
-
-        createdIssues.push({
-          id: issue.id,
-          number: issue.number,
-          title: issue.title,
-          phase: phaseIdx,
-          milestone: phaseName,
-        });
-      } catch (createErr) {
-        errors.push({
-          title: task.title,
-          error: createErr instanceof Error ? createErr.message : String(createErr),
-        });
-      }
-    }
-
-    // Assign this phase's issues to the sprint
-    const phaseIssueIds = createdIssues.filter((i) => i.phase === phaseIdx).map((i) => i.id);
-    if (sprintId && phaseIssueIds.length > 0) {
-      try {
-        await svc.sprints.addIssuesToSprint({
-          sprintId,
-          issueIds: phaseIssueIds,
-        });
-      } catch (sprintErr) {
-        errors.push({
-          title: `Sprint assignment: ${phaseName}`,
-          error: sprintErr instanceof Error ? sprintErr.message : String(sprintErr),
-        });
-      }
-    }
-  }
-
-  return {
-    summary: `Created ${createdMilestones.length} milestones, ${createdSprints.length} sprints, and ${createdIssues.length} issues across ${phases.length} phases`,
-    phases: phases.length,
-    executionOrder: analysis.executionOrder,
-    criticalPath: analysis.criticalPath,
-    milestones: createdMilestones,
-    sprints: createdSprints,
-    issues: createdIssues,
-    errors: errors.length > 0 ? errors : undefined,
-    projectId,
-  };
-}
-
-// ── Progressive disclosure helpers ──────────────────────────────
-
-/** Split a PRD into titled sections for targeted extraction. */
-function extractPRDSections(prd: string): Map<string, string> {
-  const sections = new Map<string, string>();
-  const headingRegex = /^#{1,3}\s+(.+)$/gm;
-  let lastHeading = "Overview";
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = headingRegex.exec(prd);
-
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      sections.set(lastHeading, prd.slice(lastIndex, match.index).trim());
-    }
-    lastHeading = match[1].trim();
-    lastIndex = match.index + match[0].length;
-    match = headingRegex.exec(prd);
-  }
-  if (lastIndex < prd.length) {
-    sections.set(lastHeading, prd.slice(lastIndex).trim());
-  }
-  return sections;
-}
-
-/** Find PRD sections relevant to a specific task via keyword overlap. */
-function findRelevantPRDSections(
-  title: string,
-  description: string,
-  tags: string[],
-  sections: Map<string, string>
-): string {
-  const taskWords = new Set(
-    `${title} ${description} ${tags.join(" ")}`
-      .toLowerCase()
-      .split(/\W+/)
-      .filter((w) => w.length > 3)
-  );
-
-  const scored: Array<[string, string, number]> = [];
-  for (const [heading, content] of sections) {
-    const sectionWords = `${heading} ${content}`.toLowerCase().split(/\W+/);
-    const overlap = sectionWords.filter((w) => taskWords.has(w)).length;
-    if (overlap > 0) {
-      scored.push([heading, content, overlap]);
-    }
-  }
-
-  scored.sort((a, b) => b[2] - a[2]);
-  // Return top 3 most relevant sections, truncated
-  return scored
-    .slice(0, 3)
-    .map(
-      ([heading, content]) =>
-        `### ${heading}\n${content.slice(0, 500)}${content.length > 500 ? "..." : ""}`
-    )
-    .join("\n\n");
 }
 
 // ============================================================================
@@ -1805,6 +1446,13 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
 
     // ── Server-bound replications ────────────────────────────────
     case "enrich_issue": {
+      // Validate before the model call so a bad issueNumber never wastes tokens.
+      if (
+        rest.autoApply &&
+        (!Number.isInteger(rest.issueNumber) || (rest.issueNumber as number) <= 0)
+      ) {
+        throw new Error("enrich_issue with autoApply requires issueNumber (positive integer)");
+      }
       const svc = getEnrichmentService();
       const enrichment = await svc.enrichIssue({
         projectId: rest.projectId as string,
@@ -1813,15 +1461,15 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
         issueDescription: rest.issueDescription,
         projectContext: rest.projectContext,
       });
-      if (rest.autoApply) {
-        await svc.applyEnrichment({
-          projectId: rest.projectId as string,
-          issueNumber: rest.issueNumber as number,
-          enrichment,
-          applyLabels: true,
-        });
-      }
-      return { success: true, enrichment };
+      const applied = rest.autoApply
+        ? await svc.applyEnrichment({
+            projectId: rest.projectId as string,
+            issueNumber: rest.issueNumber as number,
+            enrichment,
+            applyLabels: true,
+          })
+        : undefined;
+      return { success: true, enrichment, applied };
     }
 
     case "enrich_bulk": {
@@ -2035,6 +1683,11 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
       const config = factory.getConfig();
       const octokit = factory.getOctokit();
       const wpStore = new WorkProductStore(factory);
+      const checkout = new TaskCheckoutService(
+        factory,
+        getSharedAgentStore(),
+        new AgentContextService(factory)
+      );
       const issueNumber = parseInt(args.taskId, 10);
       if (Number.isNaN(issueNumber)) return { error: "Invalid taskId" };
 
@@ -2061,17 +1714,8 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
         const latestParentWP =
           parentProducts.length > 0 ? parentProducts[parentProducts.length - 1] : null;
 
-        // Get rejection feedback from parent's comments
-        const { data: comments } = await octokit.rest.issues.listComments({
-          owner: config.owner,
-          repo: config.repo,
-          issue_number: parentNumber,
-          per_page: 20,
-        });
-        const rejectionComment = comments
-          .reverse()
-          .find((c) => c.body?.includes("## Agent Work Rejected"));
-        const rejectionFeedback = rejectionComment?.body || null;
+        // Newest rejection feedback recorded on the parent (all comment pages)
+        const rejectionFeedback = (await checkout.getReworkFeedback(parentNumber))?.body ?? null;
 
         parentContext = {
           issueNumber: parentNumber,
@@ -2114,6 +1758,8 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
         acceptanceCriteria: criteria,
         isSubtask: !!parentContext,
         parentContext,
+        // Newest rejection feedback on this task's own issue (rework context).
+        reworkFeedback: (await checkout.getReworkFeedback(issueNumber)) ?? null,
       };
     }
   }
@@ -2177,8 +1823,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
       const budgetService = new AgentBudgetService(store);
       const agents = await store.listAgents();
       const now = Date.now();
-      const staleThreshold =
-        (args.staleAfterMinutes || DEFAULT_HEARTBEAT_TIMEOUT_MINUTES) * 60 * 1000;
+      const staleThreshold = staleThresholdMs(args.staleAfterMinutes);
       // Working agents beat onto their claimed item, idle ones into the registry.
       const heartbeats = await new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)).resolve(
         agents
@@ -2188,7 +1833,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
         agents.map(async (agent) => {
           const latestHeartbeat = heartbeats.get(agent.id)?.lastHeartbeat;
           const lastHb = latestHeartbeat ? new Date(latestHeartbeat).getTime() : 0;
-          const isStale = agent.status === "working" && now - lastHb > staleThreshold;
+          const isStale = isAgentStale(agent, now, staleThreshold, latestHeartbeat);
           const isBlocked = agent.status === "blocked";
           let budget: BudgetStatus | undefined;
           try {
@@ -2232,201 +1877,44 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "rebalance_workload": {
-      // Reclaim tasks held by stale agents, then immediately redistribute
-      // available project work through the same capability/budget-aware seam
-      // used by smart_assign.
       const factory = createGitHubFactory();
       const store = getSharedAgentStore();
-      const contextService = new AgentContextService(factory);
-      const service = new TaskCheckoutService(factory, store, contextService);
+      const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
+      const projectId = args.projectId;
+      if (!projectId) return { success: false, message: "projectId is required" };
+      return new AgentAssignmentService(
+        factory,
+        store,
+        new AgentBudgetService(store),
+        checkout
+      ).rebalance({
+        projectId,
+        staleAfterMinutes: args.staleAfterMinutes,
+        agentIds: args.agentIds,
+        roleFilter: args.roleFilter,
+        maxAssignments: args.maxAssignments,
+        dryRun: args.dryRun,
+      });
+    }
 
-      const reclaimResult = await service.reclaimStaleTasks(args.staleAfterMinutes);
-      const assignResult = (await executeAgentManage({
-        action: "smart_assign",
+    case "smart_assign": {
+      const factory = createGitHubFactory();
+      const store = getSharedAgentStore();
+      const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
+      if (!args.projectId) return { success: false, message: "projectId is required" };
+      return new AgentAssignmentService(
+        factory,
+        store,
+        new AgentBudgetService(store),
+        checkout
+      ).smartAssign({
         projectId: args.projectId,
         agentIds: args.agentIds,
         roleFilter: args.roleFilter,
         maxAssignments: args.maxAssignments,
-      } as AgentManageArgs)) as {
-        success: boolean;
-        totalAssigned: number;
-        totalIdleAgents: number;
-        totalOpenIssues: number;
-        assignments: Array<unknown>;
-        message?: string;
-      };
-
-      return {
-        success: reclaimResult.reclaimed > 0 || assignResult.success,
-        reclaimed: reclaimResult.reclaimed,
-        reclaimedTasks: reclaimResult.details,
-        assigned: assignResult.totalAssigned ?? 0,
-        assignments: assignResult.assignments ?? [],
-        totalIdleAgents: assignResult.totalIdleAgents ?? 0,
-        totalOpenIssues: assignResult.totalOpenIssues ?? 0,
-        message: `Reclaimed ${reclaimResult.reclaimed} stale task(s); assigned ${assignResult.totalAssigned ?? 0} task(s).${assignResult.message ? ` ${assignResult.message}` : ""}`,
-      };
-    }
-
-    case "smart_assign": {
-      // Capability-matched, budget-aware task assignment
-      // PM specifies a projectId; the system finds the best agent for each unassigned issue
-      const factory = createGitHubFactory();
-      const store = getSharedAgentStore();
-      const budgetService = new AgentBudgetService(store);
-      const contextService = new AgentContextService(factory);
-      const checkoutService = new TaskCheckoutService(factory, store, contextService);
-      const projectId = args.projectId;
-
-      if (!projectId) return { success: false, message: "projectId is required" };
-
-      // 1. Get all agents, filtering to eligible ones only
-      const agents = await store.listAgents();
-      const agentIdFilter = args.agentIds;
-      const roleFilter = args.roleFilter;
-      const staleMs = 60 * 60 * 1000; // 1 hour
-      const now = Date.now();
-
-      const eligibleAgents = agents.filter((a) => {
-        if (a.status !== "idle") return false;
-        if (agentIdFilter && !agentIdFilter.includes(a.id)) return false;
-        if (roleFilter && a.role !== roleFilter) return false;
-        // Skip stale agents — no heartbeat in last hour means they're likely dead
-        if (a.lastHeartbeat) {
-          const hbAge = now - new Date(a.lastHeartbeat).getTime();
-          if (hbAge > staleMs) return false;
-        } else {
-          // Never heartbeated — only include if registered in the last hour
-          const regAge = now - new Date(a.registeredAt).getTime();
-          if (regAge > staleMs) return false;
-        }
-        return true;
+        staleAfterMinutes: args.staleAfterMinutes,
+        dryRun: args.dryRun,
       });
-      if (eligibleAgents.length === 0)
-        return {
-          success: false,
-          message: "No eligible idle agents (check agentIds, roleFilter, or agent freshness)",
-          assignments: [],
-        };
-
-      // 2. Get open issues that belong to THIS project (not all repo issues)
-      const projectItemsResp = await factory.graphql<{
-        node: {
-          items: {
-            nodes: Array<{
-              content: {
-                number: number;
-                title: string;
-                state: string;
-                labels: { nodes: Array<{ name: string }> };
-              } | null;
-            }>;
-          };
-        } | null;
-      }>(
-        `query($id: ID!) { node(id: $id) { ... on ProjectV2 { items(first: 100) { nodes { content { ... on Issue { number title state labels(first: 10) { nodes { name } } } } } } } } }`,
-        { id: projectId }
-      );
-      const openIssues = (projectItemsResp.node?.items?.nodes || [])
-        .map((n) => n.content)
-        .filter((c): c is NonNullable<typeof c> => c !== null && c.state === "OPEN");
-
-      // 3. For each idle agent, find the best matching unassigned issue
-      const assignments: Array<{
-        agentId: string;
-        agentName: string;
-        issueNumber: number;
-        issueTitle: string;
-        matchScore: number;
-        reason: string;
-      }> = [];
-      const assignedIssues = new Set<number>();
-      const maxAssignments = args.maxAssignments || eligibleAgents.length;
-
-      for (const agent of eligibleAgents) {
-        if (assignments.length >= maxAssignments) break;
-
-        // Check budget
-        let budget: BudgetStatus | undefined;
-        try {
-          budget = await budgetService.getBudgetStatus(agent.id);
-        } catch {}
-        if (budget?.isExhausted) continue;
-
-        // Score each open issue against this agent's capabilities
-        let bestIssue: (typeof openIssues)[number] | null = null;
-        let bestScore = -1;
-        let bestReason = "";
-
-        for (const issue of openIssues) {
-          if (assignedIssues.has(issue.number)) continue;
-          // Skip issues already assigned (have agent comments)
-
-          const labels = issue.labels.nodes.map((l) => l.name);
-
-          // Score: capability overlap with issue labels/title
-          let score = 0;
-          const matchReasons: string[] = [];
-
-          for (const cap of agent.capabilities) {
-            const capLower = cap.toLowerCase();
-            if (labels.some((l) => l.toLowerCase().includes(capLower))) {
-              score += 3;
-              matchReasons.push(`label:${cap}`);
-            }
-            if (issue.title.toLowerCase().includes(capLower)) {
-              score += 2;
-              matchReasons.push(`title:${cap}`);
-            }
-          }
-
-          // Role match bonus
-          if (agent.role === "engineer" && !labels.includes("review")) score += 1;
-          if (agent.role === "reviewer" && labels.includes("review")) score += 3;
-          if (agent.role === "qa" && (labels.includes("testing") || labels.includes("qa")))
-            score += 3;
-
-          // Budget-aware: prefer cheaper tasks for low-budget agents
-          if (budget && budget.usagePercent > 70) score -= 1;
-
-          if (score > bestScore) {
-            bestScore = score;
-            bestIssue = issue;
-            bestReason = matchReasons.length > 0 ? matchReasons.join(", ") : "general assignment";
-          }
-        }
-
-        if (bestIssue && bestScore > 0) {
-          // Attempt assignment
-          try {
-            const result = await checkoutService.checkoutTask(agent.id, {
-              projectId,
-              issueNumber: bestIssue.number,
-            });
-            if (result.success) {
-              assignments.push({
-                agentId: agent.id,
-                agentName: agent.name,
-                issueNumber: bestIssue.number,
-                issueTitle: bestIssue.title,
-                matchScore: bestScore,
-                reason: bestReason,
-              });
-              assignedIssues.add(bestIssue.number);
-            }
-          } catch {
-            /* assignment failed, skip */
-          }
-        }
-      }
-
-      return {
-        success: assignments.length > 0,
-        totalAssigned: assignments.length,
-        totalIdleAgents: eligibleAgents.length,
-        totalOpenIssues: openIssues.length,
-        assignments,
-      };
     }
 
     case "decompose_task": {
@@ -2530,314 +2018,108 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
 
     case "converge_project": {
       // PM drives the project toward completion in one iteration:
-      // For each open issue: validate → approve/reject → decompose rejected → assign unassigned
+      // for each open issue: validate -> approve/reject -> decompose rejected.
       const factory = createGitHubFactory();
       const config = factory.getConfig();
       const octokit = factory.getOctokit();
-      const wpStore = new WorkProductStore(factory);
       const store = getSharedAgentStore();
-      const contextService = new AgentContextService(factory);
-      const checkoutService = new TaskCheckoutService(factory, store, contextService);
+      const checkoutService = new TaskCheckoutService(
+        factory,
+        store,
+        new AgentContextService(factory)
+      );
       const projectId = args.projectId;
       const reviewerId = args.reviewerId;
 
       if (!projectId) return { success: false, message: "projectId is required" };
 
-      const report = {
-        approved: [] as Array<{ issue: number; title: string }>,
-        rejected: [] as Array<{ issue: number; title: string; findings: string[] }>,
-        decomposed: [] as Array<{ parent: number; subtasks: number[] }>,
-        assigned: [] as Array<{ issue: number; agent: string }>,
-        unchanged: [] as Array<{ issue: number; title: string; reason: string }>,
-      };
-
-      // 1. Get open issues that belong to THIS project (not all repo issues)
-      const projectItemsResp = await factory.graphql<{
-        node: {
-          items: {
-            nodes: Array<{
-              content: {
-                number: number;
-                title: string;
-                state: string;
-                body: string;
-                labels: { nodes: Array<{ name: string }> };
-              } | null;
-            }>;
-          };
-        } | null;
-      }>(
-        `query($id: ID!) { node(id: $id) { ... on ProjectV2 { items(first: 100) { nodes { content { ... on Issue { number title state body labels(first: 10) { nodes { name } } } } } } } } }`,
-        { id: projectId }
-      );
-      const openIssues = (projectItemsResp.node?.items?.nodes || [])
-        .map((n) => n.content)
-        .filter((c): c is NonNullable<typeof c> => c !== null && c.state === "OPEN");
-
-      for (const issue of openIssues) {
-        // Check if issue has a work product
-        const products = await wpStore.listForIssue(issue.number);
-        if (products.length === 0) {
-          report.unchanged.push({
-            issue: issue.number,
-            title: issue.title,
-            reason: "No work product yet",
-          });
-          continue;
-        }
-
-        const latest = products[products.length - 1];
-
-        // Validate the work product
-        const findings: string[] = [];
-        if (latest.filesChanged.length === 0) findings.push("No files changed");
-        if (!latest.testResults) findings.push("No test results");
-        else {
-          if (latest.testResults.passed === 0) findings.push("Zero tests passing");
-          if (latest.testResults.failed > 0)
-            findings.push(`${latest.testResults.failed} test(s) failing`);
-        }
-
-        if (findings.length === 0) {
-          await settleConvergedTask({
-            factory,
-            store,
-            checkoutService,
-            reviewerId,
-            issueNumber: issue.number,
-            approved: true,
-            summary: "Auto-approved by convergence loop: all validation checks passed.",
-            fallback: async () => {
-              await octokit.rest.issues
-                .createComment({
+      const effects: ConvergeEffects = {
+        settle: async (issue, outcome) => {
+          const base = { factory, store, checkoutService, reviewerId, issueNumber: issue.number };
+          if (outcome.approved) {
+            await settleConvergedTask({
+              ...base,
+              approved: true,
+              summary: outcome.summary,
+              // No .catch: a failed comment/close must reach the report as an error.
+              fallback: async () => {
+                await octokit.rest.issues.createComment({
                   owner: config.owner,
                   repo: config.repo,
                   issue_number: issue.number,
                   body: `## Auto-Approved by Convergence Loop\n\nAll validation checks passed.\n**Approved at:** ${new Date().toISOString()}`,
-                })
-                .catch((err) => {
-                  logger.warn(
-                    `converge: failed to comment approval on issue #${issue.number}`,
-                    err
-                  );
                 });
-              await octokit.rest.issues
-                .update({
+                await octokit.rest.issues.update({
                   owner: config.owner,
                   repo: config.repo,
                   issue_number: issue.number,
                   state: "closed",
-                })
-                .catch((err) => {
-                  logger.warn(`converge: failed to close issue #${issue.number}`, err);
                 });
-            },
-          });
-          report.approved.push({ issue: issue.number, title: issue.title });
-        } else {
-          await settleConvergedTask({
-            factory,
-            store,
-            checkoutService,
-            reviewerId,
-            issueNumber: issue.number,
-            approved: false,
-            feedback: findings.join("; "),
-            fallback: async () => {
-              await octokit.rest.issues
-                .createComment({
+              },
+            });
+          } else {
+            await settleConvergedTask({
+              ...base,
+              approved: false,
+              feedback: outcome.findings.join("; "),
+              fallback: async () => {
+                await octokit.rest.issues.createComment({
                   owner: config.owner,
                   repo: config.repo,
                   issue_number: issue.number,
-                  body: `## Auto-Rejected by Convergence Loop\n\nFindings:\n${findings.map((f) => `- ${f}`).join("\n")}\n\n**Rejected at:** ${new Date().toISOString()}`,
-                })
-                .catch((err) => {
-                  logger.warn(
-                    `converge: failed to comment rejection on issue #${issue.number}`,
-                    err
-                  );
+                  body: `## Auto-Rejected by Convergence Loop\n\nFindings:\n${outcome.findings.map((f) => `- ${f}`).join("\n")}\n\n**Rejected at:** ${new Date().toISOString()}`,
                 });
-            },
-          });
-          report.rejected.push({ issue: issue.number, title: issue.title, findings });
-
-          // Auto-decompose if test failures (create a fix subtask)
-          if (findings.some((f) => f.includes("failing"))) {
-            const subtaskTitle = `Fix: ${findings.filter((f) => f.includes("failing")).join(", ")} in #${issue.number}`;
-            try {
-              const { data: sub } = await octokit.rest.issues.create({
-                owner: config.owner,
-                repo: config.repo,
-                title: subtaskTitle,
-                body: `**Parent task:** #${issue.number} — ${issue.title}\n\nFix the failing tests identified in the convergence review.\n\n### Findings\n${findings.map((f) => `- ${f}`).join("\n")}`,
-                labels: issue.labels.nodes.map((l) => l.name),
-              });
-              report.decomposed.push({ parent: issue.number, subtasks: [sub.number] });
-
-              // Add to project
-              if (projectId) {
-                try {
-                  const svc = getPMS();
-                  await svc.linking.addProjectItem({
-                    projectId,
-                    contentId: sub.node_id,
-                    contentType: "issue",
-                  });
-                } catch {
-                  /* non-fatal */
-                }
-              }
-            } catch {
-              /* decompose failed, continue */
-            }
+              },
+            });
           }
-        }
-      }
-
-      return {
-        summary: `Convergence: ${report.approved.length} approved, ${report.rejected.length} rejected, ${report.decomposed.length} decomposed`,
-        ...report,
+        },
+        createFixSubtask: async (issue, findings) => {
+          const failing = findings.filter((f) => f.includes("failing"));
+          const { data: sub } = await octokit.rest.issues.create({
+            owner: config.owner,
+            repo: config.repo,
+            title: `Fix: ${failing.join(", ")} in #${issue.number}`,
+            body: `**Parent task:** #${issue.number} — ${issue.title}\n\nFix the failing tests identified in the convergence review.\n\n### Findings\n${findings.map((f) => `- ${f}`).join("\n")}`,
+            labels: issue.labels,
+          });
+          return { number: sub.number, nodeId: sub.node_id };
+        },
+        addToProject: async (pid, nodeId) => {
+          await getPMS().linking.addProjectItem({
+            projectId: pid,
+            contentId: nodeId,
+            contentType: "issue",
+          });
+        },
       };
+      return new ProjectConvergenceService(factory, new WorkProductStore(factory)).convergeProject(
+        { projectId, dryRun: args.dryRun },
+        effects
+      );
     }
 
     case "cleanup_registry": {
-      // Remove stale/dead agents from the registry
-      const store = getSharedAgentStore();
-      const agents = await store.listAgents();
-      const staleThreshold = (args.staleAfterMinutes || 60) * 60 * 1000;
-      const now = Date.now();
-
-      const staleAgents = agents.filter((a) => {
-        // Keep agents that are actively working
-        if (a.status === "working") return false;
-        // Remove agents that haven't heartbeated in staleThreshold
-        if (a.lastHeartbeat) {
-          return now - new Date(a.lastHeartbeat).getTime() > staleThreshold;
-        }
-        // No heartbeat ever — stale if registered more than staleThreshold ago
-        return now - new Date(a.registeredAt).getTime() > staleThreshold;
+      return new AgentRegistryCleanupService(getSharedAgentStore()).cleanup({
+        staleAfterMinutes: args.staleAfterMinutes,
+        dryRun: args.dryRun,
       });
-
-      const removed: Array<{ id: string; name: string; role: string; lastSeen: string }> = [];
-      for (const agent of staleAgents) {
-        try {
-          await store.removeAgent(agent.id);
-          removed.push({
-            id: agent.id,
-            name: agent.name,
-            role: agent.role,
-            lastSeen: agent.lastHeartbeat || agent.registeredAt,
-          });
-        } catch {
-          /* continue with others */
-        }
-      }
-
-      return {
-        cleaned: removed.length,
-        remaining: agents.length - removed.length,
-        removed,
-        summary: `Removed ${removed.length} stale agent(s), ${agents.length - removed.length} remaining`,
-      };
     }
 
     case "converge_until_done": {
-      // Multi-iteration convergence: loop converge → smart_assign → wait for signal
       // Returns after ONE iteration with a plan for what to do next.
       // The calling agent runs this in a loop until all issues are closed.
       const factory = createGitHubFactory();
-      const wpStore = new WorkProductStore(factory);
       const projectId = args.projectId;
       const iteration = args.iteration || 1;
       const maxIterations = args.maxIterations || 10;
-
       if (!projectId) return { success: false, message: "projectId is required" };
       if (iteration > maxIterations)
         return { done: true, reason: "Max iterations reached", iteration };
-
-      // Get project issues
-      const projectItemsResp = await factory.graphql<{
-        node: {
-          items: {
-            nodes: Array<{ content: { number: number; title: string; state: string } | null }>;
-          };
-        } | null;
-      }>(
-        `query($id: ID!) { node(id: $id) { ... on ProjectV2 { items(first: 100) { nodes { content { ... on Issue { number title state } } } } } } }`,
-        { id: projectId }
-      );
-
-      const allItems = (projectItemsResp.node?.items?.nodes || [])
-        .map((n) => n.content)
-        .filter((c): c is NonNullable<typeof c> => c !== null);
-      const openIssues = allItems.filter((i) => i.state === "OPEN");
-      const closedIssues = allItems.filter((i) => i.state === "CLOSED");
-
-      if (openIssues.length === 0) {
-        return {
-          done: true,
-          reason: "All issues closed",
-          iteration,
-          summary: `Project complete: ${closedIssues.length} issues closed in ${iteration} iteration(s)`,
-          closedCount: closedIssues.length,
-        };
-      }
-
-      // Categorize open issues
-      const withWorkProduct: Array<{ number: number; title: string; hasFailures: boolean }> = [];
-      const withoutWorkProduct: Array<{ number: number; title: string }> = [];
-
-      for (const issue of openIssues) {
-        const products = await wpStore.listForIssue(issue.number);
-        if (products.length > 0) {
-          const latest = products[products.length - 1];
-          const hasFailures = (latest.testResults?.failed ?? 0) > 0;
-          withWorkProduct.push({ number: issue.number, title: issue.title, hasFailures });
-        } else {
-          withoutWorkProduct.push({ number: issue.number, title: issue.title });
-        }
-      }
-
-      // Build the next action plan for the calling agent
-      const nextActions: string[] = [];
-
-      if (withWorkProduct.some((i) => !i.hasFailures)) {
-        nextActions.push(
-          `Run converge_project to auto-approve ${withWorkProduct.filter((i) => !i.hasFailures).length} passing issue(s)`
-        );
-      }
-      if (withWorkProduct.some((i) => i.hasFailures)) {
-        nextActions.push(
-          `Run converge_project to auto-reject ${withWorkProduct.filter((i) => i.hasFailures).length} failing issue(s) and decompose fix subtasks`
-        );
-      }
-      if (withoutWorkProduct.length > 0) {
-        nextActions.push(
-          `Run smart_assign to assign ${withoutWorkProduct.length} unassigned issue(s) to idle agents`
-        );
-      }
-      if (nextActions.length === 0) {
-        nextActions.push(
-          "All issues have work products but none are ready — wait for agents to submit updates"
-        );
-      }
-
-      return {
-        done: false,
+      return new ProjectConvergenceService(factory, new WorkProductStore(factory)).planIteration(
+        projectId,
         iteration,
-        maxIterations,
-        progress: {
-          total: allItems.length,
-          closed: closedIssues.length,
-          open: openIssues.length,
-          withWorkProduct: withWorkProduct.length,
-          withoutWorkProduct: withoutWorkProduct.length,
-          passing: withWorkProduct.filter((i) => !i.hasFailures).length,
-          failing: withWorkProduct.filter((i) => i.hasFailures).length,
-        },
-        nextActions,
-        hint: `Call converge_until_done again with iteration=${iteration + 1} after executing the suggested actions`,
-      };
+        maxIterations
+      );
     }
 
     default:
@@ -3206,26 +2488,104 @@ export async function executeManageBranches(args: ManageBranchesArgs): Promise<u
 
     case "update_protection": {
       if (!branch) throw new Error("branch is required for update_protection");
-      const { data } = await octokit.rest.repos.updateBranchProtection({
+      // Omitted fields keep their current value: read the protection first and
+      // merge, so a partial update never silently disables an existing rule.
+      type Enabled = { enabled?: boolean } | undefined;
+      type Protection = {
+        required_status_checks?: { strict?: boolean; contexts?: string[] } | null;
+        enforce_admins?: Enabled;
+        required_pull_request_reviews?: {
+          dismiss_stale_reviews?: boolean;
+          require_code_owner_reviews?: boolean;
+          required_approving_review_count?: number;
+        } | null;
+        restrictions?: {
+          users?: { login: string }[];
+          teams?: { slug: string }[];
+          apps?: { slug: string }[];
+        } | null;
+        required_linear_history?: Enabled;
+        allow_force_pushes?: Enabled;
+        allow_deletions?: Enabled;
+        block_creations?: Enabled;
+        required_conversation_resolution?: Enabled;
+        lock_branch?: Enabled;
+        allow_fork_syncing?: Enabled;
+      };
+      let before: Protection = {};
+      try {
+        before = (
+          await octokit.rest.repos.getBranchProtection({
+            owner: config.owner,
+            repo: config.repo,
+            branch,
+          })
+        ).data as Protection;
+      } catch (e) {
+        if ((e as { status?: number }).status !== 404) throw e;
+      }
+      const cur = {
+        required_status_checks: before.required_status_checks
+          ? {
+              strict: before.required_status_checks.strict,
+              contexts: before.required_status_checks.contexts ?? [],
+            }
+          : null,
+        enforce_admins: before.enforce_admins?.enabled ?? false,
+        required_pull_request_reviews: before.required_pull_request_reviews
+          ? {
+              dismiss_stale_reviews: before.required_pull_request_reviews.dismiss_stale_reviews,
+              require_code_owner_reviews:
+                before.required_pull_request_reviews.require_code_owner_reviews,
+              required_approving_review_count:
+                before.required_pull_request_reviews.required_approving_review_count,
+            }
+          : null,
+        restrictions: before.restrictions
+          ? {
+              users: (before.restrictions.users ?? []).map((u) => u.login),
+              teams: (before.restrictions.teams ?? []).map((t) => t.slug),
+              apps: (before.restrictions.apps ?? []).map((a) => a.slug),
+            }
+          : null,
+        required_linear_history: before.required_linear_history?.enabled,
+        allow_force_pushes: before.allow_force_pushes?.enabled,
+        allow_deletions: before.allow_deletions?.enabled,
+        block_creations: before.block_creations?.enabled,
+        required_conversation_resolution: before.required_conversation_resolution?.enabled,
+        lock_branch: before.lock_branch?.enabled,
+        allow_fork_syncing: before.allow_fork_syncing?.enabled,
+      };
+      const given = rest as Record<string, unknown>;
+      const pick = <K extends keyof typeof cur>(k: K) =>
+        given[k] !== undefined ? given[k] : cur[k];
+      const { data: after } = await octokit.rest.repos.updateBranchProtection({
         owner: config.owner,
         repo: config.repo,
         branch,
-        // The endpoint requires these four fields on every call (nullable to
-        // disable the corresponding requirement), so an omitted field is
-        // sent as an explicit null rather than left out of the request body.
-        required_status_checks: rest.required_status_checks ?? null,
-        enforce_admins: rest.enforce_admins ?? null,
-        required_pull_request_reviews: rest.required_pull_request_reviews ?? null,
-        restrictions: rest.restrictions ?? null,
-        required_linear_history: rest.required_linear_history,
-        allow_force_pushes: rest.allow_force_pushes,
-        allow_deletions: rest.allow_deletions,
-        block_creations: rest.block_creations,
-        required_conversation_resolution: rest.required_conversation_resolution,
-        lock_branch: rest.lock_branch,
-        allow_fork_syncing: rest.allow_fork_syncing,
-      });
-      return data;
+        required_status_checks: pick("required_status_checks"),
+        enforce_admins: pick("enforce_admins"),
+        required_pull_request_reviews: pick("required_pull_request_reviews"),
+        restrictions: pick("restrictions"),
+        required_linear_history: pick("required_linear_history"),
+        allow_force_pushes: pick("allow_force_pushes"),
+        allow_deletions: pick("allow_deletions"),
+        block_creations: pick("block_creations"),
+        required_conversation_resolution: pick("required_conversation_resolution"),
+        lock_branch: pick("lock_branch"),
+        allow_fork_syncing: pick("allow_fork_syncing"),
+      } as never);
+      // before/after diff: top-level keys whose value differs
+      const beforeRec = before as Record<string, unknown>;
+      const afterRec = after as Record<string, unknown>;
+      const changed: Record<string, { before: unknown; after: unknown }> = {};
+      for (const k of new Set([...Object.keys(beforeRec), ...Object.keys(afterRec)])) {
+        if (k === "url") continue;
+        if (JSON.stringify(beforeRec[k]) !== JSON.stringify(afterRec[k])) {
+          changed[k] = { before: beforeRec[k], after: afterRec[k] };
+        }
+      }
+      return { protection: after, changed };
     }
 
     case "delete_protection": {

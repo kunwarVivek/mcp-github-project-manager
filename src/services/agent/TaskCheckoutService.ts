@@ -46,6 +46,51 @@ function ageMs(iso: string | undefined, now: number): number {
   return Number.isNaN(at) ? Number.POSITIVE_INFINITY : now - at;
 }
 
+/**
+ * Canonical task id: the GitHub issue NUMBER as a digit string ("42").
+ * Anything else ("issue-42", "#42", "042") is rejected, never normalised.
+ */
+function parseTaskId(taskId: string | undefined): number | undefined {
+  return taskId !== undefined && /^[1-9]\d{0,14}$/.test(taskId) ? Number(taskId) : undefined;
+}
+
+function invalidTaskId(taskId: string): { success: false; message: string } {
+  return {
+    success: false,
+    message: `Invalid task id "${taskId}": a task id is the GitHub issue number as a digit string, e.g. "42".`,
+  };
+}
+
+/** An exhausted budget survives a release or completion: only a budget change clears it. */
+function statusAfterRelease(agent: Agent): Agent["status"] {
+  return agent.status === "budget_exhausted" ? "budget_exhausted" : "idle";
+}
+
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether `issue` is in the milestone the caller asked for (always true when none was asked). */
+function matchesMilestone(issue: IssueWithProject, milestone: string | undefined): boolean {
+  return !milestone || issue.milestone?.title.toLowerCase() === milestone.toLowerCase();
+}
+
+/** A stale claim: who holds it, for how long it has been silent, and what they last reported. */
+export interface StaleTaskDetail {
+  agentId: string;
+  taskId: string;
+  title?: string;
+  heartbeatAgeMinutes: number;
+  lastProgress?: number;
+}
+
+/** Outcome of a reclaim sweep. On a dry run `reclaimed` is 0 and `details` lists what would be reclaimed. */
+export interface ReclaimResult {
+  reclaimed: number;
+  dryRun: boolean;
+  details: StaleTaskDetail[];
+}
+
 // ---------------------------------------------------------------------------
 // GraphQL types
 // ---------------------------------------------------------------------------
@@ -74,10 +119,12 @@ interface IssueWithProject {
   labels: { nodes: Array<{ name: string }> };
   milestone: { title: string; dueOn?: string | null } | null;
   /** Native "blocked by" edges (absent when the schema does not know the field). */
-  blockedBy?: { nodes: Array<{ number: number }> };
+  blockedBy?: { nodes: Array<{ number: number; state?: string }> };
   projectItems: {
     nodes: ProjectItemNode[];
   };
+  /** Set for a pool read from a project: the issue is tracked on more than one board. */
+  onOtherBoards?: boolean;
 }
 
 /**
@@ -149,7 +196,7 @@ const LIST_OPEN_ISSUES_QUERY = `
           createdAt
           labels(first: 30) { nodes { name } }
           milestone { title dueOn }
-          blockedBy(first: 20) { nodes { number } }
+          blockedBy(first: 20) { nodes { number state } }
           projectItems(includeArchived: true, first: 100) {
             nodes {
               id
@@ -178,12 +225,140 @@ const LIST_OPEN_ISSUES_QUERY = `
  * pool is fetched without the edge in that case.
  */
 const LIST_OPEN_ISSUES_QUERY_WITHOUT_NATIVE_BLOCKERS = LIST_OPEN_ISSUES_QUERY.replace(
-  "          blockedBy(first: 20) { nodes { number } }\n",
+  "          blockedBy(first: 20) { nodes { number state } }\n",
   ""
 );
 
-/** Max pages of open issues to scan for checkout (config bound). */
+/**
+ * The claiming pool read from ONE project: its items (cursor-paginated), only
+ * the issue fields a claim needs, and the agent fields on the item itself.
+ *
+ * Connection sizes are kept small on purpose (GraphQL cost is the number of
+ * requested nodes / 100): 50 items x (10 labels + 10 blockers + 20 field
+ * values) + 50 board counts ≈ 21 points per page of 50 items, against ~103
+ * per page of 100 for the repo-wide query that also loads every project item
+ * of every issue. `projectItems(first: 1) { totalCount }` only tells whether an
+ * issue sits on other boards; the claim on those is checked lazily for the one
+ * candidate that is chosen.
+ */
+const PROJECT_POOL_QUERY = `
+  query($projectId: ID!, $cursor: String) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        items(first: 50, after: $cursor) {
+          nodes {
+            id
+            isArchived
+            content {
+              ... on Issue {
+                id
+                number
+                title
+                body
+                state
+                createdAt
+                repository { nameWithOwner }
+                labels(first: 10) { nodes { name } }
+                milestone { title dueOn }
+                blockedBy(first: 10) { nodes { number state } }
+                projectItems(first: 1) { totalCount }
+              }
+            }
+            fieldValues(first: 20) {
+              nodes {
+                ... on ProjectV2ItemFieldTextValue  { field { ... on ProjectV2Field { name } } text }
+                ... on ProjectV2ItemFieldSingleSelectValue { field { ... on ProjectV2SingleSelectField { name } } name }
+              }
+            }
+          }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }
+  }
+`;
+
+const PROJECT_POOL_QUERY_WITHOUT_NATIVE_BLOCKERS = PROJECT_POOL_QUERY.replace(
+  "                blockedBy(first: 10) { nodes { number state } }\n",
+  ""
+);
+
+interface ProjectPoolItem {
+  id: string;
+  isArchived?: boolean;
+  content: {
+    id?: string;
+    number?: number;
+    title?: string;
+    body?: string;
+    state?: string;
+    createdAt?: string;
+    repository?: { nameWithOwner: string };
+    labels?: { nodes: Array<{ name: string }> };
+    milestone?: { title: string; dueOn?: string | null } | null;
+    blockedBy?: { nodes: Array<{ number: number; state?: string }> };
+    projectItems?: { totalCount: number };
+  } | null;
+  fieldValues: { nodes: ProjectItemFieldValue[] };
+}
+
+interface PoolPageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+interface ProjectPoolResponse {
+  node: { items?: { nodes: ProjectPoolItem[]; pageInfo?: PoolPageInfo } } | null;
+}
+
+/** An open issue of this repository on the project, in the shape the claim path reads; others are not claimable here. */
+function toPoolIssue(
+  item: ProjectPoolItem,
+  projectId: string,
+  owner: string,
+  repo: string
+): IssueWithProject | undefined {
+  const content = item.content;
+  if (item.isArchived || !content?.number || content.state !== "OPEN") return undefined;
+  if (content.repository?.nameWithOwner.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+    return undefined;
+  }
+  return {
+    id: content.id ?? "",
+    number: content.number,
+    title: content.title ?? "",
+    body: content.body ?? "",
+    state: content.state,
+    createdAt: content.createdAt ?? "",
+    labels: content.labels ?? { nodes: [] },
+    milestone: content.milestone ?? null,
+    ...(content.blockedBy ? { blockedBy: content.blockedBy } : {}),
+    onOtherBoards: (content.projectItems?.totalCount ?? 1) > 1,
+    projectItems: {
+      nodes: [{ id: item.id, project: { id: projectId }, fieldValues: item.fieldValues }],
+    },
+  };
+}
+
+/** Blocked tasks are skipped unless the caller opts out with `skipBlocked: false`. */
+function skipsBlocked(options?: CheckoutOptions): boolean {
+  return options?.skipBlocked !== false;
+}
+
+/** Max pages of repo-wide open issues to scan for checkout (~103 points each). */
 const MAX_CHECKOUT_PAGES = 5;
+
+/** Max pages of project items to scan for checkout (50 items, ~21 points each). */
+const MAX_PROJECT_POOL_PAGES = 20;
+
+/**
+ * Stop paging once this many claimable tasks were found. Ranking then applies
+ * within them (project board order / repo creation order), not the whole backlog.
+ */
+const CANDIDATE_TARGET = 50;
+
+/** Bound on re-picks after a candidate proved to be claimed on another board. */
+const MAX_OTHER_BOARD_CHECKS = 5;
 
 const LIST_FIELDS_QUERY = `
   query($projectId: ID!) {
@@ -246,6 +421,8 @@ export interface CheckoutOptions {
   view?: string;
   /** Skip issues whose declared blockers are still open. */
   skipBlocked?: boolean;
+  /** Only consider issues in this milestone (matched by title, case-insensitive). */
+  milestone?: string;
   /**
    * If true, only consider issues currently in the `review` state
    * (for reviewer agents). Mutually exclusive with other strategies.
@@ -326,9 +503,15 @@ export class TaskCheckoutService {
       }
 
       if (agent.currentTaskId) {
+        const heldNumber = parseTaskId(agent.currentTaskId);
         return {
           success: false,
-          message: `Agent already has a task checked out: ${agent.currentTaskTitle ?? agent.currentTaskId}`,
+          issueNumber: heldNumber,
+          issueTitle: agent.currentTaskTitle,
+          message:
+            `Agent already has a task checked out: ${agent.currentTaskTitle ?? agent.currentTaskId}` +
+            `${heldNumber !== undefined ? ` (issue #${heldNumber})` : ""}. ` +
+            `Continue it (get_task_context), or release_task / complete_task it before claiming another.`,
         };
       }
 
@@ -359,23 +542,35 @@ export class TaskCheckoutService {
           message:
             `Budget exhausted for ${budgetStatus.agentName}: ` +
             `${budgetStatus.usedTokens}/${budgetStatus.totalTokens} tokens used. ` +
-            `Raise or reset the budget with set_agent_budget before checking out more work.`,
+            `Raise or reset the budget with agent_manage set_budget before checking out more work.`,
         };
       }
 
       const config = this.factory.getConfig();
 
-      // 1. Fetch open issues with their project item fields (paginated)
-      const issues = await this.fetchOpenIssues(config.owner, config.repo);
+      // A named view must be usable before any pool query is paid for.
+      let viewOrder: ViewOrder | undefined;
+      if (!options?.issueNumber) {
+        const view = await this.resolveViewOrder(options);
+        if (view.error) return { success: false, message: view.error };
+        viewOrder = view.order;
+      }
+
+      // 1. Fetch the claimable pool (the project's items when a project is named)
+      let issues = await this.fetchPool(config.owner, config.repo, options, viewOrder);
 
       // PM direct assignment: if issueNumber is specified, claim that exact issue
       let candidate: { issue: IssueWithProject; rationale?: string } | null;
       if (options?.issueNumber) {
         const target = issues.find((i) => i.number === options.issueNumber);
         if (!target) {
+          // With a project named, the pool is that project's items: a miss means
+          // the issue is not an open item of that project.
           return {
             success: false,
-            message: `Issue #${options.issueNumber} not found or not in a project`,
+            message: options.projectId
+              ? `Issue #${options.issueNumber} is not in project ${options.projectId} (or is not an open issue there)`
+              : `Issue #${options.issueNumber} not found or not in a project`,
           };
         }
         if (!this.selectProjectItem(target, options.projectId)) {
@@ -389,15 +584,35 @@ export class TaskCheckoutService {
         candidate = { issue: target, rationale: "PM direct assignment" };
       } else {
         // 2. Find an unclaimed issue via strategy
-        const viewOrder = await this.resolveViewOrder(options);
-        candidate = options?.reviewQueue
-          ? this.pickCandidate(issues, options, agent.capabilities, viewOrder)
-          : options?.strategy === "ai"
-            ? await this.pickCandidateWithAI(issues, options, agent, viewOrder)
-            : this.pickCandidate(issues, options, agent.capabilities, viewOrder);
+        const pick = async () =>
+          options?.reviewQueue
+            ? this.pickCandidate(issues, options, agent.capabilities, viewOrder)
+            : options?.strategy === "ai"
+              ? await this.pickCandidateWithAI(issues, options, agent, viewOrder)
+              : this.pickCandidate(issues, options, agent.capabilities, viewOrder);
+        candidate = await pick();
+
+        // A task tracked on several boards may be claimed on another one. That
+        // is only visible per issue, so the chosen candidate is verified lazily.
+        for (
+          let checks = 0;
+          candidate?.issue.onOtherBoards && checks < MAX_OTHER_BOARD_CHECKS;
+          checks++
+        ) {
+          const picked = candidate.issue;
+          const item = this.selectProjectItem(picked, options?.projectId);
+          if (!item || !(await this.claimedOnAnotherBoard(picked.number, item.id))) break;
+          issues = issues.filter((i) => i.number !== picked.number);
+          candidate = await pick();
+        }
       }
       if (!candidate) {
-        return { success: false, message: "No unclaimed tasks available" };
+        return {
+          success: false,
+          message: options?.milestone
+            ? `No unclaimed tasks available in milestone "${options.milestone}"`
+            : "No unclaimed tasks available",
+        };
       }
 
       // 3. Atomically claim via project field updates — verify the claim
@@ -476,6 +691,12 @@ export class TaskCheckoutService {
         })
       );
 
+      // Feedback from an earlier rejection lives on the issue itself; a resumed
+      // or re-claimed task must hand it to the agent that now does the rework.
+      const reworkFeedback = await this.getReworkFeedback(candidate.issue.number).catch(
+        () => undefined
+      );
+
       return {
         success: true,
         issueId: candidate.issue.id,
@@ -489,6 +710,7 @@ export class TaskCheckoutService {
           buildBranchName(candidate.issue.number, candidate.issue.title),
         claimedAt: new Date().toISOString(),
         selectionRationale: candidate.rationale,
+        reworkFeedback,
         message: `Task #${candidate.issue.number} checked out successfully`,
       };
     } catch (error) {
@@ -496,12 +718,19 @@ export class TaskCheckoutService {
     }
   }
 
-  /** Release a task claim. The issue returns to unclaimed status. */
+  /**
+   * Release a task claim. The issue returns to unclaimed status and `reason`
+   * is recorded on it, so the next claimant sees why.
+   */
   async releaseTask(
     agentId: string,
-    taskId: string
-  ): Promise<{ success: boolean; message: string }> {
+    taskId: string,
+    reason?: string
+  ): Promise<{ success: boolean; message: string; warnings?: string[] }> {
     try {
+      const issueNumber = parseTaskId(taskId);
+      if (issueNumber === undefined) return invalidTaskId(taskId);
+
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
         return { success: false, message: `Agent not found: ${agentId}` };
@@ -514,49 +743,83 @@ export class TaskCheckoutService {
       // Clear project fields before releasing the registry claim. If the
       // project update fails, keep the agent claim intact and return a
       // meaningful failure instead of pretending the task is claimable.
-      const issueNumber = parseInt(taskId, 10);
-      if (!Number.isNaN(issueNumber)) {
-        try {
-          await this.clearClaimFields(issueNumber, "unclaimed");
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          return {
-            success: false,
-            message: `Failed to release task ${taskId}: ${reason}`,
-          };
-        }
+      try {
+        await this.clearClaimFields(issueNumber, "unclaimed");
+      } catch (error) {
+        return {
+          success: false,
+          message: `Failed to release task ${taskId}: ${reasonOf(error)}`,
+        };
       }
 
       // Update agent record
       await this.agentStore.updateAgent(agentId, (fresh) =>
         fresh.currentTaskId === taskId
-          ? { ...fresh, currentTaskId: undefined, currentTaskTitle: undefined, status: "idle" }
+          ? {
+              ...fresh,
+              currentTaskId: undefined,
+              currentTaskTitle: undefined,
+              status: statusAfterRelease(fresh),
+            }
           : fresh
+      );
+
+      const warnings: string[] = [];
+      await this.commentBestEffort(
+        issueNumber,
+        [
+          "## Agent Released Task",
+          "",
+          `**Agent:** ${agent.name} (\`${agentId}\`)`,
+          `**Reason:** ${reason ?? "none given"}`,
+          `**Released at:** ${new Date().toISOString()}`,
+        ].join("\n"),
+        warnings
       );
 
       // Publish domain event
       domainEventBus.publish(
         TaskReleasedEvent.create({
           agentId,
-          issueNumber: parseInt(taskId, 10),
-          reason: "Agent released task",
+          issueNumber,
+          reason: reason ?? "Agent released task",
         })
       );
 
-      return { success: true, message: `Task ${taskId} released by agent ${agentId}` };
+      return {
+        success: true,
+        message: `Task ${taskId} released by agent ${agentId}`,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
   }
 
-  /** Mark a task as completed. Optionally close the issue, mention a PR, deregister children, and auto-checkout next. */
+  /**
+   * Mark a task as completed. Optionally close the issue, mention a PR, deregister children, and auto-checkout next.
+   *
+   * Success means the issue is closed (unless `closeIssue: false`) and the
+   * board claim is cleared. If either write fails nothing is released and the
+   * agent still holds the task, so `complete_task` can be retried.
+   */
   async completeTask(
     agentId: string,
     taskId: string,
     summary: string,
     options?: { closeIssue?: boolean; prNumber?: number; autoCheckoutNext?: boolean }
-  ): Promise<{ success: boolean; message: string; nextTask?: TaskCheckoutResult }> {
+  ): Promise<{
+    success: boolean;
+    message: string;
+    nextTask?: TaskCheckoutResult;
+    /** Why no next task was checked out, when auto-checkout was asked for and produced none. */
+    nextTaskUnavailable?: string;
+    warnings?: string[];
+  }> {
     try {
+      const issueNumber = parseTaskId(taskId);
+      if (issueNumber === undefined) return invalidTaskId(taskId);
+
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
         return { success: false, message: `Agent not found: ${agentId}` };
@@ -566,58 +829,70 @@ export class TaskCheckoutService {
         return { success: false, message: `Agent ${agentId} does not own task ${taskId}` };
       }
 
-      // Update project fields to completed status and clear claim
-      const issueNumber = parseInt(taskId, 10);
       const config = this.factory.getConfig();
       const octokit = this.factory.getOctokit();
+      const warnings: string[] = [];
 
-      if (!Number.isNaN(issueNumber)) {
-        await this.clearClaimFields(issueNumber, "completed").catch(() => {});
-
-        // Build completion comment body
-        const commentLines = [
-          `## Agent Work Completed`,
-          "",
-          `**Agent:** ${agent.name} (\`${agentId}\`)`,
-          `**Summary:** ${summary}`,
-        ];
-        if (options?.prNumber) {
-          commentLines.push(`**Pull Request:** #${options.prNumber}`);
-        }
-        commentLines.push(`**Completed at:** ${new Date().toISOString()}`);
-
-        await octokit.rest.issues
-          .createComment({
+      // Close the issue unless explicitly opted out. Nothing is released
+      // until this and the board update have both landed.
+      if (options?.closeIssue !== false) {
+        try {
+          await octokit.rest.issues.update({
             owner: config.owner,
             repo: config.repo,
             issue_number: issueNumber,
-            body: commentLines.join("\n"),
-          })
-          .catch(() => {});
-
-        // Close the issue unless explicitly opted out
-        if (options?.closeIssue !== false) {
-          await octokit.rest.issues
-            .update({
-              owner: config.owner,
-              repo: config.repo,
-              issue_number: issueNumber,
-              state: "closed",
-            })
-            .catch(() => {});
+            state: "closed",
+          });
+        } catch (error) {
+          return {
+            success: false,
+            message:
+              `Task ${taskId} NOT completed: issue #${issueNumber} could not be closed (${reasonOf(error)}). ` +
+              `The agent still holds the task; retry complete_task.`,
+          };
         }
       }
+
+      try {
+        await this.clearClaimFields(issueNumber, "completed");
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            `Task ${taskId} NOT completed: its board claim could not be cleared (${reasonOf(error)}). ` +
+            `The agent still holds the task; retry complete_task.`,
+        };
+      }
+
+      const commentLines = [
+        `## Agent Work Completed`,
+        "",
+        `**Agent:** ${agent.name} (\`${agentId}\`)`,
+        `**Summary:** ${summary}`,
+      ];
+      if (options?.prNumber) {
+        commentLines.push(`**Pull Request:** #${options.prNumber}`);
+      }
+      commentLines.push(`**Completed at:** ${new Date().toISOString()}`);
+      await this.commentBestEffort(issueNumber, commentLines.join("\n"), warnings);
 
       // Cascade: deregister child agents
       const children = await this.agentStore.getChildren(agentId);
       for (const child of children) {
-        await this.agentStore.removeAgent(child.id).catch(() => {});
+        await this.agentStore.removeAgent(child.id).catch((error) => {
+          warnings.push(`Could not deregister child agent ${child.id}: ${reasonOf(error)}`);
+        });
       }
 
       // Update agent record
       await this.agentStore.updateAgent(agentId, (fresh) =>
         fresh.currentTaskId === taskId
-          ? { ...fresh, currentTaskId: undefined, currentTaskTitle: undefined, status: "idle" }
+          ? {
+              ...fresh,
+              currentTaskId: undefined,
+              currentTaskTitle: undefined,
+              status: statusAfterRelease(fresh),
+            }
           : fresh
       );
 
@@ -634,14 +909,17 @@ export class TaskCheckoutService {
 
       // Auto-checkout next task unless explicitly opted out
       let nextTask: TaskCheckoutResult | undefined;
+      let nextTaskUnavailable: string | undefined;
       if (options?.autoCheckoutNext !== false) {
         try {
           const result = await this.checkoutTask(agentId);
           if (result.success) {
             nextTask = result;
+          } else {
+            nextTaskUnavailable = result.message;
           }
-        } catch {
-          // Auto-checkout failure is non-fatal
+        } catch (error) {
+          nextTaskUnavailable = `Auto-checkout failed: ${reasonOf(error)}`;
         }
       }
 
@@ -649,6 +927,8 @@ export class TaskCheckoutService {
         success: true,
         message: `Task ${taskId} completed by agent ${agentId}`,
         nextTask,
+        ...(nextTaskUnavailable ? { nextTaskUnavailable } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     } catch (error) {
       throw mapErrorToMCPError(error);
@@ -670,7 +950,7 @@ export class TaskCheckoutService {
    */
   async processHeartbeat(
     heartbeat: AgentHeartbeat
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; notice?: string }> {
     try {
       const registry = await this.agentStore.listAgents();
       const agent = registry.find((a) => a.id === heartbeat.agentId);
@@ -678,9 +958,39 @@ export class TaskCheckoutService {
         return { success: false, message: `Agent not found: ${heartbeat.agentId}` };
       }
 
+      // A heartbeat names the task its agent (or an ancestor) holds. Any other
+      // id would mint a phantom claim, so it is refused with the task actually held.
+      if (heartbeat.taskId !== undefined) {
+        if (parseTaskId(heartbeat.taskId) === undefined) return invalidTaskId(heartbeat.taskId);
+        const byId = new Map(registry.map((a) => [a.id, a]));
+        const holdsIt = claimantChain(agent, byId).some(
+          (id) => byId.get(id)?.currentTaskId === heartbeat.taskId
+        );
+        if (!holdsIt) {
+          return {
+            success: false,
+            message:
+              `Agent ${heartbeat.agentId} does not hold task ${heartbeat.taskId}` +
+              `${agent.currentTaskId ? ` (it holds ${agent.currentTaskId})` : " (it holds no task)"}. ` +
+              `Omit taskId to beat for the held task, or checkout_task first.`,
+          };
+        }
+      }
+
+      // A task submitted for review has no claim on the board by design: the
+      // reviewer owns the next step. Beats are accepted, not recorded, and
+      // must not reset the agent's needs_review status.
+      if (agent.status === "needs_review" && agent.currentTaskId) {
+        return {
+          success: true,
+          message: `Heartbeat acknowledged for agent ${heartbeat.agentId}`,
+          notice: `Task ${agent.currentTaskId} is awaiting review; nothing was recorded. Wait for the verdict.`,
+        };
+      }
+
       const taskId = heartbeat.taskId ?? agent.currentTaskId;
-      const issueNumber = taskId ? Number.parseInt(taskId, 10) : Number.NaN;
-      if (Number.isInteger(issueNumber) && issueNumber > 0) {
+      const issueNumber = parseTaskId(taskId);
+      if (issueNumber !== undefined) {
         const write = () =>
           this.heartbeats.writeHeartbeat({
             issueNumber,
@@ -713,20 +1023,18 @@ export class TaskCheckoutService {
       }
 
       const staleMs = DEFAULT_HEARTBEAT_TIMEOUT_MINUTES * 60_000;
+      let budgetExhausted = false;
       await this.agentStore.updateAgent(agent.id, (fresh) => {
-        const taskChanged =
-          heartbeat.taskId !== undefined && fresh.currentTaskId !== heartbeat.taskId;
-        const coldChanged = fresh.status !== heartbeat.status || taskChanged;
+        // An exhausted budget is not the agent's to overwrite: only a budget
+        // change clears it.
+        budgetExhausted = fresh.status === "budget_exhausted";
+        const status = budgetExhausted ? fresh.status : heartbeat.status;
+        const coldChanged = fresh.status !== status;
         const holdsTask = (heartbeat.taskId ?? fresh.currentTaskId) !== undefined;
         const idleStale = !holdsTask && ageMs(fresh.lastHeartbeat, Date.now()) >= staleMs;
         if (!coldChanged && !idleStale) return fresh;
 
-        return {
-          ...fresh,
-          status: heartbeat.status,
-          currentTaskId: heartbeat.taskId ?? fresh.currentTaskId,
-          lastHeartbeat: heartbeat.timestamp,
-        };
+        return { ...fresh, status, lastHeartbeat: heartbeat.timestamp };
       });
 
       // Publish domain event
@@ -749,6 +1057,14 @@ export class TaskCheckoutService {
         await this.refreshIdleHeartbeat(agent.parentAgentId, heartbeat.timestamp, staleMs);
       }
 
+      if (budgetExhausted) {
+        return {
+          success: true,
+          message: `Heartbeat processed for agent ${heartbeat.agentId}`,
+          notice:
+            "Budget exhausted: stop work now and call release_task. The agent stays budget_exhausted until its budget is raised or reset (agent_manage set_budget).",
+        };
+      }
       return { success: true, message: `Heartbeat processed for agent ${heartbeat.agentId}` };
     } catch (error) {
       throw mapErrorToMCPError(error);
@@ -775,7 +1091,6 @@ export class TaskCheckoutService {
 
   /**
    * Reclaim tasks from agents whose heartbeat has gone stale.
-   * Returns the number of tasks reclaimed.
    *
    * Staleness of a working agent comes from its claimed item
    * (`agent_heartbeat_at`); the registry value is only a floor (it is set at
@@ -785,22 +1100,30 @@ export class TaskCheckoutService {
    * per 25 candidate issues, nothing at all when no candidate exists. If that
    * read fails the sweep fails: reclaiming on the registry value alone could
    * un-claim live work.
+   *
+   * A task submitted for review (`needs_review`) is never reclaimed: the
+   * submitter has no heartbeat to send, and un-claiming it would unqueue the
+   * review. With `dryRun` nothing is written; `details` lists what a real
+   * sweep would reclaim.
    */
   async reclaimStaleTasks(
-    timeoutMinutes: number = DEFAULT_HEARTBEAT_TIMEOUT_MINUTES
-  ): Promise<{ reclaimed: number; details: Array<{ agentId: string; taskId: string }> }> {
+    timeoutMinutes: number = DEFAULT_HEARTBEAT_TIMEOUT_MINUTES,
+    options?: { dryRun?: boolean }
+  ): Promise<ReclaimResult> {
+    const dryRun = options?.dryRun === true;
     try {
       // Never bootstrap the registry from a background sweep: if no registry
       // issue exists, there is nothing to reclaim (and we must not create
       // issues in a repo that never opted into the agent layer).
       if (!(await this.agentStore.registryExists())) {
-        return { reclaimed: 0, details: [] };
+        return { reclaimed: 0, dryRun, details: [] };
       }
 
       const agents = await this.agentStore.listAgents();
       const now = Date.now();
       const timeoutMs = timeoutMinutes * 60_000;
-      const reclaimed: Array<{ agentId: string; taskId: string }> = [];
+      const details: StaleTaskDetail[] = [];
+      let reclaimedCount = 0;
 
       // Skip agents that never heartbeated. This intentionally includes
       // subagents (parentAgentId) that inherit the parent's task claim
@@ -808,10 +1131,14 @@ export class TaskCheckoutService {
       // governs the shared claim, and reclaiming the child would wrongly
       // un-claim the parent's task.
       const candidates = agents.filter(
-        (a) => a.currentTaskId && a.lastHeartbeat && ageMs(a.lastHeartbeat, now) >= timeoutMs
+        (a) =>
+          a.currentTaskId &&
+          a.status !== "needs_review" &&
+          a.lastHeartbeat &&
+          ageMs(a.lastHeartbeat, now) >= timeoutMs
       );
       if (candidates.length === 0) {
-        return { reclaimed: 0, details: [] };
+        return { reclaimed: 0, dryRun, details: [] };
       }
 
       const resolved = await this.heartbeatResolver.resolve(agents, candidates);
@@ -822,14 +1149,28 @@ export class TaskCheckoutService {
         const latest = resolved.get(agent.id)?.lastHeartbeat ?? agent.lastHeartbeat;
         if (ageMs(latest, now) < timeoutMs) continue;
 
+        const taskId = agent.currentTaskId as string;
+        const detail: StaleTaskDetail = {
+          agentId: agent.id,
+          taskId,
+          title: agent.currentTaskTitle,
+          heartbeatAgeMinutes: Math.floor(ageMs(latest, now) / 60_000),
+          lastProgress: resolved.get(agent.id)?.progress,
+        };
+        if (dryRun) {
+          details.push(detail);
+          continue;
+        }
+
         // Release the registry claim first, guarded against the agent having
         // moved on since it was judged stale.
-        const taskId = agent.currentTaskId as string;
         let released = false;
         try {
           await this.agentStore.updateAgent(agent.id, (fresh) => {
             released =
-              fresh.currentTaskId === taskId && fresh.lastHeartbeat === agent.lastHeartbeat;
+              fresh.currentTaskId === taskId &&
+              fresh.status !== "needs_review" &&
+              fresh.lastHeartbeat === agent.lastHeartbeat;
             return released
               ? {
                   ...fresh,
@@ -883,10 +1224,11 @@ export class TaskCheckoutService {
           })
         );
 
-        reclaimed.push({ agentId: agent.id, taskId });
+        details.push(detail);
+        reclaimedCount++;
       }
 
-      return { reclaimed: reclaimed.length, details: reclaimed };
+      return { reclaimed: reclaimedCount, dryRun, details };
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
@@ -906,6 +1248,9 @@ export class TaskCheckoutService {
     summary?: string
   ): Promise<{ success: boolean; message: string }> {
     try {
+      const issueNumber = parseTaskId(taskId);
+      if (issueNumber === undefined) return invalidTaskId(taskId);
+
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
         return { success: false, message: `Agent not found: ${agentId}` };
@@ -914,21 +1259,12 @@ export class TaskCheckoutService {
         return { success: false, message: `Agent ${agentId} does not own task ${taskId}` };
       }
 
-      const issueNumber = parseInt(taskId, 10);
-      if (!Number.isNaN(issueNumber)) {
-        await this.clearClaimFields(issueNumber, "review");
-        // Record a structured comment so reviewers/humans can see the submission
-        const config = this.factory.getConfig();
-        const octokit = this.factory.getOctokit();
-        await octokit.rest.issues
-          .createComment({
-            owner: config.owner,
-            repo: config.repo,
-            issue_number: issueNumber,
-            body: `## Agent Work Submitted for Review\n\n**Agent:** ${agent.name} (\`${agentId}\`)\n${summary ? `**Summary:** ${summary}\n` : ""}**Submitted at:** ${new Date().toISOString()}`,
-          })
-          .catch(() => {});
-      }
+      await this.clearClaimFields(issueNumber, "review");
+      // Record a structured comment so reviewers/humans can see the submission
+      await this.commentBestEffort(
+        issueNumber,
+        `## Agent Work Submitted for Review\n\n**Agent:** ${agent.name} (\`${agentId}\`)\n${summary ? `**Summary:** ${summary}\n` : ""}**Submitted at:** ${new Date().toISOString()}`
+      );
 
       await this.agentStore.updateAgent(agentId, (fresh) =>
         fresh.currentTaskId === taskId ? { ...fresh, status: "needs_review" } : fresh
@@ -950,47 +1286,67 @@ export class TaskCheckoutService {
   }
 
   /**
-   * Approve a reviewed task — completes it. Reviewer ownership is required
-   * when the task was claimed by a reviewer (reviewQueue flow); otherwise
-   * any call with the original agent is accepted.
+   * Approve a reviewed task — completes it. The task must be awaiting review,
+   * the reviewer must not be the agent that submitted it, and a verdict is
+   * recorded once: a second approve/reject finds the task no longer in review.
+   * Success means the issue is closed and the board claim cleared; on failure
+   * nothing is released and the call can be retried.
    */
   async approveTask(
     reviewerId: string,
     taskId: string,
     summary?: string
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; warnings?: string[] }> {
     try {
+      const issueNumber = parseTaskId(taskId);
+      if (issueNumber === undefined) return invalidTaskId(taskId);
+
       const reviewer = await this.agentStore.getAgent(reviewerId);
       if (!reviewer) {
         return { success: false, message: `Agent not found: ${reviewerId}` };
       }
 
-      const issueNumber = parseInt(taskId, 10);
+      const notReviewable = await this.checkReviewable(reviewer, taskId, issueNumber);
+      if (notReviewable) return { success: false, message: notReviewable };
+
       const config = this.factory.getConfig();
       const octokit = this.factory.getOctokit();
+
+      try {
+        await octokit.rest.issues.update({
+          owner: config.owner,
+          repo: config.repo,
+          issue_number: issueNumber,
+          state: "closed",
+        });
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            `Task ${taskId} NOT approved: issue #${issueNumber} could not be closed (${reasonOf(error)}). ` +
+            `Nothing was changed; retry approve_task.`,
+        };
+      }
+      try {
+        await this.clearClaimFields(issueNumber, "completed");
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            `Task ${taskId} NOT fully approved: issue #${issueNumber} is closed but its board claim could not be cleared (${reasonOf(error)}). ` +
+            `Retry approve_task.`,
+        };
+      }
 
       // Release the original submitting agent (the one still holding the task)
       await this.releaseTaskOwner(taskId, reviewerId, reviewer);
 
-      if (!Number.isNaN(issueNumber)) {
-        await this.clearClaimFields(issueNumber, "completed").catch(() => {});
-        await octokit.rest.issues
-          .createComment({
-            owner: config.owner,
-            repo: config.repo,
-            issue_number: issueNumber,
-            body: `## Agent Work Approved\n\n**Reviewer:** ${reviewer.name} (\`${reviewerId}\`)\n${summary ? `**Note:** ${summary}\n` : ""}**Approved at:** ${new Date().toISOString()}`,
-          })
-          .catch(() => {});
-        await octokit.rest.issues
-          .update({
-            owner: config.owner,
-            repo: config.repo,
-            issue_number: issueNumber,
-            state: "closed",
-          })
-          .catch(() => {});
-      }
+      const warnings: string[] = [];
+      await this.commentBestEffort(
+        issueNumber,
+        `## Agent Work Approved\n\n**Reviewer:** ${reviewer.name} (\`${reviewerId}\`)\n${summary ? `**Note:** ${summary}\n` : ""}**Approved at:** ${new Date().toISOString()}`,
+        warnings
+      );
 
       // Publish domain event
       domainEventBus.publish(
@@ -1001,7 +1357,11 @@ export class TaskCheckoutService {
         })
       );
 
-      return { success: true, message: `Task ${taskId} approved by ${reviewerId}` };
+      return {
+        success: true,
+        message: `Task ${taskId} approved by ${reviewerId}`,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
@@ -1009,7 +1369,9 @@ export class TaskCheckoutService {
 
   /**
    * Reject a reviewed task — returns it to the unclaimed pool and records
-   * the reviewer's feedback on the issue.
+   * the reviewer's feedback on the issue. The feedback comment is the only
+   * place the next claimant reads it, so a failed comment fails the rejection
+   * (nothing is released). Same review-state and author rules as approve.
    */
   async rejectTask(
     reviewerId: string,
@@ -1017,29 +1379,48 @@ export class TaskCheckoutService {
     feedback?: string
   ): Promise<{ success: boolean; message: string }> {
     try {
+      const issueNumber = parseTaskId(taskId);
+      if (issueNumber === undefined) return invalidTaskId(taskId);
+
       const reviewer = await this.agentStore.getAgent(reviewerId);
       if (!reviewer) {
         return { success: false, message: `Agent not found: ${reviewerId}` };
       }
 
-      const issueNumber = parseInt(taskId, 10);
+      const notReviewable = await this.checkReviewable(reviewer, taskId, issueNumber);
+      if (notReviewable) return { success: false, message: notReviewable };
+
       const config = this.factory.getConfig();
       const octokit = this.factory.getOctokit();
 
+      try {
+        await octokit.rest.issues.createComment({
+          owner: config.owner,
+          repo: config.repo,
+          issue_number: issueNumber,
+          body: `## Agent Work Rejected\n\n**Reviewer:** ${reviewer.name} (\`${reviewerId}\`)\n${feedback ? `**Feedback:** ${feedback}\n` : ""}**Rejected at:** ${new Date().toISOString()}`,
+        });
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            `Task ${taskId} NOT rejected: the feedback could not be recorded on issue #${issueNumber} (${reasonOf(error)}). ` +
+            `Nothing was changed; retry reject_task.`,
+        };
+      }
+      try {
+        await this.clearClaimFields(issueNumber, "unclaimed");
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            `Task ${taskId} NOT returned to the pool: its board claim could not be cleared (${reasonOf(error)}). ` +
+            `Retry reject_task.`,
+        };
+      }
+
       // Release the original submitting agent so it can pick up new work
       await this.releaseTaskOwner(taskId, reviewerId, reviewer);
-
-      if (!Number.isNaN(issueNumber)) {
-        await this.clearClaimFields(issueNumber, "unclaimed").catch(() => {});
-        await octokit.rest.issues
-          .createComment({
-            owner: config.owner,
-            repo: config.repo,
-            issue_number: issueNumber,
-            body: `## Agent Work Rejected\n\n**Reviewer:** ${reviewer.name} (\`${reviewerId}\`)\n${feedback ? `**Feedback:** ${feedback}\n` : ""}**Rejected at:** ${new Date().toISOString()}`,
-          })
-          .catch(() => {});
-      }
 
       // Publish domain event
       domainEventBus.publish(
@@ -1057,6 +1438,36 @@ export class TaskCheckoutService {
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
+  }
+
+  /**
+   * The newest rejection feedback recorded on the task's own issue, if any.
+   * Comments are read oldest-to-newest across every page and the last match
+   * wins, so feedback is never lost behind a first page of old comments.
+   */
+  async getReworkFeedback(
+    issueNumber: number
+  ): Promise<{ body: string; rejectedAt: string } | undefined> {
+    const config = this.factory.getConfig();
+    const octokit = this.factory.getOctokit();
+    const perPage = 100;
+    let newest: { body: string; rejectedAt: string } | undefined;
+    for (let page = 1; page <= 50; page++) {
+      const { data } = await octokit.rest.issues.listComments({
+        owner: config.owner,
+        repo: config.repo,
+        issue_number: issueNumber,
+        per_page: perPage,
+        page,
+      });
+      for (const comment of data) {
+        if (comment.body?.includes("## Agent Work Rejected")) {
+          newest = { body: comment.body, rejectedAt: comment.created_at };
+        }
+      }
+      if (data.length < perPage) break;
+    }
+    return newest;
   }
 
   // -----------------------------------------------------------------------
@@ -1101,67 +1512,262 @@ export class TaskCheckoutService {
   }
 
   /**
-   * Fetch open issues with project item fields, paginated up to a bound.
-   * The query orders by CREATED_AT ASC; we walk `after` cursors until
-   * exhaustion or MAX_CHECKOUT_PAGES.
+   * Why `taskId` cannot receive a review verdict from `reviewer`, or
+   * `undefined` when it can: it must be awaiting review (a submitter holding
+   * it in `needs_review`, or the board status `review`) and the reviewer must
+   * not be the agent that submitted it.
    */
+  private async checkReviewable(
+    reviewer: Agent,
+    taskId: string,
+    issueNumber: number
+  ): Promise<string | undefined> {
+    const agents = await this.agentStore.listAgents();
+    const submitters = agents.filter(
+      (a) => a.currentTaskId === taskId && a.status === "needs_review"
+    );
+    if (
+      submitters.some((a) => a.id === reviewer.id) ||
+      (reviewer.currentTaskId === taskId && reviewer.status === "needs_review")
+    ) {
+      return `Agent ${reviewer.id} submitted task ${taskId} and cannot review its own work; a different agent must approve or reject it.`;
+    }
+    if (submitters.length > 0) return undefined;
+
+    const board = await this.readBoardStatus(issueNumber);
+    if (board === "review") return undefined;
+    return (
+      `Task ${taskId} is not awaiting review (board status: ${board ?? "none"}). ` +
+      `It was never submitted with submit_for_review, or a verdict has already been recorded.`
+    );
+  }
+
+  /** The `agent_status` value on the issue's first project item, if it has one. */
+  private async readBoardStatus(issueNumber: number): Promise<string | undefined> {
+    const config = this.factory.getConfig();
+    const resp = await this.factory.graphql<{
+      repository: {
+        issue: {
+          projectItems: { nodes: Array<{ fieldValues?: { nodes: ProjectItemFieldValue[] } }> };
+        } | null;
+      };
+    }>(
+      `
+      query($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) {
+          issue(number: $number) {
+            projectItems(includeArchived: true, first: 1) {
+              nodes {
+                fieldValues(first: 30) {
+                  nodes {
+                    ... on ProjectV2ItemFieldSingleSelectValue { field { ... on ProjectV2SingleSelectField { name } } name }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    `,
+      { owner: config.owner, repo: config.repo, number: issueNumber }
+    );
+    const item = resp.repository.issue?.projectItems.nodes[0];
+    return item?.fieldValues?.nodes.find((fv) => fv.field?.name === AGENT_FIELDS.STATUS)?.name;
+  }
+
+  /** Post an audit comment; a failure is logged and reported through `warnings`, never thrown. */
+  private async commentBestEffort(
+    issueNumber: number,
+    body: string,
+    warnings?: string[]
+  ): Promise<void> {
+    const config = this.factory.getConfig();
+    try {
+      await this.factory.getOctokit().rest.issues.createComment({
+        owner: config.owner,
+        repo: config.repo,
+        issue_number: issueNumber,
+        body,
+      });
+    } catch (error) {
+      this.logger.warn(`Could not comment on issue #${issueNumber}`, error);
+      warnings?.push(
+        `Could not record the audit comment on issue #${issueNumber}: ${reasonOf(error)}`
+      );
+    }
+  }
+
   /**
    * The order of the named view the caller claims from.
    *
-   * `undefined` when the caller named no view, named a view that does not
-   * exist, or named a view without a project — the claim then falls back to
-   * the strategy.
+   * No view named: nothing to resolve. A view the caller named but that cannot
+   * be used (no projectId, not found, unreadable) is an `error` — silently
+   * claiming from the wrong pool is worse than refusing. A view with no sort
+   * leaves the claim to the strategy.
    */
-  private async resolveViewOrder(options?: CheckoutOptions): Promise<ViewOrder | undefined> {
+  private async resolveViewOrder(
+    options?: CheckoutOptions
+  ): Promise<{ order?: ViewOrder; error?: string }> {
     const view = options?.view;
-    if (!view || !options?.projectId) return undefined;
+    if (!view) return {};
+    if (!options?.projectId) {
+      return {
+        error: `view "${view}" needs projectId: a view belongs to one project. Pass the projectId or drop view.`,
+      };
+    }
 
     try {
       const views = await this.factory
         .createProjectRepository()
         .listViews(options.projectId, { name: view });
+      if (views.length === 0) {
+        return {
+          error: `View "${view}" not found in project ${options.projectId}. List the project's views with manage_project list_views.`,
+        };
+      }
       const sort = views[0]?.sortBy?.[0];
-      if (!sort?.field) return undefined;
-      return { view, field: sort.field, direction: sort.direction ?? "ASC" };
-    } catch {
-      // A view that cannot be read must not break the claim.
-      return undefined;
+      if (!sort?.field) return {};
+      return { order: { view, field: sort.field, direction: sort.direction ?? "ASC" } };
+    } catch (error) {
+      return { error: `View "${view}" could not be read: ${reasonOf(error)}` };
     }
   }
 
-  private async fetchOpenIssues(owner: string, repo: string): Promise<IssueWithProject[]> {
+  /**
+   * The pool a claim chooses from. With a `projectId` it is that project's
+   * items (cursor-paginated, issue fields trimmed to what a claim reads);
+   * without one it is the repo's open issues. Paging stops as soon as the pool
+   * can answer the request: the requested issue was found, or
+   * `CANDIDATE_TARGET` claimable tasks were seen. A named view sorts by a
+   * field that board order does not reflect, so it reads the whole bounded pool.
+   */
+  private async fetchPool(
+    owner: string,
+    repo: string,
+    options?: CheckoutOptions,
+    viewOrder?: ViewOrder
+  ): Promise<IssueWithProject[]> {
+    const projectId = options?.projectId;
+    const maxPages = projectId ? MAX_PROJECT_POOL_PAGES : MAX_CHECKOUT_PAGES;
+    const withoutNative = projectId
+      ? PROJECT_POOL_QUERY_WITHOUT_NATIVE_BLOCKERS
+      : LIST_OPEN_ISSUES_QUERY_WITHOUT_NATIVE_BLOCKERS;
+    let query = projectId ? PROJECT_POOL_QUERY : LIST_OPEN_ISSUES_QUERY;
     const all: IssueWithProject[] = [];
     let cursor: string | null | undefined;
-    let query = LIST_OPEN_ISSUES_QUERY;
+    let claimable = 0;
 
-    for (let page = 0; page < MAX_CHECKOUT_PAGES; page++) {
-      let resp: ListIssuesResponse;
+    for (let page = 0; page < maxPages; page++) {
+      let nodes: IssueWithProject[];
+      let pageInfo: PoolPageInfo | undefined;
       try {
-        resp = await this.factory.graphql<ListIssuesResponse>(query, {
-          owner,
-          repo,
-          cursor: cursor ?? undefined,
-        });
+        if (projectId) {
+          const resp = await this.factory.graphql<ProjectPoolResponse>(query, {
+            projectId,
+            cursor: cursor ?? undefined,
+          });
+          const items = resp.node?.items;
+          if (!items) throw new Error(`Project ${projectId} not found or not accessible`);
+          nodes = items.nodes.flatMap((item) => toPoolIssue(item, projectId, owner, repo) ?? []);
+          pageInfo = items.pageInfo;
+        } else {
+          const resp = await this.factory.graphql<ListIssuesResponse>(query, {
+            owner,
+            repo,
+            cursor: cursor ?? undefined,
+          });
+          nodes = resp.repository.issues.nodes;
+          pageInfo = resp.repository.issues.pageInfo;
+        }
       } catch (error) {
         // A schema that does not know `Issue.blockedBy` rejects the whole
         // query. Retry without the native edge: the label/body blocker
         // parsing still applies.
-        if (query === LIST_OPEN_ISSUES_QUERY && isMissingNativeCapability(error)) {
-          query = LIST_OPEN_ISSUES_QUERY_WITHOUT_NATIVE_BLOCKERS;
+        if (query !== withoutNative && isMissingNativeCapability(error)) {
+          query = withoutNative;
           continue;
         }
         throw error;
       }
-      const issues = resp.repository.issues;
-      all.push(...issues.nodes);
+      all.push(...nodes);
 
-      if (!issues.pageInfo?.hasNextPage || !issues.pageInfo.endCursor) {
-        break;
+      if (options?.issueNumber) {
+        if (nodes.some((n) => n.number === options.issueNumber)) break;
+      } else if (!viewOrder) {
+        const open = new Set(all.map((i) => i.number));
+        claimable += nodes.filter((i) => this.isPoolCandidate(i, options, open)).length;
+        if (claimable >= CANDIDATE_TARGET) break;
       }
-      cursor = issues.pageInfo.endCursor;
+
+      if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break;
+      cursor = pageInfo.endCursor;
     }
 
     return all;
+  }
+
+  /** Whether `issue` would survive the candidate filters; used only to decide when to stop paging. */
+  private isPoolCandidate(
+    issue: IssueWithProject,
+    options: CheckoutOptions | undefined,
+    openNumbers: Set<number>
+  ): boolean {
+    const item = this.selectProjectItem(issue, options?.projectId);
+    if (!item || !matchesMilestone(issue, options?.milestone)) return false;
+    const fields = item.fieldValues.nodes;
+    const status = fields.find((fv) => fv.field?.name === AGENT_FIELDS.STATUS)?.name;
+    if (options?.reviewQueue) return status === "review";
+    if (
+      options?.labels?.length &&
+      !options.labels.some((l) => issue.labels.nodes.some((n) => n.name === l))
+    ) {
+      return false;
+    }
+    if (fields.some((fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY && fv.text)) return false;
+    if (status && status !== "unclaimed") return false;
+    return !skipsBlocked(options) || !hasOpenBlocker(issue, openNumbers);
+  }
+
+  /** Whether the issue is claimed on a board other than `selectedItemId`'s (one small request). */
+  private async claimedOnAnotherBoard(
+    issueNumber: number,
+    selectedItemId: string
+  ): Promise<boolean> {
+    const config = this.factory.getConfig();
+    const resp = await this.factory.graphql<{
+      repository: {
+        issue: {
+          projectItems: {
+            nodes: Array<{ id: string; fieldValues: { nodes: ProjectItemFieldValue[] } }>;
+          };
+        } | null;
+      };
+    }>(
+      `
+      query($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) {
+          issue(number: $number) {
+            projectItems(includeArchived: true, first: 20) {
+              nodes {
+                id
+                fieldValues(first: 20) {
+                  nodes {
+                    ... on ProjectV2ItemFieldTextValue { field { ... on ProjectV2Field { name } } text }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    `,
+      { owner: config.owner, repo: config.repo, number: issueNumber }
+    );
+    return (resp.repository.issue?.projectItems.nodes ?? []).some(
+      (item) =>
+        item.id !== selectedItemId &&
+        item.fieldValues.nodes.some((fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY && fv.text)
+    );
   }
 
   /**
@@ -1198,6 +1804,7 @@ export class TaskCheckoutService {
       for (const issue of issues) {
         const item = this.selectProjectItem(issue, options?.projectId);
         if (!item) continue;
+        if (!matchesMilestone(issue, options?.milestone)) continue;
         const labels = issue.labels.nodes.map((l) => l.name);
         const claimedBy = item.fieldValues.nodes.find(
           (fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY
@@ -1206,7 +1813,7 @@ export class TaskCheckoutService {
         if (claimedBy?.text) continue;
         if (isClaimedOnAnotherBoard(issue, item.id)) continue;
         if (status?.name && status.name !== "unclaimed") continue;
-        if (options?.skipBlocked && hasOpenBlocker(issue, openNumbers)) continue;
+        if (skipsBlocked(options) && hasOpenBlocker(issue, openNumbers)) continue;
         if (options?.labels?.length) {
           const issueLabels = new Set(labels.map((l) => l.toLowerCase()));
           if (!options.labels.some((l) => issueLabels.has(l.toLowerCase()))) continue;
@@ -1299,6 +1906,7 @@ export class TaskCheckoutService {
       // Skip issues without a claimable project item for the requested project.
       const item = this.selectProjectItem(issue, options?.projectId);
       if (!item) continue;
+      if (!matchesMilestone(issue, options?.milestone)) continue;
 
       // Filter by labels if requested
       if (options?.labels?.length) {
@@ -1318,7 +1926,7 @@ export class TaskCheckoutService {
       if (status?.name && status.name !== "unclaimed") continue;
 
       // Dependency awareness: skip issues whose declared blockers are open
-      if (options?.skipBlocked && hasOpenBlocker(issue, openNumbers)) {
+      if (skipsBlocked(options) && hasOpenBlocker(issue, openNumbers)) {
         continue;
       }
 
@@ -1461,6 +2069,7 @@ export class TaskCheckoutService {
     for (const issue of issues) {
       const item = this.selectProjectItem(issue, options?.projectId);
       if (!item) continue;
+      if (!matchesMilestone(issue, options?.milestone)) continue;
 
       const status = item.fieldValues.nodes.find((fv) => fv.field?.name === AGENT_FIELDS.STATUS);
       if (status?.name !== state) continue;
@@ -1747,7 +2356,11 @@ function labelPriorityScore(labels: string[]): number {
  */
 function hasOpenBlocker(issue: IssueWithProject, openNumbers: Set<number>): boolean {
   const nativeBlockers = issue.blockedBy?.nodes ?? [];
-  if (nativeBlockers.some((blocker) => openNumbers.has(blocker.number))) return true;
+  if (
+    nativeBlockers.some((blocker) => blocker.state === "OPEN" || openNumbers.has(blocker.number))
+  ) {
+    return true;
+  }
 
   const labels = issue.labels.nodes.map((l) => l.name.toLowerCase());
   if (labels.includes("blocked")) return true;

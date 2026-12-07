@@ -243,6 +243,65 @@ describe("AgentMetricsService", () => {
       expect(graphqlMock).toHaveBeenCalledTimes(1);
     });
   });
+  describe("cycle time and completions today", () => {
+    const product = (id: string, submittedAt: string, claimedAt?: string): WorkProduct => ({
+      id,
+      agentId: "agent-1",
+      taskId: id,
+      commitShas: [],
+      filesChanged: [],
+      summary: "x",
+      submittedAt,
+      claimedAt,
+    });
+
+    function scanReturns(products: WorkProduct[]): void {
+      octokit.rest.issues.listCommentsForRepo.mockResolvedValue({
+        data: products.map((p, i) =>
+          workProductComment(p, `https://github.com/o/r/issues/${i + 1}#issuecomment-${i + 1}`)
+        ),
+      });
+    }
+
+    it("measures cycle time from claim to submission, not from submission to now", async () => {
+      mockStore.listAgents.mockResolvedValue([makeAgent("agent-1")]);
+      // Submitted days ago: a "time since submission" figure would be huge.
+      scanReturns([
+        product("1", "2026-01-02T12:00:00.000Z", "2026-01-02T10:00:00.000Z"),
+        product("2", "2026-01-03T12:00:00.000Z", "2026-01-03T11:00:00.000Z"),
+      ]);
+
+      const metrics = await service.getMetrics();
+
+      expect(metrics.agents[0].averageCycleTimeMinutes).toBe(90);
+    });
+
+    it("reports no cycle time rather than a guess when no product recorded its claim", async () => {
+      mockStore.listAgents.mockResolvedValue([makeAgent("agent-1")]);
+      scanReturns([product("1", "2026-01-02T12:00:00.000Z")]);
+
+      const metrics = await service.getMetrics();
+
+      expect(metrics.agents[0].averageCycleTimeMinutes).toBeUndefined();
+    });
+
+    it("counts only work products submitted since 00:00 UTC as completed today", async () => {
+      mockStore.listAgents.mockResolvedValue([makeAgent("agent-1")]);
+      const startOfToday = new Date();
+      startOfToday.setUTCHours(0, 0, 0, 0);
+      scanReturns([
+        product("1", new Date().toISOString()),
+        product("2", new Date(startOfToday.getTime() - 60_000).toISOString()),
+      ]);
+
+      const metrics = await service.getMetrics();
+
+      expect(metrics.agents[0].tasksCompleted).toBe(2);
+      expect(metrics.agents[0].completedToday).toBe(1);
+      expect((await service.getCompletedToday()).get("agent-1")).toBe(1);
+    });
+  });
+
   it("skips pull requests when scanning for work products", async () => {
     mockStore.listAgents.mockResolvedValue([makeAgent("agent-1")]);
     octokit.rest.issues.listCommentsForRepo.mockResolvedValue({

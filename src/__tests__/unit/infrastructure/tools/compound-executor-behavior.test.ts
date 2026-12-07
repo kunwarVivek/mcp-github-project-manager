@@ -100,10 +100,17 @@ describe("compound executors", () => {
   });
 
   describe("sprint delete", () => {
+    it("requires projectId for every sprint action", async () => {
+      await expect(
+        executeManageSprints({ action: "delete", sprintId: "S_1", confirm: true })
+      ).rejects.toThrow(/projectId/);
+      expect(deleteSprint).not.toHaveBeenCalled();
+    });
+
     it("refuses without confirm: true", async () => {
-      await expect(executeManageSprints({ action: "delete", sprintId: "S_1" })).rejects.toThrow(
-        /confirm: true/
-      );
+      await expect(
+        executeManageSprints({ action: "delete", sprintId: "S_1", projectId: "PVT_1" })
+      ).rejects.toThrow(/confirm: true/);
       expect(deleteSprint).not.toHaveBeenCalled();
     });
 
@@ -111,10 +118,11 @@ describe("compound executors", () => {
       const result = await executeManageSprints({
         action: "delete",
         sprintId: "S_1",
+        projectId: "PVT_1",
         confirm: true,
       });
 
-      expect(deleteSprint).toHaveBeenCalledWith({ sprintId: "S_1" });
+      expect(deleteSprint).toHaveBeenCalledWith({ sprintId: "S_1", projectId: "PVT_1" });
       expect(result).toEqual({ success: true, message: "deleted" });
     });
   });

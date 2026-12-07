@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IntegrationError } from "../../../../../domain/errors";
+import { IntegrationError, ValidationError } from "../../../../../domain/errors";
 import { ResourceNotFoundError } from "../../../../../domain/resource-types";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import {
+  findIterationOverlap,
   GitHubSprintRepository,
   nextIterationStart,
 } from "../../../../../infrastructure/github/repositories/GitHubSprintRepository";
@@ -75,84 +76,449 @@ describe("nextIterationStart", () => {
   });
 });
 
+describe("findIterationOverlap", () => {
+  const it14 = (id: string, startDate: string) => ({ id, title: id, startDate, duration: 14 });
+
+  it("treats back-to-back iterations as non-overlapping", () => {
+    expect(findIterationOverlap([it14("a", "2026-10-01"), it14("b", "2026-10-15")])).toBeNull();
+  });
+
+  it("reports the overlapping pair", () => {
+    const pair = findIterationOverlap([it14("a", "2026-10-01"), it14("b", "2026-10-14")]);
+    expect(pair?.map((i) => i.id)).toEqual(["a", "b"]);
+  });
+});
+
 describe("GitHubSprintRepository", () => {
-  interface TestIteration {
+  interface Iter {
     id: string;
     title: string;
     startDate: string;
     duration: number;
   }
+  interface FakeItem {
+    id: string;
+    issueId: string;
+    number: number;
+    state: string;
+    iterationId: string | null;
+  }
 
-  const iteration = (id: string, startDate: string): TestIteration => ({
+  const iter = (id: string, startDate: string, duration = 14): Iter => ({
     id,
     title: `Sprint ${id}`,
     startDate,
-    duration: 14,
+    duration,
   });
 
-  /** Answers the iteration-field query and records every call. */
-  function makeRepository(iterations: TestIteration[], mutation?: unknown) {
-    const graphql = vi.fn(async (query: string, _variables?: Record<string, unknown>) => {
-      if (query.includes("updateProjectV2Field")) return mutation;
-      return {
-        repository: {
-          projectsV2: {
-            nodes: [
-              {
-                id: "PVT_1",
-                fields: {
-                  nodes: [{ id: "PVTIF_1", name: "Sprint", configuration: { iterations } }],
+  /**
+   * In-memory GitHub: several projects, each with an iteration field and
+   * items. Only the GraphQL boundary is faked; mutations change the state the
+   * next query reads, like the real API.
+   */
+  function makeGitHub(
+    projects: Record<string, { iterations: Iter[]; items: FakeItem[] }>,
+    options: { pageSize?: number } = {}
+  ) {
+    const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
+    const issueNodes: Record<number, string> = { 7: "I_7", 8: "I_8", 9: "I_9" };
+    let minted = 0;
+    const pageSize = options.pageSize ?? 100;
+
+    const graphql = vi.fn(
+      async (query: string, variables: Record<string, unknown> = {}): Promise<unknown> => {
+        calls.push({ query, variables });
+        const input = variables.input as Record<string, unknown> | undefined;
+
+        if (query.includes("GetIssueNodeId")) {
+          const id = issueNodes[variables.number as number];
+          return { repository: { issue: id ? { id } : null } };
+        }
+        if (query.includes("sprintValue")) {
+          const project = projects[variables.projectId as string];
+          const offset = Number(variables.after ?? 0);
+          const page = project.items.slice(offset, offset + pageSize);
+          const next = offset + pageSize;
+          return {
+            node: {
+              items: {
+                pageInfo: {
+                  hasNextPage: next < project.items.length,
+                  endCursor: String(next),
                 },
+                nodes: page.map((item) => ({
+                  id: item.id,
+                  content: { id: item.issueId, number: item.number, state: item.state },
+                  sprintValue: item.iterationId ? { iterationId: item.iterationId } : null,
+                })),
               },
-            ],
-          },
-        },
-      };
-    });
+            },
+          };
+        }
+        if (query.includes("fields(first: 100)")) {
+          const project = projects[variables.id as string];
+          if (!project) return { node: null };
+          return {
+            node: {
+              id: variables.id,
+              fields: {
+                nodes: [
+                  { id: "F_other", name: "Status" },
+                  {
+                    id: `F_${variables.id}`,
+                    name: "Sprint",
+                    configuration: { iterations: project.iterations },
+                  },
+                ],
+              },
+            },
+          };
+        }
+        if (query.includes("updateProjectV2Field")) {
+          const fieldId = input?.fieldId as string;
+          const projectId = fieldId.replace("F_", "");
+          const config = input?.iterationConfiguration as { iterations: Iter[] };
+          projects[projectId].iterations = config.iterations.map((i) => ({
+            ...i,
+            id: i.id || `minted${++minted}`,
+          }));
+          return {
+            updateProjectV2Field: {
+              projectV2Field: { configuration: { iterations: projects[projectId].iterations } },
+            },
+          };
+        }
+        if (query.includes("addProjectV2ItemById")) {
+          const project = projects[input?.projectId as string];
+          const number = Number(
+            Object.entries(issueNodes).find(([, id]) => id === input?.contentId)?.[0]
+          );
+          const item: FakeItem = {
+            id: `PVTI_new${number}`,
+            issueId: input?.contentId as string,
+            number,
+            state: "OPEN",
+            iterationId: null,
+          };
+          project.items.push(item);
+          return {
+            addProjectV2ItemById: {
+              item: {
+                id: item.id,
+                content: { id: item.issueId, number: item.number, state: item.state },
+              },
+            },
+          };
+        }
+        if (query.includes("updateProjectV2ItemFieldValue")) {
+          const project = projects[input?.projectId as string];
+          const item = project.items.find((i) => i.id === input?.itemId);
+          if (item)
+            item.iterationId =
+              (input?.value as { iterationId: string } | undefined)?.iterationId ?? null;
+          return { updateProjectV2ItemFieldValue: { projectV2Item: { id: input?.itemId } } };
+        }
+        if (query.includes("clearProjectV2ItemFieldValue")) {
+          const project = projects[input?.projectId as string];
+          const item = project.items.find((i) => i.id === input?.itemId);
+          if (item) item.iterationId = null;
+          return { clearProjectV2ItemFieldValue: { projectV2Item: { id: input?.itemId } } };
+        }
+        throw new Error(`unexpected query: ${query.slice(0, 80)}`);
+      }
+    );
+
     const repository = new GitHubSprintRepository(
       asOctokit({ graphql }),
       new GitHubConfig("test-owner", "test-repo")
     );
-    return { repository, graphql };
+    return { repository, graphql, calls, projects };
   }
 
-  describe("findById", () => {
-    it("resolves an iteration with one query and no mutation", async () => {
-      const { repository, graphql } = makeRepository([
-        iteration("a1", "2026-10-01"),
-        iteration("b2", "2026-10-15"),
-      ]);
+  const item = (n: number, iterationId: string | null, state = "OPEN"): FakeItem => ({
+    id: `PVTI_${n}`,
+    issueId: `I_${n}`,
+    number: n,
+    state,
+    iterationId,
+  });
 
-      const sprint = await repository.findById("b2");
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T12:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
-      expect(sprint?.id).toBe("b2");
-      expect(sprint?.title).toBe("Sprint b2");
-      expect(graphql).toHaveBeenCalledTimes(1);
+  describe("project scoping", () => {
+    it("reads the project the caller names, not another project of the repo", async () => {
+      const { repository } = makeGitHub({
+        PVT_old: { iterations: [iter("old1", "2026-10-01")], items: [] },
+        PVT_new: { iterations: [iter("new1", "2026-11-01")], items: [] },
+      });
+
+      expect((await repository.findAll(undefined, "PVT_old")).map((s) => s.id)).toEqual(["old1"]);
+      expect((await repository.findAll(undefined, "PVT_new")).map((s) => s.id)).toEqual(["new1"]);
+      expect(await repository.findById("new1", "PVT_old")).toBeNull();
     });
 
-    it("returns null for an unknown iteration", async () => {
-      const { repository } = makeRepository([iteration("a1", "2026-10-01")]);
-      expect(await repository.findById("zzz")).toBeNull();
+    it("refuses to guess a project when none is given", async () => {
+      const { repository, graphql } = makeGitHub({});
+
+      await expect(repository.findAll()).rejects.toBeInstanceOf(ValidationError);
+      await expect(repository.addIssues("x", ["7"])).rejects.toBeInstanceOf(ValidationError);
+      expect(graphql).not.toHaveBeenCalled();
+    });
+
+    it("throws not-found for an unknown project", async () => {
+      const { repository } = makeGitHub({});
+      await expect(repository.findAll(undefined, "PVT_nope")).rejects.toBeInstanceOf(
+        ResourceNotFoundError
+      );
+    });
+  });
+
+  describe("sprint issues", () => {
+    it("lists the issues whose item holds the iteration, across pages", async () => {
+      const items = Array.from({ length: 5 }, (_, n) => item(n + 1, n % 2 === 0 ? "a1" : "b2"));
+      const { repository } = makeGitHub(
+        {
+          PVT_1: { iterations: [iter("a1", "2026-10-01"), iter("b2", "2026-10-15")], items },
+        },
+        { pageSize: 2 }
+      );
+
+      expect((await repository.findById("a1", "PVT_1"))?.issues).toEqual(["1", "3", "5"]);
+      expect((await repository.findById("b2", "PVT_1"))?.issues).toEqual(["2", "4"]);
+    });
+
+    it("exposes totals inputs: items with their GitHub state", async () => {
+      const { repository } = makeGitHub({
+        PVT_1: {
+          iterations: [iter("a1", "2026-10-01")],
+          items: [item(1, "a1", "CLOSED"), item(2, "a1"), item(3, null)],
+        },
+      });
+
+      const items = await repository.getSprintItems("a1", "PVT_1");
+
+      expect(items.map((i) => [i.issueNumber, i.state])).toEqual([
+        [1, "CLOSED"],
+        [2, "OPEN"],
+      ]);
+    });
+  });
+
+  describe("addIssues", () => {
+    it("sets the iteration value on an item already in the project", async () => {
+      const { repository, projects } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [item(7, null)] },
+      });
+
+      const outcome = await repository.addIssues("a1", ["7"], "PVT_1");
+
+      expect(outcome).toEqual({ succeeded: ["7"], failed: [] });
+      expect(projects.PVT_1.items[0].iterationId).toBe("a1");
+    });
+
+    it("adds a missing issue to the project first, by number or by node id", async () => {
+      const { repository, projects } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [] },
+      });
+
+      const outcome = await repository.addIssues("a1", ["7", "I_8"], "PVT_1");
+
+      expect(outcome.failed).toEqual([]);
+      expect(projects.PVT_1.items.map((i) => [i.number, i.iterationId])).toEqual([
+        [7, "a1"],
+        [8, "a1"],
+      ]);
+    });
+
+    it("reports a per-issue failure and still assigns the others", async () => {
+      const { repository, projects } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [item(7, null)] },
+      });
+
+      const outcome = await repository.addIssues("a1", ["404", "7"], "PVT_1");
+
+      expect(outcome.succeeded).toEqual(["7"]);
+      expect(outcome.failed).toHaveLength(1);
+      expect(outcome.failed[0].issue).toBe("404");
+      expect(outcome.failed[0].reason).toMatch(/not found/);
+      expect(projects.PVT_1.items[0].iterationId).toBe("a1");
+    });
+
+    it("is idempotent: an issue already in the sprint sends no mutation", async () => {
+      const { repository, calls } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [item(7, "a1")] },
+      });
+
+      const outcome = await repository.addIssues("a1", ["7"], "PVT_1");
+
+      expect(outcome.succeeded).toEqual(["7"]);
+      expect(calls.some((c) => c.query.includes("updateProjectV2ItemFieldValue"))).toBe(false);
+    });
+
+    it("throws not-found for an iteration of another project", async () => {
+      const { repository } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [] },
+        PVT_2: { iterations: [iter("z9", "2026-10-01")], items: [] },
+      });
+
+      await expect(repository.addIssues("z9", ["7"], "PVT_1")).rejects.toBeInstanceOf(
+        ResourceNotFoundError
+      );
+    });
+  });
+
+  describe("removeIssues", () => {
+    it("clears the iteration value so the issue leaves the sprint", async () => {
+      const { repository, projects } = makeGitHub({
+        PVT_1: {
+          iterations: [iter("a1", "2026-10-01")],
+          items: [item(7, "a1"), item(8, "a1")],
+        },
+      });
+
+      const outcome = await repository.removeIssues("a1", ["7"], "PVT_1");
+
+      expect(outcome).toEqual({ succeeded: ["7"], failed: [] });
+      expect(projects.PVT_1.items.map((i) => i.iterationId)).toEqual([null, "a1"]);
+    });
+
+    it("fails an issue that is not in this sprint instead of reporting success", async () => {
+      const { repository, calls } = makeGitHub({
+        PVT_1: {
+          iterations: [iter("a1", "2026-10-01"), iter("b2", "2026-10-15")],
+          items: [item(7, "b2")],
+        },
+      });
+
+      const outcome = await repository.removeIssues("a1", ["7", "9"], "PVT_1");
+
+      expect(outcome.succeeded).toEqual([]);
+      expect(outcome.failed.map((f) => f.issue)).toEqual(["7", "9"]);
+      expect(calls.some((c) => c.query.includes("clearProjectV2ItemFieldValue"))).toBe(false);
+    });
+  });
+
+  describe("update", () => {
+    const twoSprints = () =>
+      makeGitHub({
+        PVT_1: {
+          iterations: [iter("a1", "2026-10-01"), iter("b2", "2026-10-15")],
+          items: [item(7, "a1")],
+        },
+      });
+
+    it("persists title and dates and keeps every iteration id stable", async () => {
+      const { repository, projects } = twoSprints();
+
+      const sprint = await repository.update(
+        "b2",
+        { title: "Renamed", startDate: "2026-10-20", endDate: "2026-11-03" },
+        "PVT_1"
+      );
+
+      expect(projects.PVT_1.iterations).toEqual([
+        iter("a1", "2026-10-01"),
+        { id: "b2", title: "Renamed", startDate: "2026-10-20", duration: 14 },
+      ]);
+      expect(sprint.id).toBe("b2");
+      expect(sprint.title).toBe("Renamed");
+      expect(sprint.projectId).toBe("PVT_1");
+    });
+
+    it("rejects dates that overlap another iteration instead of letting GitHub drop it", async () => {
+      const { repository, projects } = twoSprints();
+
+      await expect(repository.update("b2", { startDate: "2026-10-10" }, "PVT_1")).rejects.toThrow(
+        /overlaps/
+      );
+      expect(projects.PVT_1.iterations[1].startDate).toBe("2026-10-15");
+    });
+
+    it("throws when GitHub did not store the change", async () => {
+      const { repository, graphql } = twoSprints();
+      const real = graphql.getMockImplementation();
+      graphql.mockImplementation(async (query: string, variables: Record<string, unknown> = {}) => {
+        if (query.includes("updateProjectV2Field")) {
+          return {
+            updateProjectV2Field: {
+              projectV2Field: { configuration: { iterations: [iter("a1", "2026-10-01")] } },
+            },
+          };
+        }
+        return real?.(query, variables);
+      });
+
+      await expect(repository.update("b2", { title: "X" }, "PVT_1")).rejects.toBeInstanceOf(
+        IntegrationError
+      );
+    });
+
+    it("rejects a status that contradicts the dates and a description, which GitHub cannot store", async () => {
+      const { repository, calls } = twoSprints();
+
+      await expect(
+        repository.update("b2", { status: "completed" as never }, "PVT_1")
+      ).rejects.toThrow(/derived from its dates/);
+      await expect(
+        repository.update("b2", { description: "goal" }, "PVT_1")
+      ).rejects.toBeInstanceOf(ValidationError);
+      expect(calls.some((c) => c.query.includes("updateProjectV2Field"))).toBe(false);
+    });
+
+    it("replaces sprint membership with the issues list", async () => {
+      const { repository, projects } = makeGitHub({
+        PVT_1: {
+          iterations: [iter("a1", "2026-10-01")],
+          items: [item(7, "a1"), item(8, null)],
+        },
+      });
+
+      const sprint = await repository.update("a1", { issues: ["8"] }, "PVT_1");
+
+      expect(projects.PVT_1.items.map((i) => i.iterationId)).toEqual([null, "a1"]);
+      expect(sprint.issues).toEqual(["8"]);
+    });
+  });
+
+  describe("create", () => {
+    it("creates in the named project and returns the minted iteration", async () => {
+      const { repository, projects } = makeGitHub({
+        PVT_old: { iterations: [], items: [] },
+        PVT_new: { iterations: [iter("n1", "2026-10-01")], items: [] },
+      });
+
+      const sprint = await repository.create({
+        title: "Sprint X",
+        description: "",
+        startDate: "2026-10-01",
+        endDate: "2026-10-15",
+        projectId: "PVT_old",
+      });
+
+      expect(sprint.projectId).toBe("PVT_old");
+      expect(projects.PVT_old.iterations.map((i) => i.title)).toEqual(["Sprint X"]);
+      expect(projects.PVT_new.iterations).toHaveLength(1);
     });
   });
 
   describe("delete", () => {
     it("rewrites the iteration field without the deleted iteration, keeping the others' ids", async () => {
-      const { repository, graphql } = makeRepository(
-        [iteration("a1", "2026-10-01"), iteration("b2", "2026-10-15")],
-        {
-          updateProjectV2Field: {
-            projectV2Field: { configuration: { iterations: [{ id: "a1" }] } },
-          },
-        }
-      );
+      const { repository, graphql } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01"), iter("b2", "2026-10-15")], items: [] },
+      });
 
-      await repository.delete("b2");
+      await repository.delete("b2", "PVT_1");
 
       const call = graphql.mock.calls.find(([query]) => query.includes("updateProjectV2Field"));
       expect(call?.[1]).toMatchObject({
         input: {
-          fieldId: "PVTIF_1",
+          fieldId: "F_PVT_1",
           iterationConfiguration: {
             startDate: "2026-10-01",
             duration: 14,
@@ -163,20 +529,31 @@ describe("GitHubSprintRepository", () => {
     });
 
     it("throws when GitHub still lists the iteration after the update", async () => {
-      const { repository } = makeRepository([iteration("a1", "2026-10-01")], {
-        updateProjectV2Field: {
-          projectV2Field: { configuration: { iterations: [{ id: "a1" }] } },
-        },
+      const { repository, graphql } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [] },
+      });
+      const real = graphql.getMockImplementation();
+      graphql.mockImplementation(async (query: string, variables: Record<string, unknown> = {}) => {
+        if (query.includes("updateProjectV2Field")) {
+          return {
+            updateProjectV2Field: {
+              projectV2Field: { configuration: { iterations: [iter("a1", "2026-10-01")] } },
+            },
+          };
+        }
+        return real?.(query, variables);
       });
 
-      await expect(repository.delete("a1")).rejects.toBeInstanceOf(IntegrationError);
+      await expect(repository.delete("a1", "PVT_1")).rejects.toBeInstanceOf(IntegrationError);
     });
 
     it("throws not-found and sends no mutation for an unknown iteration", async () => {
-      const { repository, graphql } = makeRepository([iteration("a1", "2026-10-01")]);
+      const { repository, calls } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [] },
+      });
 
-      await expect(repository.delete("zzz")).rejects.toBeInstanceOf(ResourceNotFoundError);
-      expect(graphql).toHaveBeenCalledTimes(1);
+      await expect(repository.delete("zzz", "PVT_1")).rejects.toBeInstanceOf(ResourceNotFoundError);
+      expect(calls.some((c) => c.query.includes("updateProjectV2Field"))).toBe(false);
     });
   });
 });

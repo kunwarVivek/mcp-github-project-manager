@@ -1,11 +1,9 @@
-import { ResourceNotFoundError } from "../domain/errors";
 import type {
   CopiedProject,
   OrganizationTemplatePage,
   ProjectTemplateRepository,
   TemplateProject,
 } from "../domain/project-template-linking-types";
-import { ResourceType } from "../domain/resource-types";
 import type { CustomField, FieldType, ProjectView, ViewLayout } from "../domain/types";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubProjectRepository } from "../infrastructure/github/repositories/GitHubProjectRepository";
@@ -95,13 +93,7 @@ export class ProjectTemplateService {
   }
 
   async listProjectFields(data: { projectId: string }): Promise<CustomField[]> {
-    return safeCall(async () => {
-      const project = await this.projectRepo.findById(data.projectId);
-      if (!project) {
-        throw new ResourceNotFoundError(ResourceType.PROJECT, data.projectId);
-      }
-      return project.fields || [];
-    });
+    return safeCall(async () => this.projectRepo.listFields(data.projectId));
   }
 
   async createProjectField(data: {

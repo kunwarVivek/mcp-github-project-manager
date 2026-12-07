@@ -22,19 +22,54 @@
 
 import type { AIServiceFactory } from "../../services/ai/AIServiceFactory.js";
 import type { CacheStats, ResourceCache } from "../cache/ResourceCache.js";
+import type { GitHubAuthMode, GitHubAuthSource } from "../github/auth/GitHubAuth.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import type { CircuitBreakerState } from "../resilience/CircuitBreakerService.js";
 
 /**
  * Health status for individual services
  */
+/** One GitHub rate-limit bucket. `resetAt` is an ISO timestamp. */
+export interface RateLimitBucketHealth {
+  remaining: number;
+  limit: number;
+  resetAt?: string;
+}
+
+/** Why the GitHub probe failed, so an operator can tell the causes apart. */
+export type GitHubFailureKind =
+  | "not_configured"
+  | "bad_credentials"
+  | "missing_scope"
+  | "rate_limited"
+  | "network"
+  | "unknown";
+
+export interface GitHubFailureHealth {
+  kind: GitHubFailureKind;
+  /** HTTP status when GitHub answered. */
+  status?: number;
+  message: string;
+}
+
 export interface ServiceHealthStatus {
   github: {
     connected: boolean;
+    /** Resolved credential tier and its provenance; never the token. */
+    authentication?: { mode: GitHubAuthMode; source: GitHubAuthSource };
+    /** Login of the authenticated principal (absent for App installation tokens). */
+    viewer?: string;
+    /** REST core bucket (kept for compatibility; same as `rateLimits.core`). */
     rateLimit?: {
       remaining: number;
       limit: number;
     };
+    /** Both buckets: REST core and GraphQL. */
+    rateLimits?: {
+      core: RateLimitBucketHealth;
+      graphql?: RateLimitBucketHealth;
+    };
+    error?: GitHubFailureHealth;
   };
   ai: {
     available: boolean;
@@ -156,34 +191,68 @@ export class HealthService {
   }
 
   /**
-   * Check GitHub connection status by querying the REST rate-limit endpoint.
-   * This is a lightweight call that verifies connectivity, token validity, and
-   * returns current rate-limit headroom in a single request.
+   * Check GitHub connection status by querying the REST rate-limit endpoint,
+   * which verifies connectivity and token validity and returns the REST core
+   * and GraphQL buckets in one request (it does not consume quota).
    *
-   * Fails honest: if no GitHub factory is wired, or the call errors (bad token,
-   * network failure, GitHub outage), reports `connected: false` so orchestration
-   * probes see the real state instead of a hardcoded success.
-   *
-   * @returns GitHub health status
+   * Fails honest: when no GitHub factory is wired or the call errors, reports
+   * `connected: false` with the failure kind (bad credentials, missing scope,
+   * rate limited, network) so an operator can act on it.
    */
   private async checkGitHub(): Promise<ServiceHealthStatus["github"]> {
     if (!this.githubFactory) {
-      return { connected: false };
-    }
-
-    try {
-      const octokit = this.githubFactory.getOctokit();
-      const response = await octokit.rest.rateLimit.get();
       return {
-        connected: true,
-        rateLimit: {
-          remaining: response.data.rate.remaining,
-          limit: response.data.rate.limit,
+        connected: false,
+        error: {
+          kind: "not_configured",
+          message:
+            "No GitHub credential available. Configure a GitHub App, GITHUB_TOKEN, SECRETS_DIR, or run `auth login`.",
         },
       };
-    } catch {
-      return { connected: false };
     }
+
+    const authentication = this.githubFactory.getAuthInfo();
+    const octokit = this.githubFactory.getOctokit();
+
+    let data: Awaited<ReturnType<typeof octokit.rest.rateLimit.get>>["data"];
+    try {
+      data = (await octokit.rest.rateLimit.get()).data;
+    } catch (error) {
+      return { connected: false, authentication, error: classifyGitHubFailure(error) };
+    }
+
+    const bucket = (b: {
+      remaining: number;
+      limit: number;
+      reset: number;
+    }): RateLimitBucketHealth => ({
+      remaining: b.remaining,
+      limit: b.limit,
+      resetAt: new Date(b.reset * 1000).toISOString(),
+    });
+    const core = bucket(data.resources.core);
+    const graphqlBucket = data.resources.graphql;
+
+    // An App installation token has no user; the lookup is best-effort.
+    let viewer: string | undefined;
+    if (authentication.mode !== "app-installation") {
+      try {
+        viewer = (await octokit.rest.users.getAuthenticated()).data.login;
+      } catch {
+        viewer = undefined;
+      }
+    }
+
+    return {
+      connected: true,
+      authentication,
+      ...(viewer ? { viewer } : {}),
+      rateLimit: { remaining: core.remaining, limit: core.limit },
+      rateLimits: {
+        core,
+        ...(graphqlBucket ? { graphql: bucket(graphqlBucket) } : {}),
+      },
+    };
   }
 
   /**
@@ -241,4 +310,28 @@ export class HealthService {
       lastPersist: stats.lastPersist,
     };
   }
+}
+
+/** Map a thrown Octokit/fetch error to an operator-actionable failure kind. */
+function classifyGitHubFailure(error: unknown): GitHubFailureHealth {
+  const e = (error ?? {}) as {
+    status?: unknown;
+    message?: unknown;
+    response?: { headers?: Record<string, unknown> };
+  };
+  const status = typeof e.status === "number" ? e.status : undefined;
+  const raw = typeof e.message === "string" ? e.message : String(error);
+  // Messages can echo request details; keep the first line and bound it.
+  const message = raw.split("\n")[0].slice(0, 200);
+  const headers = e.response?.headers ?? {};
+
+  if (status === 401) return { kind: "bad_credentials", status, message };
+  if (status === 403 || status === 429) {
+    if (String(headers["x-ratelimit-remaining"]) === "0" || status === 429) {
+      return { kind: "rate_limited", status, message };
+    }
+    return { kind: "missing_scope", status, message };
+  }
+  if (status === undefined) return { kind: "network", message };
+  return { kind: "unknown", status, message };
 }

@@ -347,6 +347,22 @@ describe("GeneratePRDTool", () => {
       expect(summary).toContain("Define target user personas");
     });
 
+    it("fails the call (not a success payload) when no AI provider is available", async () => {
+      mockPRDService.generatePRDFromIdea.mockRejectedValue(
+        new Error("AI service is not available")
+      );
+
+      await expect(
+        executeGeneratePRD({
+          projectIdea: "Test project used for the no-provider case",
+          projectName: "TestApp",
+          author: "test-user",
+          complexity: "medium" as const,
+          includeResearch: false,
+        })
+      ).rejects.toThrow(/needs an AI provider/);
+    });
+
     it("should propagate genuine (non-AI-unavailable) errors as a rejection so the MCP dispatcher can set isError", async () => {
       mockPRDService.generatePRDFromIdea.mockRejectedValue(
         new Error("AI service temporarily unavailable")

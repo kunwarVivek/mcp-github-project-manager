@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import type { IssueService } from "../../../../services/IssueService";
 import { IssueTriagingService } from "../../../../services/IssueTriagingService";
+import type { ProjectLinkingService } from "../../../../services/ProjectLinkingService";
 import { ProjectManagementService } from "../../../../services/ProjectManagementService";
 import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
 
@@ -80,7 +81,10 @@ describe("IssueTriagingService", () => {
 
     // Mock ProjectManagementService methods
     mockProjectService = {
-      listProjectItems: vi.fn(),
+      listProjectItems: vi.fn().mockResolvedValue([
+        { contentId: "issue-1", contentType: "issue" },
+        { contentId: "issue-2", contentType: "issue" },
+      ]),
       updateProjectItem: vi.fn(),
       listIssues: vi.fn().mockResolvedValue([]),
       updateIssue: vi.fn().mockResolvedValue({}),
@@ -96,6 +100,9 @@ describe("IssueTriagingService", () => {
     service = new IssueTriagingService(
       AIServiceFactory.getInstance(),
       partialFake<ProjectManagementService>({
+        linking: partialFake<ProjectLinkingService>({
+          listProjectItems: mockProjectService.listProjectItems,
+        }),
         issues: partialFake<IssueService>({
           listIssues: mockProjectService.listIssues,
           updateIssue: mockProjectService.updateIssue,
@@ -406,6 +413,62 @@ describe("IssueTriagingService", () => {
       // Only issue-2 should be triaged (issue-1 has 'triaged' label)
       expect(result.triaged).toBe(1);
       expect(result.results).toHaveLength(1);
+    });
+  });
+
+  describe("triageAllIssues side effects and scope", () => {
+    const issue = (id: string, number: number, labels: string[] = []) => ({
+      id,
+      number,
+      title: `Issue ${number}`,
+      description: "body",
+      labels,
+      assignees: [],
+      status: "open",
+      createdAt: "2026-01-01",
+      updatedAt: "2026-01-01",
+      url: "",
+    });
+    const triageOutput = generateObjectResult({
+      classification: { category: "bug", priority: "high", actionable: true },
+      actions: [{ type: "label", description: "Add label", value: "needs-repro" }],
+      reasoning: "r",
+    });
+
+    it("writes nothing to GitHub unless autoApply is set", async () => {
+      mockProjectService.listIssues.mockResolvedValue([issue("issue-1", 1)]);
+      vi.mocked(generateObject).mockResolvedValue(triageOutput);
+
+      const result = await service.triageAllIssues({ projectId: "p" });
+
+      expect(result.triaged).toBe(1);
+      expect(mockProjectService.updateIssue).not.toHaveBeenCalled();
+      expect(mockProjectService.createIssueComment).not.toHaveBeenCalled();
+    });
+
+    it("with autoApply keeps applied labels when adding the triaged marker", async () => {
+      mockProjectService.listIssues.mockResolvedValue([issue("issue-1", 1, ["existing"])]);
+      vi.mocked(generateObject).mockResolvedValue(triageOutput);
+
+      await service.triageAllIssues({ projectId: "p", autoApply: true });
+
+      const lastLabelWrite = mockProjectService.updateIssue.mock.calls.at(-1);
+      expect(lastLabelWrite?.[1].labels).toEqual(
+        expect.arrayContaining(["existing", "needs-repro", "triaged"])
+      );
+      expect(mockProjectService.createIssueComment).toHaveBeenCalledTimes(1);
+    });
+
+    it("only triages issues that belong to the given project", async () => {
+      mockProjectService.listIssues.mockResolvedValue([
+        issue("issue-1", 1),
+        issue("issue-elsewhere", 9),
+      ]);
+      vi.mocked(generateObject).mockResolvedValue(triageOutput);
+
+      const result = await service.triageAllIssues({ projectId: "p" });
+
+      expect(result.results.map((r) => r.issueId)).toEqual(["issue-1"]);
     });
   });
 

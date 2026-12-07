@@ -408,7 +408,10 @@ describe("GitHub Project Management Tools E2E", () => {
         console.log("Skipping: utils not initialized (missing credentials)");
         return;
       }
-      const response = await utils.callTool("manage_sprints", { action: "list" });
+      const response = await utils.callTool("manage_sprints", {
+        action: "list",
+        projectId: createdProjectId,
+      });
 
       expect(Array.isArray(response)).toBe(true);
     });
@@ -427,6 +430,7 @@ describe("GitHub Project Management Tools E2E", () => {
         action: "add_issues",
         sprintId: createdSprintId,
         issueIds: [createdIssueId],
+        projectId: createdProjectId,
       });
 
       expect(response).toBeDefined();

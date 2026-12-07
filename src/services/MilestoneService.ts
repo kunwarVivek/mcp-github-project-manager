@@ -23,7 +23,17 @@ export interface MilestoneMetrics {
   status: ResourceStatus;
   issues?: Issue[];
   isOverdue: boolean;
+  /** Due within 7 days and under 50% complete. */
+  isAtRisk: boolean;
+  /** Days until the due date; negative once it has passed. */
   daysRemaining?: number;
+  /** Days past the due date (positive); absent when not overdue. */
+  daysOverdue?: number;
+}
+
+function byDueDate(a: Milestone, b: Milestone): number {
+  if (!a.dueDate || !b.dueDate) return 0;
+  return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
 }
 
 /**
@@ -64,42 +74,71 @@ export class MilestoneService {
         throw new ResourceNotFoundError(ResourceType.MILESTONE, id);
       }
 
-      const allIssues = await this.issueRepo.findAll();
-      const issues = allIssues.filter((issue) => issue.milestoneId === milestone.id);
-
-      const totalIssues = issues.length;
-      const closedIssues = issues.filter(
-        (issue) =>
-          issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
-      ).length;
-
-      // Create immutable value object
-      const metrics = MilestoneMetricsVO.create({
-        milestoneId: milestone.id,
-        title: milestone.title,
-        dueDate: milestone.dueDate,
-        totalIssues,
-        closedIssues,
-        status: milestone.status,
-        issues: includeIssues ? issues : undefined,
-      });
-
-      // Return the value object data (maintains backward compatibility)
-      return {
-        id: metrics.milestoneId,
-        title: metrics.title,
-        dueDate: metrics.dueDate ?? undefined,
-        openIssues: metrics.openIssues,
-        closedIssues: metrics.closedIssues,
-        totalIssues: metrics.totalIssues,
-        completionPercentage: metrics.completionPercentage,
-        status: metrics.status,
-        issues: includeIssues ? issues : undefined,
-        isOverdue: metrics.isOverdue,
-        daysRemaining:
-          metrics.daysUntilDue && metrics.daysUntilDue > 0 ? metrics.daysUntilDue : undefined,
-      };
+      // GitHub filters by milestone and every page is followed, so the counts
+      // are right however many issues the repository has.
+      const issues = await this.issueRepo.findByMilestone(milestone.id);
+      return this.buildMetrics(milestone, issues, includeIssues);
     });
+  }
+
+  private buildMetrics(
+    milestone: Milestone,
+    issues: Issue[],
+    includeIssues: boolean
+  ): MilestoneMetrics {
+    const totalIssues = issues.length;
+    const closedIssues = issues.filter(
+      (issue) => issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
+    ).length;
+
+    // Create immutable value object
+    const metrics = MilestoneMetricsVO.create({
+      milestoneId: milestone.id,
+      title: milestone.title,
+      dueDate: milestone.dueDate,
+      totalIssues,
+      closedIssues,
+      status: milestone.status,
+      issues: includeIssues ? issues : undefined,
+    });
+
+    const daysUntilDue = metrics.daysUntilDue;
+    return {
+      id: metrics.milestoneId,
+      title: metrics.title,
+      dueDate: metrics.dueDate ?? undefined,
+      openIssues: metrics.openIssues,
+      closedIssues: metrics.closedIssues,
+      totalIssues: metrics.totalIssues,
+      completionPercentage: metrics.completionPercentage,
+      status: metrics.status,
+      issues: includeIssues ? issues : undefined,
+      isOverdue: metrics.isOverdue,
+      isAtRisk: metrics.isAtRisk,
+      // Signed: negative once the due date has passed.
+      daysRemaining: daysUntilDue,
+      daysOverdue: metrics.isOverdue ? Math.max(1, -(daysUntilDue ?? 0)) : undefined,
+    };
+  }
+
+  /** Metrics for several milestones from ONE issue load, grouped by milestone. */
+  private async buildMetricsForMany(
+    milestones: Milestone[],
+    includeIssues: boolean
+  ): Promise<MilestoneMetrics[]> {
+    if (milestones.length === 0) return [];
+
+    const byMilestone = new Map<string, Issue[]>();
+    for (const issue of await this.issueRepo.findAll()) {
+      if (!issue.milestoneId) continue;
+      const group = byMilestone.get(issue.milestoneId);
+      if (group) group.push(issue);
+      else byMilestone.set(issue.milestoneId, [issue]);
+    }
+
+    return milestones.map((milestone) =>
+      this.buildMetrics(milestone, byMilestone.get(milestone.id) ?? [], includeIssues)
+    );
   }
 
   /**
@@ -114,31 +153,15 @@ export class MilestoneService {
     includeIssues: boolean = false
   ): Promise<MilestoneMetrics[]> {
     return safeCall(async () => {
-      const milestones = await this.milestoneRepo.findAll();
-      const now = new Date();
-
-      const overdueMilestones = milestones.filter((milestone) => {
-        if (!milestone.dueDate) return false;
-        const dueDate = new Date(milestone.dueDate);
-        return (
-          now > dueDate &&
+      // The repository returns open milestones whose due date has passed.
+      const overdue = (await this.milestoneRepo.getOverdue()).filter(
+        (milestone) =>
           milestone.status !== ResourceStatus.COMPLETED &&
           milestone.status !== ResourceStatus.CLOSED
-        );
-      });
-
-      overdueMilestones.sort((a, b) => {
-        if (!a.dueDate || !b.dueDate) return 0;
-        return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
-      });
-
-      const limitedMilestones = overdueMilestones.slice(0, limit);
-
-      const milestoneMetrics = await Promise.all(
-        limitedMilestones.map((milestone) => this.getMilestoneMetrics(milestone.id, includeIssues))
       );
+      overdue.sort(byDueDate);
 
-      return milestoneMetrics;
+      return this.buildMetricsForMany(overdue.slice(0, limit), includeIssues);
     });
   }
 
@@ -156,34 +179,20 @@ export class MilestoneService {
     includeIssues: boolean = false
   ): Promise<MilestoneMetrics[]> {
     return safeCall(async () => {
-      const milestones = await this.milestoneRepo.findAll();
       const now = new Date();
       const futureDate = new Date(now);
       futureDate.setDate(now.getDate() + daysAhead);
 
-      const upcomingMilestones = milestones.filter((milestone) => {
-        if (!milestone.dueDate) return false;
-        const dueDate = new Date(milestone.dueDate);
-        return (
-          dueDate > now &&
-          dueDate <= futureDate &&
+      const upcoming = (await this.milestoneRepo.findByDueDate(futureDate)).filter(
+        (milestone) =>
+          milestone.dueDate !== undefined &&
+          new Date(milestone.dueDate) > now &&
           milestone.status !== ResourceStatus.COMPLETED &&
           milestone.status !== ResourceStatus.CLOSED
-        );
-      });
-
-      upcomingMilestones.sort((a, b) => {
-        if (!a.dueDate || !b.dueDate) return 0;
-        return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
-      });
-
-      const limitedMilestones = upcomingMilestones.slice(0, limit);
-
-      const milestoneMetrics = await Promise.all(
-        limitedMilestones.map((milestone) => this.getMilestoneMetrics(milestone.id, includeIssues))
       );
+      upcoming.sort(byDueDate);
 
-      return milestoneMetrics;
+      return this.buildMetricsForMany(upcoming.slice(0, limit), includeIssues);
     });
   }
 

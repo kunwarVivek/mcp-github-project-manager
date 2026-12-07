@@ -16,8 +16,8 @@
     "hash": "8816979dc31af6070efe65cd67c3a8258f26aef15eccbc66b02130060376b75f"
   },
   "manage_sprints": {
-    "version": "1.0.0",
-    "hash": "0d841fa5161207976392633dd3eba3e32f1c71cb4cda878edd8ee2fe225b8d24"
+    "version": "2.0.0",
+    "hash": "ec5af7fae1be21857e47e81fbc5c3dcb676bae6e37841d2489084ee75b9727db"
   },
   "manage_labels": {
     "version": "1.0.0",
@@ -40,8 +40,8 @@
     "hash": "bdbfa7b2a40409da6bfb59bed4b28865516c7d73ea4f34841292164175361fab"
   },
   "ai_generate": {
-    "version": "1.0.0",
-    "hash": "517e4de890bf06dd916e0d73b0c43217967aaf8530d9acc6714787bc931ed2cf"
+    "version": "1.1.0",
+    "hash": "ac2d78550bb4963f723f2f492fd76152e5b38e1397f15ae61763711e5cd3f4a8"
   },
   "ai_analyze": {
     "version": "1.0.0",
@@ -52,12 +52,12 @@
     "hash": "c42cde13c378cddcb78599c767d0274db5dbe3b702ace2dde9a14e9bcc432dc8"
   },
   "agent_work": {
-    "version": "1.0.0",
-    "hash": "f606fb64ca6f98277a93eac592e9adf25bb20f82fc399881bf0fe78c2959d324"
+    "version": "2.0.0",
+    "hash": "d589f62a54178598eb2e53dc2114f0deb0cb679f579e3b745faf638a0a69262a"
   },
   "agent_manage": {
-    "version": "1.0.0",
-    "hash": "e63cea4039bd80c255a00d3a052f62e4ce6f2d5bc463b88254af0710e094c8f9"
+    "version": "2.0.0",
+    "hash": "65b68391ccbf7dc518f24f11b80af72505327fe889f6ec5f5948a445c2c5cd4d"
   },
   "system": {
     "version": "1.0.0",

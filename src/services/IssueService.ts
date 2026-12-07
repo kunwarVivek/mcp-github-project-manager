@@ -1,11 +1,13 @@
+import { ResourceStatus } from "../domain/resource-types";
 import type {
   CreateIssue,
   Issue,
   IssueDependency,
+  IssuePage,
   IssueProjectMembership,
   IssueTypeDefinition,
 } from "../domain/types";
-import { filterByStatus, parseResourceStatus } from "../domain/utils/StatusParser";
+import { parseResourceStatus } from "../domain/utils/StatusParser";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type {
   DraftIssue,
@@ -19,6 +21,16 @@ import type { GitHubIssueRepository } from "../infrastructure/github/repositorie
 import { safeCall } from "./utils/safeCall";
 
 export type { DraftIssue, IssueComment };
+
+export interface ListIssuesOptions {
+  status?: string;
+  milestone?: string;
+  labels?: string[];
+  assignee?: string;
+  sort?: string;
+  direction?: string;
+  limit?: number;
+}
 
 /**
  * IssueService handles issue CRUD, issue comments, and Projects v2 draft issues.
@@ -74,17 +86,18 @@ export class IssueService {
     });
   }
 
-  async listIssues(
-    options: {
-      status?: string;
-      milestone?: string;
-      labels?: string[];
-      assignee?: string;
-      sort?: string;
-      direction?: string;
-      limit?: number;
-    } = {}
-  ): Promise<Issue[]> {
+  /**
+   * Lists issues. Status, labels, assignee, milestone and ordering are applied
+   * by GitHub, so the result is correct for repositories with any number of
+   * issues. Use {@link listIssuesPage} to also learn the total and whether the
+   * list was truncated.
+   */
+  async listIssues(options: ListIssuesOptions = {}): Promise<Issue[]> {
+    return (await this.listIssuesPage(options)).issues;
+  }
+
+  /** Like {@link listIssues}, with `totalCount` and `truncated` for the same filters. */
+  async listIssuesPage(options: ListIssuesOptions = {}): Promise<IssuePage> {
     return safeCall(async () => {
       const {
         status = "open",
@@ -96,43 +109,23 @@ export class IssueService {
         limit = 30,
       } = options;
 
-      let issues: Issue[];
-      if (milestone) {
-        issues = await this.issueRepo.findByMilestone(milestone);
-      } else {
-        issues = await this.issueRepo.findAll();
-      }
+      const resourceStatus = status === "all" ? undefined : parseResourceStatus(status, "issue");
+      const state =
+        resourceStatus === undefined
+          ? "all"
+          : resourceStatus === ResourceStatus.CLOSED || resourceStatus === ResourceStatus.COMPLETED
+            ? "closed"
+            : "open";
 
-      if (status !== "all") {
-        issues = filterByStatus(issues, status, "issue");
-      }
-
-      if (labels.length > 0) {
-        issues = issues.filter((issue) => labels.every((label) => issue.labels.includes(label)));
-      }
-
-      if (assignee) {
-        issues = issues.filter((issue) => issue.assignees.includes(assignee));
-      }
-
-      issues.sort((a, b) => {
-        let valueA: string | number | undefined;
-        let valueB: string | number | undefined;
-        switch (sort) {
-          case "updated":
-            valueA = a.updatedAt;
-            valueB = b.updatedAt;
-            break;
-          default:
-            valueA = a.createdAt;
-            valueB = b.createdAt;
-        }
-        const comparison = valueA.localeCompare(valueB);
-        return direction === "desc" ? -comparison : comparison;
+      return this.issueRepo.findPage({
+        state,
+        labels,
+        assignee,
+        milestoneId: milestone,
+        sort: sort === "updated" ? "updated" : "created",
+        direction: direction === "asc" ? "asc" : "desc",
+        limit,
       });
-
-      // Return plain objects for MCP compatibility
-      return issues.slice(0, limit);
     });
   }
 

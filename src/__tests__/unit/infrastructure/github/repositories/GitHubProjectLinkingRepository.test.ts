@@ -110,9 +110,12 @@ describe("GitHubProjectLinkingRepository", () => {
             nodes: [
               {
                 id: "ITEM_1",
+                createdAt: "2025-01-01T00:00:00Z",
+                updatedAt: "2025-02-02T00:00:00Z",
                 content: { id: "ISSUE_1", title: "Issue 1", __typename: "Issue" },
                 fieldValues: {
                   nodes: [
+                    { number: 5, field: { id: "FIELD_POINTS", name: "Points" } },
                     { text: "Some text", field: { id: "FIELD_1", name: "Description" } },
                     { date: "2025-01-15", field: { id: "FIELD_DUE", name: "Due Date" } },
                     { name: "In Progress", field: { id: "FIELD_STATUS", name: "Status" } },
@@ -149,7 +152,16 @@ describe("GitHubProjectLinkingRepository", () => {
         FIELD_1: "Some text",
         FIELD_DUE: "2025-01-15",
         FIELD_STATUS: "In Progress",
+        FIELD_POINTS: 5,
       });
+      expect(result[0].fieldValuesByName).toEqual({
+        Description: "Some text",
+        "Due Date": "2025-01-15",
+        Status: "In Progress",
+        Points: 5,
+      });
+      expect(result[0].createdAt).toBe("2025-01-01T00:00:00Z");
+      expect(result[0].updatedAt).toBe("2025-02-02T00:00:00Z");
       expect(result[1].contentType).toBe(ResourceType.PULL_REQUEST);
     });
 

@@ -129,6 +129,8 @@ export interface TaskCheckoutResult {
   claimedAt?: string;
   /** For AI-assisted selection: why this task was chosen. */
   selectionRationale?: string;
+  /** Newest rejection feedback recorded on the task's own issue; present when the task is being reworked. */
+  reworkFeedback?: { body: string; rejectedAt: string };
   message: string;
 }
 
@@ -143,6 +145,7 @@ export const TaskCheckoutResultSchema = z.object({
   branchSuggestion: z.string().optional(),
   claimedAt: z.string().optional(),
   selectionRationale: z.string().optional(),
+  reworkFeedback: z.object({ body: z.string(), rejectedAt: z.string() }).optional(),
   message: z.string(),
 });
 
@@ -191,6 +194,8 @@ export interface WorkProduct {
   filesChanged: string[];
   testResults?: TestResults;
   summary: string;
+  /** When the submitting agent claimed the task; stamped at submit so cycle time is claim → submission. */
+  claimedAt?: string;
   submittedAt: string;
 }
 
@@ -205,6 +210,7 @@ export const WorkProductSchema = z.object({
   filesChanged: z.array(z.string()),
   testResults: z.lazy(() => TestResultsSchema).optional(),
   summary: z.string(),
+  claimedAt: z.string().optional(),
   submittedAt: z.string(),
 });
 
@@ -540,12 +546,14 @@ export interface AgentMetricEntry {
   role: AgentRole;
   status: AgentOperationalStatus;
   tasksCompleted: number;
+  /** Work products submitted since 00:00 UTC today (within the scanned window). */
+  completedToday: number;
   tasksInProgress: number;
   currentTaskId?: string;
   currentTaskTitle?: string;
   budgetUsagePercent: number;
   isStale: boolean;
-  /** Average task duration in minutes (from completed work products), if known. */
+  /** Average claim → submission minutes over work products that recorded a claim time; absent when none did. */
   averageCycleTimeMinutes?: number;
 }
 
@@ -555,6 +563,7 @@ export const AgentMetricEntrySchema = z.object({
   role: AgentRoleSchema,
   status: AgentOperationalStatusSchema,
   tasksCompleted: z.number(),
+  completedToday: z.number(),
   tasksInProgress: z.number(),
   currentTaskId: z.string().optional(),
   currentTaskTitle: z.string().optional(),

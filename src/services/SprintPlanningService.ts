@@ -1,9 +1,8 @@
 import { inject, injectable } from "tsyringe";
 import { z } from "zod";
-import { SprintEntity } from "../domain/entities/SprintEntity";
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
-import type { CreateSprint, Issue, Sprint } from "../domain/types";
+import type { CreateSprint, Issue, Sprint, SprintIssueFailure } from "../domain/types";
 import { parseResourceStatus } from "../domain/utils/StatusParser";
 import { SprintMetrics as SprintMetricsVO } from "../domain/value-objects/SprintMetrics";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
@@ -28,7 +27,11 @@ const PlanSprintSchema = z.object({
     issues: z.array(z.string()).optional(),
   }),
   issueIds: z.array(z.number()),
+  projectId: z.string().optional(),
 });
+
+/** A planned sprint plus the issues that could not be assigned to it. */
+export type PlannedSprint = Sprint & { failedIssues: SprintIssueFailure[] };
 
 /**
  * Metrics for a sprint including completion status and timeline
@@ -84,31 +87,31 @@ export class SprintPlanningService {
    * @returns The created sprint
    * @throws ValidationError if input validation fails
    */
-  async planSprint(data: { sprint: CreateSprint; issueIds: number[] }): Promise<Sprint> {
+  async planSprint(data: {
+    sprint: CreateSprint;
+    issueIds: number[];
+    projectId?: string;
+  }): Promise<PlannedSprint> {
     return safeCall(async () => {
       // Validate input with Zod schema
       const validatedData = PlanSprintSchema.parse(data);
-
+      const projectId = validatedData.projectId ?? data.sprint.projectId;
       const stringIssueIds = validatedData.issueIds.map((id) => id.toString());
 
-      // Create sprint with proper error handling
-      const sprintData = await this.sprintRepo.create({
+      const created = await this.sprintRepo.create({
         ...validatedData.sprint,
-        issues: stringIssueIds,
+        issues: [],
+        projectId,
         status: validatedData.sprint.status || ResourceStatus.PLANNED,
       });
 
-      // Create relationship between issues and sprint
-      if (stringIssueIds.length > 0) {
-        await Promise.all(
-          stringIssueIds.map(async (issueId) => {
-            await this.issueRepo.update(issueId, { milestoneId: sprintData.id });
-          })
-        );
+      // Sprint membership is the issue's value on the project's iteration
+      // field (never a milestone); failures are reported per issue.
+      if (stringIssueIds.length === 0) {
+        return { ...created, failedIssues: [] };
       }
-
-      // Return plain object for MCP compatibility
-      return sprintData;
+      const outcome = await this.sprintRepo.addIssues(created.id, stringIssueIds, projectId);
+      return { ...created, issues: outcome.succeeded, failedIssues: outcome.failed };
     });
   }
 
@@ -118,9 +121,9 @@ export class SprintPlanningService {
    * @param filters - Optional filters (e.g., by status)
    * @returns Array of matching sprints
    */
-  async findSprints(filters?: { status?: ResourceStatus }): Promise<Sprint[]> {
+  async findSprints(filters?: { status?: ResourceStatus }, projectId?: string): Promise<Sprint[]> {
     return safeCall(async () => {
-      const sprints = await this.sprintRepo.findAll(filters);
+      const sprints = await this.sprintRepo.findAll(filters, projectId);
       // Return plain objects for MCP compatibility
       return sprints;
     });
@@ -140,6 +143,7 @@ export class SprintPlanningService {
     endDate?: string;
     status?: "planned" | "active" | "completed";
     issues?: string[];
+    projectId?: string;
   }): Promise<Sprint> {
     return safeCall(async () => {
       // Convert status string to ResourceStatus enum if provided
@@ -165,7 +169,7 @@ export class SprintPlanningService {
         }
       });
 
-      const updatedData = await this.sprintRepo.update(data.sprintId, sprintData);
+      const updatedData = await this.sprintRepo.update(data.sprintId, sprintData, data.projectId);
       // Return plain object for MCP compatibility
       return updatedData;
     });
@@ -180,24 +184,29 @@ export class SprintPlanningService {
   async addIssuesToSprint(data: {
     sprintId: string;
     issueIds: string[];
-  }): Promise<{ success: boolean; addedIssues: number; message: string }> {
+    projectId?: string;
+  }): Promise<{
+    success: boolean;
+    addedIssues: number;
+    failed: Array<{ issue: string; reason: string }>;
+    message: string;
+  }> {
     return safeCall(async () => {
-      let addedCount = 0;
-
-      // Add each issue to the sprint
-      for (const issueId of data.issueIds) {
-        try {
-          await this.sprintRepo.addIssue(data.sprintId, issueId);
-          addedCount++;
-        } catch {
-          // Continue with other issues on failure
-        }
-      }
+      const { succeeded, failed } = await this.sprintRepo.addIssues(
+        data.sprintId,
+        data.issueIds,
+        data.projectId
+      );
+      const addedCount = succeeded.length;
 
       return {
-        success: addedCount > 0,
+        success: failed.length === 0,
         addedIssues: addedCount,
-        message: `Added ${addedCount} issue(s) to sprint ${data.sprintId}`,
+        failed,
+        message:
+          failed.length === 0
+            ? `Added ${addedCount} issue(s) to sprint ${data.sprintId}`
+            : `Added ${addedCount} of ${data.issueIds.length} issue(s) to sprint ${data.sprintId}; ${failed.length} failed`,
       };
     });
   }
@@ -211,24 +220,29 @@ export class SprintPlanningService {
   async removeIssuesFromSprint(data: {
     sprintId: string;
     issueIds: string[];
-  }): Promise<{ success: boolean; removedIssues: number; message: string }> {
+    projectId?: string;
+  }): Promise<{
+    success: boolean;
+    removedIssues: number;
+    failed: Array<{ issue: string; reason: string }>;
+    message: string;
+  }> {
     return safeCall(async () => {
-      let removedCount = 0;
-
-      // Remove each issue from the sprint
-      for (const issueId of data.issueIds) {
-        try {
-          await this.sprintRepo.removeIssue(data.sprintId, issueId);
-          removedCount++;
-        } catch {
-          // Continue with other issues on failure
-        }
-      }
+      const { succeeded, failed } = await this.sprintRepo.removeIssues(
+        data.sprintId,
+        data.issueIds,
+        data.projectId
+      );
+      const removedCount = succeeded.length;
 
       return {
-        success: removedCount > 0,
+        success: failed.length === 0,
         removedIssues: removedCount,
-        message: `Removed ${removedCount} issue(s) from sprint ${data.sprintId}`,
+        failed,
+        message:
+          failed.length === 0
+            ? `Removed ${removedCount} issue(s) from sprint ${data.sprintId}`
+            : `Removed ${removedCount} of ${data.issueIds.length} issue(s) from sprint ${data.sprintId}; ${failed.length} failed`,
       };
     });
   }
@@ -243,28 +257,30 @@ export class SprintPlanningService {
    * @returns Sprint metrics
    * @throws ResourceNotFoundError if sprint not found
    */
-  async getSprintMetrics(id: string, includeIssues: boolean = false): Promise<SprintMetrics> {
+  async getSprintMetrics(
+    id: string,
+    includeIssues: boolean = false,
+    projectId?: string
+  ): Promise<SprintMetrics> {
     return safeCall(async () => {
-      const sprintData = await this.sprintRepo.findById(id);
-      if (!sprintData) {
+      const sprint = await this.sprintRepo.findById(id, projectId);
+      if (!sprint) {
         throw new ResourceNotFoundError(ResourceType.SPRINT, id);
       }
 
-      // Wrap in domain entity for business logic
-      const sprint = SprintEntity.fromData(sprintData);
+      // Totals come from the real project items of the iteration (GitHub issue
+      // state), not from issue lookups that can fail or lag.
+      const items = await this.sprintRepo.getSprintItems(id, projectId);
+      const totalIssues = items.length;
+      const completedIssues = items.filter((item) => item.state === "CLOSED").length;
 
-      const issuePromises = sprint.issues.map((issueId: string) =>
-        this.issueRepo.findById(issueId)
-      );
-      const issuesResult = await Promise.all(issuePromises);
-      const issues = issuesResult.filter((issue: Issue | null) => issue !== null) as Issue[];
-
-      // Use entity business logic for metrics
-      const totalIssues = issues.length;
-      const completedIssues = issues.filter(
-        (issue) =>
-          issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
-      ).length;
+      let issues: Issue[] = [];
+      if (includeIssues) {
+        const found = await Promise.all(
+          items.map((item) => this.issueRepo.findById(String(item.issueNumber)))
+        );
+        issues = found.filter((issue: Issue | null): issue is Issue => issue !== null);
+      }
 
       // Create immutable value object
       const metrics = SprintMetricsVO.create({
@@ -315,17 +331,29 @@ export class SprintPlanningService {
     projectId?: string;
   }): Promise<Sprint> {
     return safeCall(async () => {
-      const sprintData: Omit<Sprint, "id" | "createdAt" | "updatedAt"> & { projectId?: string } = {
+      const sprintData: CreateSprint = {
         title: data.title,
         description: data.description,
         startDate: data.startDate,
         endDate: data.endDate,
         status: ResourceStatus.PLANNED,
-        issues: data.issueIds?.map((id) => id.toString()) || [],
         projectId: data.projectId,
       };
 
       const createdSprint = await this.sprintRepo.create(sprintData);
+      // Optional initial membership; failures are returned, not swallowed.
+      if (data.issueIds && data.issueIds.length > 0) {
+        const outcome = await this.sprintRepo.addIssues(
+          createdSprint.id,
+          data.issueIds.map((id) => id.toString()),
+          data.projectId
+        );
+        return {
+          ...createdSprint,
+          issues: outcome.succeeded,
+          failedIssues: outcome.failed,
+        } as Sprint;
+      }
       return createdSprint;
     });
   }
@@ -338,9 +366,12 @@ export class SprintPlanningService {
    * @param data - The sprint (iteration) ID to delete
    * @returns Success result with message
    */
-  async deleteSprint(data: { sprintId: string }): Promise<{ success: boolean; message: string }> {
+  async deleteSprint(data: {
+    sprintId: string;
+    projectId?: string;
+  }): Promise<{ success: boolean; message: string }> {
     return safeCall(async () => {
-      await this.sprintRepo.delete(data.sprintId);
+      await this.sprintRepo.delete(data.sprintId, data.projectId);
       return { success: true, message: `Sprint ${data.sprintId} has been deleted` };
     });
   }
@@ -351,9 +382,9 @@ export class SprintPlanningService {
    * @param status - Filter by status: 'planned', 'active', 'completed', or 'all'
    * @returns Array of sprints
    */
-  async listSprints(status: string = "all"): Promise<Sprint[]> {
+  async listSprints(status: string = "all", projectId?: string): Promise<Sprint[]> {
     return safeCall(async () => {
-      const sprints = await this.sprintRepo.findAll();
+      const sprints = await this.sprintRepo.findAll(undefined, projectId);
 
       if (status !== "all") {
         const targetStatus = parseResourceStatus(status, "sprint");
@@ -374,9 +405,12 @@ export class SprintPlanningService {
    * @param includeIssues - Whether to include full issue details
    * @returns The current sprint or null if none active
    */
-  async getCurrentSprint(includeIssues: boolean = true): Promise<Sprint | null> {
+  async getCurrentSprint(
+    includeIssues: boolean = true,
+    projectId?: string
+  ): Promise<Sprint | null> {
     return safeCall(async () => {
-      const currentSprintData = await this.sprintRepo.findCurrent();
+      const currentSprintData = await this.sprintRepo.findCurrent(projectId);
 
       if (!currentSprintData) {
         return null;
@@ -385,7 +419,7 @@ export class SprintPlanningService {
       if (includeIssues) {
         // `get_current_sprint` advertises includeIssues (default true), so the
         // resolved issues have to come back with the sprint.
-        const issues = await this.sprintRepo.getIssues(currentSprintData.id);
+        const issues = await this.sprintRepo.getIssues(currentSprintData.id, projectId);
         return {
           ...currentSprintData,
           issueDetails: issues,

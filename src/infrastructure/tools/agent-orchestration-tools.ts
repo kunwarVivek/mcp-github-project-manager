@@ -23,7 +23,6 @@ import {
   AgentSchema,
   AgentTaskContextSchema,
   BudgetStatusSchema,
-  DEFAULT_HEARTBEAT_TIMEOUT_MINUTES,
   MAX_AGENT_CHILDREN,
   MAX_AGENT_HIERARCHY_DEPTH,
   TaskCheckoutResultSchema,
@@ -35,6 +34,7 @@ import { AgentBudgetService } from "../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../services/agent/AgentContextService";
 import { AgentHeartbeatResolver } from "../../services/agent/AgentHeartbeatResolver";
 import { AgentMetricsService } from "../../services/agent/AgentMetricsService";
+import { isAgentStale, staleThresholdMs } from "../../services/agent/AgentStaleness";
 import { TaskCheckoutService } from "../../services/agent/TaskCheckoutService";
 import { WorkProductService } from "../../services/agent/WorkProductService";
 import { mapErrorToMCPError } from "../../services/utils/ErrorMapper";
@@ -234,7 +234,7 @@ export const releaseTaskTool: ToolDefinition<
     {
       name: "Release a blocked task",
       description: "Return a task to the unclaimed pool",
-      args: { agentId: "agent-abc123", taskId: "issue-42", reason: "Missing API credentials" },
+      args: { agentId: "agent-abc123", taskId: "42", reason: "Missing API credentials" },
     },
   ],
 };
@@ -258,7 +258,7 @@ export const completeTaskTool: ToolDefinition<
       description: "Mark a task as done with a summary",
       args: {
         agentId: "agent-abc123",
-        taskId: "issue-42",
+        taskId: "42",
         summary: "Implemented login form with validation and tests",
         closeIssue: true,
         autoCheckoutNext: true,
@@ -319,7 +319,7 @@ export const agentHeartbeatTool: ToolDefinition<
       args: {
         agentId: "agent-abc123",
         status: "working",
-        taskId: "issue-42",
+        taskId: "42",
         progress: 60,
         progressSummary: "Tests passing, working on edge cases",
         currentBranch: "feat/login-form",
@@ -351,7 +351,7 @@ export const submitWorkProductTool: ToolDefinition<
       description: "Submit work product with PR and test results",
       args: {
         agentId: "agent-abc123",
-        taskId: "issue-42",
+        taskId: "42",
         issueNumber: 42,
         branch: "feat/login-form",
         prNumber: 99,
@@ -387,7 +387,7 @@ export const getAgentActivityTool: ToolDefinition<
     {
       name: "Get activity dashboard",
       description: "Show all active agents and their tasks",
-      args: { includeOffline: false },
+      args: { includeOffline: false, staleAfterMinutes: 30 },
     },
   ],
 };
@@ -482,7 +482,7 @@ export const checkWorkStatusTool: ToolDefinition<
       description: "Check if a PR has been reviewed and approved",
       args: {
         agentId: "agent-abc123",
-        taskId: "issue-42",
+        taskId: "42",
         prNumber: 99,
       },
     },
@@ -495,10 +495,14 @@ export const checkWorkStatusTool: ToolDefinition<
 
 const ReclaimStaleOutputSchema = z.object({
   reclaimed: z.number(),
+  dryRun: z.boolean(),
   details: z.array(
     z.object({
       agentId: z.string(),
       taskId: z.string(),
+      title: z.string().optional(),
+      heartbeatAgeMinutes: z.number(),
+      lastProgress: z.number().optional(),
     })
   ),
 });
@@ -520,7 +524,7 @@ export const reclaimStaleTasksTool: ToolDefinition<
     {
       name: "Reclaim tasks stale for 30+ minutes",
       description: "Recover tasks from stale agents",
-      args: { timeoutMinutes: 30 },
+      args: { staleAfterMinutes: 30 },
     },
   ],
 };
@@ -564,7 +568,7 @@ export const submitForReviewTool: ToolDefinition<
     {
       name: "Submit work for review",
       description: "Move a task into the review queue",
-      args: { agentId: "agent-abc123", taskId: "issue-42", summary: "Implemented login form" },
+      args: { agentId: "agent-abc123", taskId: "42", summary: "Implemented login form" },
     },
   ],
 };
@@ -585,7 +589,7 @@ export const approveTaskTool: ToolDefinition<
     {
       name: "Approve reviewed work",
       description: "Complete a task after review",
-      args: { reviewerId: "agent-reviewer-1", taskId: "issue-42", summary: "LGTM" },
+      args: { reviewerId: "agent-reviewer-1", taskId: "42", summary: "LGTM" },
     },
   ],
 };
@@ -606,7 +610,7 @@ export const rejectTaskTool: ToolDefinition<RejectTaskArgs, z.infer<typeof Succe
       description: "Return a task to the pool with feedback",
       args: {
         reviewerId: "agent-reviewer-1",
-        taskId: "issue-42",
+        taskId: "42",
         feedback: "Missing test coverage",
       },
     },
@@ -875,6 +879,7 @@ export async function executeCheckoutTask(args: CheckoutTaskArgs): Promise<{
       labels: args.labels,
       skipBlocked: args.skipBlocked,
       reviewQueue: args.reviewQueue,
+      milestone: args.milestone,
     });
 
     const text = result.success
@@ -896,7 +901,7 @@ export async function executeCheckoutTask(args: CheckoutTaskArgs): Promise<{
  */
 export async function executeReleaseTask(args: ReleaseTaskArgs): Promise<{
   content: Array<{ type: "text"; text: string }>;
-  structuredContent: { success: boolean; message?: string };
+  structuredContent: { success: boolean; message?: string; warnings?: string[] };
 }> {
   try {
     const factory = createGitHubFactory();
@@ -904,11 +909,11 @@ export async function executeReleaseTask(args: ReleaseTaskArgs): Promise<{
     const contextService = new AgentContextService(factory);
     const service = new TaskCheckoutService(factory, store, contextService);
 
-    await service.releaseTask(args.agentId, args.taskId);
+    const result = await service.releaseTask(args.agentId, args.taskId, args.reason);
 
     return {
-      content: [{ type: "text", text: `Released task ${args.taskId} from agent ${args.agentId}` }],
-      structuredContent: { success: true, message: `Task ${args.taskId} released` },
+      content: [{ type: "text", text: result.message }],
+      structuredContent: result,
     };
   } catch (error) {
     throw mapErrorToMCPError(error);
@@ -921,7 +926,13 @@ export async function executeReleaseTask(args: ReleaseTaskArgs): Promise<{
  */
 export async function executeCompleteTask(args: CompleteTaskArgs): Promise<{
   content: Array<{ type: "text"; text: string }>;
-  structuredContent: { success: boolean; message?: string; nextTask?: unknown };
+  structuredContent: {
+    success: boolean;
+    message?: string;
+    nextTask?: unknown;
+    nextTaskUnavailable?: string;
+    warnings?: string[];
+  };
 }> {
   try {
     const factory = createGitHubFactory();
@@ -941,6 +952,8 @@ export async function executeCompleteTask(args: CompleteTaskArgs): Promise<{
         success: result.success,
         message: result.message,
         nextTask: result.nextTask,
+        ...(result.nextTaskUnavailable ? { nextTaskUnavailable: result.nextTaskUnavailable } : {}),
+        ...(result.warnings ? { warnings: result.warnings } : {}),
       },
     };
   } catch (error) {
@@ -1000,8 +1013,13 @@ export async function executeAgentHeartbeat(args: AgentHeartbeatArgs): Promise<{
 
     const progressText = args.progress != null ? ` (${args.progress}%)` : "";
     return {
-      content: [{ type: "text", text: `Heartbeat received for ${args.agentId}${progressText}` }],
-      structuredContent: { success: true, message: "Heartbeat recorded" },
+      content: [
+        {
+          type: "text",
+          text: `Heartbeat received for ${args.agentId}${progressText}${outcome.notice ? `. ${outcome.notice}` : ""}`,
+        },
+      ],
+      structuredContent: { success: true, message: outcome.notice ?? "Heartbeat recorded" },
     };
   } catch (error) {
     throw mapErrorToMCPError(error);
@@ -1077,12 +1095,22 @@ export async function executeGetAgentActivity(args: GetAgentActivityArgs): Promi
     );
 
     const now = new Date();
+    const completedToday = await new AgentMetricsService(
+      factory,
+      store,
+      new WorkProductStore(factory)
+    ).getCompletedToday();
     const entries: AgentActivityEntry[] = await Promise.all(
       agents.map(async (agent) => {
         const heartbeat = heartbeats.get(agent.id);
         const lastHb = heartbeat?.lastHeartbeat ? new Date(heartbeat.lastHeartbeat) : undefined;
         const ageMs = lastHb ? now.getTime() - lastHb.getTime() : undefined;
-        const isStale = ageMs != null && ageMs > DEFAULT_HEARTBEAT_TIMEOUT_MINUTES * 60 * 1000;
+        const isStale = isAgentStale(
+          agent,
+          now.getTime(),
+          staleThresholdMs(args.staleAfterMinutes),
+          heartbeat?.lastHeartbeat
+        );
 
         let budgetStatus: AgentActivityEntry["budgetStatus"];
         try {
@@ -1120,7 +1148,7 @@ export async function executeGetAgentActivity(args: GetAgentActivityArgs): Promi
           heartbeatAge: ageMs != null ? `${Math.round(ageMs / 60000)}m` : undefined,
           isStale,
           budgetStatus,
-          completedToday: 0, // Not populated: requires scanning all work products per agent per day
+          completedToday: completedToday.get(agent.id) ?? 0,
         };
       })
     );
@@ -1424,7 +1452,7 @@ export async function executeCheckWorkStatus(args: CheckWorkStatusArgs): Promise
  */
 export async function executeReclaimStaleTasks(args: ReclaimStaleTasksArgs): Promise<{
   content: Array<{ type: "text"; text: string }>;
-  structuredContent: { reclaimed: number; details: Array<{ agentId: string; taskId: string }> };
+  structuredContent: z.infer<typeof ReclaimStaleOutputSchema>;
 }> {
   try {
     const factory = createGitHubFactory();
@@ -1432,10 +1460,17 @@ export async function executeReclaimStaleTasks(args: ReclaimStaleTasksArgs): Pro
     const contextService = new AgentContextService(factory);
     const service = new TaskCheckoutService(factory, store, contextService);
 
-    const result = await service.reclaimStaleTasks(args.timeoutMinutes);
+    const result = await service.reclaimStaleTasks(args.staleAfterMinutes, { dryRun: args.dryRun });
 
     return {
-      content: [{ type: "text", text: `Reclaimed ${result.reclaimed} stale task(s)` }],
+      content: [
+        {
+          type: "text",
+          text: result.dryRun
+            ? `Dry run: ${result.details.length} stale task(s) would be reclaimed`
+            : `Reclaimed ${result.reclaimed} stale task(s)`,
+        },
+      ],
       structuredContent: result,
     };
   } catch (error) {

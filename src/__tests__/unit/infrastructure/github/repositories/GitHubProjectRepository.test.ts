@@ -63,6 +63,8 @@ describe("GitHubProjectRepository", () => {
         id: "PVT_kwDOLhQ7gc4AOEbH",
         title: projectData.title,
         shortDescription: projectData.shortDescription,
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         closed: false,
         createdAt: "2023-01-01T00:00:00Z",
         updatedAt: "2023-01-01T00:00:00Z",
@@ -96,8 +98,8 @@ describe("GitHubProjectRepository", () => {
         title: mockUpdateResponse.title,
         description: mockUpdateResponse.shortDescription,
         owner: config.owner,
-        number: parseInt(mockUpdateResponse.id.split("_").pop() || "0", 10),
-        url: `https://github.com/orgs/${config.owner}/projects/${parseInt(mockUpdateResponse.id.split("_").pop() || "0", 10)}`,
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         status: ResourceStatus.ACTIVE,
         visibility: projectData.visibility,
         views: projectData.views,
@@ -173,6 +175,8 @@ describe("GitHubProjectRepository", () => {
         id: "PVT_kwDOLhQ7gc4AOEbH",
         title: projectData.title,
         shortDescription: null,
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         closed: false,
         createdAt: "2023-01-01T00:00:00Z",
         updatedAt: "2023-01-01T00:00:00Z",
@@ -197,8 +201,8 @@ describe("GitHubProjectRepository", () => {
         title: mockCreateResponse.title,
         description: "", // Empty when no description provided
         owner: config.owner,
-        number: parseInt(mockCreateResponse.id.split("_").pop() || "0", 10),
-        url: `https://github.com/orgs/${config.owner}/projects/${parseInt(mockCreateResponse.id.split("_").pop() || "0", 10)}`,
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         status: ResourceStatus.ACTIVE,
         visibility: projectData.visibility,
         views: projectData.views,
@@ -255,6 +259,8 @@ describe("GitHubProjectRepository", () => {
         id: "PVT_kwDOLhQ7gc4AOEbH",
         title: projectData.title,
         shortDescription: null,
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         closed: false,
         createdAt: "2023-01-01T00:00:00Z",
         updatedAt: "2023-01-01T00:00:00Z",
@@ -274,6 +280,62 @@ describe("GitHubProjectRepository", () => {
     });
   });
 
+  describe("owner and visibility", () => {
+    const projectPayload = {
+      id: "PVT_1",
+      title: "P",
+      shortDescription: null,
+      number: 3,
+      url: "https://github.com/orgs/acme/projects/3",
+      closed: false,
+      createdAt: "2023-01-01T00:00:00Z",
+      updatedAt: "2023-01-01T00:00:00Z",
+    };
+    const inputsOf = (needle: string) =>
+      (mockOctokit.graphql as unknown as ReturnType<typeof vi.fn>).mock.calls
+        .filter(([q]: unknown[]) => String(q).includes(needle))
+        .map(([, vars]: unknown[]) => (vars as { input: Record<string, unknown> }).input);
+
+    it("creates the project under an organization owner and makes it public", async () => {
+      (mockOctokit.graphql as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+        (query: string) => {
+          if (query.includes("GetUserNodeId")) return Promise.resolve({ user: null });
+          if (query.includes("GetOrganizationNodeId"))
+            return Promise.resolve({ organization: { id: "O_acme" } });
+          if (query.includes("createProjectV2"))
+            return Promise.resolve({ createProjectV2: { projectV2: projectPayload } });
+          return Promise.resolve({ updateProjectV2: { projectV2: projectPayload } });
+        }
+      );
+
+      const created = await repository.create({
+        title: "P",
+        owner: "acme",
+        visibility: "public",
+      });
+
+      const [createInput] = inputsOf("createProjectV2(");
+      expect(createInput.ownerId).toBe("O_acme");
+      // The configured repo belongs to a different owner, so it is not linked.
+      expect(createInput.repositoryId).toBeUndefined();
+      expect(inputsOf("updateProjectV2(")[0]).toMatchObject({ projectId: "PVT_1", public: true });
+      expect(created.owner).toBe("acme");
+      expect(created.visibility).toBe("public");
+    });
+
+    it("update applies visibility through updateProjectV2 public", async () => {
+      (mockOctokit.graphql as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+        updateProjectV2: { projectV2: projectPayload },
+      });
+      await repository.update("PVT_1", { visibility: "public" });
+      expect(inputsOf("updateProjectV2(")[0].public).toBe(true);
+      await repository.update("PVT_1", { visibility: "private" });
+      expect(inputsOf("updateProjectV2(")[1].public).toBe(false);
+      await repository.update("PVT_1", { title: "x" });
+      expect(inputsOf("updateProjectV2(")[2].public).toBeUndefined();
+    });
+  });
+
   describe("findById", () => {
     it("should find a project by id", async () => {
       // Arrange
@@ -282,6 +344,8 @@ describe("GitHubProjectRepository", () => {
         id: projectId,
         title: "Test Project",
         shortDescription: "Test Description",
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         closed: false,
         createdAt: "2023-01-01T00:00:00Z",
         updatedAt: "2023-01-01T00:00:00Z",
@@ -301,8 +365,8 @@ describe("GitHubProjectRepository", () => {
         title: mockProjectResponse.title,
         description: mockProjectResponse.shortDescription || "",
         owner: config.owner,
-        number: parseInt(projectId.split("_").pop() || "0", 10),
-        url: `https://github.com/orgs/${config.owner}/projects/${parseInt(projectId.split("_").pop() || "0", 10)}`,
+        number: 7,
+        url: "https://github.com/orgs/test-owner/projects/7",
         status: ResourceStatus.ACTIVE,
         visibility: "private", // Default value when not provided
         views: [],
@@ -335,6 +399,8 @@ describe("GitHubProjectRepository", () => {
           id: "PVT_kwDOLhQ7gc4AOEbH",
           title: "Test Project",
           shortDescription: "Test Description",
+          number: 7,
+          url: "https://github.com/orgs/test-owner/projects/7",
           closed: false,
           createdAt: "2023-01-01T00:00:00Z",
           updatedAt: "2023-01-01T00:00:00Z",
@@ -356,6 +422,9 @@ describe("GitHubProjectRepository", () => {
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe(mockProjects[0].id);
       expect(result[0].title).toBe(mockProjects[0].title);
+      // number/url must come from GitHub, not be derived from the opaque node id (that yielded NaN)
+      expect(result[0].number).toBe(7);
+      expect(result[0].url).toBe("https://github.com/orgs/test-owner/projects/7");
     });
 
     it("should filter projects by status", async () => {

@@ -11,6 +11,8 @@ import type {
   Issue,
   IssueDependency,
   IssueId,
+  IssueListFilters,
+  IssuePage,
   IssueProjectMembership,
   IssueRepository,
   IssueTypeDefinition,
@@ -179,13 +181,20 @@ interface GetIssueResponse {
   };
 }
 
+interface IssueConnection {
+  totalCount: number;
+  pageInfo: { hasNextPage: boolean; endCursor: string | null };
+  nodes: GitHubIssue[];
+}
+
 interface ListIssuesResponse {
   repository: {
-    issues: {
-      nodes: GitHubIssue[];
-    };
-  };
+    issues: IssueConnection;
+  } | null;
 }
+
+/** Most issues one `findPage` call returns (the pagination cap of one connection scan). */
+const MAX_ISSUE_LIST_LIMIT = 1000;
 
 /**
  * The projects an issue is a member of.
@@ -432,7 +441,9 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
         id: nodeId,
         title: data.title,
         body: data.description,
-        state: toStatusString(data.status || ResourceStatus.ACTIVE, "githubIssue"),
+        // Only touch the state when the caller asked for one: editing a closed
+        // issue's labels must not re-open it.
+        state: data.status === undefined ? undefined : toStatusString(data.status, "githubIssue"),
         assigneeIds,
         labelIds,
         milestoneId: data.milestoneId,
@@ -534,43 +545,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   }
 
   async findAll(): Promise<Issue[]> {
-    const query = `
-      query($owner: String!, $repo: String!) {
-        repository(owner: $owner, name: $repo) {
-          issues(first: 100, orderBy: { field: CREATED_AT, direction: DESC }) {
-            nodes {
-              id
-              number
-              title
-              body
-              state
-              createdAt
-              updatedAt
-              assignees(first: 100) {
-                nodes {
-                  login
-                }
-              }
-              labels(first: 100) {
-                nodes {
-                  name
-                }
-              }
-              milestone {
-                id
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    const response = await this.graphql<ListIssuesResponse>(query, {
-      owner: this.owner,
-      repo: this.repo,
-    });
-
-    return response.repository.issues.nodes.map((issue) => this.mapGitHubIssueToIssue(issue));
+    return this.collectIssues({}, "Issues");
   }
 
   async findByMilestone(milestoneId: string): Promise<Issue[]> {
@@ -583,10 +558,91 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
       return [];
     }
 
+    return this.collectIssues(
+      { filterBy: { milestoneNumber: String(milestoneNumber) } },
+      `Issues of milestone ${milestoneId}`
+    );
+  }
+
+  /**
+   * One filtered, ordered page of issues, with the total number that match.
+   *
+   * The filters run on GitHub (`states`, `labels`, `filterBy`), so the result
+   * is right for repositories of any size. Pages are followed up to
+   * `filters.limit` (capped at {@link MAX_ISSUE_LIST_LIMIT}); `truncated` is
+   * true when more issues match than were returned.
+   */
+  async findPage(filters: IssueListFilters = {}): Promise<IssuePage> {
+    const limit = Math.min(Math.max(1, filters.limit ?? 30), MAX_ISSUE_LIST_LIMIT);
+
+    const filterBy: Record<string, string> = {};
+    if (filters.assignee) filterBy.assignee = filters.assignee;
+    if (filters.milestoneId) {
+      const milestoneNumber = await this.resolveMilestoneNumber(filters.milestoneId);
+      if (milestoneNumber === null) {
+        return { issues: [], totalCount: 0, truncated: false };
+      }
+      filterBy.milestoneNumber = String(milestoneNumber);
+    }
+
+    const state = filters.state ?? "open";
+    const variables = {
+      states: state === "all" ? null : [state === "closed" ? "CLOSED" : "OPEN"],
+      labels: filters.labels && filters.labels.length > 0 ? filters.labels : null,
+      filterBy: Object.keys(filterBy).length > 0 ? filterBy : null,
+      orderBy: {
+        field: filters.sort === "updated" ? "UPDATED_AT" : "CREATED_AT",
+        direction: filters.direction === "asc" ? "ASC" : "DESC",
+      },
+    };
+
+    const nodes: GitHubIssue[] = [];
+    let totalCount = 0;
+    let after: string | null = null;
+    while (nodes.length < limit) {
+      const connection: IssueConnection | undefined = await this.queryIssuePage(
+        variables,
+        after,
+        Math.min(100, limit - nodes.length)
+      );
+      if (!connection) break;
+      totalCount = connection.totalCount;
+      nodes.push(...connection.nodes);
+      if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) break;
+      after = connection.pageInfo.endCursor;
+    }
+
+    const issues = nodes.slice(0, limit).map((issue) => this.mapGitHubIssueToIssue(issue));
+    return { issues, totalCount, truncated: totalCount > issues.length };
+  }
+
+  /** Every issue that matches `variables`, following cursors (bounded by MAX_CONNECTION_PAGES). */
+  private async collectIssues(
+    variables: Record<string, unknown>,
+    description: string
+  ): Promise<Issue[]> {
+    const nodes = await collectConnection<GitHubIssue>(
+      (after) => this.queryIssuePage(variables, after, 100),
+      this.logger,
+      `${description} of ${this.owner}/${this.repo}`
+    );
+    return nodes.map((issue) => this.mapGitHubIssueToIssue(issue));
+  }
+
+  private async queryIssuePage(
+    variables: Record<string, unknown>,
+    after: string | null,
+    first: number
+  ): Promise<IssueConnection | undefined> {
     const query = `
-      query($owner: String!, $repo: String!, $milestoneNumber: String!) {
+      query($owner: String!, $repo: String!, $first: Int!, $after: String, $states: [IssueState!], $labels: [String!], $filterBy: IssueFilters, $orderBy: IssueOrder) {
         repository(owner: $owner, name: $repo) {
-          issues(first: 100, filterBy: { milestoneNumber: $milestoneNumber }) {
+          issues(first: $first, after: $after, states: $states, labels: $labels, filterBy: $filterBy, orderBy: $orderBy) {
+            totalCount
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
               id
               number
@@ -617,10 +673,12 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     const response = await this.graphql<ListIssuesResponse>(query, {
       owner: this.owner,
       repo: this.repo,
-      milestoneNumber: String(milestoneNumber),
+      first,
+      after,
+      orderBy: { field: "CREATED_AT", direction: "DESC" },
+      ...variables,
     });
-
-    return response.repository.issues.nodes.map((issue) => this.mapGitHubIssueToIssue(issue));
+    return response.repository?.issues;
   }
 
   /**

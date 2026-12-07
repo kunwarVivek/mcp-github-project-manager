@@ -69,16 +69,34 @@ async function executeAddFeature(rawArgs: unknown): Promise<MCPResponse> {
     return ToolResultFormatter.formatSuccess("add_feature", {
       summary,
       featureRequest: result.featureRequest,
-      tasksCreated: result.expansionResult?.tasks.length || 0,
+      // The expansion is an in-memory plan: nothing is written to GitHub here.
+      // Use ai_generate materialize_tasks to turn the planned tasks into issues.
+      tasksPlanned: result.expansionResult?.tasks.length || 0,
+      issuesCreated: 0,
       estimatedEffort: result.expansionResult?.estimatedEffort || 0,
     });
   } catch (error) {
     logger.error(`Error in add_feature tool: ${error}`);
-    return ToolResultFormatter.formatSuccess("add_feature", {
-      error: `Failed to add feature: ${redactSecretPatterns(error instanceof Error ? error.message : "Unknown error")}`,
-      success: false,
-    });
+    // A failed call is an error result, never a success carrying an error:
+    // the dispatcher maps a throw to `isError: true`.
+    const message = redactSecretPatterns(error instanceof Error ? error.message : "Unknown error");
+    if (isAIUnavailable(message)) {
+      throw new Error(
+        `add_feature needs an AI provider and none is available (${message}). ` +
+          "Set one of ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY, PERPLEXITY_API_KEY or " +
+          "GOOGLE_VERTEX_PROJECT and restart the server."
+      );
+    }
+    throw new Error(`Failed to add feature: ${message}`);
   }
+}
+
+function isAIUnavailable(message: string): boolean {
+  return (
+    message.includes("AI service is not available") ||
+    message.includes("API key") ||
+    message.includes("provider")
+  );
 }
 
 /** Subset of the feature lifecycle result consumed by the summary formatter. */

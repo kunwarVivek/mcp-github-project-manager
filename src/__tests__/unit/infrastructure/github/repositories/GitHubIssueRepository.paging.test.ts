@@ -1,0 +1,117 @@
+import type { Octokit } from "@octokit/rest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { ResourceStatus } from "../../../../../domain/resource-types";
+import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
+import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
+
+const node = (n: number, state = "OPEN") => ({
+  id: `I_${n}`,
+  number: n,
+  title: `Issue ${n}`,
+  body: "",
+  state,
+  createdAt: "2025-01-01T00:00:00Z",
+  updatedAt: "2025-01-01T00:00:00Z",
+  assignees: { nodes: [] },
+  labels: { nodes: [] },
+  milestone: null,
+});
+
+/** A repository holding `total` issues, served `first` at a time through cursors. */
+function serveIssues(graphql: Mock, total: number) {
+  graphql.mockImplementation((_query: string, vars: { first: number; after: string | null }) => {
+    const start = vars.after ? Number(vars.after) : 0;
+    const end = Math.min(start + vars.first, total);
+    const nodes = Array.from({ length: end - start }, (_, i) => node(start + i + 1));
+    return Promise.resolve({
+      repository: {
+        issues: {
+          totalCount: total,
+          pageInfo: { hasNextPage: end < total, endCursor: String(end) },
+          nodes,
+        },
+      },
+    });
+  });
+}
+
+describe("GitHubIssueRepository issue listing beyond one page", () => {
+  let graphql: Mock;
+  let repository: GitHubIssueRepository;
+
+  beforeEach(() => {
+    graphql = vi.fn();
+    const octokit = { graphql, rest: {} } as unknown as Octokit;
+    repository = new GitHubIssueRepository(octokit, new GitHubConfig("o", "r"));
+  });
+
+  it("findAll returns issues beyond the first 100", async () => {
+    serveIssues(graphql, 250);
+
+    const issues = await repository.findAll();
+
+    expect(issues).toHaveLength(250);
+    expect(issues[249].number).toBe(250);
+  });
+
+  it("findPage returns the requested limit across pages and reports the total", async () => {
+    serveIssues(graphql, 450);
+
+    const page = await repository.findPage({ limit: 230 });
+
+    expect(page.issues).toHaveLength(230);
+    expect(page.totalCount).toBe(450);
+    expect(page.truncated).toBe(true);
+  });
+
+  it("findPage is not truncated when every match fits in the limit", async () => {
+    serveIssues(graphql, 40);
+
+    const page = await repository.findPage({ limit: 100 });
+
+    expect(page.issues).toHaveLength(40);
+    expect(page.truncated).toBe(false);
+  });
+
+  it("findPage sends the filters to GitHub instead of filtering client-side", async () => {
+    serveIssues(graphql, 3);
+
+    await repository.findPage({
+      state: "closed",
+      labels: ["bug", "p1"],
+      assignee: "alice",
+      sort: "updated",
+      direction: "asc",
+    });
+
+    const vars = graphql.mock.calls[0][1];
+    expect(vars.states).toEqual(["CLOSED"]);
+    expect(vars.labels).toEqual(["bug", "p1"]);
+    expect(vars.filterBy).toEqual({ assignee: "alice" });
+    expect(vars.orderBy).toEqual({ field: "UPDATED_AT", direction: "ASC" });
+  });
+
+  it("findPage asks for no state restriction when state is all", async () => {
+    serveIssues(graphql, 1);
+
+    await repository.findPage({ state: "all" });
+
+    expect(graphql.mock.calls[0][1].states).toBeNull();
+  });
+
+  it("findPage maps closed issues", async () => {
+    graphql.mockResolvedValue({
+      repository: {
+        issues: {
+          totalCount: 1,
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [node(7, "CLOSED")],
+        },
+      },
+    });
+
+    const page = await repository.findPage({ state: "closed" });
+
+    expect(page.issues[0].status).toBe(ResourceStatus.CLOSED);
+  });
+});

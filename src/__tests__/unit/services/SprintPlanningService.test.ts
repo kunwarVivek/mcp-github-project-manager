@@ -68,6 +68,9 @@ describe("SprintPlanningService", () => {
       delete: vi.fn(),
       addIssue: vi.fn(),
       removeIssue: vi.fn(),
+      addIssues: vi.fn(),
+      removeIssues: vi.fn(),
+      getSprintItems: vi.fn(),
       getIssues: vi.fn(),
     } as unknown as Mocked<GitHubSprintRepository>;
 
@@ -91,32 +94,46 @@ describe("SprintPlanningService", () => {
   });
 
   describe("planSprint", () => {
-    it("should create a sprint and associate issues", async () => {
-      const sprintData = {
-        sprint: {
-          title: "Sprint 1",
-          description: "Test sprint",
-          startDate: "2024-01-01",
-          endDate: "2024-01-14",
-          status: ResourceStatus.PLANNED,
-          issues: [],
-        },
-        issueIds: [1, 2],
-      };
+    const plan = (overrides: Record<string, unknown> = {}) => ({
+      sprint: {
+        title: "Sprint 1",
+        description: "Test sprint",
+        startDate: "2024-01-01",
+        endDate: "2024-01-14",
+        status: ResourceStatus.PLANNED,
+        issues: [],
+      },
+      issueIds: [1, 2],
+      projectId: "PVT_1",
+      ...overrides,
+    });
 
-      mockSprintRepo.create.mockResolvedValue(mockSprint);
-      mockIssueRepo.update.mockResolvedValue(mockIssue);
+    it("assigns the issues through the iteration field and never touches milestones", async () => {
+      mockSprintRepo.create.mockResolvedValue({ ...mockSprint, issues: [] });
+      mockSprintRepo.addIssues.mockResolvedValue({ succeeded: ["1", "2"], failed: [] });
 
-      const result = await service.planSprint(sprintData);
+      const result = await service.planSprint(plan());
 
-      expect(result).toEqual(mockSprint);
       expect(mockSprintRepo.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: "Sprint 1",
-          issues: ["1", "2"],
-        })
+        expect.objectContaining({ title: "Sprint 1", projectId: "PVT_1" })
       );
-      expect(mockIssueRepo.update).toHaveBeenCalledTimes(2);
+      expect(mockSprintRepo.addIssues).toHaveBeenCalledWith("sprint-1", ["1", "2"], "PVT_1");
+      expect(mockIssueRepo.update).not.toHaveBeenCalled();
+      expect(result.issues).toEqual(["1", "2"]);
+      expect(result.failedIssues).toEqual([]);
+    });
+
+    it("returns the issues that could not be assigned", async () => {
+      mockSprintRepo.create.mockResolvedValue({ ...mockSprint, issues: [] });
+      mockSprintRepo.addIssues.mockResolvedValue({
+        succeeded: ["1"],
+        failed: [{ issue: "2", reason: "Issue #2 not found" }],
+      });
+
+      const result = await service.planSprint(plan());
+
+      expect(result.issues).toEqual(["1"]);
+      expect(result.failedIssues).toEqual([{ issue: "2", reason: "Issue #2 not found" }]);
     });
 
     it("should throw ValidationError for invalid sprint data", async () => {
@@ -149,50 +166,57 @@ describe("SprintPlanningService", () => {
   });
 
   describe("getSprintMetrics", () => {
-    it("should calculate sprint metrics correctly", async () => {
-      mockSprintRepo.findById.mockResolvedValue(mockSprint);
-      mockIssueRepo.findById
-        .mockResolvedValueOnce(mockIssue)
-        .mockResolvedValueOnce(mockClosedIssue);
+    const items = (states: string[]) =>
+      states.map((state, i) => ({
+        itemId: `PVTI_${i}`,
+        issueId: `I_${i}`,
+        issueNumber: i + 1,
+        state,
+      }));
 
-      const result = await service.getSprintMetrics("sprint-1");
+    it("derives totals from the real sprint items", async () => {
+      mockSprintRepo.findById.mockResolvedValue(mockSprint);
+      mockSprintRepo.getSprintItems.mockResolvedValue(items(["OPEN", "CLOSED", "CLOSED", "OPEN"]));
+
+      const result = await service.getSprintMetrics("sprint-1", false, "PVT_1");
 
       expect(result).toEqual(
         expect.objectContaining({
           id: "sprint-1",
-          title: "Sprint 1",
-          totalIssues: 2,
-          completedIssues: 1,
-          remainingIssues: 1,
+          totalIssues: 4,
+          completedIssues: 2,
+          remainingIssues: 2,
           completionPercentage: 50,
-          status: ResourceStatus.ACTIVE,
         })
       );
+      expect(mockSprintRepo.getSprintItems).toHaveBeenCalledWith("sprint-1", "PVT_1");
+      expect(mockIssueRepo.findById).not.toHaveBeenCalled();
     });
 
     it("should throw error when sprint not found", async () => {
       mockSprintRepo.findById.mockResolvedValue(null);
 
-      await expect(service.getSprintMetrics("non-existent")).rejects.toThrow();
+      await expect(service.getSprintMetrics("non-existent", false, "PVT_1")).rejects.toThrow();
     });
 
-    it("should include issues when requested", async () => {
+    it("should include issue details when requested", async () => {
       mockSprintRepo.findById.mockResolvedValue(mockSprint);
+      mockSprintRepo.getSprintItems.mockResolvedValue(items(["OPEN", "CLOSED"]));
       mockIssueRepo.findById
         .mockResolvedValueOnce(mockIssue)
         .mockResolvedValueOnce(mockClosedIssue);
 
-      const result = await service.getSprintMetrics("sprint-1", true);
+      const result = await service.getSprintMetrics("sprint-1", true, "PVT_1");
 
-      expect(result.issues).toBeDefined();
       expect(result.issues).toHaveLength(2);
+      expect(mockIssueRepo.findById).toHaveBeenCalledWith("1");
     });
 
     it("should handle empty sprints correctly", async () => {
-      const emptySprint = { ...mockSprint, issues: [] };
-      mockSprintRepo.findById.mockResolvedValue(emptySprint);
+      mockSprintRepo.findById.mockResolvedValue({ ...mockSprint, issues: [] });
+      mockSprintRepo.getSprintItems.mockResolvedValue([]);
 
-      const result = await service.getSprintMetrics("sprint-1");
+      const result = await service.getSprintMetrics("sprint-1", false, "PVT_1");
 
       expect(result.totalIssues).toBe(0);
       expect(result.completionPercentage).toBe(0);
@@ -208,7 +232,7 @@ describe("SprintPlanningService", () => {
 
       expect(result).toBeDefined();
       expect(result?.id).toBe("sprint-1");
-      expect(mockSprintRepo.getIssues).toHaveBeenCalledWith("sprint-1");
+      expect(mockSprintRepo.getIssues).toHaveBeenCalledWith("sprint-1", undefined);
     });
 
     it("should return null when no current sprint", async () => {
@@ -230,65 +254,73 @@ describe("SprintPlanningService", () => {
   });
 
   describe("addIssuesToSprint", () => {
-    it("should add issues to sprint successfully", async () => {
-      mockSprintRepo.addIssue.mockResolvedValue(mockSprint);
+    it("should add issues to the sprint in the given project", async () => {
+      mockSprintRepo.addIssues.mockResolvedValue({ succeeded: ["3", "4"], failed: [] });
 
       const result = await service.addIssuesToSprint({
         sprintId: "sprint-1",
-        issueIds: ["issue-3", "issue-4"],
+        issueIds: ["3", "4"],
+        projectId: "PVT_1",
       });
 
       expect(result.success).toBe(true);
       expect(result.addedIssues).toBe(2);
-      expect(mockSprintRepo.addIssue).toHaveBeenCalledTimes(2);
+      expect(mockSprintRepo.addIssues).toHaveBeenCalledWith("sprint-1", ["3", "4"], "PVT_1");
     });
 
-    it("should handle partial failures gracefully", async () => {
-      mockSprintRepo.addIssue
-        .mockResolvedValueOnce(mockSprint)
-        .mockRejectedValueOnce(new Error("Failed to add"));
+    it("should report per-issue failures instead of success", async () => {
+      mockSprintRepo.addIssues.mockResolvedValue({
+        succeeded: ["3"],
+        failed: [{ issue: "4", reason: "Failed to add" }],
+      });
 
       const result = await service.addIssuesToSprint({
         sprintId: "sprint-1",
-        issueIds: ["issue-3", "issue-4"],
+        issueIds: ["3", "4"],
+        projectId: "PVT_1",
       });
 
-      expect(result.success).toBe(true);
+      expect(result.success).toBe(false);
       expect(result.addedIssues).toBe(1);
+      expect(result.failed).toEqual([{ issue: "4", reason: "Failed to add" }]);
     });
   });
 
   describe("removeIssuesFromSprint", () => {
-    it("should remove issues from sprint successfully", async () => {
-      mockSprintRepo.removeIssue.mockResolvedValue(mockSprint);
+    it("should remove issues from the sprint in the given project", async () => {
+      mockSprintRepo.removeIssues.mockResolvedValue({ succeeded: ["1", "2"], failed: [] });
 
       const result = await service.removeIssuesFromSprint({
         sprintId: "sprint-1",
-        issueIds: ["issue-1", "issue-2"],
+        issueIds: ["1", "2"],
+        projectId: "PVT_1",
       });
 
       expect(result.success).toBe(true);
       expect(result.removedIssues).toBe(2);
-      expect(mockSprintRepo.removeIssue).toHaveBeenCalledTimes(2);
+      expect(mockSprintRepo.removeIssues).toHaveBeenCalledWith("sprint-1", ["1", "2"], "PVT_1");
     });
 
-    it("should handle partial failures gracefully", async () => {
-      mockSprintRepo.removeIssue
-        .mockResolvedValueOnce(mockSprint)
-        .mockRejectedValueOnce(new Error("Failed to remove"));
+    it("should report per-issue failures instead of success", async () => {
+      mockSprintRepo.removeIssues.mockResolvedValue({
+        succeeded: ["1"],
+        failed: [{ issue: "2", reason: "Failed to remove" }],
+      });
 
       const result = await service.removeIssuesFromSprint({
         sprintId: "sprint-1",
-        issueIds: ["issue-1", "issue-2"],
+        issueIds: ["1", "2"],
+        projectId: "PVT_1",
       });
 
-      expect(result.success).toBe(true);
+      expect(result.success).toBe(false);
       expect(result.removedIssues).toBe(1);
+      expect(result.failed).toEqual([{ issue: "2", reason: "Failed to remove" }]);
     });
   });
 
   describe("createSprint", () => {
-    it("should create a sprint without issue association", async () => {
+    it("should create a sprint in the named project without issue association", async () => {
       mockSprintRepo.create.mockResolvedValue(mockSprint);
 
       const result = await service.createSprint({
@@ -296,6 +328,7 @@ describe("SprintPlanningService", () => {
         description: "Test sprint",
         startDate: "2024-01-01",
         endDate: "2024-01-14",
+        projectId: "PVT_1",
       });
 
       expect(result).toEqual(mockSprint);
@@ -303,27 +336,33 @@ describe("SprintPlanningService", () => {
         expect.objectContaining({
           title: "Sprint 1",
           status: ResourceStatus.PLANNED,
-          issues: [],
+          projectId: "PVT_1",
         })
       );
+      expect(mockSprintRepo.addIssues).not.toHaveBeenCalled();
     });
 
-    it("should create a sprint with pre-defined issue IDs", async () => {
-      mockSprintRepo.create.mockResolvedValue(mockSprint);
+    it("should assign pre-defined issues through the project and surface failures", async () => {
+      mockSprintRepo.create.mockResolvedValue({ ...mockSprint, issues: [] });
+      mockSprintRepo.addIssues.mockResolvedValue({
+        succeeded: ["1"],
+        failed: [{ issue: "2", reason: "not found" }],
+      });
 
-      await service.createSprint({
+      const result = await service.createSprint({
         title: "Sprint 1",
         description: "Test sprint",
         startDate: "2024-01-01",
         endDate: "2024-01-14",
-        issueIds: ["issue-1", "issue-2"],
+        issueIds: ["1", "2"],
+        projectId: "PVT_1",
       });
 
-      expect(mockSprintRepo.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          issues: ["issue-1", "issue-2"],
-        })
-      );
+      expect(mockSprintRepo.addIssues).toHaveBeenCalledWith("sprint-1", ["1", "2"], "PVT_1");
+      expect(result.issues).toEqual(["1"]);
+      expect((result as Sprint & { failedIssues: unknown }).failedIssues).toEqual([
+        { issue: "2", reason: "not found" },
+      ]);
     });
   });
 
@@ -380,12 +419,14 @@ describe("SprintPlanningService", () => {
       const result = await service.updateSprint({
         sprintId: "sprint-1",
         title: "Updated Sprint",
+        projectId: "PVT_1",
       });
 
       expect(result.title).toBe("Updated Sprint");
       expect(mockSprintRepo.update).toHaveBeenCalledWith(
         "sprint-1",
-        expect.objectContaining({ title: "Updated Sprint" })
+        expect.objectContaining({ title: "Updated Sprint" }),
+        "PVT_1"
       );
     });
 
@@ -398,11 +439,13 @@ describe("SprintPlanningService", () => {
       await service.updateSprint({
         sprintId: "sprint-1",
         status: "completed",
+        projectId: "PVT_1",
       });
 
       expect(mockSprintRepo.update).toHaveBeenCalledWith(
         "sprint-1",
-        expect.objectContaining({ status: ResourceStatus.COMPLETED })
+        expect.objectContaining({ status: ResourceStatus.COMPLETED }),
+        "PVT_1"
       );
     });
   });
@@ -414,7 +457,10 @@ describe("SprintPlanningService", () => {
       const result = await service.findSprints({ status: ResourceStatus.ACTIVE });
 
       expect(result).toEqual([mockSprint]);
-      expect(mockSprintRepo.findAll).toHaveBeenCalledWith({ status: ResourceStatus.ACTIVE });
+      expect(mockSprintRepo.findAll).toHaveBeenCalledWith(
+        { status: ResourceStatus.ACTIVE },
+        undefined
+      );
     });
 
     it("should find all sprints without filters", async () => {
@@ -423,7 +469,7 @@ describe("SprintPlanningService", () => {
       const result = await service.findSprints();
 
       expect(result).toEqual([mockSprint]);
-      expect(mockSprintRepo.findAll).toHaveBeenCalledWith(undefined);
+      expect(mockSprintRepo.findAll).toHaveBeenCalledWith(undefined, undefined);
     });
   });
 });

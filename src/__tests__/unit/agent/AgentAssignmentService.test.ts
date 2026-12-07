@@ -1,0 +1,204 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Agent, BudgetStatus } from "../../../domain/agent-orchestration-types";
+import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
+import type { ProjectIssueItem } from "../../../infrastructure/github/repositories/GitHubProjectItemRepository";
+import {
+  AgentAssignmentService,
+  type AssignmentCheckout,
+} from "../../../services/agent/AgentAssignmentService";
+
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+function agent(id: string, over: Partial<Agent> = {}): Agent {
+  return {
+    id,
+    name: `name-${id}`,
+    role: "engineer",
+    runtime: "claude-code",
+    capabilities: ["backend"],
+    status: "idle",
+    registeredAt: minutesAgo(600),
+    lastHeartbeat: minutesAgo(5),
+    ...over,
+  };
+}
+
+function issue(number: number, over: Partial<ProjectIssueItem> = {}): ProjectIssueItem {
+  return {
+    itemId: `item-${number}`,
+    number,
+    title: `Issue ${number}`,
+    state: "OPEN",
+    body: "",
+    labels: ["backend"],
+    ...over,
+  };
+}
+
+function setup(agents: Agent[], items: ProjectIssueItem[], budgets: Record<string, boolean> = {}) {
+  const checkout: AssignmentCheckout = {
+    checkoutTask: vi.fn(async (_id, o) => ({
+      success: true,
+      message: "ok",
+      issueNumber: o.issueNumber,
+    })),
+    reclaimStaleTasks: vi.fn(async () => ({ reclaimed: 0, details: [] })),
+  };
+  const factory = {
+    createProjectItemRepository: () => ({ listAllIssueItems: async () => items }),
+  } as unknown as GitHubRepositoryFactory;
+  const service = new AgentAssignmentService(
+    factory,
+    { listAgents: async () => agents },
+    {
+      getBudgetStatus: async (id: string) =>
+        ({ isExhausted: budgets[id] ?? false, usagePercent: 0 }) as BudgetStatus,
+    },
+    checkout
+  );
+  return { service, checkout };
+}
+
+describe("AgentAssignmentService.smartAssign", () => {
+  it("never offers an issue another agent already claimed", async () => {
+    const { service, checkout } = setup(
+      [agent("a")],
+      [issue(1, { claimedBy: "other" }), issue(2, { agentStatus: "in_progress" }), issue(3)]
+    );
+
+    const result = await service.smartAssign({ projectId: "p" });
+
+    expect(result.assignments.map((a) => a.issueNumber)).toEqual([3]);
+    expect(result.totalClaimedIssues).toBe(2);
+    expect(checkout.checkoutTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the orchestrator why each agent was passed over", async () => {
+    const { service } = setup(
+      [
+        agent("busy", { status: "working" }),
+        agent("old", { lastHeartbeat: minutesAgo(120) }),
+        agent("broke"),
+        agent("misfit", { role: "pm", capabilities: ["design"] }),
+      ],
+      [issue(1)],
+      { broke: true }
+    );
+
+    const result = await service.smartAssign({ projectId: "p" });
+
+    expect(result.success).toBe(false);
+    const reasons = Object.fromEntries(result.skippedAgents.map((s) => [s.agentId, s.reason]));
+    expect(reasons).toEqual({
+      busy: "not_idle",
+      old: "stale",
+      broke: "budget_exhausted",
+      misfit: "no_matching_issue",
+    });
+  });
+
+  it("falls through to the next-best issue when the best one cannot be checked out", async () => {
+    const { service, checkout } = setup(
+      [agent("a")],
+      [issue(1, { title: "backend backend", labels: ["backend"] }), issue(2)]
+    );
+    (checkout.checkoutTask as ReturnType<typeof vi.fn>).mockImplementation(async (_id, o) =>
+      o.issueNumber === 1
+        ? { success: false, message: "claimed concurrently" }
+        : { success: true, message: "ok" }
+    );
+
+    const result = await service.smartAssign({ projectId: "p" });
+
+    expect(result.assignments.map((a) => a.issueNumber)).toEqual([2]);
+  });
+
+  it("reports a checkout failure instead of swallowing it", async () => {
+    const { service, checkout } = setup([agent("a")], [issue(1)]);
+    (checkout.checkoutTask as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("boom"));
+
+    const result = await service.smartAssign({ projectId: "p" });
+
+    expect(result.skippedAgents).toEqual([
+      expect.objectContaining({
+        agentId: "a",
+        reason: "checkout_failed",
+        detail: expect.stringContaining("boom"),
+      }),
+    ]);
+  });
+
+  it("dry run plans assignments without claiming anything", async () => {
+    const { service, checkout } = setup([agent("a")], [issue(1)]);
+
+    const result = await service.smartAssign({ projectId: "p", dryRun: true });
+
+    expect(result.assignments).toHaveLength(1);
+    expect(result.totalAssigned).toBe(0);
+    expect(checkout.checkoutTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("AgentAssignmentService.rebalance", () => {
+  it("dry run asks reclaim for a preview, offers the freed issue, and claims nothing", async () => {
+    const holder = agent("holder", {
+      status: "working",
+      currentTaskId: "5",
+      lastHeartbeat: minutesAgo(120),
+    });
+    const { service, checkout } = setup(
+      [holder, agent("free")],
+      [issue(5, { claimedBy: "holder", agentStatus: "in_progress" })]
+    );
+    (checkout.reclaimStaleTasks as ReturnType<typeof vi.fn>).mockResolvedValue({
+      reclaimed: 0,
+      details: [{ agentId: "holder", taskId: "5" }],
+    });
+
+    const result = await service.rebalance({ projectId: "p", staleAfterMinutes: 30, dryRun: true });
+
+    expect(checkout.reclaimStaleTasks).toHaveBeenCalledWith(30, { dryRun: true });
+    expect(result.reclaimedTasks).toEqual([{ agentId: "holder", taskId: "5" }]);
+    expect(result.assignments.map((a) => [a.agentId, a.issueNumber])).toEqual([["free", 5]]);
+    expect(checkout.checkoutTask).not.toHaveBeenCalled();
+  });
+
+  it("passes the stale window to reclaim and assignment alike", async () => {
+    // Idle agent beat 45 min ago: fresh under a 60 min window, stale under 30.
+    const { service, checkout } = setup(
+      [agent("a", { lastHeartbeat: minutesAgo(45) })],
+      [issue(1)]
+    );
+
+    const result = await service.rebalance({ projectId: "p", staleAfterMinutes: 60 });
+
+    expect(checkout.reclaimStaleTasks).toHaveBeenCalledWith(60, { dryRun: false });
+    expect(result.assigned).toBe(1);
+  });
+
+  it("does not report success when the assignment stage failed", async () => {
+    const { checkout } = setup([agent("a")], [issue(1)]);
+    (checkout.reclaimStaleTasks as ReturnType<typeof vi.fn>).mockResolvedValue({
+      reclaimed: 1,
+      details: [{ agentId: "x", taskId: "9" }],
+    });
+    const failing = new AgentAssignmentService(
+      {
+        createProjectItemRepository: () => ({
+          listAllIssueItems: async () => {
+            throw new Error("graphql down");
+          },
+        }),
+      } as unknown as GitHubRepositoryFactory,
+      { listAgents: async () => [agent("a")] },
+      { getBudgetStatus: async () => ({ isExhausted: false, usagePercent: 0 }) as BudgetStatus },
+      checkout
+    );
+
+    const result = await failing.rebalance({ projectId: "p" });
+
+    expect(result.reclaimed).toBe(1);
+    expect(result.success).toBe(false);
+    expect(result.stageErrors).toEqual([{ stage: "assign", error: "graphql down" }]);
+  });
+});

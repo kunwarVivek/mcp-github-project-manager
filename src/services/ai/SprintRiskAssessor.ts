@@ -74,8 +74,8 @@ const SprintRiskAssessmentSchema = z.object({
 export interface RiskAssessmentParams {
   /** Items planned for the sprint */
   sprintItems: BacklogItem[];
-  /** Sprint capacity information */
-  sprintCapacity: SprintCapacity;
+  /** Sprint capacity information; when absent, capacity-based risks are not evaluated */
+  sprintCapacity?: SprintCapacity;
   /** Known dependencies between items */
   dependencies?: DetectedDependency[];
   /** Optional historical data for context */
@@ -168,7 +168,7 @@ export class SprintRiskAssessor {
           dependencies: item.dependencies,
         })),
         totalPoints,
-        recommendedCapacity: params.sprintCapacity.recommendedLoad,
+        recommendedCapacity: params.sprintCapacity?.recommendedLoad,
         dependencyCount: itemsWithDeps,
       })
     );
@@ -183,10 +183,13 @@ export class SprintRiskAssessor {
     let riskIdCounter = 1;
 
     const totalPoints = params.sprintItems.reduce((sum, item) => sum + (item.points || 3), 0);
-    const utilizationRatio = totalPoints / params.sprintCapacity.recommendedLoad;
+    // Without a capacity there is no utilization to judge: skip the capacity
+    // checks instead of inventing a number.
+    const recommendedLoad = params.sprintCapacity?.recommendedLoad;
+    const utilizationRatio = recommendedLoad ? totalPoints / recommendedLoad : undefined;
 
     // 1. Check for capacity overcommitment
-    if (utilizationRatio > 1.0) {
+    if (recommendedLoad && utilizationRatio !== undefined && utilizationRatio > 1.0) {
       const riskId = `risk-${riskIdCounter++}`;
       risks.push({
         id: riskId,
@@ -194,7 +197,7 @@ export class SprintRiskAssessor {
         title: "Sprint overcommitment",
         description:
           `Sprint scope (${totalPoints} points) exceeds recommended capacity ` +
-          `(${params.sprintCapacity.recommendedLoad} points) by ` +
+          `(${recommendedLoad} points) by ` +
           `${Math.round((utilizationRatio - 1) * 100)}%`,
         probability: utilizationRatio > 1.3 ? "high" : "medium",
         impact: "high",
@@ -210,7 +213,7 @@ export class SprintRiskAssessor {
     }
 
     // 2. Check for low buffer
-    if (utilizationRatio > 0.9 && utilizationRatio <= 1.0) {
+    if (utilizationRatio !== undefined && utilizationRatio > 0.9 && utilizationRatio <= 1.0) {
       const riskId = `risk-${riskIdCounter++}`;
       risks.push({
         id: riskId,
@@ -373,10 +376,12 @@ export class SprintRiskAssessor {
     const aiSelfAssessment = usedAI ? 0.75 : 0.5;
 
     // Pattern match based on capacity utilization clarity
-    const utilizationRatio =
-      params.sprintItems.reduce((sum, i) => sum + (i.points || 3), 0) /
-      params.sprintCapacity.recommendedLoad;
-    const patternMatch = utilizationRatio <= 1.0 ? 0.7 : 0.5;
+    const recommendedLoad = params.sprintCapacity?.recommendedLoad;
+    const utilizationRatio = recommendedLoad
+      ? params.sprintItems.reduce((sum, i) => sum + (i.points || 3), 0) / recommendedLoad
+      : undefined;
+    // Unknown capacity gives the least clarity.
+    const patternMatch = utilizationRatio === undefined ? 0.4 : utilizationRatio <= 1.0 ? 0.7 : 0.5;
 
     const factors: ConfidenceFactors = {
       inputCompleteness,

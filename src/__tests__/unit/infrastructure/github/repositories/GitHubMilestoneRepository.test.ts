@@ -330,4 +330,38 @@ describe("GitHubMilestoneRepository", () => {
       );
     });
   });
+
+  describe("findAll", () => {
+    const milestoneNode = (n: number) => ({
+      id: `M_${n}`,
+      number: n,
+      title: `v${n}`,
+      description: "",
+      dueOn: null,
+      state: "OPEN",
+      createdAt: "2025-01-01T00:00:00Z",
+      updatedAt: "2025-01-01T00:00:00Z",
+    });
+
+    it("pages past the first 100 milestones", async () => {
+      mockOctokit.graphql.mockImplementation(((_q: string, vars: { after: string | null }) => {
+        const first = !vars.after;
+        return Promise.resolve({
+          repository: {
+            milestones: {
+              pageInfo: { hasNextPage: first, endCursor: first ? "c1" : null },
+              nodes: first
+                ? Array.from({ length: 100 }, (_, i) => milestoneNode(i + 1))
+                : Array.from({ length: 30 }, (_, i) => milestoneNode(101 + i)),
+            },
+          },
+        });
+      }) as unknown as GraphqlFn);
+
+      const milestones = await repository.findAll();
+
+      expect(milestones).toHaveLength(130);
+      expect(milestones[129].id).toBe("M_130");
+    });
+  });
 });

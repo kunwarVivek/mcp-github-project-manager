@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, type Mock, type Mocked, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, type Mocked, vi } from "vitest";
 import type { Agent } from "../../../domain/agent-orchestration-types";
 import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
@@ -191,6 +191,7 @@ describe("TaskCheckoutService", () => {
   let persistedHeartbeats: Map<string, { at?: string; progress?: number; branch?: string }>;
   let fieldsResponse: typeof LIST_FIELDS_RESPONSE;
   let createFieldMock: Mock<(projectId: string, data: { name: string }) => Promise<{ id: string }>>;
+  let poolPageSize = 50;
 
   function removeFields(...names: string[]): void {
     fieldsResponse = {
@@ -316,6 +317,43 @@ describe("TaskCheckoutService", () => {
             : null;
         }
         return { repository };
+      }
+
+      // Project pool (checkout): the project's items, paged by poolPageSize
+      if (query.includes("items(first: 50") && typeof vars.projectId === "string") {
+        const projectItems = issuesFixture.flatMap((issue) => {
+          const applied = applyPersistedFields(issue);
+          const item = applied.projectItems.nodes.find((n) => n.project.id === vars.projectId);
+          return item ? [{ issue: applied, item }] : [];
+        });
+        const start = vars.cursor ? Number(vars.cursor) : 0;
+        const slice = projectItems.slice(start, start + poolPageSize);
+        const end = start + slice.length;
+        return {
+          node: {
+            items: {
+              nodes: slice.map(({ issue, item }) => ({
+                id: item.id,
+                isArchived: false,
+                content: {
+                  id: issue.id,
+                  number: issue.number,
+                  title: issue.title,
+                  body: issue.body,
+                  state: issue.state,
+                  createdAt: issue.createdAt,
+                  repository: { nameWithOwner: "test-owner/test-repo" },
+                  labels: issue.labels,
+                  milestone: issue.milestone,
+                  ...(issue.blockedBy ? { blockedBy: issue.blockedBy } : {}),
+                  projectItems: { totalCount: issue.projectItems.nodes.length },
+                },
+                fieldValues: item.fieldValues,
+              })),
+              pageInfo: { hasNextPage: end < projectItems.length, endCursor: String(end) },
+            },
+          },
+        };
       }
 
       // Project fields lookup
@@ -664,14 +702,43 @@ describe("TaskCheckoutService", () => {
       expect(result.issueNumber).toBe(2);
     });
 
-    it("does not filter blocked issues when skipBlocked is unset", async () => {
+    it("does not filter blocked issues when skipBlocked is false", async () => {
+      issuesFixture = [makeIssue({ number: 1, body: "Blocked by #2" }), makeIssue({ number: 2 })];
+      mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", {
+        strategy: "oldest_first",
+        skipBlocked: false,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.issueNumber).toBe(1);
+    });
+
+    it("skips blocked issues by default, without asking", async () => {
       issuesFixture = [makeIssue({ number: 1, body: "Blocked by #2" }), makeIssue({ number: 2 })];
       mockAgentStore.getAgent.mockResolvedValue(makeAgent("agent-1"));
 
       const result = await service.checkoutTask("agent-1", { strategy: "oldest_first" });
 
       expect(result.success).toBe(true);
-      expect(result.issueNumber).toBe(1);
+      expect(result.issueNumber).toBe(2);
+    });
+
+    it("skips a task whose open native blocker lies outside the pool read so far", async () => {
+      const blocked = makeIssue({ number: 1 });
+      blocked.blockedBy = { nodes: [{ number: 999, state: "OPEN" } as { number: number }] };
+      const closedBlocker = makeIssue({ number: 2 });
+      closedBlocker.blockedBy = { nodes: [{ number: 998, state: "CLOSED" } as { number: number }] };
+      issuesFixture = [blocked, closedBlocker];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", {
+        projectId: "project-1",
+        strategy: "oldest_first",
+      });
+
+      expect(result.issueNumber).toBe(2);
     });
 
     it("skips issues whose native blocker edge points at an open issue", async () => {
@@ -697,6 +764,353 @@ describe("TaskCheckoutService", () => {
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
+    });
+  });
+
+  describe("checkoutTask — project-scoped pool", () => {
+    const poolQueries = (): unknown[][] =>
+      graphqlMock.mock.calls.filter(([query]) => String(query).includes("items(first: 50"));
+    const repoWideQueries = (): unknown[][] =>
+      graphqlMock.mock.calls.filter(([query]) => String(query).includes("issues(first: 100"));
+
+    afterEach(() => {
+      poolPageSize = 50;
+    });
+
+    it("reads the named project's items and never the repo-wide issue list", async () => {
+      issuesFixture = [makeIssue({ number: 1 })];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
+
+      expect(result.success).toBe(true);
+      expect(poolQueries()).toHaveLength(1);
+      expect((poolQueries()[0][1] as GraphqlVars).projectId).toBe("project-1");
+      expect(repoWideQueries()).toHaveLength(0);
+    });
+
+    it("reaches a claimable task that sits beyond the first page", async () => {
+      poolPageSize = 2;
+      issuesFixture = [
+        ...[1, 2, 3, 4].map((n) =>
+          makeIssue({ number: n, claimedBy: "agent-other", status: "in_progress" })
+        ),
+        makeIssue({ number: 5 }),
+      ];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
+
+      expect(result.success).toBe(true);
+      expect(result.issueNumber).toBe(5);
+      expect(poolQueries()).toHaveLength(3);
+    });
+
+    it("stops paging once enough claimable tasks were seen", async () => {
+      issuesFixture = Array.from({ length: 120 }, (_, i) => makeIssue({ number: i + 1 }));
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
+
+      expect(result.success).toBe(true);
+      expect(poolQueries()).toHaveLength(1);
+    });
+
+    it("ignores items of other projects when a project is named", async () => {
+      issuesFixture = [
+        makeIssue({ number: 1, projectItems: [{ projectId: "project-other" }] }),
+        makeIssue({ number: 2 }),
+      ];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", { projectId: "project-1" });
+
+      expect(result.issueNumber).toBe(2);
+    });
+
+    it("refuses a view without a project and an unknown view, before any pool query", async () => {
+      issuesFixture = [makeIssue({ number: 1 })];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const noProject = await service.checkoutTask("agent-1", { view: "Sprint" });
+      const unknown = await service.checkoutTask("agent-1", {
+        view: "Nope",
+        projectId: "project-1",
+      });
+
+      expect(noProject.success).toBe(false);
+      expect(noProject.message).toContain("projectId");
+      expect(unknown.success).toBe(false);
+      expect(unknown.message).toContain("not found");
+      expect(poolQueries()).toHaveLength(0);
+      expect(repoWideQueries()).toHaveLength(0);
+    });
+
+    it("only claims from the requested milestone", async () => {
+      issuesFixture = [
+        makeIssue({ number: 1, milestone: { title: "v1" } }),
+        makeIssue({ number: 2, milestone: { title: "v2" } }),
+      ];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1", { milestone: "v2" });
+
+      expect(result.issueNumber).toBe(2);
+    });
+
+    it("tells a holder which task it already holds", async () => {
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", { currentTaskId: "42", currentTaskTitle: "Fix login" })
+      );
+
+      const result = await service.checkoutTask("agent-1");
+
+      expect(result.success).toBe(false);
+      expect(result.issueNumber).toBe(42);
+      expect(result.issueTitle).toBe("Fix login");
+    });
+
+    it("hands the newest rejection feedback, however many comments precede it, to the rework claimant", async () => {
+      const comment = (n: number, body: string) => ({
+        body,
+        created_at: `2026-01-${String((n % 28) + 1).padStart(2, "0")}T00:00:00Z`,
+      });
+      const firstPage = Array.from({ length: 100 }, (_, i) =>
+        comment(i, i === 3 ? "## Agent Work Rejected\n**Feedback:** OLD" : `chatter ${i}`)
+      );
+      const secondPage = [comment(1, "## Agent Work Rejected\n**Feedback:** NEWEST")];
+      const listComments = vi.fn(async ({ page }: { page: number }) => ({
+        data: page === 1 ? firstPage : secondPage,
+      }));
+      Object.assign(octokit.rest.issues, { listComments });
+      issuesFixture = [makeIssue({ number: 7 })];
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1"));
+
+      const result = await service.checkoutTask("agent-1");
+
+      expect(result.reworkFeedback?.body).toContain("NEWEST");
+      expect(result.reworkFeedback?.body).not.toContain("OLD");
+    });
+  });
+
+  describe("agent work loop", () => {
+    const minutesAgo = (minutes: number): string =>
+      new Date(Date.now() - minutes * 60_000).toISOString();
+    const submitted = (): void => {
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
+      );
+      mockAgentStore.agents.set("reviewer-1", makeAgent("reviewer-1", { role: "reviewer" }));
+    };
+
+    it("release returns the real outcome and records the reason on the issue", async () => {
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { currentTaskId: "42" }));
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+
+      const result = await service.releaseTask("agent-1", "42", "Missing API credentials");
+
+      expect(result.success).toBe(true);
+      expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
+        expect.objectContaining({ body: expect.stringContaining("Missing API credentials") })
+      );
+      const refused = await service.releaseTask("agent-1", "issue-42");
+      expect(refused.success).toBe(false);
+      expect(refused.message).toContain("issue number");
+    });
+
+    it("a release by an agent that does not hold the task fails", async () => {
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { currentTaskId: "7" }));
+
+      const result = await service.releaseTask("agent-1", "42");
+
+      expect(result.success).toBe(false);
+    });
+
+    it("complete does not report success, and the agent keeps the task, when the issue cannot be closed", async () => {
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { currentTaskId: "42" }));
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+      octokit.rest.issues.update.mockRejectedValue(new Error("403 forbidden"));
+
+      const result = await service.completeTask("agent-1", "42", "done");
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("403 forbidden");
+      expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+    });
+
+    it("complete says why no next task was checked out", async () => {
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { currentTaskId: "42" }));
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+
+      const result = await service.completeTask("agent-1", "42", "done");
+
+      expect(result.success).toBe(true);
+      expect(result.nextTask).toBeUndefined();
+      expect(result.nextTaskUnavailable).toContain("No unclaimed tasks");
+    });
+
+    it("approve refuses a task that is not awaiting review and closes nothing", async () => {
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", { currentTaskId: "42", status: "working" })
+      );
+      mockAgentStore.agents.set("reviewer-1", makeAgent("reviewer-1", { role: "reviewer" }));
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+
+      const result = await service.approveTask("reviewer-1", "42");
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("not awaiting review");
+      expect(octokit.rest.issues.update).not.toHaveBeenCalled();
+    });
+
+    it("an agent cannot approve or reject the work it submitted itself", async () => {
+      submitted();
+      issuesFixture = [makeIssue({ number: 42, status: "review" })];
+
+      const approve = await service.approveTask("agent-1", "42");
+      const reject = await service.rejectTask("agent-1", "42", "nope");
+
+      expect(approve.success).toBe(false);
+      expect(reject.success).toBe(false);
+      expect(approve.message).toContain("own work");
+      expect(octokit.rest.issues.update).not.toHaveBeenCalled();
+    });
+
+    it("a verdict is recorded once: a second approve finds the task no longer in review", async () => {
+      submitted();
+      issuesFixture = [makeIssue({ number: 42, status: "review" })];
+
+      const first = await service.approveTask("reviewer-1", "42", "LGTM");
+      const second = await service.approveTask("reviewer-1", "42", "LGTM again");
+      const reject = await service.rejectTask("reviewer-1", "42", "too late");
+
+      expect(first.success).toBe(true);
+      expect(second.success).toBe(false);
+      expect(reject.success).toBe(false);
+      expect(octokit.rest.issues.update).toHaveBeenCalledTimes(1);
+    });
+
+    it("approve reports failure, and releases nobody, when the issue cannot be closed", async () => {
+      submitted();
+      issuesFixture = [makeIssue({ number: 42, status: "review" })];
+      octokit.rest.issues.update.mockRejectedValue(new Error("boom"));
+
+      const result = await service.approveTask("reviewer-1", "42");
+
+      expect(result.success).toBe(false);
+      expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+    });
+
+    it("reject fails, and releases nobody, when the feedback cannot be recorded", async () => {
+      submitted();
+      issuesFixture = [makeIssue({ number: 42, status: "review" })];
+      octokit.rest.issues.createComment.mockRejectedValue(new Error("comment failed"));
+
+      const result = await service.rejectTask("reviewer-1", "42", "Add tests");
+
+      expect(result.success).toBe(false);
+      expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+    });
+
+    it("reclaim never takes back a task that is in review", async () => {
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", {
+          currentTaskId: "42",
+          status: "needs_review",
+          lastHeartbeat: minutesAgo(300),
+        })
+      );
+      issuesFixture = [makeIssue({ number: 42, status: "review" })];
+
+      const result = await service.reclaimStaleTasks(30);
+
+      expect(result.reclaimed).toBe(0);
+      expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+    });
+
+    it("reclaim dryRun lists what would be reclaimed and changes nothing", async () => {
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", {
+          currentTaskId: "42",
+          currentTaskTitle: "Fix login",
+          status: "working",
+          lastHeartbeat: minutesAgo(90),
+        })
+      );
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+      persistedHeartbeats.set("item-42", { at: minutesAgo(90), progress: 60 });
+
+      const result = await service.reclaimStaleTasks(30, { dryRun: true });
+
+      expect(result.dryRun).toBe(true);
+      expect(result.reclaimed).toBe(0);
+      expect(result.details).toEqual([
+        expect.objectContaining({
+          agentId: "agent-1",
+          taskId: "42",
+          title: "Fix login",
+          lastProgress: 60,
+        }),
+      ]);
+      expect(result.details[0].heartbeatAgeMinutes).toBeGreaterThanOrEqual(89);
+      expect(mockAgentStore.writes).toHaveLength(0);
+      expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+    });
+
+    it("a heartbeat after submit is acknowledged and keeps the agent in needs_review", async () => {
+      submitted();
+      issuesFixture = [makeIssue({ number: 42, status: "review" })];
+
+      const result = await service.processHeartbeat({
+        agentId: "agent-1",
+        status: "working",
+        timestamp: new Date().toISOString(),
+      });
+
+      expect(result.success).toBe(true);
+      expect(mockAgentStore.agents.get("agent-1")?.status).toBe("needs_review");
+    });
+
+    it("a heartbeat does not clear budget_exhausted and tells the agent to release", async () => {
+      mockAgentStore.agents.set(
+        "agent-1",
+        makeAgent("agent-1", {
+          currentTaskId: "42",
+          status: "budget_exhausted",
+          lastHeartbeat: minutesAgo(1),
+        })
+      );
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+
+      const result = await service.processHeartbeat({
+        agentId: "agent-1",
+        status: "working",
+        timestamp: new Date().toISOString(),
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.notice).toContain("release_task");
+      expect(mockAgentStore.agents.get("agent-1")?.status).toBe("budget_exhausted");
+    });
+
+    it("a heartbeat naming a task the agent does not hold is refused and invents no claim", async () => {
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { status: "idle" }));
+
+      const result = await service.processHeartbeat({
+        agentId: "agent-1",
+        status: "working",
+        taskId: "issue-42",
+        timestamp: new Date().toISOString(),
+      });
+
+      expect(result.success).toBe(false);
+      expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
     });
   });
 
@@ -926,7 +1340,9 @@ describe("TaskCheckoutService", () => {
       const result = await service.reclaimStaleTasks(30);
 
       expect(result.reclaimed).toBe(1);
-      expect(result.details).toEqual([{ agentId: "agent-1", taskId: "42" }]);
+      expect(result.details).toEqual([
+        expect.objectContaining({ agentId: "agent-1", taskId: "42" }),
+      ]);
       expect(octokit.rest.issues.createComment).toHaveBeenCalledWith(
         expect.objectContaining({ body: expect.stringContaining("Agent Task Auto-Reclaimed") })
       );

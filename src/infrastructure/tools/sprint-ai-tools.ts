@@ -286,12 +286,19 @@ export async function executeSuggestSprintComposition(
     ),
     velocity: args.velocity,
     sprintDurationDays: args.sprintDurationDays,
-    teamMembers: args.teamMembers?.map((m) => ({
-      id: m.id,
-      name: m.name,
-      availability: m.availability,
-      skills: m.skills,
-    })),
+    teamMembers: args.teamMembers?.map((m) => {
+      const member = m as typeof m & { availabilityPercent?: number };
+      return {
+        id: m.id,
+        name: m.name,
+        // The compound schema speaks `availabilityPercent` (0-100); the
+        // service takes an `availability` fraction (0-1).
+        availability:
+          m.availability ??
+          (member.availabilityPercent !== undefined ? member.availabilityPercent / 100 : 1),
+        skills: m.skills,
+      };
+    }),
     businessGoals: args.businessGoals,
     riskTolerance: args.riskTolerance,
   });

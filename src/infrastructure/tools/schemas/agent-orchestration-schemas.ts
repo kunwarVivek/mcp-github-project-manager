@@ -53,8 +53,12 @@ export const checkoutTaskSchema = z.object({
   strategy: CheckoutStrategySchema.default("highest_priority"),
   labels: z.array(z.string()).optional(),
   milestone: z.string().optional(),
-  /** Skip issues whose declared blockers are still open (dependency-aware). */
-  skipBlocked: z.boolean().optional(),
+  skipBlocked: z
+    .boolean()
+    .optional()
+    .describe(
+      "Skip issues whose declared blockers are still open. Defaults to true; pass false to claim blocked tasks."
+    ),
   /** Claim the next task from the review queue instead of the unclaimed pool. */
   reviewQueue: z.boolean().optional(),
 });
@@ -127,6 +131,7 @@ export type SubmitWorkProductArgs = z.infer<typeof submitWorkProductSchema>;
 
 export const getAgentActivitySchema = z.object({
   includeOffline: z.boolean().default(false),
+  staleAfterMinutes: z.number().positive().default(30),
 });
 export type GetAgentActivityArgs = z.infer<typeof getAgentActivitySchema>;
 
@@ -160,7 +165,11 @@ export type CheckWorkStatusArgs = z.infer<typeof checkWorkStatusSchema>;
 // ============================================================================
 
 export const reclaimStaleTasksSchema = z.object({
-  timeoutMinutes: z.number().positive().optional(),
+  staleAfterMinutes: z.number().positive().default(30),
+  dryRun: z
+    .boolean()
+    .optional()
+    .describe("List the stale claims that would be reclaimed without changing anything."),
 });
 export type ReclaimStaleTasksArgs = z.infer<typeof reclaimStaleTasksSchema>;
 
