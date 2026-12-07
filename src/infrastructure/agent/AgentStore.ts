@@ -13,6 +13,7 @@ import {
 } from "./IssueClaimStore.js";
 import { LegacyAgentRegistry } from "./LegacyAgentRegistry.js";
 import { RegistryBranchFile, type RegistryBranchFileOptions } from "./RegistryBranchFile.js";
+import { registryReadGuard, writtenSha } from "./RegistryReadGuard.js";
 
 const AgentRegistrySchema = AgentSchema.array();
 
@@ -215,13 +216,15 @@ export class AgentStore {
     } catch (error) {
       const status = httpStatus(error);
       const emptyRepository = status === 409 && /empty/i.test(errorMessage(error));
-      if (status === 404 || emptyRepository) return null;
+      if (status === 404 || emptyRepository) return this.pinnedRegistry(undefined) ?? null;
       throw error;
     }
 
     if (Array.isArray(data) || data.type !== "file") {
       throw new Error(`${REGISTRY_LOCATION} is not a file; the agent registry cannot be read.`);
     }
+    const pinned = this.pinnedRegistry(data.sha);
+    if (pinned) return pinned;
 
     // Above 1 MB the Contents API omits the body (`encoding` is "none"); the Git
     // Blobs API serves it (up to 100 MB). The Contents sha is the blob sha, so
@@ -233,6 +236,12 @@ export class AgentStore {
       agents: AgentStore.parseRegistry(Buffer.from(base64, "base64").toString("utf8")),
       sha: data.sha,
     };
+  }
+
+  /** Our own last write when GitHub served the version we overwrote (read-your-writes). */
+  private pinnedRegistry(readSha: string | undefined): RegistryState | null {
+    const pinned = registryReadGuard(this.factory).resolve(AGENT_REGISTRY_FILE, readSha);
+    return pinned ? { agents: AgentStore.parseRegistry(pinned.text), sha: pinned.sha } : null;
   }
 
   /** Base64 body of a registry blob too large for the Contents API to inline. */
@@ -539,15 +548,22 @@ export class AgentStore {
     const { owner, repo } = this.factory.getConfig();
 
     try {
-      await octokit.rest.repos.createOrUpdateFileContents({
+      const text = AgentStore.serialize(agents);
+      const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,
         path: AGENT_REGISTRY_FILE,
         branch: AGENT_REGISTRY_BRANCH,
         message: "Update agent registry",
-        content: Buffer.from(AgentStore.serialize(agents), "utf8").toString("base64"),
+        content: Buffer.from(text, "utf8").toString("base64"),
         sha,
       });
+      const newSha = writtenSha(response);
+      if (newSha)
+        registryReadGuard(this.factory).recordWrite(AGENT_REGISTRY_FILE, sha, {
+          sha: newSha,
+          text,
+        });
       return true;
     } catch (error) {
       if (httpStatus(error) === 409 && !RULE_REJECTION.test(errorMessage(error))) return false;

@@ -8,6 +8,7 @@ import {
   type OpsPolicyProvider,
 } from "../../domain/policy";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
+import { registryReadGuard, writtenSha } from "./RegistryReadGuard";
 
 /** Path of the team process policy on the `agent-registry` orphan branch. */
 export const OPS_POLICY_FILE = "ops/policy.json";
@@ -160,7 +161,10 @@ export class OpsPolicyStore implements OpsPolicyProvider {
       const status = httpStatus(error);
       const emptyRepository = status === 409 && /empty/i.test(errorMessage(error));
       if (status === 404 || emptyRepository) {
-        return { document: defaultOpsPolicyDocument(this.now()), sha: undefined };
+        const pinned = registryReadGuard(this.factory).resolve(OPS_POLICY_FILE, undefined);
+        return pinned
+          ? this.parse(pinned.text, pinned.sha)
+          : { document: defaultOpsPolicyDocument(this.now()), sha: undefined };
       }
       throw error;
     }
@@ -173,9 +177,15 @@ export class OpsPolicyStore implements OpsPolicyProvider {
         `${LOCATION} is ${data.size} bytes and was returned as "${data.encoding}"; the ops policy cannot be read.`
       );
     }
+    const pinned = registryReadGuard(this.factory).resolve(OPS_POLICY_FILE, data.sha);
+    if (pinned) return this.parse(pinned.text, pinned.sha);
+    return this.parse(Buffer.from(data.content, "base64").toString("utf8"), data.sha);
+  }
+
+  private parse(text: string, sha: string): PolicyRead {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(Buffer.from(data.content, "base64").toString("utf8"));
+      parsed = JSON.parse(text);
     } catch (error) {
       throw new Error(`Ops policy ${LOCATION} contains malformed JSON: ${errorMessage(error)}`);
     }
@@ -186,7 +196,7 @@ export class OpsPolicyStore implements OpsPolicyProvider {
         .join("; ");
       throw new Error(`Ops policy ${LOCATION} is invalid: ${details}`);
     }
-    return { document: checked.data, sha: data.sha };
+    return { document: checked.data, sha };
   }
 
   private async write(
@@ -197,15 +207,19 @@ export class OpsPolicyStore implements OpsPolicyProvider {
     const { owner, repo } = this.factory.getConfig();
 
     try {
-      await octokit.rest.repos.createOrUpdateFileContents({
+      const text = OpsPolicyStore.serialize(document);
+      const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,
         path: OPS_POLICY_FILE,
         branch: AGENT_REGISTRY_BRANCH,
         message: "Update ops policy",
-        content: Buffer.from(OpsPolicyStore.serialize(document), "utf8").toString("base64"),
+        content: Buffer.from(text, "utf8").toString("base64"),
         ...(sha === undefined ? {} : { sha }),
       });
+      const newSha = writtenSha(response);
+      if (newSha)
+        registryReadGuard(this.factory).recordWrite(OPS_POLICY_FILE, sha, { sha: newSha, text });
       return "committed";
     } catch (error) {
       const status = httpStatus(error);

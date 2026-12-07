@@ -222,6 +222,15 @@ export class FakeGitHub {
   readonly refCreations: FakeRefCreation[] = [];
   /** How many `repos.getContent` calls were served. */
   contentReads = 0;
+  /**
+   * Model GitHub's read lag: after each committed content write, the next `count` reads of that
+   * path are served the blob it replaced (404 when the write created it), like a stale replica.
+   */
+  serveStaleReadsAfterWrite(count: number): void {
+    this.staleReadCount = count;
+  }
+  private staleReadCount = 0;
+  private readonly staleReads = new Map<string, { remaining: number; sha: string | undefined }>();
 
   private nextIssueNumber = 100;
   private nextCommentId = 1;
@@ -578,15 +587,21 @@ export class FakeGitHub {
         const entry = tip
           ? this.treeEntries(tip).find((candidate) => candidate.path === params.path)
           : undefined;
-        const text = entry ? this.blobs.get(entry.sha) : undefined;
-        if (!entry || text === undefined) throw new FakeHttpError(404, "Not Found");
+        let served = entry;
+        const lag = this.staleReads.get(params.path);
+        if (lag && lag.remaining > 0) {
+          lag.remaining--;
+          served = lag.sha === undefined ? undefined : { path: params.path, sha: lag.sha };
+        }
+        const text = served ? this.blobs.get(served.sha) : undefined;
+        if (!served || text === undefined) throw new FakeHttpError(404, "Not Found");
 
         return {
           data: {
             type: "file" as const,
             name: params.path,
             path: params.path,
-            sha: entry.sha,
+            sha: served.sha,
             size: Buffer.byteLength(text),
             encoding: "base64",
             content: Buffer.from(text, "utf8").toString("base64"),
@@ -645,6 +660,9 @@ export class FakeGitHub {
             message: params.message,
           });
           this.branches.set(branch, commitSha);
+          if (this.staleReadCount > 0) {
+            this.staleReads.set(params.path, { remaining: this.staleReadCount, sha: current?.sha });
+          }
           record("committed");
           return { data: { content: { sha: blobSha }, commit: { sha: commitSha } } };
         });

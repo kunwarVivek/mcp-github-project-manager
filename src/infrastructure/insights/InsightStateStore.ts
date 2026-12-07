@@ -2,6 +2,7 @@ import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types";
 import { emptyInsightState } from "../../domain/insights/state";
 import type { InsightStateDocument } from "../../domain/insights/types";
 import { InsightStateDocumentSchema } from "../../domain/insights/types";
+import { registryReadGuard, writtenSha } from "../agent/RegistryReadGuard";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
 
 /** Path of the insight ack/snooze state on the `agent-registry` orphan branch. */
@@ -101,7 +102,10 @@ export class InsightStateStore {
       const status = httpStatus(error);
       const emptyRepository = status === 409 && /empty/i.test(errorMessage(error));
       if (status === 404 || emptyRepository) {
-        return { document: emptyInsightState(this.now()), sha: undefined };
+        const pinned = registryReadGuard(this.factory).resolve(INSIGHT_STATE_FILE, undefined);
+        return pinned
+          ? this.parse(pinned.text, pinned.sha)
+          : { document: emptyInsightState(this.now()), sha: undefined };
       }
       throw error;
     }
@@ -114,7 +118,12 @@ export class InsightStateStore {
         `${LOCATION} is ${data.size} bytes and was returned as "${data.encoding}"; the insight state cannot be read.`
       );
     }
-    const text = Buffer.from(data.content, "base64").toString("utf8");
+    const pinned = registryReadGuard(this.factory).resolve(INSIGHT_STATE_FILE, data.sha);
+    if (pinned) return this.parse(pinned.text, pinned.sha);
+    return this.parse(Buffer.from(data.content, "base64").toString("utf8"), data.sha);
+  }
+
+  private parse(text: string, sha: string): StateRead {
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -128,7 +137,7 @@ export class InsightStateStore {
         .join("; ");
       throw new Error(`Insight state ${LOCATION} is invalid: ${details}`);
     }
-    return { document: checked.data, sha: data.sha };
+    return { document: checked.data, sha };
   }
 
   /**
@@ -190,15 +199,19 @@ export class InsightStateStore {
     const { owner, repo } = this.factory.getConfig();
 
     try {
-      await octokit.rest.repos.createOrUpdateFileContents({
+      const text = InsightStateStore.serialize(document);
+      const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,
         path: INSIGHT_STATE_FILE,
         branch: AGENT_REGISTRY_BRANCH,
         message: "Update insight state",
-        content: Buffer.from(InsightStateStore.serialize(document), "utf8").toString("base64"),
+        content: Buffer.from(text, "utf8").toString("base64"),
         ...(sha === undefined ? {} : { sha }),
       });
+      const newSha = writtenSha(response);
+      if (newSha)
+        registryReadGuard(this.factory).recordWrite(INSIGHT_STATE_FILE, sha, { sha: newSha, text });
       return "committed";
     } catch (error) {
       const status = httpStatus(error);

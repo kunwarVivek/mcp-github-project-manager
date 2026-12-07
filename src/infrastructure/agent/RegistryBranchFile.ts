@@ -1,5 +1,6 @@
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
+import { registryReadGuard, writtenSha } from "./RegistryReadGuard.js";
 
 function httpStatus(error: unknown): number | undefined {
   if (typeof error === "object" && error !== null && "status" in error) {
@@ -104,39 +105,55 @@ export class RegistryBranchFile<T> {
       if (Array.isArray(data) || data.type !== "file") {
         throw new Error(`${AGENT_REGISTRY_BRANCH}:${this.options.path} is not a file.`);
       }
-      const text = Buffer.from(data.content, "base64").toString("utf8");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch (error) {
-        throw new Error(
-          `${AGENT_REGISTRY_BRANCH}:${this.options.path} contains malformed JSON: ${errorMessage(error)}`
-        );
-      }
-      return { value: this.options.parse(parsed), sha: data.sha };
+      const pinned = registryReadGuard(this.factory).resolve(this.options.path, data.sha);
+      return this.parseText(
+        pinned?.text ?? Buffer.from(data.content, "base64").toString("utf8"),
+        pinned?.sha ?? data.sha
+      );
     } catch (error) {
       const status = httpStatus(error);
       const emptyRepository = status === 409 && /empty/i.test(errorMessage(error));
-      if (status === 404 || emptyRepository) return { value: this.options.empty(), sha: undefined };
+      if (status === 404 || emptyRepository) {
+        const pinned = registryReadGuard(this.factory).resolve(this.options.path, undefined);
+        if (pinned) return this.parseText(pinned.text, pinned.sha);
+        return { value: this.options.empty(), sha: undefined };
+      }
       throw error;
     }
+  }
+
+  private parseText(text: string, sha: string): FileState<T> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      throw new Error(
+        `${AGENT_REGISTRY_BRANCH}:${this.options.path} contains malformed JSON: ${errorMessage(error)}`
+      );
+    }
+    return { value: this.options.parse(parsed), sha };
   }
 
   /** @returns true when committed, false when the sha is stale (re-read and retry). */
   private async write(value: T, sha: string | undefined): Promise<boolean> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
+    const text = JSON.stringify(value, null, 2);
     const request = {
       owner,
       repo,
       path: this.options.path,
       branch: AGENT_REGISTRY_BRANCH,
       message: this.options.message,
-      content: Buffer.from(JSON.stringify(value, null, 2), "utf8").toString("base64"),
+      content: Buffer.from(text, "utf8").toString("base64"),
       ...(sha ? { sha } : {}),
     };
     try {
-      await octokit.rest.repos.createOrUpdateFileContents(request);
+      const response = await octokit.rest.repos.createOrUpdateFileContents(request);
+      const newSha = writtenSha(response);
+      if (newSha) {
+        registryReadGuard(this.factory).recordWrite(this.options.path, sha, { sha: newSha, text });
+      }
       return true;
     } catch (error) {
       const status = httpStatus(error);
