@@ -1,4 +1,5 @@
 import type { SeedContext } from "../runtime/context";
+import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { need } from "../state";
 import {
@@ -12,6 +13,8 @@ import {
   createIssue,
   dataOf,
   ensureLabel,
+  entity,
+  expectCode,
   expectRefusal,
   int,
   listAll,
@@ -20,6 +23,8 @@ import {
   rec,
   registerAgent,
   send,
+  submitWorkProduct,
+  submitWorkProductRaw,
   type TaskFixture,
   teardown,
 } from "./support";
@@ -337,8 +342,118 @@ export const journey = defineJourney({
       );
 
       await j.step(
-        "hand over: submit for review, and the state says to wait for the verdict",
+        "no shortcut: complete_task is refused REVIEW_REQUIRED and names the way through review",
         async () => {
+          const refused = await expectRefusal(
+            ctx,
+            "agent_work",
+            {
+              action: "complete_task",
+              agentId: f.worker.agentId,
+              taskId: String(f.ready.number),
+              summary: "journey: trying to skip the review",
+              autoCheckoutNext: false,
+            },
+            "REVIEW_REQUIRED"
+          );
+          j.expect(
+            /submit_for_review/.test(refused.message) &&
+              refused.nextActions.some((a) => a.args.action === "submit_for_review"),
+            `the refusal must point at submit_for_review: "${refused.message}"`
+          );
+          const record = await agentRecord(ctx, f.worker.agentId);
+          j.expect(record, "worker vanished from the registry");
+          j.equal(record.currentTaskId, String(f.ready.number), "the refusal kept the claim");
+          const issue = await entity(ctx, "manage_issues", {
+            action: "get",
+            issueId: String(f.ready.number),
+          });
+          j.expect(
+            String(issue.status).toLowerCase() !== "closed",
+            "a refused complete_task must not close the issue"
+          );
+        }
+      );
+
+      await j.step(
+        "no review without a PR: submit_for_review, a PR-less work product and a foreign or missing PR are refused",
+        async () => {
+          const bare = await expectRefusal(
+            ctx,
+            "agent_work",
+            {
+              action: "submit_for_review",
+              agentId: f.worker.agentId,
+              taskId: String(f.ready.number),
+              summary: "journey: no work product yet",
+            },
+            "PR_REQUIRED"
+          );
+          j.expect(
+            /submit_work_product/.test(bare.message),
+            `PR_REQUIRED must name submit_work_product: "${bare.message}"`
+          );
+          // The policy requires a linked PR: a stated reason is not accepted instead.
+          expectCode(
+            await submitWorkProductRaw(ctx, f.worker, f.ready.number, {
+              noPrReason: "journey: no PR on purpose",
+            }),
+            "PR_REQUIRED"
+          );
+          expectCode(
+            await submitWorkProductRaw(ctx, f.worker, f.ready.number, { prNumber: 999_999_999 }),
+            "PR_NOT_FOUND"
+          );
+          const stranger = await openPullRequest(ctx, JOURNEY, f.ready.number, "no-link", {
+            closes: false,
+          });
+          expectCode(
+            await submitWorkProductRaw(ctx, f.worker, f.ready.number, {
+              prNumber: stranger.prNumber,
+              branch: stranger.branch,
+            }),
+            "PR_NOT_LINKED"
+          );
+          const record = await agentRecord(ctx, f.worker.agentId);
+          j.expect(record, "worker vanished from the registry");
+          j.equal(record.status, "working", "every refusal left the worker working");
+          const stored = await listAll(ctx, "agent_manage", {
+            action: "list_work_products",
+            taskId: String(f.ready.number),
+          });
+          j.equal(stored.items.length, 0, "a refused work product must not be recorded");
+        }
+      );
+
+      await j.step(
+        "only the holder submits: another agent's work product for the task is NOT_TASK_OWNER",
+        async () => {
+          const intruder = await registerAgent(ctx, JOURNEY, "intruder", "engineer");
+          agentIds.push(intruder.agentId);
+          const pr = await openPullRequest(ctx, JOURNEY, f.ready.number, "intruder");
+          const refused = expectCode(
+            await submitWorkProductRaw(ctx, intruder, f.ready.number, {
+              prNumber: pr.prNumber,
+              branch: pr.branch,
+            }),
+            "NOT_TASK_OWNER"
+          );
+          j.expect(
+            refused.message.includes(String(f.ready.number)),
+            `the refusal must name the task: "${refused.message}"`
+          );
+        }
+      );
+
+      await j.step(
+        "hand over: a work product with a PR that closes the issue, then submit for review; the state says to wait",
+        async () => {
+          const pr = await openPullRequest(ctx, JOURNEY, f.ready.number, "delivery");
+          const product = await submitWorkProduct(ctx, f.worker, f.ready.number, {
+            prNumber: pr.prNumber,
+            branch: pr.branch,
+          });
+          j.equal(product.prNumber, pr.prNumber, "the work product records the linked PR");
           const submitted = await act(ctx, "agent_work", {
             action: "submit_for_review",
             agentId: f.worker.agentId,

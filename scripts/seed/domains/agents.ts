@@ -13,6 +13,7 @@ import {
 import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
+import { openPullRequest } from "../runtime/github";
 import { pollUntil, sleep, tagged } from "../runtime/util";
 import { type AgentRef, maybe, need, put } from "../state";
 
@@ -260,6 +261,20 @@ interface Fleet {
   completed: number[];
 }
 
+/** One PR per claimed task, created through the GitHub API; it closes the task's issue. */
+const prs = new Map<number, { branch: string; prNumber: number }>();
+
+async function prFor(
+  ctx: SeedContext,
+  claim: Claim
+): Promise<{ branch: string; prNumber: number }> {
+  const known = prs.get(claim.number);
+  if (known) return known;
+  const pr = await openPullRequest(ctx, "agents", claim.number, `task-${claim.number}`);
+  prs.set(claim.number, pr);
+  return pr;
+}
+
 async function submitWork(
   ctx: SeedContext,
   agent: AgentRef,
@@ -267,13 +282,12 @@ async function submitWork(
   tests: { passed: number; failed: number; total: number },
   summary: string
 ): Promise<void> {
-  const prNumber = maybe(ctx.shared, "delivery.prNumber");
-  const branch = maybe(ctx.shared, "delivery.branch") ?? `seed/${ctx.runId}-task-${claim.number}`;
+  const pr = await prFor(ctx, claim);
   const product = await call(ctx, "agent_manage", "submit_work_product", {
     agentId: agent.agentId,
     taskId: claim.taskId,
-    branch,
-    ...(prNumber !== undefined ? { prNumber } : {}),
+    branch: pr.branch,
+    prNumber: pr.prNumber,
     commitShas: [],
     filesChanged: ["src/refunds/initiate.ts", "src/refunds/initiate.test.ts"],
     testsPassed: tests.passed,
@@ -286,6 +300,50 @@ async function submitWork(
     results.total === tests.total && results.failed === tests.failed,
     `work product should record ${tests.passed}/${tests.total} passing, got ${JSON.stringify(results)}`
   );
+}
+
+/**
+ * The strict loop for one task: the author hands it over with a work product whose PR closes the
+ * issue, a different agent claims it from the review queue and approves, and the issue closes.
+ * (`complete_task` is refused REVIEW_REQUIRED while the policy requires review.)
+ */
+async function deliverAndApprove(
+  ctx: SeedContext,
+  fleet: Fleet,
+  author: AgentRef,
+  claim: Claim,
+  tests: { passed: number; failed: number; total: number },
+  summary: string
+): Promise<void> {
+  const { reviewer, projectId } = fleet;
+  await call(ctx, "agent_work", "heartbeat", {
+    agentId: author.agentId,
+    status: "working",
+    taskId: claim.taskId,
+    progress: 90,
+  });
+  await submitWork(ctx, author, claim, tests, summary);
+  await call(ctx, "agent_work", "submit_for_review", {
+    agentId: author.agentId,
+    taskId: claim.taskId,
+    summary,
+  });
+  const reviewClaim = claimOf(
+    await checkout(ctx, reviewer, projectId, { reviewQueue: true }),
+    `${reviewer.name} review queue`
+  );
+  expect(
+    reviewClaim.number === claim.number,
+    `reviewer should receive the submitted task #${claim.number} from the review queue, got #${reviewClaim.number}`
+  );
+  await call(ctx, "agent_work", "approve_task", {
+    reviewerId: reviewer.agentId,
+    taskId: claim.taskId,
+    summary: "Meets the acceptance criteria",
+  });
+  await expectClosed(ctx, claim.number, "approve_task");
+  await expectIdle(ctx, author, "after approval");
+  await expectIdle(ctx, reviewer, "after approval");
 }
 
 /** Wave 1: the happy path, engineer to approved-and-closed. */
@@ -422,15 +480,14 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
   });
   await expectStatus(ctx, engB, "blocked", "after reporting blocked");
 
-  await call(ctx, "agent_work", "complete_task", {
-    agentId: engB.agentId,
-    taskId: head.taskId,
-    summary: "Root of the blocked chain completed",
-    closeIssue: true,
-    autoCheckoutNext: false,
-  });
-  await expectClosed(ctx, head.number, "complete_task (chain root)");
-  await expectIdle(ctx, engB, "after complete_task");
+  await deliverAndApprove(
+    ctx,
+    fleet,
+    engB,
+    head,
+    { passed: 9, failed: 0, total: 9 },
+    "Root of the blocked chain completed"
+  );
   fleet.completed.push(head.number);
 
   // Dependency state is eventually consistent: a refused checkout claims
@@ -452,15 +509,14 @@ async function waveBlockedChain(ctx: SeedContext, fleet: Fleet, chain: number[])
       `completing #${root} should make #${second} claimable, got #${nextClaim.number}`
     );
   }
-  await call(ctx, "agent_work", "complete_task", {
-    agentId: engA.agentId,
-    taskId: nextClaim.taskId,
-    summary: "Second task of the chain completed",
-    closeIssue: true,
-    autoCheckoutNext: false,
-  });
-  await expectClosed(ctx, nextClaim.number, "complete_task (chain second)");
-  await expectIdle(ctx, engA, "after completing the unblocked task");
+  await deliverAndApprove(
+    ctx,
+    fleet,
+    engA,
+    nextClaim,
+    { passed: 8, failed: 0, total: 8 },
+    "Second task of the chain completed"
+  );
   fleet.completed.push(nextClaim.number);
 }
 
@@ -580,14 +636,14 @@ async function waveRejection(ctx: SeedContext, fleet: Fleet) {
     typeof feedback.body === "string" && feedback.body.includes(REVIEW_FEEDBACK),
     `checkout should hand the reviewer's feedback to the engineer, got ${JSON.stringify(feedback).slice(0, 300)}`
   );
-  await call(ctx, "agent_work", "complete_task", {
-    agentId: engA.agentId,
-    taskId: rework.taskId,
-    summary: "Rework done: regression test for duplicate refunds added",
-    closeIssue: true,
-    autoCheckoutNext: false,
-  });
-  await expectClosed(ctx, rework.number, "complete_task (rework)");
+  await deliverAndApprove(
+    ctx,
+    fleet,
+    engA,
+    rework,
+    { passed: 7, failed: 0, total: 7 },
+    "Rework done: regression test for duplicate refunds added"
+  );
   await expectIdle(ctx, engA, "after rework");
   fleet.completed.push(rework.number);
 }

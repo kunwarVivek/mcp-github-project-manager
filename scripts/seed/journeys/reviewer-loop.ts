@@ -1,4 +1,5 @@
 import type { SeedContext } from "../runtime/context";
+import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { need } from "../state";
 import {
@@ -11,7 +12,9 @@ import {
   ensureLabel,
   entity,
   expectRefusal,
+  handOverForReview,
   listAll,
+  type NextAction,
   rec,
   registerAgent,
   type TaskFixture,
@@ -73,15 +76,20 @@ export const journey = defineJourney({
         reviewQueue: true,
       };
 
+      const prs = new Map<number, { branch: string; prNumber: number }>();
+      let rejectNext: NextAction[] = [];
+
       const submit = async (task: TaskFixture) => {
         const claim = dataOf(await act(ctx, "agent_work", workerClaim), "worker checkout");
         held.push({ agentId: worker.agentId, taskId: String(claim.issueNumber) });
         j.equal(claim.issueNumber, task.number, "the worker claims the oldest open task");
-        await act(ctx, "agent_work", {
-          action: "submit_for_review",
-          agentId: worker.agentId,
-          taskId: String(task.number),
-          summary: "Implemented with tests; ready for review",
+        const pr = await openPullRequest(ctx, JOURNEY, task.number, `task-${task.number}`);
+        prs.set(task.number, pr);
+        await handOverForReview(ctx, worker, task.number, {
+          prNumber: pr.prNumber,
+          branch: pr.branch,
+          testsPassed: task === fx.reject ? 5 : 6,
+          testsFailed: task === fx.reject ? 1 : 0,
         });
       };
 
@@ -135,6 +143,17 @@ export const journey = defineJourney({
           taskId: String(fx.approve.number),
           summary: "Meets every acceptance criterion",
         });
+        // Approval closes the issue; it does not merge the pull request.
+        const approvedPr = prs.get(fx.approve.number);
+        j.expect(approvedPr, "the approved task's PR was not recorded");
+        if (approvedPr) {
+          const pr = await entity(ctx, "manage_prs", {
+            action: "get",
+            pullNumber: approvedPr.prNumber,
+          });
+          j.equal(pr.merged, false, "approve_task must not merge the PR");
+          j.equal(pr.state, "open", "the PR stays open after approval");
+        }
         held.length = 0;
         const issue = await entity(ctx, "manage_issues", {
           action: "get",
@@ -174,12 +193,13 @@ export const journey = defineJourney({
           held.push({ agentId: reviewer.agentId, taskId: String(claim.issueNumber) });
           j.equal(claim.issueNumber, fx.reject.number, "the next submitted task is reviewed");
 
-          await act(ctx, "agent_work", {
+          const rejected = await act(ctx, "agent_work", {
             action: "reject_task",
             reviewerId: reviewer.agentId,
             taskId: String(fx.reject.number),
             feedback: FEEDBACK,
           });
+          rejectNext = rejected.nextActions;
           held.length = 0;
 
           const comments = (
@@ -203,16 +223,86 @@ export const journey = defineJourney({
       );
 
       await j.step(
-        "feedback reaches the worker: re-claiming the rejected task carries the reviewer's reasons",
+        "rework hold: a rival cannot take the rejected task from its author, and the author gets it back with the reasons",
         async () => {
-          const claim = dataOf(await act(ctx, "agent_work", workerClaim), "worker re-checkout");
+          const rival = await registerAgent(ctx, JOURNEY, "rival", "engineer");
+          agentIds.push(rival.agentId);
+          // The rejected task is the oldest open one; the hold keeps it away from everyone else.
+          const rivalClaim = dataOf(
+            await act(ctx, "agent_work", { ...workerClaim, agentId: rival.agentId }),
+            "rival checkout"
+          );
+          held.push({ agentId: rival.agentId, taskId: String(rivalClaim.issueNumber) });
+          j.expect(
+            rivalClaim.issueNumber !== fx.reject.number,
+            `rejected #${fx.reject.number} is held for its author; the rival must not get it`
+          );
+          j.equal(rivalClaim.issueNumber, fx.bait.number, "the rival is handed the open task");
+          await act(ctx, "agent_work", {
+            action: "release_task",
+            agentId: rival.agentId,
+            taskId: String(fx.bait.number),
+            reason: "journey: the rival only probed the hold",
+          });
+          held.length = 0;
+
+          const next = rejectNext.find(
+            (a) => a.tool === "agent_work" && a.args.action === "checkout_task"
+          );
+          j.expect(next !== undefined, "the rejection offered no checkout_task for the author");
+          if (!next) return;
+          const claim = dataOf(
+            await act(ctx, next.tool, { ...next.args, projectId }),
+            "author rework checkout"
+          );
           held.push({ agentId: worker.agentId, taskId: String(claim.issueNumber) });
-          j.equal(claim.issueNumber, fx.reject.number, "the rejected task is claimable again");
+          j.equal(claim.issueNumber, fx.reject.number, "the author takes the rejected task back");
           const feedback = rec(claim.reworkFeedback, "reworkFeedback");
           j.expect(
             typeof feedback.body === "string" && feedback.body.includes(FEEDBACK),
             `the worker must be told why it was rejected: ${JSON.stringify(feedback)}`
           );
+        }
+      );
+
+      await j.step(
+        "rework needs a new review: complete_task is refused, the resubmitted task is reviewed again and approved",
+        async () => {
+          await expectRefusal(
+            ctx,
+            "agent_work",
+            {
+              action: "complete_task",
+              agentId: worker.agentId,
+              taskId: String(fx.reject.number),
+              summary: "journey: rework done, skipping the review",
+              autoCheckoutNext: false,
+            },
+            "REVIEW_REQUIRED"
+          );
+          const pr = prs.get(fx.reject.number);
+          j.expect(pr, "the rejected task's PR was not recorded");
+          if (!pr) return;
+          await handOverForReview(ctx, worker, fx.reject.number, {
+            prNumber: pr.prNumber,
+            branch: pr.branch,
+            summary: "Rework: regression test for the double-refund replay added",
+          });
+          const claim = dataOf(await act(ctx, "agent_work", reviewerClaim), "re-review checkout");
+          held.push({ agentId: reviewer.agentId, taskId: String(claim.issueNumber) });
+          j.equal(claim.issueNumber, fx.reject.number, "the reworked task is back in the queue");
+          await act(ctx, "agent_work", {
+            action: "approve_task",
+            reviewerId: reviewer.agentId,
+            taskId: String(fx.reject.number),
+            summary: "Regression test added",
+          });
+          held.length = 0;
+          const issue = await entity(ctx, "manage_issues", {
+            action: "get",
+            issueId: String(fx.reject.number),
+          });
+          j.equal(String(issue.status).toLowerCase(), "closed", "the second approval closes it");
         }
       );
     } finally {

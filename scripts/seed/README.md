@@ -35,7 +35,7 @@ Logs go to stderr; a human summary prints at the end.
 ## Tiers
 
 - `smoke`: small, CI-able, <= ~400 GraphQL points.
-- `full`: every domain, <= ~3,000 GraphQL points.
+- `full`: every domain and journey (strict PRD-to-done loop, claims, policy, surfaces), <= ~3,500 GraphQL points (a run measured ~850).
 
 Each domain declares an estimate per tier. Before it runs, the budget guard aborts it when
 fewer than `estimate + 300` points remain. GraphQL remaining is read with `gh api rate_limit`
@@ -56,6 +56,14 @@ A run id is a UTC timestamp (`20261207-101500`). All data is additive and tagged
 - `calls.jsonl`: one record per tool call (`ts, domain, tool, action, ms, bytes, isError, errorCode`)
 - `summary.json`: per-domain and per-journey results, budget, cleanup outcome
 - `report.md`: domains, journeys, failed steps, budget, error codes, 10 largest responses
+
+## Out-of-band fixtures
+
+The strict review gate needs a PR that closes the issue, which the product cannot open: the seed
+creates branches, one committed file and PRs through the GitHub REST API (`runtime/github.ts`),
+tags them with the run id and records a cleanup (PRs closed through `manage_prs`, branches deleted
+with a `restCleanup` entry). The `surfaces` journey starts a sibling server on a free loopback
+port with webhooks, `/mcp` and AG-UI enabled, and its own `CACHE_DIRECTORY`.
 
 ## Cleanup
 

@@ -1,13 +1,10 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { act, dataOf, entity, listAll, listPage, send } from "../journeys/support";
 import { isRecord } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
+import { gh, githubToken } from "../runtime/github";
 import { tagged } from "../runtime/util";
 import { need, put } from "../state";
-
-const execFileAsync = promisify(execFile);
 
 function numberOf(data: unknown, key: string, what: string): number {
   if (isRecord(data) && typeof data[key] === "number") return data[key];
@@ -21,36 +18,6 @@ function numberOf(data: unknown, key: string, what: string): number {
 interface RepoInfo {
   defaultBranch: string;
   isPrivate: boolean;
-}
-
-async function githubToken(): Promise<string> {
-  const fromEnv = process.env.GITHUB_TOKEN;
-  if (fromEnv) return fromEnv;
-  const { stdout } = await execFileAsync("gh", ["auth", "token"], { timeout: 15_000 });
-  const token = stdout.trim();
-  if (!token) throw new Error("no GITHUB_TOKEN and `gh auth token` returned nothing");
-  return token;
-}
-
-async function gh(
-  token: string,
-  method: string,
-  path: string,
-  body?: Record<string, unknown>
-): Promise<unknown> {
-  const res = await fetch(`https://api.github.com${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`GitHub ${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`);
-  return text ? (JSON.parse(text) as unknown) : undefined;
 }
 
 async function repoInfo(token: string, ctx: SeedContext): Promise<RepoInfo> {
@@ -75,7 +42,15 @@ async function createBranchWithCommit(
     ref: `refs/heads/${branch}`,
     sha,
   });
-  ctx.manifest.record({ domain: "delivery", kind: "branch (out-of-band)", id: branch });
+  ctx.manifest.record({
+    domain: "delivery",
+    kind: "branch (out-of-band)",
+    id: branch,
+    restCleanup: {
+      method: "DELETE",
+      path: `/repos/${ctx.owner}/${ctx.repo}/git/refs/heads/${branch}`,
+    },
+  });
   await gh(
     token,
     "PUT",

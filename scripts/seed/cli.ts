@@ -7,6 +7,7 @@ import { RateBudget } from "./runtime/budget";
 import { SeedClient, SeedToolError } from "./runtime/client";
 import { isTier, logTo, Manifest, newRunId, type SeedContext, type Tier } from "./runtime/context";
 import { type DomainResult, runDag } from "./runtime/dag";
+import { runRestCleanup } from "./runtime/github";
 import { type JourneyResult, runJourney } from "./runtime/journey";
 import {
   type CleanupSummary,
@@ -305,14 +306,20 @@ async function cmdCleanup(options: Options): Promise<number> {
     const scoped = client.scoped("cleanup");
     for (const entity of [...manifest.entities].reverse()) {
       if (entity.cleanedAt) continue;
-      if (!entity.cleanup) {
+      if (!entity.cleanup && !entity.restCleanup) {
         result.skippedNoSpec += 1;
         continue;
       }
       result.attempted += 1;
       try {
-        await scoped.call(entity.cleanup.tool, entity.cleanup.args);
-        result.cleaned += 1;
+        if (entity.restCleanup) {
+          const done = await runRestCleanup(entity.restCleanup);
+          if (done === "alreadyGone") result.alreadyGone += 1;
+          else result.cleaned += 1;
+        } else if (entity.cleanup) {
+          await scoped.call(entity.cleanup.tool, entity.cleanup.args);
+          result.cleaned += 1;
+        }
         entity.cleanedAt = new Date().toISOString();
         entity.cleanupError = undefined;
       } catch (error) {

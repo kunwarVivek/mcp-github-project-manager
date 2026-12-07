@@ -144,6 +144,7 @@ export const journey = defineJourney({
           action: "snooze",
           projectId,
           insightId: id,
+          role: "pm",
           until,
           note: `seed ${ctx.runId}: parked during the standup journey`,
         });
@@ -187,6 +188,7 @@ export const journey = defineJourney({
             action: "ack",
             projectId,
             insightId: id,
+            role: "pm",
             note: `seed ${ctx.runId}: handled`,
           }),
           "ack"
@@ -204,7 +206,7 @@ export const journey = defineJourney({
         await expectRefusal(
           ctx,
           "insights",
-          { action: "ack", projectId, insightId: "no-such-insight" },
+          { action: "ack", projectId, insightId: "no-such-insight", role: "pm" },
           "INSIGHT_NOT_FOUND"
         );
       }

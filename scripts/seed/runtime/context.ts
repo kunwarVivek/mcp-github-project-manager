@@ -16,6 +16,12 @@ export interface CleanupSpec {
   args: Record<string, unknown>;
 }
 
+/** An entity only the GitHub REST API can remove (a git ref the product has no action for). */
+export interface RestCleanupSpec {
+  method: "DELETE";
+  path: string;
+}
+
 export interface ManifestEntity {
   domain: string;
   kind: string;
@@ -24,6 +30,7 @@ export interface ManifestEntity {
   nodeId?: string;
   url?: string;
   cleanup?: CleanupSpec;
+  restCleanup?: RestCleanupSpec;
   createdAt?: string;
   /** Set by `cleanup` once the entity is gone (or was already gone). */
   cleanedAt?: string;

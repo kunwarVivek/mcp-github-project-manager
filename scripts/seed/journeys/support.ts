@@ -665,3 +665,140 @@ export async function teardown(
     }).catch(() => undefined);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Work loop helpers (strict review gate: a work product names a PR that closes the issue)
+// ---------------------------------------------------------------------------
+
+/** The board's view of issues: `fieldValuesByName` of the project items, keyed by issue node id. */
+export async function boardFields(
+  ctx: SeedContext,
+  projectId: string,
+  nodeIds: readonly string[]
+): Promise<Map<string, Json>> {
+  const { items } = await listAll(ctx, "manage_project", {
+    action: "list_items",
+    projectId,
+    limit: 100,
+    view: "detail",
+  });
+  const out = new Map<string, Json>();
+  for (const item of items) {
+    if (typeof item.contentId !== "string" || !nodeIds.includes(item.contentId)) continue;
+    out.set(item.contentId, isRecord(item.fieldValuesByName) ? item.fieldValuesByName : {});
+  }
+  return out;
+}
+
+/** `agent_status` / `agent_claimed_by` of one issue as the board shows them right now. */
+export async function boardState(
+  ctx: SeedContext,
+  projectId: string,
+  issue: { nodeId: string }
+): Promise<{ status?: string; claimedBy?: string }> {
+  const fields = (await boardFields(ctx, projectId, [issue.nodeId])).get(issue.nodeId) ?? {};
+  const status = fields.agent_status;
+  const claimedBy = fields.agent_claimed_by;
+  return {
+    ...(typeof status === "string" && status !== "" ? { status } : {}),
+    ...(typeof claimedBy === "string" && claimedBy !== "" ? { claimedBy } : {}),
+  };
+}
+
+/** Polls the board until the issue shows `status` (the item listing lags writes by seconds). */
+export async function boardStatusIs(
+  ctx: SeedContext,
+  projectId: string,
+  issue: { nodeId: string },
+  status: string
+): Promise<{ status?: string; claimedBy?: string }> {
+  return pollUntil(
+    `board agent_status of the issue is ${status}`,
+    () => boardState(ctx, projectId, issue),
+    (state) => state.status === status,
+    { timeoutMs: 30_000, everyMs: 3_000 }
+  );
+}
+
+export interface WorkProductOptions {
+  prNumber?: number;
+  branch?: string;
+  noPrReason?: string;
+  testsPassed?: number;
+  testsFailed?: number;
+  summary?: string;
+}
+
+/** A `submit_work_product` call (reply, not asserted): callers decide whether it must succeed. */
+export function submitWorkProductRaw(
+  ctx: SeedContext,
+  who: { agentId: string },
+  issueNumber: number,
+  options: WorkProductOptions = {}
+): Promise<RawReply> {
+  const passed = options.testsPassed ?? 6;
+  const failed = options.testsFailed ?? 0;
+  return send(ctx, "agent_manage", {
+    action: "submit_work_product",
+    agentId: who.agentId,
+    taskId: String(issueNumber),
+    ...(options.branch ? { branch: options.branch } : {}),
+    ...(options.prNumber !== undefined ? { prNumber: options.prNumber } : {}),
+    ...(options.noPrReason ? { noPrReason: options.noPrReason } : {}),
+    commitShas: [],
+    filesChanged: ["src/refunds/limits.ts", "src/refunds/limits.test.ts"],
+    testsPassed: passed,
+    testsFailed: failed,
+    testsTotal: passed + failed,
+    summary: options.summary ?? "Implemented with tests; ready for review",
+  });
+}
+
+/** A work product that must be accepted. */
+export async function submitWorkProduct(
+  ctx: SeedContext,
+  who: { agentId: string },
+  issueNumber: number,
+  options: WorkProductOptions = {}
+): Promise<Json> {
+  const reply = outcome(await submitWorkProductRaw(ctx, who, issueNumber, options));
+  if (!reply.ok) throw new StepRefused(reply);
+  return dataOf(reply, "work product");
+}
+
+/** Work product with a PR, then submit_for_review: the author's side of the strict loop. */
+export async function handOverForReview(
+  ctx: SeedContext,
+  who: { agentId: string },
+  issueNumber: number,
+  options: WorkProductOptions = {}
+): Promise<void> {
+  await submitWorkProduct(ctx, who, issueNumber, options);
+  await act(ctx, "agent_work", {
+    action: "submit_for_review",
+    agentId: who.agentId,
+    taskId: String(issueNumber),
+    summary: options.summary ?? "Ready for review",
+  });
+}
+
+/** Insight digest of `insights list` for a role, as the items with envelope checked. */
+export async function insightItems(
+  ctx: SeedContext,
+  projectId: string,
+  args: Record<string, unknown>
+): Promise<Json[]> {
+  const body = await entity(ctx, "insights", {
+    action: "list",
+    projectId,
+    limit: 50,
+    fresh: true,
+    ...args,
+  });
+  return arr(body.items, "digest.items").map((i, n) => rec(i, `digest.items[${n}]`));
+}
+
+/** The insight of `type` whose subject names `ref`, if the digest raises one. */
+export function insightAbout(items: readonly Json[], type: string, ref: string): Json | undefined {
+  return items.find((i) => i.type === type && isRecord(i.subject) && String(i.subject.ref) === ref);
+}

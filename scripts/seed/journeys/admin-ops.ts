@@ -373,27 +373,39 @@ export const journey = defineJourney({
             "the second page of events repeats an event of the first"
           );
         }
-        const wide = listPage(
+        // The event history is long (every earlier domain mutated): make one mutation now and
+        // find it at the head of the stream, announced with its tool and action.
+        const probe = `events-probe-${ctx.runId}`;
+        await ctx.client.call("manage_labels", {
+          action: "create",
+          name: probe,
+          color: "ededed",
+          description: "Seed events probe",
+        });
+        ctx.manifest.record({ domain: "journey:admin-ops", kind: "label", id: probe });
+        const recent = listPage(
           (
             await ctx.client.call("manage_events", {
               action: "get_recent",
               kind: "mutation.completed",
-              limit: 100,
+              limit: 20,
               view: "detail",
             })
           ).data,
-          "events wide"
+          "events head"
         );
-        const mine = wide.items.filter((e) => Date.parse(String(e.time)) >= Date.parse(runStart));
-        j.expect(mine.length > 0, "no mutation event dated after this run started");
-        const announced = mine.some((e) => {
+        const announced = recent.items.some((e) => {
           const data = isRecord(e.data) ? e.data : {};
           const resource = isRecord(data.resource) ? data.resource : {};
-          return resource.tool === "manage_project" && resource.action === "create";
+          return (
+            resource.tool === "manage_labels" &&
+            resource.action === "create" &&
+            Date.parse(String(e.time)) >= Date.parse(runStart)
+          );
         });
         j.expect(
           announced,
-          "this run's manage_project/create is not announced as a mutation.completed event"
+          "the label just created is not announced as a mutation.completed event at the head of the stream"
         );
       }
     );

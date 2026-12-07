@@ -8,10 +8,15 @@ import { domain as sprints } from "./domains/sprints";
 import { domain as workBreakdown } from "./domains/work-breakdown";
 import { journey as adminOps } from "./journeys/admin-ops";
 import { journey as execStatus } from "./journeys/exec-status";
+import { journey as fleetClaims } from "./journeys/fleet-claims";
+import { journey as loopE2e } from "./journeys/loop-e2e";
+import { journey as opsPolicy } from "./journeys/ops-policy";
+import { journey as opsSurround } from "./journeys/ops-surround";
 import { journey as orchestratorFleet } from "./journeys/orchestrator-fleet";
 import { journey as pmSprintPlanning } from "./journeys/pm-sprint-planning";
 import { journey as pmStandup } from "./journeys/pm-standup";
 import { journey as reviewerLoop } from "./journeys/reviewer-loop";
+import { journey as surfaces } from "./journeys/surfaces";
 import { journey as workerLoop } from "./journeys/worker-loop";
 import type { SeedDomain } from "./runtime/dag";
 import type { SeedJourney } from "./runtime/journey";
@@ -39,4 +44,9 @@ export const journeys: SeedJourney[] = [
   orchestratorFleet,
   workerLoop,
   reviewerLoop,
+  loopE2e,
+  fleetClaims,
+  opsPolicy,
+  opsSurround,
+  surfaces,
 ];
