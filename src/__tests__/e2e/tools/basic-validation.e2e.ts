@@ -66,19 +66,17 @@ describe("E2E Test Infrastructure Validation", () => {
 
   it("should validate tool argument schemas", async () => {
     // The granular tools were consolidated into compound tools, so validate
-    // against a live one: `manage_project` requires `action`.
-    // Under MCP SDK v2 the server validates arguments against the declared
-    // inputSchema and reports a violation as a tool result with isError: true
-    // — not as a JSON-RPC protocol error (that form is reserved for a
-    // malformed request, e.g. an unknown tool).
+    // against a live one: `manage_project` requires `action`. A missing or
+    // unknown action is a tool result with isError: true that names the valid
+    // actions, so the caller can correct the call without another lookup.
     const result = await utils.callToolRaw("manage_project", {});
 
     expect(result.isError).toBe(true);
     const first = result.content[0];
     expect(first.type).toBe("text");
     const message = first.type === "text" ? first.text : "";
-    expect(message).toContain("validation error");
-    expect(message).toContain("action");
+    expect(message).toContain("Missing required 'action'");
+    expect(message).toMatch(/Valid actions: .*\bcreate\b.*\blist\b/);
   });
 
   it("should handle unknown tools gracefully", async () => {

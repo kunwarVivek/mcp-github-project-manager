@@ -1,0 +1,37 @@
+import { McpServer } from "@modelcontextprotocol/server";
+import { registerPrompts } from "./prompts";
+import { type PublicTool, registerPublicTools, type ToolCallDispatch } from "./register-tools";
+import { type RegisterResourcesDeps, registerResources } from "./resources";
+
+export interface McpServerDeps {
+  name: string;
+  version: string;
+  tools: readonly PublicTool[];
+  dispatch: ToolCallDispatch;
+  resources: RegisterResourcesDeps;
+}
+
+/**
+ * Builds one fully registered MCP server: tools, resources and prompts.
+ *
+ * `serveStdio` takes a FACTORY, not an instance. It calls it once per
+ * connection and once more for the `server/discover` probe that MCP
+ * 2026-07-28 clients send first; a probe instance is closed again when the
+ * client falls back to the 2025 `initialize` handshake. A factory that hands
+ * out one shared instance would therefore have its server closed under the
+ * connection that follows, so every call here constructs a fresh one.
+ *
+ * Built WITHOUT `capabilities.tools`: the SDK installs `tools/call` as soon as
+ * it sees that capability, before the unknown-tool guard can wrap it.
+ * `registerPublicTools` declares the capability once the guard is in place.
+ */
+export function createMcpServer(deps: McpServerDeps): McpServer {
+  const server = new McpServer(
+    { name: deps.name, version: deps.version },
+    { capabilities: { resources: {}, prompts: {} } }
+  );
+  registerPublicTools(server, deps.tools, deps.dispatch);
+  registerResources(server, deps.resources);
+  registerPrompts(server);
+  return server;
+}

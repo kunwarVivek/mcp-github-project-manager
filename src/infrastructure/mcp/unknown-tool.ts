@@ -78,22 +78,59 @@ export function unknownToolError(name: string, publicToolNames: readonly string[
   );
 }
 
-type ToolCallHandler = (request: { params: { name: string } }, ctx: unknown) => unknown;
+type ToolCallRequest = { params: { name: string; arguments?: unknown } };
+type ToolCallHandler = (request: ToolCallRequest, ctx: unknown) => unknown;
+
+/** A public tool as the guard needs it: its name and the JSON Schema it advertises. */
+export interface GuardedTool {
+  name: string;
+  inputSchema: unknown;
+}
+
+/** The allowed `action` values a compound tool's input schema declares (empty when it has none). */
+export function actionsOfSchema(inputSchema: unknown): string[] {
+  const action = (inputSchema as { properties?: { action?: { enum?: unknown } } } | undefined)
+    ?.properties?.action;
+  return Array.isArray(action?.enum) ? action.enum.filter((a) => typeof a === "string") : [];
+}
 
 /**
- * Makes `tools/call` answer an unknown tool name with `unknownToolError`.
+ * The tool error for a call whose `action` is missing or not one of the tool's
+ * actions. The SDK's own message ("must be equal to one of the allowed
+ * values") does not say which values are allowed.
+ */
+export function invalidActionResult(tool: string, received: unknown, actions: readonly string[]) {
+  const got =
+    typeof received === "string" ? `Invalid action '${received}'` : "Missing required 'action'";
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: `${got} for tool '${tool}'. Valid actions: ${actions.join(", ")}.`,
+      },
+    ],
+  };
+}
+
+/**
+ * Makes `tools/call` answer an unknown tool name with `unknownToolError` and an
+ * invalid `action` with the list of valid ones.
  *
  * The SDK rejects an unknown name itself, with a bare "Tool x not found",
- * before any handler of ours runs. It installs its `tools/call` handler on
- * the inner `Server` the first time a tool is registered, so this wraps
- * `setRequestHandler` on that server — call it BEFORE the first
- * `registerTool` — and checks the name against `publicToolNames` first.
+ * before any handler of ours runs. `McpServer` installs its `tools/call`
+ * handler on the inner `Server` as soon as its constructor sees
+ * `capabilities.tools` (or, failing that, on the first `registerTool`), so this
+ * wraps `setRequestHandler` on that server and MUST run before that happens:
+ * construct the `McpServer` WITHOUT `capabilities.tools`, call this, then
+ * `registerTool`. A wrapper installed after the handler is a silent no-op.
  */
 export function guardUnknownTools(
   server: { setRequestHandler: unknown },
-  publicToolNames: readonly string[]
+  tools: readonly GuardedTool[]
 ): void {
-  const known = new Set(publicToolNames);
+  const publicToolNames = tools.map((t) => t.name);
+  const actionsByTool = new Map(tools.map((t) => [t.name, actionsOfSchema(t.inputSchema)]));
   const original = (server.setRequestHandler as (m: string, h: ToolCallHandler) => void).bind(
     server
   );
@@ -102,8 +139,14 @@ export function guardUnknownTools(
       method,
       method === "tools/call"
         ? (request, ctx) => {
-            if (!known.has(request.params.name)) {
-              throw unknownToolError(request.params.name, publicToolNames);
+            const { name, arguments: args } = request.params;
+            const actions = actionsByTool.get(name);
+            if (!actions) throw unknownToolError(name, publicToolNames);
+            if (actions.length > 0) {
+              const action = (args as { action?: unknown } | undefined)?.action;
+              if (typeof action !== "string" || !actions.includes(action)) {
+                return invalidActionResult(name, action, actions);
+              }
             }
             return handler(request, ctx);
           }

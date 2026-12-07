@@ -1,8 +1,12 @@
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/server";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import {
+  createClientSamplingFn,
   SamplingLanguageModel,
   type SamplingRequestFn,
+  type SamplingServer,
+  SamplingUnavailableError,
 } from "../../../../services/ai/SamplingLanguageModel";
 import { partialFake } from "../../../helpers/aiFakes";
 
@@ -172,5 +176,92 @@ describe("SamplingLanguageModel", () => {
         usage: { outputTokens: { total: 1 } },
       });
     });
+  });
+});
+
+describe("createClientSamplingFn", () => {
+  const params = {
+    messages: [{ role: "user" as const, content: { type: "text" as const, text: "hi" } }],
+    systemPrompt: "sys",
+  };
+
+  function fakeServer(options: {
+    sampling: boolean;
+    createMessage?: (...args: unknown[]) => Promise<unknown>;
+  }) {
+    const createMessage = vi.fn(
+      options.createMessage ??
+        (async () => ({
+          role: "assistant",
+          content: { type: "text", text: "from client" },
+          model: "m",
+        }))
+    );
+    const server = partialFake<SamplingServer>({
+      getClientCapabilities: () => (options.sampling ? { sampling: {} } : {}),
+      createMessage: createMessage as unknown as SamplingServer["createMessage"],
+    });
+    return { server, createMessage };
+  }
+
+  it("asks the client's own model when it offers sampling", async () => {
+    const { server, createMessage } = fakeServer({ sampling: true });
+
+    const result = await createClientSamplingFn(() => server)(params);
+
+    expect(result).toEqual({
+      role: "assistant",
+      content: { type: "text", text: "from client" },
+      model: "m",
+    });
+    expect(createMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ systemPrompt: "sys", maxTokens: 4096 })
+    );
+  });
+
+  it("fails fast with an actionable typed error when the client cannot sample", async () => {
+    const { server, createMessage } = fakeServer({ sampling: false });
+
+    const error = await createClientSamplingFn(() => server)(params).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(SamplingUnavailableError);
+    expect(error).toMatchObject({ code: "SAMPLING_UNAVAILABLE", reason: "client-unsupported" });
+    expect((error as Error).message).toMatch(/AI_MAIN_MODEL/);
+    expect(createMessage).not.toHaveBeenCalled();
+  });
+
+  it("reports the protocol revision when a 2026-07-28 connection has no server-to-client requests", async () => {
+    const { server } = fakeServer({
+      sampling: true,
+      createMessage: async () => {
+        throw new SdkError(
+          SdkErrorCode.MethodNotSupportedByProtocolVersion,
+          "no push on 2026-07-28"
+        );
+      },
+    });
+
+    const error = await createClientSamplingFn(() => server)(params).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(SamplingUnavailableError);
+    expect(error).toMatchObject({ reason: "protocol-revision" });
+    expect((error as Error).message).toMatch(/2026-07-28/);
+  });
+
+  it("treats a not-yet-connected server as a client without sampling", async () => {
+    await expect(createClientSamplingFn(() => undefined)(params)).rejects.toBeInstanceOf(
+      SamplingUnavailableError
+    );
+  });
+
+  it("does not mask other client failures as 'sampling unavailable'", async () => {
+    const { server } = fakeServer({
+      sampling: true,
+      createMessage: async () => {
+        throw new Error("user declined the sampling request");
+      },
+    });
+
+    await expect(createClientSamplingFn(() => server)(params)).rejects.toThrow(/user declined/);
   });
 });

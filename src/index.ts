@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 import {
   type CallToolResult,
-  fromJsonSchema,
   INTERNAL_ERROR,
-  type JsonSchemaType,
-  McpServer,
+  type McpServer,
   ProtocolError,
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
@@ -48,10 +46,9 @@ import { WebhookServer } from "./infrastructure/http/WebhookServer";
 import { getIdempotencyStore } from "./infrastructure/idempotency/IdempotencyStore";
 import type { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, logger, redactSecretPatterns } from "./infrastructure/logger/index";
-import { registerPrompts as registerPromptTemplates } from "./infrastructure/mcp/prompts";
-import { registerResources as registerResourceHandlers } from "./infrastructure/mcp/resources";
+import { createMcpServer } from "./infrastructure/mcp/create-mcp-server";
 import { ToolDispatcher } from "./infrastructure/mcp/ToolDispatcher";
-import { guardUnknownTools } from "./infrastructure/mcp/unknown-tool";
+import type { TraceParent } from "./infrastructure/mcp/traceparent";
 import {
   auditLogConfigFromEnv,
   type MutationAuditLog,
@@ -67,12 +64,14 @@ import { ToolRegistry } from "./infrastructure/tools/ToolRegistry";
 import type { AgentBudgetService } from "./services/agent/AgentBudgetService";
 import type { AgentReclaimScheduler } from "./services/agent/AgentReclaimScheduler";
 import type { AIServiceFactory } from "./services/ai/AIServiceFactory";
+import { createClientSamplingFn } from "./services/ai/SamplingLanguageModel";
 import { GitHubStateSyncService } from "./services/GitHubStateSyncService";
 import type { ProjectManagementService } from "./services/ProjectManagementService";
 import { PACKAGE_VERSION } from "./version";
 
 class GitHubProjectManagerServer {
-  private server: McpServer;
+  /** The most recently built MCP server; set by `createServer`, which `run()` drives. */
+  private server?: McpServer;
   /** Handle from serveStdio; kept so shutdown can close the transport. */
   private stdioHandle?: ReturnType<typeof serveStdio>;
   private di: DependencyContainer;
@@ -107,20 +106,6 @@ class GitHubProjectManagerServer {
 
   constructor() {
     this.logger = logger;
-
-    this.server = new McpServer(
-      {
-        name: "github-project-manager",
-        version: PACKAGE_VERSION,
-      },
-      {
-        capabilities: {
-          tools: {},
-          resources: {},
-          prompts: {},
-        },
-      }
-    );
 
     // Resolve the credential up front so a missing one fails fast with the full
     // list of supported methods (GitHubAuthUnavailableError). Only mode/source
@@ -166,9 +151,6 @@ class GitHubProjectManagerServer {
       logger: this.logger,
     });
     this.registerToolExecutors();
-    this.setupToolHandlers();
-    this.registerResources();
-    this.registerPrompts();
     this.setupEventHandlers();
     this.logAIServiceStatus();
     this.logToolRegistrationStatus();
@@ -285,79 +267,33 @@ class GitHubProjectManagerServer {
     registerCompoundExecutors(this.toolRegistry);
   }
 
-  private setupToolHandlers() {
-    // v2 registers each tool individually rather than serving one CallTool
-    // handler. The registry stays the source of truth; every tool shares the
-    // dispatcher below, which carries the shutdown gate, in-flight tracking,
-    // and result formatting that used to live in the single CallTool handler.
-    const tools = this.toolRegistry.getToolsForMCP();
-    // The SDK answers an unknown tool name itself with a bare "not found"; the
-    // guard must be in place before the first registerTool installs tools/call.
-    guardUnknownTools(
-      this.server.server,
-      tools.map((t) => t.name)
-    );
-    for (const tool of tools) {
-      this.server.registerTool(
-        tool.name,
-        {
-          title: tool.title,
-          description: tool.description,
-          // The registry already emits JSON Schema; `fromJsonSchema` adapts it
-          // to the StandardSchema surface v2 expects. Going through JSON Schema
-          // rather than handing over the raw Zod types also sidesteps the
-          // TS2589 "excessively deep" instantiation that forced an `as any`
-          // cast on the v1 handler.
-          //
-          // The schema the client is told about and the schema the SDK
-          // validates incoming arguments against are the SAME document: the
-          // adapter hands the raw JSON Schema to both, so per-action required
-          // arguments are enforced at the protocol boundary.
-          inputSchema: fromJsonSchema(tool.inputSchema as JsonSchemaType),
-          ...(tool.outputSchema
-            ? { outputSchema: fromJsonSchema(tool.outputSchema as JsonSchemaType) }
-            : {}),
-          ...(tool.annotations ? { annotations: tool.annotations } : {}),
-        },
-        // The callback is typed against the declared input schema: with
-        // `fromJsonSchema` the argument type is `unknown`, so no cast is
-        // needed (and none is used — an `as any` here would hide a real
-        // signature change).
-        async (args: unknown): Promise<CallToolResult> => this.dispatchTool(tool.name, args)
-      );
-    }
-  }
-
   /**
-   * Register read-only MCP resources.
+   * Build one MCP server with every tool, resource and prompt registered.
    *
-   * Resources expose the same GitHub-backed state as the tools above but
-   * without an input schema — a client lists and reads them directly for
-   * "what's the current state" queries instead of shaping a tool call.
-   * Read failures are logged and re-thrown as a McpError so the client sees
-   * a clean message instead of a raw stack trace.
+   * `serveStdio` calls this per connection and once for each `server/discover`
+   * probe, so it must return a fresh instance each time (see
+   * `createMcpServer`). The newest instance is kept as `this.server` for
+   * sampling and shutdown. Tools share one dispatcher, which carries the
+   * shutdown gate, in-flight tracking and result formatting; resources expose
+   * the same GitHub-backed state read-only, and prompts are self-contained
+   * message templates that never call GitHub.
    */
-  private registerResources(): void {
-    registerResourceHandlers(this.server, {
-      service: this.service,
-      toolRegistry: this.toolRegistry,
-      agentStore: this.di.resolve("AgentStore"),
-      aiFactory: this.aiFactory,
-      logger: this.logger,
-      serverVersion: PACKAGE_VERSION,
+  private createServer(): McpServer {
+    this.server = createMcpServer({
+      name: "github-project-manager",
+      version: PACKAGE_VERSION,
+      tools: this.toolRegistry.getToolsForMCP(),
+      dispatch: (name, args, trace) => this.dispatchTool(name, args, trace),
+      resources: {
+        service: this.service,
+        toolRegistry: this.toolRegistry,
+        agentStore: this.di.resolve("AgentStore"),
+        aiFactory: this.aiFactory,
+        logger: this.logger,
+        serverVersion: PACKAGE_VERSION,
+      },
     });
-  }
-
-  /**
-   * Register reusable MCP prompt templates.
-   *
-   * Prompts are self-contained AI message templates — see
-   * `infrastructure/mcp/prompts.ts`. They format their arguments into a
-   * message sequence and return it; they never call the GitHub API
-   * themselves.
-   */
-  private registerPrompts(): void {
-    registerPromptTemplates(this.server);
+    return this.server;
   }
 
   /**
@@ -367,14 +303,18 @@ class GitHubProjectManagerServer {
    * fault (JSON-RPC error); every other failure is a `{ isError: true }` result
    * the model can read and recover from.
    */
-  private async dispatchTool(toolName: string, args: unknown): Promise<CallToolResult> {
+  private async dispatchTool(
+    toolName: string,
+    args: unknown,
+    trace?: { traceparent?: TraceParent }
+  ): Promise<CallToolResult> {
     if (this.gracefulShutdown.shuttingDown) {
       throw new ProtocolError(INTERNAL_ERROR, "Server is shutting down — no new requests accepted");
     }
 
     this.gracefulShutdown.trackStart();
     try {
-      return await this.dispatcher.dispatch(toolName, args);
+      return await this.dispatcher.dispatch(toolName, args, trace);
     } finally {
       this.gracefulShutdown.trackEnd();
     }
@@ -551,7 +491,7 @@ class GitHubProjectManagerServer {
       this.logger.info("Persistence cleaned up");
 
       // Close MCP server
-      await this.server.close();
+      await this.server?.close();
       this.logger.info("MCP server closed");
 
       // Flush the audit log and pending spans last so everything the drained
@@ -577,7 +517,7 @@ class GitHubProjectManagerServer {
       // Serve over stdio. `serveStdio` owns the transport and negotiates the
       // protocol revision per connection (including 2025-era clients), so the
       // hand-rolled version-mismatch handling this replaced is no longer needed.
-      this.stdioHandle = serveStdio(() => this.server, {
+      this.stdioHandle = serveStdio(() => this.createServer(), {
         onerror: (error) => this.logger.error("MCP transport error:", error),
       });
 
@@ -585,46 +525,10 @@ class GitHubProjectManagerServer {
       // The calling agent (Claude, Codex, Pi) IS the LLM — no API keys needed.
       // Registered lazily: the sampling function checks client capabilities at
       // call time because the client hasn't connected yet at this point.
-      // Only works on 2025-era connections where createMessage is available.
+      // On a 2026-07-28 connection (no server-to-client requests) or a client
+      // without sampling, an AI tool fails with a typed, actionable error.
       if (!this.aiFactory.isAIAvailable()) {
-        const server = this.server.server;
-        this.aiFactory.setSamplingProvider(async (params) => {
-          // Check client capabilities at call time (not at registration)
-          const clientCaps = server.getClientCapabilities();
-          if (!clientCaps?.sampling) {
-            throw new Error(
-              "MCP client does not support sampling. " +
-                "Configure AI_MAIN_MODEL + provider key, or use " +
-                "AI_MAIN_PROVIDER=openai-compatible with a base URL. " +
-                "See docs/CONFIGURATION.md for examples."
-            );
-          }
-
-          const result = await server.createMessage({
-            messages: params.messages.map((m) => ({
-              role: m.role as "user" | "assistant",
-              content: m.content,
-            })),
-            systemPrompt: params.systemPrompt,
-            maxTokens: params.maxTokens ?? 4096,
-            modelPreferences: params.modelPreferences,
-          });
-
-          return {
-            role: result.role,
-            content:
-              typeof result.content === "string"
-                ? result.content
-                : {
-                    type: "text",
-                    text:
-                      "text" in result.content
-                        ? String(result.content.text)
-                        : String(result.content),
-                  },
-            model: result.model,
-          };
-        });
+        this.aiFactory.setSamplingProvider(createClientSamplingFn(() => this.server?.server));
       }
       this.logger.info("MCP server connected over stdio");
 

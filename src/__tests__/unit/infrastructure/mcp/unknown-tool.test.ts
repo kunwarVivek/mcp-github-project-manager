@@ -1,4 +1,12 @@
-import { INVALID_PARAMS, ProtocolError } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
+import {
+  fromJsonSchema,
+  INVALID_PARAMS,
+  InMemoryTransport,
+  type JsonSchemaType,
+  McpServer,
+  ProtocolError,
+} from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from "vitest";
 import { guardUnknownTools, unknownToolError } from "../../../../infrastructure/mcp/unknown-tool";
 import {
@@ -95,42 +103,67 @@ describe("legacy tool replacement table", () => {
   });
 });
 
-describe("guardUnknownTools", () => {
-  function installedToolsCallHandler() {
-    const handlers = new Map<string, (request: unknown, ctx: unknown) => unknown>();
-    const server = {
-      setRequestHandler: (method: string, handler: (request: unknown, ctx: unknown) => unknown) => {
-        handlers.set(method, handler);
-      },
-    };
-    guardUnknownTools(server, publicNames);
-    const sdkHandler = vi.fn(() => "sdk result");
-    const otherHandler = vi.fn(() => "list result");
-    server.setRequestHandler("tools/call", sdkHandler);
-    server.setRequestHandler("tools/list", otherHandler);
-    return { handlers, sdkHandler, otherHandler };
+describe("guardUnknownTools on a real McpServer", () => {
+  // Built the way src/index.ts builds it: McpServer without `capabilities.tools`,
+  // guard, then registerTool. The SDK installs tools/call in the constructor when
+  // it sees `capabilities.tools`, which made a later guard a silent no-op.
+  async function connectedClient(capabilities: { tools?: object }) {
+    const server = new McpServer({ name: "t", version: "0" }, { capabilities });
+    guardUnknownTools(server.server, publicTools);
+    const handler = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }] }));
+    for (const tool of publicTools) {
+      server.registerTool(
+        tool.name,
+        { inputSchema: fromJsonSchema(tool.inputSchema as JsonSchemaType) },
+        handler
+      );
+    }
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0" });
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    return { client, handler };
   }
 
-  it("rejects a legacy name before the SDK handler runs", () => {
-    const { handlers, sdkHandler } = installedToolsCallHandler();
+  it("tells a client calling a retired granular tool which compound tool and action to use", async () => {
+    const { client, handler } = await connectedClient({});
 
-    expect(() => handlers.get("tools/call")?.({ params: { name: "register_agent" } }, {})).toThrow(
-      /agent_work.*"action": "register"/
+    await expect(client.callTool({ name: "list_projects", arguments: {} })).rejects.toThrow(
+      /manage_project.*"action": "list"/
     );
-    expect(sdkHandler).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
   });
 
-  it("leaves a valid compound tool call untouched", () => {
-    const { handlers, sdkHandler } = installedToolsCallHandler();
-    const request = { params: { name: "manage_project", arguments: { action: "list" } } };
+  it("lists the tool's valid actions when the action is not one of them", async () => {
+    const { client, handler } = await connectedClient({});
 
-    expect(handlers.get("tools/call")?.(request, "ctx")).toBe("sdk result");
-    expect(sdkHandler).toHaveBeenCalledWith(request, "ctx");
+    const result = await client.callTool({
+      name: "manage_milestones",
+      arguments: { action: "frobnicate" },
+    });
+
+    expect(result.isError).toBe(true);
+    const text = (result.content as Array<{ text: string }>)[0].text;
+    expect(text).toContain("frobnicate");
+    for (const action of actionsOf("manage_milestones")) expect(text).toContain(action);
+    expect(handler).not.toHaveBeenCalled();
   });
 
-  it("does not wrap other request handlers", () => {
-    const { handlers, otherHandler } = installedToolsCallHandler();
+  it("runs a valid call untouched", async () => {
+    const { client } = await connectedClient({});
 
-    expect(handlers.get("tools/list")).toBe(otherHandler);
+    const result = await client.callTool({
+      name: "manage_milestones",
+      arguments: { action: "list" },
+    });
+
+    expect(result.isError).toBeFalsy();
+  });
+
+  it("is a no-op when tools/call was already installed by capabilities.tools (why index.ts omits it)", async () => {
+    const { client } = await connectedClient({ tools: {} });
+
+    const result = await client.callTool({ name: "list_projects", arguments: {} }).catch((e) => e);
+
+    expect(String(result.message ?? result)).not.toContain("manage_project");
   });
 });

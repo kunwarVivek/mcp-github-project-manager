@@ -8,6 +8,7 @@ import { GitHubAuthUnavailableError } from "../github/auth/GitHubAuth";
 import { resolveGitHubAuth } from "../github/auth/resolveGitHubAuth";
 import type { ILogger } from "../logger/index";
 import type { ToolRegistry } from "../tools/ToolRegistry";
+import { sortedPublicTools } from "./register-tools";
 
 /** v2 SDK: `McpError` is `ProtocolError`; error codes are plain numeric constants. */
 const McpError = ProtocolError;
@@ -200,7 +201,7 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
     async (uri) => {
       logger.debug(`Resource read: ${uri.href}`);
       try {
-        const tools = toolRegistry.getToolsForMCP().map((tool) => ({
+        const tools = sortedPublicTools(toolRegistry.getToolsForMCP()).map((tool) => ({
           name: tool.name,
           title: tool.title,
           description: tool.description,

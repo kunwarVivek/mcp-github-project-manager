@@ -16,6 +16,7 @@ import { ToolResultFormatter } from "../tools/ToolResultFormatter";
 import { ToolTelemetry } from "../tools/ToolTelemetry";
 import { type ToolDefinition, ToolValidator } from "../tools/ToolValidator";
 import { withBudgetDebitFailure } from "./budget-debit-meta";
+import type { TraceParent } from "./traceparent";
 
 /** Error code reported when a hard-stop agent budget refuses an AI tool call. */
 export const BUDGET_EXHAUSTED_CODE = "BudgetExhausted";
@@ -115,7 +116,11 @@ export interface ToolDispatcherDeps {
 export class ToolDispatcher {
   constructor(private readonly deps: ToolDispatcherDeps) {}
 
-  async dispatch(toolName: string, args: unknown): Promise<CallToolResult> {
+  async dispatch(
+    toolName: string,
+    args: unknown,
+    trace?: { traceparent?: TraceParent }
+  ): Promise<CallToolResult> {
     const tool = this.deps.registry.getTool<unknown>(toolName);
     if (!tool) {
       throw new ProtocolError(METHOD_NOT_FOUND, `Unknown tool: ${toolName}`);
@@ -135,10 +140,11 @@ export class ToolDispatcher {
         "tool.name": toolName,
         "tool.action": actionOf(args),
         ...(agentId ? { "agent.id": agentId } : {}),
+        ...(trace?.traceparent ? { "mcp.traceparent": trace.traceparent.header } : {}),
       },
       async () => {
         try {
-          return stamp(await this.run(toolName, tool, args));
+          return stamp(await this.run(toolName, tool, args, trace?.traceparent));
         } catch (error) {
           // A tool that is known but has no handler is still a protocol fault.
           if (error instanceof ProtocolError && error.code === METHOD_NOT_FOUND) {
@@ -157,7 +163,8 @@ export class ToolDispatcher {
   private async run(
     toolName: string,
     tool: ToolDefinition<unknown>,
-    args: unknown
+    args: unknown,
+    traceparent?: TraceParent
   ): Promise<CallToolResult> {
     const start = Date.now();
     const validatedArgs = ToolValidator.validate(toolName, args, tool.schema);
@@ -177,7 +184,8 @@ export class ToolDispatcher {
     const execute = () =>
       traceContext.run(
         {
-          correlationId: randomUUID(),
+          // A caller's W3C trace id, when sent, doubles as the correlation id.
+          correlationId: traceparent?.traceId ?? randomUUID(),
           startTime: Date.now(),
           operation: toolName,
           agentId,
