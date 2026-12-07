@@ -1,11 +1,11 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import type { IssueService } from "../../../../services/IssueService";
 import { IssueTriagingService } from "../../../../services/IssueTriagingService";
 import type { ProjectLinkingService } from "../../../../services/ProjectLinkingService";
 import { ProjectManagementService } from "../../../../services/ProjectManagementService";
-import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
+import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock the AI service factory
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -27,7 +27,10 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
 // Mock the ai package
 vi.mock("ai", () => ({
   generateText: vi.fn(),
-  generateObject: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 // Mock ProjectManagementService
@@ -144,7 +147,7 @@ describe("IssueTriagingService", () => {
         reasoning: "Critical security vulnerability affecting production users",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",
@@ -162,7 +165,7 @@ describe("IssueTriagingService", () => {
       expect(result.actions[0].type).toBe("add_label");
       expect(result.actions[0].applied).toBe(false);
       expect(result.reasoning).toBeDefined();
-      expect(generateObject).toHaveBeenCalledTimes(1);
+      expect(generateText).toHaveBeenCalledTimes(1);
     });
 
     it("should triage a feature request appropriately", async () => {
@@ -190,7 +193,7 @@ describe("IssueTriagingService", () => {
         reasoning: "Valid feature request that aligns with product roadmap",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",
@@ -230,7 +233,7 @@ describe("IssueTriagingService", () => {
         reasoning: "User question that should be answered in discussions",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",
@@ -269,7 +272,7 @@ describe("IssueTriagingService", () => {
         reasoning: "Simple documentation fix suitable for new contributors",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",
@@ -316,9 +319,9 @@ describe("IssueTriagingService", () => {
 
       mockProjectService.listIssues.mockResolvedValue(mockIssues);
 
-      vi.mocked(generateObject)
+      vi.mocked(generateText)
         .mockResolvedValueOnce(
-          generateObjectResult({
+          structuredOutputResult({
             classification: {
               category: "bug",
               priority: "critical",
@@ -330,7 +333,7 @@ describe("IssueTriagingService", () => {
           })
         )
         .mockResolvedValueOnce(
-          generateObjectResult({
+          structuredOutputResult({
             classification: {
               category: "feature",
               priority: "medium",
@@ -392,8 +395,8 @@ describe("IssueTriagingService", () => {
 
       mockProjectService.listIssues.mockResolvedValue(mockIssues);
 
-      vi.mocked(generateObject).mockResolvedValue(
-        generateObjectResult({
+      vi.mocked(generateText).mockResolvedValue(
+        structuredOutputResult({
           classification: {
             category: "feature",
             priority: "medium",
@@ -429,7 +432,7 @@ describe("IssueTriagingService", () => {
       updatedAt: "2026-01-01",
       url: "",
     });
-    const triageOutput = generateObjectResult({
+    const triageOutput = structuredOutputResult({
       classification: { category: "bug", priority: "high", actionable: true },
       actions: [{ type: "label", description: "Add label", value: "needs-repro" }],
       reasoning: "r",
@@ -437,7 +440,7 @@ describe("IssueTriagingService", () => {
 
     it("writes nothing to GitHub unless autoApply is set", async () => {
       mockProjectService.listIssues.mockResolvedValue([issue("issue-1", 1)]);
-      vi.mocked(generateObject).mockResolvedValue(triageOutput);
+      vi.mocked(generateText).mockResolvedValue(triageOutput);
 
       const result = await service.triageAllIssues({ projectId: "p" });
 
@@ -448,7 +451,7 @@ describe("IssueTriagingService", () => {
 
     it("with autoApply keeps applied labels when adding the triaged marker", async () => {
       mockProjectService.listIssues.mockResolvedValue([issue("issue-1", 1, ["existing"])]);
-      vi.mocked(generateObject).mockResolvedValue(triageOutput);
+      vi.mocked(generateText).mockResolvedValue(triageOutput);
 
       await service.triageAllIssues({ projectId: "p", autoApply: true });
 
@@ -464,7 +467,7 @@ describe("IssueTriagingService", () => {
         issue("issue-1", 1),
         issue("issue-elsewhere", 9),
       ]);
-      vi.mocked(generateObject).mockResolvedValue(triageOutput);
+      vi.mocked(generateText).mockResolvedValue(triageOutput);
 
       const result = await service.triageAllIssues({ projectId: "p" });
 
@@ -489,8 +492,8 @@ describe("IssueTriagingService", () => {
     });
 
     it("should handle malformed AI responses", async () => {
-      vi.mocked(generateObject).mockResolvedValue({
-        object: { invalid: true },
+      vi.mocked(generateText).mockResolvedValue({
+        output: { invalid: true },
       } as never);
 
       await expect(
@@ -504,7 +507,7 @@ describe("IssueTriagingService", () => {
     });
 
     it("should handle AI generation errors", async () => {
-      vi.mocked(generateObject).mockRejectedValue(new Error("AI timeout"));
+      vi.mocked(generateText).mockRejectedValue(new Error("AI timeout"));
 
       await expect(
         service.triageIssue({
@@ -567,7 +570,7 @@ describe("IssueTriagingService", () => {
         reasoning: "Critical production bug",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",
@@ -598,7 +601,7 @@ describe("IssueTriagingService", () => {
         reasoning: "Data loss bug",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",
@@ -624,7 +627,7 @@ describe("IssueTriagingService", () => {
         reasoning: "Minor UI alignment issue",
       };
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTriageResult));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTriageResult));
 
       const result = await service.triageIssue({
         projectId: "project-123",

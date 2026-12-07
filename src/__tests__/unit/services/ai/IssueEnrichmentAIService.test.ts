@@ -7,10 +7,10 @@ import { type MockedFunction, vi } from "vitest";
  * confidence scoring, and fallback behavior.
  */
 
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { IssueEnrichmentAIService } from "../../../../services/ai/IssueEnrichmentAIService";
-import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
+import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock dependencies
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -29,10 +29,14 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
   };
 });
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
-const mockGenerateObject = generateObject as MockedFunction<typeof generateObject>;
+const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 const mockGetModel = vi.fn();
 const mockGetBestAvailableModel = vi.fn();
 
@@ -59,8 +63,8 @@ describe("IssueEnrichmentAIService", () => {
 
     describe("enrichIssue", () => {
       it("should return enriched issue with all sections", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "## Problem\nThe app crashes on login.\n\n## Solution\nFix auth flow.",
             sections: {
               problem: { content: "The app crashes on login.", confidence: 0.9 },
@@ -87,8 +91,8 @@ describe("IssueEnrichmentAIService", () => {
       });
 
       it("should calculate per-section confidence scores", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Enriched content",
             sections: {
               problem: { content: "Problem content", confidence: 0.9 },
@@ -112,8 +116,8 @@ describe("IssueEnrichmentAIService", () => {
       it("should preserve original when description is substantial (>200 chars)", async () => {
         const longDescription = `${"A".repeat(250)} This is a very detailed issue description.`;
 
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Enriched version",
             sections: {},
             suggestedLabels: [],
@@ -133,8 +137,8 @@ describe("IssueEnrichmentAIService", () => {
       it("should not preserve original when description is short", async () => {
         const shortDescription = "Fix bug.";
 
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Enriched version with more detail",
             sections: { problem: { content: "The bug causes issues", confidence: 0.8 } },
             suggestedLabels: ["bug"],
@@ -151,8 +155,8 @@ describe("IssueEnrichmentAIService", () => {
       });
 
       it("should include suggested labels", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Content",
             sections: {},
             suggestedLabels: ["bug", "enhancement", "docs"],
@@ -172,8 +176,8 @@ describe("IssueEnrichmentAIService", () => {
         // Create service with suggestAssignees enabled (default is false)
         const assigneeService = new IssueEnrichmentAIService(undefined, { suggestAssignees: true });
 
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Content",
             sections: {},
             suggestedLabels: [],
@@ -191,8 +195,8 @@ describe("IssueEnrichmentAIService", () => {
       });
 
       it("should pass project context to AI when provided", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Context-aware content",
             sections: {},
             suggestedLabels: [],
@@ -206,7 +210,7 @@ describe("IssueEnrichmentAIService", () => {
           projectContext: "This is a React application for e-commerce",
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("React"),
           })
@@ -214,8 +218,8 @@ describe("IssueEnrichmentAIService", () => {
       });
 
       it("should pass repository labels to AI when provided", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Content",
             sections: {},
             suggestedLabels: ["bug"],
@@ -229,12 +233,12 @@ describe("IssueEnrichmentAIService", () => {
           repositoryLabels: ["bug", "enhancement", "documentation"],
         });
 
-        expect(mockGenerateObject).toHaveBeenCalled();
+        expect(mockGenerateText).toHaveBeenCalled();
       });
 
       it("should calculate overall confidence from multiple factors", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Content",
             sections: {
               problem: { content: "Problem", confidence: 0.9 },
@@ -257,8 +261,8 @@ describe("IssueEnrichmentAIService", () => {
       });
 
       it("should set needsReview based on confidence tier", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             enrichedBody: "Content",
             sections: {},
             suggestedLabels: [],
@@ -334,7 +338,7 @@ describe("IssueEnrichmentAIService", () => {
 
     it("should fall back when AI call throws error", async () => {
       mockGetModel.mockReturnValue({ id: "test-model" });
-      mockGenerateObject.mockRejectedValue(new Error("API error"));
+      mockGenerateText.mockRejectedValue(new Error("API error"));
 
       const result = await service.enrichIssue({
         issueTitle: "Test",

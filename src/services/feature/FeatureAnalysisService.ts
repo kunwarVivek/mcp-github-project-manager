@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { type PRDDocument, type TaskComplexity, TaskPriority } from "../../domain/ai-types";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
@@ -89,23 +89,23 @@ export class FeatureAnalysisService {
         targetUsers: params.targetUsers?.join(", ") || "General users",
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: FeatureAnalysisSchema,
+        output: Output.object({ schema: FeatureAnalysisSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
       return {
-        analysis: result.object.analysis,
-        recommendation: result.object.recommendation,
-        priority: this.mapPriority(result.object.priority),
-        complexity: result.object.complexity as TaskComplexity,
-        estimatedEffort: result.object.estimatedEffort,
-        risks: result.object.risks,
-        dependencies: result.object.dependencies,
+        analysis: result.output.analysis,
+        recommendation: result.output.recommendation,
+        priority: this.mapPriority(result.output.priority),
+        complexity: result.output.complexity as TaskComplexity,
+        estimatedEffort: result.output.estimatedEffort,
+        risks: result.output.risks,
+        dependencies: result.output.dependencies,
       };
     });
   }

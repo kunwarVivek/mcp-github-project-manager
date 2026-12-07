@@ -1772,7 +1772,7 @@ export class TaskCheckoutService {
 
   /**
    * AI-assisted candidate selection. Ranks the claimable pool with the
-   * LLM (Vercel AI SDK `generateObject`) when a model is available, and
+   * LLM (Vercel AI SDK `generateText` with `Output.object`) when a model is available, and
    * gracefully falls back to deterministic priority+skills ranking when
    * AI is unavailable or the call fails.
    */
@@ -1840,7 +1840,7 @@ export class TaskCheckoutService {
 
       if (pool.length === 0) return fallback;
 
-      const { generateObject } = await import("ai");
+      const { generateText, Output } = await import("ai");
       const { z } = await import("zod");
 
       const schema = z.object({
@@ -1848,10 +1848,10 @@ export class TaskCheckoutService {
         rationale: z.string().describe("One or two sentences explaining the selection"),
       });
 
-      const { object } = await generateObject({
+      const { output: object } = await generateText({
         model,
-        schema,
-        system:
+        output: Output.object({ schema }),
+        instructions:
           "You are a task dispatcher for an autonomous agent swarm. " +
           "Pick the single most appropriate task for the given agent from the candidate list. " +
           "Prefer tasks matching the agent's skills, highest priority, unblocked, and closest deadlines. " +

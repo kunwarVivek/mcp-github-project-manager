@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import type { IssueService } from "../../../../services/IssueService";
@@ -28,7 +28,10 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
 // Mock the ai package
 vi.mock("ai", () => ({
   generateText: vi.fn(),
-  generateObject: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 // Mock ProjectManagementService
@@ -164,8 +167,8 @@ describe("RoadmapPlanningService", () => {
 
       mockProjectService.listProjectItems.mockResolvedValue(mockIssues.items);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockRoadmapResponse,
+      (generateText as Mock).mockResolvedValue({
+        output: mockRoadmapResponse,
       });
 
       const result = await service.generateRoadmap({
@@ -185,7 +188,7 @@ describe("RoadmapPlanningService", () => {
         projectId: "project-123",
         limit: 200,
       });
-      expect(generateObject).toHaveBeenCalledTimes(1);
+      expect(generateText).toHaveBeenCalledTimes(1);
     });
 
     it("should throw error when project has no issues", async () => {
@@ -211,8 +214,8 @@ describe("RoadmapPlanningService", () => {
         sprints: [{ name: "Sprint 1", durationWeeks: 3, goals: ["Test"], issues: [] }],
       };
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockRoadmap,
+      (generateText as Mock).mockResolvedValue({
+        output: mockRoadmap,
       });
 
       await service.generateRoadmap({
@@ -221,8 +224,8 @@ describe("RoadmapPlanningService", () => {
         sprintDurationWeeks: 3,
       });
 
-      const generateObjectCall = (generateObject as Mock).mock.calls[0][0];
-      expect(generateObjectCall.prompt).toContain("3-week sprints");
+      const structuredCall = (generateText as Mock).mock.calls[0][0];
+      expect(structuredCall.prompt).toContain("3-week sprints");
     });
 
     it("should handle complex projects with many issues", async () => {
@@ -254,8 +257,8 @@ describe("RoadmapPlanningService", () => {
         })),
       };
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockComplexRoadmap,
+      (generateText as Mock).mockResolvedValue({
+        output: mockComplexRoadmap,
       });
 
       const result = await service.generateRoadmap({
@@ -457,8 +460,8 @@ describe("RoadmapPlanningService", () => {
         sprints: [],
       };
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockResponse,
+      (generateText as Mock).mockResolvedValue({
+        output: mockResponse,
       });
 
       mockProjectService.listProjectItems.mockResolvedValue([
@@ -475,7 +478,7 @@ describe("RoadmapPlanningService", () => {
     });
 
     it("should handle malformed JSON in AI response", async () => {
-      (generateObject as Mock).mockRejectedValue(new Error("Failed to parse structured response"));
+      (generateText as Mock).mockRejectedValue(new Error("Failed to parse structured response"));
 
       mockProjectService.listProjectItems.mockResolvedValue({
         items: [],
@@ -526,7 +529,7 @@ describe("RoadmapPlanningService", () => {
         { id: "test", title: "Test", body: "Test" },
       ]);
 
-      (generateObject as Mock).mockRejectedValue(new Error("AI model timeout"));
+      (generateText as Mock).mockRejectedValue(new Error("AI model timeout"));
 
       await expect(
         service.generateRoadmap({
@@ -543,8 +546,8 @@ describe("RoadmapPlanningService", () => {
         { id: "test", title: "Test", body: "Test" },
       ]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: {
+      (generateText as Mock).mockResolvedValue({
+        output: {
           roadmap: { phases: [] },
           milestones: [],
           sprints: [],
@@ -558,7 +561,7 @@ describe("RoadmapPlanningService", () => {
       });
 
       expect(result).toBeDefined();
-      expect(generateObject).toHaveBeenCalled();
+      expect(generateText).toHaveBeenCalled();
     });
 
     it("should use default values for optional parameters", async () => {
@@ -566,8 +569,8 @@ describe("RoadmapPlanningService", () => {
         { id: "test", title: "Test", body: "Test" },
       ]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: {
+      (generateText as Mock).mockResolvedValue({
+        output: {
           roadmap: { phases: [] },
           milestones: [],
           sprints: [],
@@ -579,10 +582,10 @@ describe("RoadmapPlanningService", () => {
         projectTitle: "Test",
       });
 
-      const generateObjectCall = (generateObject as Mock).mock.calls[0][0];
+      const structuredCall = (generateText as Mock).mock.calls[0][0];
       // Should use default sprint duration (2 weeks) and milestones (4)
-      expect(generateObjectCall.prompt).toContain("2-week sprints");
-      expect(generateObjectCall.prompt).toContain("4 milestones");
+      expect(structuredCall.prompt).toContain("2-week sprints");
+      expect(structuredCall.prompt).toContain("4 milestones");
     });
   });
 
@@ -607,8 +610,8 @@ describe("RoadmapPlanningService", () => {
 
       mockProjectService.listProjectItems.mockResolvedValue(mockIssues.items);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: {
+      (generateText as Mock).mockResolvedValue({
+        output: {
           roadmap: { phases: [] },
           milestones: [],
           sprints: [],
@@ -623,13 +626,13 @@ describe("RoadmapPlanningService", () => {
         targetMilestones: 5,
       });
 
-      const generateObjectCall = (generateObject as Mock).mock.calls[0][0];
-      expect(generateObjectCall.prompt).toContain("My Awesome Project");
-      expect(generateObjectCall.prompt).toContain("Building the future of task management");
-      expect(generateObjectCall.prompt).toContain("3-week sprints");
-      expect(generateObjectCall.prompt).toContain("5 milestones");
-      expect(generateObjectCall.prompt).toContain("Critical bug");
-      expect(generateObjectCall.prompt).toContain("New feature");
+      const structuredCall = (generateText as Mock).mock.calls[0][0];
+      expect(structuredCall.prompt).toContain("My Awesome Project");
+      expect(structuredCall.prompt).toContain("Building the future of task management");
+      expect(structuredCall.prompt).toContain("3-week sprints");
+      expect(structuredCall.prompt).toContain("5 milestones");
+      expect(structuredCall.prompt).toContain("Critical bug");
+      expect(structuredCall.prompt).toContain("New feature");
     });
   });
 });

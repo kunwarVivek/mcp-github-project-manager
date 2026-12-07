@@ -1,9 +1,9 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { type TaskComplexity, TaskPriority, TaskStatus } from "../../../../domain/ai-types";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { TaskGenerationService } from "../../../../services/TaskGenerationService";
-import { generateObjectResult } from "../../../helpers/aiFakes";
+import { structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock the AI service factory
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -24,7 +24,10 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
 
 // Mock the ai package
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
   generateText: vi.fn(),
 }));
 
@@ -94,7 +97,7 @@ describe("TaskGenerationService", () => {
         },
       ];
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTasks));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTasks));
 
       const input = {
         prd: "Task management application with user authentication and task CRUD operations",
@@ -113,8 +116,8 @@ describe("TaskGenerationService", () => {
       expect(result[1].dependencies).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: "task-1" })])
       );
-      // Enhanced task generation may call generateObject multiple times
-      expect(generateObject).toHaveBeenCalled();
+      // Enhanced task generation may call generateText multiple times
+      expect(generateText).toHaveBeenCalled();
     });
 
     it("should include subtasks when requested", async () => {
@@ -154,7 +157,7 @@ describe("TaskGenerationService", () => {
         },
       ];
 
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(mockTasksWithSubtasks));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(mockTasksWithSubtasks));
 
       const input = {
         prd: "Application with complex features requiring subtask breakdown",
@@ -224,7 +227,7 @@ describe("TaskGenerationService", () => {
     };
 
     it("returns the generated tasks when enhanced generation is disabled", async () => {
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(enhancedTasks));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(enhancedTasks));
 
       const result = await service.generateEnhancedTasksFromPRD({
         prd: "E-commerce platform with catalog and cart",
@@ -236,11 +239,11 @@ describe("TaskGenerationService", () => {
         "Implement Product Catalog",
         "Implement Shopping Cart",
       ]);
-      expect(generateObject).toHaveBeenCalled();
+      expect(generateText).toHaveBeenCalled();
     });
 
     it("keeps generated tasks when enhanced generation builds traceability", async () => {
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult(enhancedTasks));
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult(enhancedTasks));
 
       const result = await service.generateEnhancedTasksFromPRD({
         prd: "E-commerce platform with catalog and cart",
@@ -264,8 +267,8 @@ describe("TaskGenerationService", () => {
 
   describe("analyzeTaskComplexity", () => {
     it("should analyze task complexity and provide recommendations", async () => {
-      vi.mocked(generateObject).mockResolvedValue(
-        generateObjectResult({
+      vi.mocked(generateText).mockResolvedValue(
+        structuredOutputResult({
           complexity: 7,
           estimatedHours: 16,
           analysis: "Task complexity analysis shows increased complexity due to real-time features",
@@ -299,12 +302,12 @@ describe("TaskGenerationService", () => {
       expect(result.estimatedHours).toBe(16);
       expect(result.analysis).toBeDefined();
       expect(result.recommendations).toEqual(["Use a mature WebSocket library"]);
-      expect(vi.mocked(generateObject)).toHaveBeenCalled();
+      expect(vi.mocked(generateText)).toHaveBeenCalled();
     });
 
     it("should handle simple tasks with low complexity", async () => {
-      vi.mocked(generateObject).mockResolvedValue(
-        generateObjectResult({
+      vi.mocked(generateText).mockResolvedValue(
+        structuredOutputResult({
           complexity: 2,
           estimatedHours: 3,
           analysis: "Simple task with low complexity",
@@ -342,7 +345,7 @@ describe("TaskGenerationService", () => {
 
   describe("expandTaskIntoSubtasks", () => {
     it("should break down complex task into manageable subtasks", async () => {
-      vi.mocked(generateObject).mockRejectedValue(new Error("mock not configured"));
+      vi.mocked(generateText).mockRejectedValue(new Error("mock not configured"));
 
       const complexTask = {
         id: "task-1",
@@ -375,7 +378,7 @@ describe("TaskGenerationService", () => {
       expect(result[0].title).toContain("Setup");
       expect(result[0].complexity).toBeLessThan(complexTask.complexity);
       expect(result[1].title).toContain("Implementation");
-      expect(vi.mocked(generateObject)).toHaveBeenCalled();
+      expect(vi.mocked(generateText)).toHaveBeenCalled();
     });
   });
 
@@ -383,7 +386,7 @@ describe("TaskGenerationService", () => {
 
   describe("error handling", () => {
     it("should handle AI service errors gracefully", async () => {
-      vi.mocked(generateObject).mockRejectedValue(new Error("AI service error"));
+      vi.mocked(generateText).mockRejectedValue(new Error("AI service error"));
 
       const input = {
         prd: "Test PRD content",
@@ -397,7 +400,7 @@ describe("TaskGenerationService", () => {
     });
 
     it("should handle empty PRD input gracefully", async () => {
-      vi.mocked(generateObject).mockResolvedValue(generateObjectResult([])); // Return empty tasks for empty PRD
+      vi.mocked(generateText).mockResolvedValue(structuredOutputResult([])); // Return empty tasks for empty PRD
 
       const emptyInput = {
         prd: "", // Empty PRD

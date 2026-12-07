@@ -7,7 +7,7 @@
  * Implements requirement AI-11: Sprint risk assessment.
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import type { DetectedDependency } from "../../analysis/DependencyGraph";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
@@ -110,21 +110,21 @@ export class SprintRiskAssessor {
     }
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.riskSystem),
+        instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.riskSystem),
         prompt: this.formatRiskPromptFromParams(params),
-        schema: SprintRiskAssessmentSchema,
+        output: Output.object({ schema: SprintRiskAssessmentSchema }),
         temperature: 0.3,
       });
 
       // Add confidence scoring
-      const confidence = this.calculateConfidence(params, result.object.riskScore, true);
+      const confidence = this.calculateConfidence(params, result.output.riskScore, true);
 
       return {
-        overallRisk: result.object.overallRisk,
-        riskScore: result.object.riskScore,
-        risks: result.object.risks.map((r) => ({
+        overallRisk: result.output.overallRisk,
+        riskScore: result.output.riskScore,
+        risks: result.output.risks.map((r) => ({
           id: r.id,
           category: r.category,
           title: r.title,
@@ -133,7 +133,7 @@ export class SprintRiskAssessor {
           impact: r.impact,
           relatedItems: r.relatedItems,
         })),
-        mitigations: result.object.mitigations.map((m) => ({
+        mitigations: result.output.mitigations.map((m) => ({
           riskId: m.riskId,
           strategy: m.strategy as MitigationStrategy,
           action: m.action,

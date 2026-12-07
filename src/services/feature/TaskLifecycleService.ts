@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import type { AITask } from "../../domain/ai-types";
 import {
@@ -162,19 +162,19 @@ export class TaskLifecycleService {
         recommendations: z.array(z.string()).describe("Strategic recommendations"),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: LifecycleAnalysisSchema,
+        output: Output.object({ schema: LifecycleAnalysisSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
       return {
-        nextActions: result.object.nextActions,
+        nextActions: result.output.nextActions,
         blockers: taskLifecycle.blockers.map((b) => b.description),
-        recommendations: result.object.recommendations,
+        recommendations: result.output.recommendations,
         estimatedCompletion: this.calculateEstimatedCompletion(taskLifecycle),
       };
     });

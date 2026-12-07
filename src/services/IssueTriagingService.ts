@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { getLogger, type ILogger } from "../infrastructure/logger";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
@@ -72,15 +72,15 @@ export class IssueTriagingService {
         reasoning: z.string(),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
         prompt: `Triage this issue.\n\nIssue Title: ${issueTitle}${issueDescription ? `\nDescription: ${issueDescription}` : ""}${params.issueLabels?.length ? `\nExisting Labels: ${params.issueLabels.join(", ")}` : ""}${params.projectContext ? `\nProject Context: ${params.projectContext}` : ""}`,
-        schema: TriageSchema,
+        output: Output.object({ schema: TriageSchema }),
         temperature: 0.5,
         maxOutputTokens: 1000,
       });
 
-      const triage = result.object;
+      const triage = result.output;
 
       return {
         issueId: params.issueId,

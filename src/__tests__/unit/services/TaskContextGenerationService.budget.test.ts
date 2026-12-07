@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AITask,
@@ -17,7 +17,11 @@ import { TaskContextGenerationService } from "../../../services/TaskContextGener
 
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("ai")>()),
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 const task: AITask = {
@@ -82,16 +86,16 @@ function inSession<T>(fn: () => Promise<T>): Promise<T> {
 
 describe("TaskContextGenerationService token budget", () => {
   beforeEach(() => {
-    vi.mocked(generateObject).mockReset();
-    vi.mocked(generateObject).mockImplementation((async (opts: { schema: unknown }) => {
-      if (opts.schema === ImplementationGuidanceSchema) {
+    vi.mocked(generateText).mockReset();
+    vi.mocked(generateText).mockImplementation((async (opts: { output: { schema: unknown } }) => {
+      if (opts.output.schema === ImplementationGuidanceSchema) {
         return {
-          object: structuredClone(guidanceObject),
+          output: structuredClone(guidanceObject),
           usage: { inputTokens: { total: 20 }, outputTokens: { total: 30 } },
         };
       }
       throw new Error("unavailable");
-    }) as unknown as typeof generateObject);
+    }) as unknown as typeof generateText);
   });
 
   it("commits provider-reported usage to the correlation-id session", async () => {
@@ -120,8 +124,8 @@ describe("TaskContextGenerationService token budget", () => {
     const result = await inSession(() => service.generateTaskContext(task, "prd", config));
 
     expect(result.context.implementationGuidance).toBeUndefined();
-    expect(vi.mocked(generateObject)).not.toHaveBeenCalledWith(
-      expect.objectContaining({ schema: ImplementationGuidanceSchema })
+    expect(vi.mocked(generateText)).not.toHaveBeenCalledWith(
+      expect.objectContaining({ output: { schema: ImplementationGuidanceSchema } })
     );
   });
 

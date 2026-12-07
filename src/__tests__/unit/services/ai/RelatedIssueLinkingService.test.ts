@@ -7,14 +7,14 @@ import { type MockedFunction, vi } from "vitest";
  * dependency detection, and component grouping.
  */
 
-import { cosineSimilarity, embed, embedMany, generateObject } from "ai";
+import { cosineSimilarity, embed, embedMany, generateText } from "ai";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { RelatedIssueLinkingService } from "../../../../services/ai/RelatedIssueLinkingService";
 import {
   embedManyResult,
   embedResult,
-  generateObjectResult,
   partialFake,
+  structuredOutputResult,
 } from "../../../helpers/aiFakes";
 
 // Mock dependencies
@@ -37,13 +37,17 @@ vi.mock("ai", () => ({
   embed: vi.fn(),
   embedMany: vi.fn(),
   cosineSimilarity: vi.fn(),
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 const mockEmbed = embed as MockedFunction<typeof embed>;
 const mockEmbedMany = embedMany as MockedFunction<typeof embedMany>;
 const mockCosineSimilarity = cosineSimilarity as MockedFunction<typeof cosineSimilarity>;
-const mockGenerateObject = generateObject as MockedFunction<typeof generateObject>;
+const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 const mockGetModel = vi.fn();
 const mockGetBestAvailableModel = vi.fn();
 
@@ -233,8 +237,8 @@ describe("RelatedIssueLinkingService", () => {
 
     it("should use AI for enhanced dependency detection", async () => {
       mockGetModel.mockReturnValue({ id: "test-model" });
-      mockGenerateObject.mockResolvedValue(
-        generateObjectResult({
+      mockGenerateText.mockResolvedValue(
+        structuredOutputResult({
           relationships: [
             {
               targetIssueId: "1",

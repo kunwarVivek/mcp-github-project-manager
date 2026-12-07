@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { isProjectItem } from "../domain/type-guards";
 import { getLogger, type ILogger } from "../infrastructure/logger";
@@ -64,15 +64,15 @@ export class IssueEnrichmentService {
         reasoning: z.string(),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
         prompt: `You are an expert project manager. Analyze this issue and provide enrichment.\n\nIssue: ${issueTitle}\nDescription: ${issueDescription || "None"}`,
-        schema: EnrichmentSchema,
+        output: Output.object({ schema: EnrichmentSchema }),
         temperature: 0.5,
         maxOutputTokens: 1000,
       });
 
-      return { issueId: params.issueId, ...result.object };
+      return { issueId: params.issueId, ...result.output };
     } catch (error) {
       this.logger.error(`Failed to enrich issue ${params.issueId}`, error);
       throw error;

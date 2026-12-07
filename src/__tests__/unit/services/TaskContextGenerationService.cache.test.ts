@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AITask,
@@ -15,7 +15,11 @@ import { TaskContextGenerationService } from "../../../services/TaskContextGener
 
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("ai")>()),
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 const task: AITask = {
@@ -79,26 +83,27 @@ function factoryWith(modelId: string): AIServiceFactory {
 
 function guidanceCalls(): number {
   return vi
-    .mocked(generateObject)
+    .mocked(generateText)
     .mock.calls.filter(
-      ([opts]) => (opts as { schema?: unknown }).schema === ImplementationGuidanceSchema
+      ([opts]) =>
+        (opts as { output?: { schema?: unknown } }).output?.schema === ImplementationGuidanceSchema
     ).length;
 }
 
 /** Answer only the guidance request; every other AI call fails soft. */
 function mockGuidance(fail = false): void {
-  vi.mocked(generateObject).mockImplementation((async (opts: { schema: unknown }) => {
-    if (opts.schema === ImplementationGuidanceSchema) {
+  vi.mocked(generateText).mockImplementation((async (opts: { output: { schema: unknown } }) => {
+    if (opts.output.schema === ImplementationGuidanceSchema) {
       if (fail) throw new Error("provider down");
-      return { object: structuredClone(guidanceObject) };
+      return { output: structuredClone(guidanceObject) };
     }
     throw new Error("unavailable");
-  }) as unknown as typeof generateObject);
+  }) as unknown as typeof generateText);
 }
 
 describe("TaskContextGenerationService AI response cache", () => {
   beforeEach(() => {
-    vi.mocked(generateObject).mockReset();
+    vi.mocked(generateText).mockReset();
   });
 
   it("serves an identical second build from the cache and reports cacheHit", async () => {

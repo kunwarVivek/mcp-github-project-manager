@@ -44,7 +44,11 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
   };
 });
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
   embed: vi.fn(),
   embedMany: vi.fn(),
   cosineSimilarity: vi.fn(),

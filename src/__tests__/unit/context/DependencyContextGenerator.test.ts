@@ -1,4 +1,4 @@
-import { generateObject, type LanguageModel } from "ai";
+import { generateText, type LanguageModel } from "ai";
 import { beforeEach, describe, expect, it, type Mocked, vi } from "vitest";
 import {
   type AITask,
@@ -8,12 +8,16 @@ import {
 } from "../../../domain/ai-types";
 import { AIServiceFactory } from "../../../services/ai/AIServiceFactory";
 import { DependencyContextGenerator } from "../../../services/context/DependencyContextGenerator";
-import { generateObjectResult } from "../../helpers/aiFakes";
+import { structuredOutputResult } from "../../helpers/aiFakes";
 import { must } from "../../helpers/must";
 
 // Mock the AI modules
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 vi.mock("../../../services/ai/AIServiceFactory", () => {
@@ -189,10 +193,10 @@ describe("DependencyContextGenerator", () => {
         const depTask = createDependencyTask("dep-1", "Database Setup");
         const allTasks = [task, depTask];
 
-        // Mock generateObject to return valid dependency context
-        const mockGenerateObject = vi.mocked(generateObject);
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        // Mock generateText to return valid dependency context
+        const mockGenerateText = vi.mocked(generateText);
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             dependencies: [
               {
                 dependencyId: "dep-1",
@@ -217,7 +221,7 @@ describe("DependencyContextGenerator", () => {
         );
 
         expect(result).not.toBeNull();
-        expect(mockGenerateObject).toHaveBeenCalled();
+        expect(mockGenerateText).toHaveBeenCalled();
         expect(result.dependencies[0].rationale).toContain("Database");
       });
 
@@ -231,9 +235,9 @@ describe("DependencyContextGenerator", () => {
         const depTask = createDependencyTask("dep-1", "Database Setup");
         const allTasks = [task, depTask];
 
-        // Mock generateObject to throw error
-        const mockGenerateObject = vi.mocked(generateObject);
-        mockGenerateObject.mockRejectedValue(new Error("AI service unavailable"));
+        // Mock generateText to throw error
+        const mockGenerateText = vi.mocked(generateText);
+        mockGenerateText.mockRejectedValue(new Error("AI service unavailable"));
 
         const result = must(
           await generator.generateDependencyContext(task, allTasks),

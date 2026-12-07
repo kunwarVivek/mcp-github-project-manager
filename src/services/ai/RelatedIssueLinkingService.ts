@@ -9,7 +9,7 @@
  * Falls back to keyword/label matching when AI unavailable.
  */
 
-import { cosineSimilarity, type EmbeddingModel, embed, embedMany, generateObject } from "ai";
+import { cosineSimilarity, type EmbeddingModel, embed, embedMany, generateText, Output } from "ai";
 import { z } from "zod";
 import { EmbeddingCache } from "../../cache/EmbeddingCache";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
@@ -435,18 +435,18 @@ export class RelatedIssueLinkingService {
       // Limit candidates to prevent token overflow
       const limitedCandidates = candidateIssues.slice(0, 20);
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.relatedSystem),
+        instructions: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.relatedSystem),
         prompt: this.formatDependencyAnalysisPrompt(sourceIssue, limitedCandidates),
-        schema: AIDependencySchema,
+        output: Output.object({ schema: AIDependencySchema }),
         temperature: 0.3,
       });
 
       // Convert AI result to IssueRelationship[]
       const relationships: IssueRelationship[] = [];
 
-      for (const rel of result.object.relationships) {
+      for (const rel of result.output.relationships) {
         if (rel.confidence < 0.5) continue;
 
         const candidate = candidateIssues.find((c) => c.id === rel.targetIssueId);

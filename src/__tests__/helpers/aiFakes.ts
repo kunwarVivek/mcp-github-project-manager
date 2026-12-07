@@ -1,5 +1,5 @@
 import type { Octokit } from "@octokit/rest";
-import type { EmbedManyResult, EmbedResult, GenerateObjectResult, generateText } from "ai";
+import type { EmbedManyResult, EmbedResult, generateText } from "ai";
 import type { Mock } from "vitest";
 
 /**
@@ -19,29 +19,15 @@ export function partialFake<T extends object>(implemented: Partial<T>): T {
   return Object.assign(Object.create(null), implemented);
 }
 
-/** Complete `generateObject` result carrying `object`. */
-export function generateObjectResult<T>(object: T): GenerateObjectResult<T> {
-  return {
-    object,
-    reasoning: undefined,
-    finishReason: "stop",
-    usage: {
-      inputTokens: 0,
-      inputTokenDetails: {
-        noCacheTokens: undefined,
-        cacheReadTokens: undefined,
-        cacheWriteTokens: undefined,
-      },
-      outputTokens: 0,
-      outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
-      totalTokens: 0,
-    },
-    warnings: undefined,
-    request: {},
-    response: { id: "fake-response", timestamp: new Date(0), modelId: "fake-model" },
-    providerMetadata: undefined,
-    toJsonResponse: (init?: ResponseInit) => Response.json(object, init),
-  };
+/**
+ * `generateText` result for a structured call (`output: Output.object(...)`)
+ * carrying the parsed `output`; the remaining members are absent (see `partialFake`).
+ */
+export function structuredOutputResult<T>(output: T): Awaited<ReturnType<typeof generateText>> {
+  return partialFake<Awaited<ReturnType<typeof generateText>>>({
+    output,
+    usage: undefined,
+  } as never);
 }
 
 /** Complete `embed` result carrying `embedding`. */

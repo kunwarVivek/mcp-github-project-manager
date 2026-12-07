@@ -231,7 +231,7 @@ export class AgentContextService {
       const model = this.aiFactory.getBestAvailableModel();
       if (!model) return undefined;
 
-      const { generateObject } = await import("ai");
+      const { generateText, Output } = await import("ai");
       const { z } = await import("zod");
 
       const schema = z.object({
@@ -248,10 +248,10 @@ export class AgentContextService {
         confidence: z.number().min(0).max(1).describe("Confidence in these suggestions (0-1)"),
       });
 
-      const { object } = await generateObject({
+      const { output: object } = await generateText({
         model,
-        schema,
-        system:
+        output: Output.object({ schema }),
+        instructions:
           "You are an expert engineering advisor generating task context for an autonomous coding agent. " +
           "Produce concise, actionable acceptance criteria, a complexity estimate, and implementation guidance. " +
           "Do not invent repository facts; base everything on the provided task details.",

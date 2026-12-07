@@ -7,11 +7,11 @@ import { type MockedFunction, vi } from "vitest";
  * priority, complexity extraction, and error handling.
  */
 
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { type PRDDocument, TaskPriority } from "../../../../domain/ai-types";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { FeatureAnalysisService } from "../../../../services/feature/FeatureAnalysisService";
-import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
+import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock dependencies
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -34,12 +34,16 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
   };
 });
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
-const mockGenerateObject = generateObject as MockedFunction<typeof generateObject>;
+const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 
-/** Helper: build a generateObject response with defaults. */
+/** Helper: build a generateText response with defaults. */
 function aiResponse(
   overrides: Partial<{
     analysis: string;
@@ -51,7 +55,7 @@ function aiResponse(
     dependencies: string[];
   }> = {}
 ) {
-  return generateObjectResult({
+  return structuredOutputResult({
     analysis: overrides.analysis ?? "Feature analysis text",
     recommendation: overrides.recommendation ?? "modify",
     priority: overrides.priority ?? "medium",
@@ -107,7 +111,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should return analysis with all required fields", async () => {
-        mockGenerateObject.mockResolvedValue(
+        mockGenerateText.mockResolvedValue(
           aiResponse({
             recommendation: "approve",
             priority: "high",
@@ -130,7 +134,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it('should return "approve" recommendation from schema', async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "approve" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "approve" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -138,7 +142,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it('should return "reject" recommendation from schema', async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "reject" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "reject" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -146,7 +150,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it('should return "modify" recommendation from schema', async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "modify" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "modify" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -154,7 +158,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should map critical priority", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ priority: "critical" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ priority: "critical" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -162,7 +166,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should map high priority", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ priority: "high" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ priority: "high" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -170,7 +174,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should map low priority", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ priority: "low" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ priority: "low" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -178,7 +182,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should map medium priority", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ priority: "medium" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ priority: "medium" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -186,7 +190,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should use complexity and estimatedEffort from schema", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ complexity: 8, estimatedEffort: 64 }));
+        mockGenerateText.mockResolvedValue(aiResponse({ complexity: 8, estimatedEffort: 64 }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -195,7 +199,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should pass existing PRD to AI when provided", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "approve" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "approve" }));
 
         const existingPRD: PRDDocument = {
           id: "prd-1",
@@ -224,7 +228,7 @@ describe("FeatureAnalysisService", () => {
           existingPRD,
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("Existing PRD"),
           })
@@ -232,14 +236,14 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should pass business justification to AI", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "approve" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "approve" }));
 
         await service.analyzeFeatureRequest({
           ...validParams,
           businessJustification: "Required for Q1 compliance",
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("Q1 compliance"),
           })
@@ -247,14 +251,14 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should pass target users to AI", async () => {
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "approve" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "approve" }));
 
         await service.analyzeFeatureRequest({
           ...validParams,
           targetUsers: ["admin", "end-user"],
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("admin, end-user"),
           })
@@ -277,7 +281,7 @@ describe("FeatureAnalysisService", () => {
       it("should fall back to best available model", async () => {
         mockGetMainModel.mockReturnValue(null);
         mockGetBestAvailableModel.mockReturnValue({ id: "backup-model" });
-        mockGenerateObject.mockResolvedValue(aiResponse({ recommendation: "approve" }));
+        mockGenerateText.mockResolvedValue(aiResponse({ recommendation: "approve" }));
 
         const result = await service.analyzeFeatureRequest(validParams);
 
@@ -292,7 +296,7 @@ describe("FeatureAnalysisService", () => {
       });
 
       it("should handle AI generation errors gracefully", async () => {
-        mockGenerateObject.mockRejectedValue(new Error("API rate limit"));
+        mockGenerateText.mockRejectedValue(new Error("API rate limit"));
 
         await expect(service.analyzeFeatureRequest(validParams)).rejects.toThrow();
       });

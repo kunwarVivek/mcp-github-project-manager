@@ -7,10 +7,10 @@ import { type MockedFunction, vi } from "vitest";
  * rationale generation, and fallback behavior.
  */
 
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { LabelSuggestionService } from "../../../../services/ai/LabelSuggestionService";
-import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
+import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock dependencies
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -29,10 +29,14 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
   };
 });
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
-const mockGenerateObject = generateObject as MockedFunction<typeof generateObject>;
+const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 const mockGetModel = vi.fn();
 const mockGetBestAvailableModel = vi.fn();
 
@@ -66,8 +70,8 @@ describe("LabelSuggestionService", () => {
 
     describe("suggestLabels", () => {
       it("should return tiered suggestions (high/medium/low)", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -107,8 +111,8 @@ describe("LabelSuggestionService", () => {
       });
 
       it("should include rationale for each suggestion", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -132,8 +136,8 @@ describe("LabelSuggestionService", () => {
       });
 
       it("should prefer existing labels over new ones", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -157,8 +161,8 @@ describe("LabelSuggestionService", () => {
       });
 
       it("should include new label proposals when configured", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [],
             newLabelProposals: [
               {
@@ -183,8 +187,8 @@ describe("LabelSuggestionService", () => {
       });
 
       it("should use issue history for learning", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -208,12 +212,12 @@ describe("LabelSuggestionService", () => {
           ],
         });
 
-        expect(mockGenerateObject).toHaveBeenCalled();
+        expect(mockGenerateText).toHaveBeenCalled();
       });
 
       it("should include matched patterns in suggestions", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -237,8 +241,8 @@ describe("LabelSuggestionService", () => {
       });
 
       it("should sort each tier by confidence descending", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -280,8 +284,8 @@ describe("LabelSuggestionService", () => {
       });
 
       it("should have valid confidence structure", async () => {
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             suggestions: [
               {
                 label: "bug",
@@ -361,7 +365,7 @@ describe("LabelSuggestionService", () => {
 
     it("should fall back when AI call fails", async () => {
       mockGetModel.mockReturnValue({ id: "test-model" });
-      mockGenerateObject.mockRejectedValue(new Error("API error"));
+      mockGenerateText.mockRejectedValue(new Error("API error"));
 
       const result = await service.suggestLabels({
         issueTitle: "Test",
@@ -376,8 +380,8 @@ describe("LabelSuggestionService", () => {
   describe("Configuration", () => {
     it("should respect maxSuggestions limit", async () => {
       mockGetModel.mockReturnValue({ id: "test-model" });
-      mockGenerateObject.mockResolvedValue(
-        generateObjectResult({
+      mockGenerateText.mockResolvedValue(
+        structuredOutputResult({
           suggestions: Array(20)
             .fill(null)
             .map((_, i) => ({
@@ -404,8 +408,8 @@ describe("LabelSuggestionService", () => {
 
     it("should use custom confidence thresholds", async () => {
       mockGetModel.mockReturnValue({ id: "test-model" });
-      mockGenerateObject.mockResolvedValue(
-        generateObjectResult({
+      mockGenerateText.mockResolvedValue(
+        structuredOutputResult({
           suggestions: [
             {
               label: "bug",
@@ -437,8 +441,8 @@ describe("LabelSuggestionService", () => {
 
     it("should toggle includeNewProposals", async () => {
       mockGetModel.mockReturnValue({ id: "test-model" });
-      mockGenerateObject.mockResolvedValue(
-        generateObjectResult({
+      mockGenerateText.mockResolvedValue(
+        structuredOutputResult({
           suggestions: [],
           newLabelProposals: [
             { name: "new-label", description: "D", color: "000000", rationale: "R" },

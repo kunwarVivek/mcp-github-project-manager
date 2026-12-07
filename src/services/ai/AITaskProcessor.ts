@@ -1,4 +1,4 @@
-import { generateObject, generateText, type LanguageModel } from "ai";
+import { generateText, type LanguageModel, Output } from "ai";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import {
@@ -113,17 +113,17 @@ export class AITaskProcessor {
     });
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: PRDDocumentSchema,
+        output: Output.object({ schema: PRDDocumentSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
       // Add AI metadata
-      const prd = result.object;
+      const prd = result.output;
       prd.id = uuidv4();
       prd.aiGenerated = true;
       prd.aiMetadata = this.createAIMetadata(modelIdOf(model), prompt);
@@ -173,16 +173,16 @@ export class AITaskProcessor {
     const PRDWithConfidenceSchema = withConfidenceAssessment(PRDDocumentSchema);
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(prdConfig.systemPromptId),
+        instructions: defaultPromptRegistry.render(prdConfig.systemPromptId),
         prompt,
-        schema: PRDWithConfidenceSchema,
+        output: Output.object({ schema: PRDWithConfidenceSchema }),
         maxOutputTokens: prdConfig.maxTokens + 500, // Extra tokens for confidence
         temperature: prdConfig.temperature,
       });
 
-      const generated = result.object;
+      const generated = result.output;
       const aiAssessment = generated.confidenceAssessment;
 
       // Calculate per-section confidence
@@ -280,16 +280,16 @@ export class AITaskProcessor {
     });
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: PRDDocumentSchema,
+        output: Output.object({ schema: PRDDocumentSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
-      const prd = result.object;
+      const prd = result.output;
       prd.aiGenerated = true;
       prd.aiMetadata = this.createAIMetadata(modelIdOf(model), prompt);
       prd.updatedAt = new Date().toISOString();
@@ -315,16 +315,16 @@ export class AITaskProcessor {
     });
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: z.array(FeatureRequirementSchema),
+        output: Output.array({ element: FeatureRequirementSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
-      return result.object.map((feature) => ({
+      return result.output.map((feature) => ({
         ...feature,
         id: feature.id || uuidv4(),
       }));
@@ -355,16 +355,16 @@ export class AITaskProcessor {
       autoEstimate: String(params.autoEstimate || true),
     });
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: z.array(AITaskSchema),
+        output: Output.array({ element: AITaskSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
-      return result.object.map((task) => ({
+      return result.output.map((task) => ({
         ...task,
         id: task.id || uuidv4(),
         status: TaskStatus.PENDING,
@@ -417,16 +417,16 @@ export class AITaskProcessor {
         recommendations: z.array(z.string()),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: ComplexitySchema,
+        output: Output.object({ schema: ComplexitySchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
-      return result.object;
+      return result.output;
     } catch (error) {
       this.logger.error("Error analyzing task complexity", error);
       return {
@@ -470,16 +470,16 @@ export class AITaskProcessor {
         ),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: SubtaskSchema,
+        output: Output.object({ schema: SubtaskSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
-      return result.object.subtasks.map((subtask) => ({
+      return result.output.subtasks.map((subtask) => ({
         id: uuidv4(),
         ...subtask,
       }));
@@ -547,17 +547,17 @@ export class AITaskProcessor {
         ),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: PrioritySchema,
+        output: Output.object({ schema: PrioritySchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
       // Map AI-assigned priorities onto input tasks by taskId
-      const priorityMap = new Map(result.object.priorities.map((p) => [p.taskId, p.priority]));
+      const priorityMap = new Map(result.output.priorities.map((p) => [p.taskId, p.priority]));
 
       return params.tasks.map((task, index) => ({
         ...task,

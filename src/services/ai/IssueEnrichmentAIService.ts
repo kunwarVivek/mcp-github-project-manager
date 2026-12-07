@@ -11,7 +11,7 @@
  * - Falls back to basic structure when AI unavailable
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import type { ConfidenceFactors, ConfidenceTier, SectionConfidence } from "../../domain/ai-types";
 import type {
@@ -126,9 +126,9 @@ export class IssueEnrichmentAIService {
     }
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.enrichmentSystem),
+        instructions: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.enrichmentSystem),
         prompt: defaultPromptRegistry.render(
           ISSUE_PROMPT_IDS.enrichmentUser,
           enrichmentPromptVariables({
@@ -141,11 +141,11 @@ export class IssueEnrichmentAIService {
             repositoryLabels: params.repositoryLabels,
           })
         ),
-        schema: AIEnrichmentResponseSchema,
+        output: Output.object({ schema: AIEnrichmentResponseSchema }),
         temperature: 0.4, // Balanced for consistent enrichment with some creativity
       });
 
-      return this.formatEnrichmentResult(result.object, params, preserveOriginal, this.config);
+      return this.formatEnrichmentResult(result.output, params, preserveOriginal, this.config);
     } catch (error) {
       // Fallback on AI error
       logger.error("Issue enrichment AI call failed:", error);

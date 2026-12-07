@@ -11,7 +11,7 @@
  * - AI-16: Visualization data for Gantt rendering
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { complexityToPoints } from "../../analysis/EstimationCalibrator";
 import type { SectionConfidence, TaskComplexity } from "../../domain/ai-types";
@@ -225,15 +225,15 @@ export class RoadmapAIService {
     }
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(ROADMAP_PROMPT_IDS.requirementsParsing),
+        instructions: defaultPromptRegistry.render(ROADMAP_PROMPT_IDS.requirementsParsing),
         prompt: InputSanitizer.sanitizeText(text, InputSanitizer.MAX_ISSUE_CONTENT_LENGTH),
-        schema: RequirementParseSchema,
+        output: Output.object({ schema: RequirementParseSchema }),
         temperature: 0.3,
       });
 
-      return result.object.requirements.map((r: ParsedRequirement) => ({
+      return result.output.requirements.map((r: ParsedRequirement) => ({
         id: r.id,
         title: r.title,
         description: r.description,
@@ -327,15 +327,15 @@ Create logical phases with milestones. Use weekNumber to indicate when each mile
 
 IMPORTANT: Follow phase sequencing rules - foundation first, then core, then advanced features.`;
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(ROADMAP_PROMPT_IDS.generationSystem),
+        instructions: defaultPromptRegistry.render(ROADMAP_PROMPT_IDS.generationSystem),
         prompt,
-        schema: RoadmapStructureSchema,
+        output: Output.object({ schema: RoadmapStructureSchema }),
         temperature: 0.5,
       });
 
-      return result.object;
+      return result.output;
     } catch {
       return this.getFallbackRoadmapStructure(requirements, totalWeeks);
     }

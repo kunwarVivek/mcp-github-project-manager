@@ -18,7 +18,11 @@ const { ANTHROPIC_KEY } = vi.hoisted(() => ({
 
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  generateObject: vi.fn().mockRejectedValue(new Error(`provider 401 for key ${ANTHROPIC_KEY} end`)),
+  generateText: vi.fn().mockRejectedValue(new Error(`provider 401 for key ${ANTHROPIC_KEY} end`)),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 function stderrText(spy: MockInstance<typeof process.stderr.write>): string {

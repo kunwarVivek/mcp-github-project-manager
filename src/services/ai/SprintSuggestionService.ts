@@ -7,7 +7,7 @@
  * Implements requirement AI-12: Sprint scope recommendations.
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { DependencyGraph, type GraphAnalysisResult } from "../../analysis/DependencyGraph";
 import type { EstimationCalibrator } from "../../analysis/EstimationCalibrator";
@@ -520,9 +520,9 @@ export class SprintSuggestionService {
         teamMembers: params.teamMembers || [],
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.suggestionSystem),
+        instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.suggestionSystem),
         prompt: defaultPromptRegistry.render(
           SPRINT_PROMPT_IDS.suggestionUser,
           sprintSuggestionPromptVariables({
@@ -537,13 +537,13 @@ export class SprintSuggestionService {
             riskTolerance: params.riskTolerance || "medium",
           })
         ),
-        schema: SprintSuggestionSchema,
+        output: Output.object({ schema: SprintSuggestionSchema }),
         temperature: 0.4,
       });
 
       // Map AI response to SprintSuggestion
       return {
-        suggestedItems: result.object.suggestedItems.map((item) => ({
+        suggestedItems: result.output.suggestedItems.map((item) => ({
           itemId: item.itemId,
           title: item.title,
           points: item.points,
@@ -551,10 +551,10 @@ export class SprintSuggestionService {
           includeReason: item.includeReason,
           dependencies: item.dependencies,
         })),
-        totalPoints: result.object.totalPoints,
-        capacityUtilization: result.object.capacityUtilization,
-        reasoning: result.object.reasoning,
-        risks: result.object.risks.map((r) => ({
+        totalPoints: result.output.totalPoints,
+        capacityUtilization: result.output.capacityUtilization,
+        reasoning: result.output.reasoning,
+        risks: result.output.risks.map((r) => ({
           id: `ai-risk-${Math.random().toString(36).substr(2, 9)}`,
           category: r.category,
           title: r.description.substring(0, 50),

@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { getLogger, type ILogger } from "../infrastructure/logger";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
@@ -138,15 +138,15 @@ REQUIREMENTS:
 - Suggest realistic timelines
 - Start sprints from today's date (${new Date().toISOString().split("T")[0]}).`;
 
-    const result = await generateObject({
+    const result = await generateText({
       model,
       prompt,
-      schema: RoadmapPlanSchema,
+      output: Output.object({ schema: RoadmapPlanSchema }),
       temperature: 0.7,
       maxOutputTokens: 4000,
     });
 
-    return result.object;
+    return result.output;
   }
 
   /**

@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import type { AITask, FeatureRequirement, PRDDocument } from "../../domain/ai-types";
 import type {
   CodeExample,
@@ -57,16 +57,16 @@ export class ContextualReferenceGenerator {
         taskDescription: InputSanitizer.sanitizeTaskContent(task.description),
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: config.schema,
+        output: Output.object({ schema: config.schema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
-      return result.object as ContextualReferences;
+      return result.output as ContextualReferences;
     } catch (error) {
       this.logger.error("Error generating contextual references", error);
       // Fallback to basic references

@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AITask,
@@ -12,7 +12,11 @@ import { TaskContextGenerationService } from "../../../services/TaskContextGener
 
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("ai")>()),
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 const task: AITask = {
@@ -65,18 +69,18 @@ function factoryWith(model: object | null): AIServiceFactory {
 
 /** Answer only the code-example request; every other AI call fails soft. */
 function mockOnlyCodeExamples(examples: unknown[]): void {
-  vi.mocked(generateObject).mockImplementation((async (opts: { schema: unknown }) => {
-    const shape = (opts.schema as { shape?: Record<string, unknown> }).shape;
+  vi.mocked(generateText).mockImplementation((async (opts: { output: { schema: unknown } }) => {
+    const shape = (opts.output.schema as { shape?: Record<string, unknown> }).shape;
     if (shape && "examples" in shape) {
-      return { object: { examples } };
+      return { output: { examples } };
     }
     throw new Error("unavailable");
-  }) as unknown as typeof generateObject);
+  }) as unknown as typeof generateText);
 }
 
 describe("TaskContextGenerationService code examples", () => {
   beforeEach(() => {
-    vi.mocked(generateObject).mockReset();
+    vi.mocked(generateText).mockReset();
   });
 
   it("carries generated examples in contextualReferences.codeExamples, deduplicated", async () => {
@@ -109,6 +113,6 @@ describe("TaskContextGenerationService code examples", () => {
 
     expect(context.contextualReferences?.codeExamples ?? []).toEqual([]);
     expect(metrics.errors).toEqual([]);
-    expect(generateObject).not.toHaveBeenCalled();
+    expect(generateText).not.toHaveBeenCalled();
   });
 });

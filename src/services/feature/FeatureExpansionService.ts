@@ -1,6 +1,5 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { v4 as uuidv4 } from "uuid";
-import { z } from "zod";
 import {
   type AITask,
   AITaskSchema,
@@ -76,17 +75,17 @@ export class FeatureExpansionService {
         integrationPoints: params.integrationPoints?.join(", ") || "No specific integration points",
       });
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(config.systemPromptId),
+        instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
-        schema: z.array(AITaskSchema),
+        output: Output.array({ element: AITaskSchema }),
         maxOutputTokens: config.maxTokens,
         temperature: config.temperature,
       });
 
       // Enrich tasks with metadata
-      const tasks = result.object.map((task) => ({
+      const tasks = result.output.map((task) => ({
         ...task,
         id: task.id || uuidv4(),
         status: TaskStatus.PENDING,

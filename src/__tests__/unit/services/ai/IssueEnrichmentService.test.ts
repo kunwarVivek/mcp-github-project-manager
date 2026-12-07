@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { IssueEnrichmentService } from "../../../../services/IssueEnrichmentService";
@@ -27,7 +27,10 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
 // Mock the ai package
 vi.mock("ai", () => ({
   generateText: vi.fn(),
-  generateObject: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
 // Mock ProjectManagementService
@@ -106,8 +109,8 @@ describe("IssueEnrichmentService", () => {
         { id: "1", title: "v1.0", state: "open" },
       ]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockEnrichment,
       });
 
       const result = await service.enrichIssue({
@@ -127,7 +130,7 @@ describe("IssueEnrichmentService", () => {
       expect(result.estimatedEffort).toBe("3-5 days");
       expect(result.relatedIssues).toHaveLength(2);
       expect(result.reasoning).toBeDefined();
-      expect(generateObject).toHaveBeenCalledTimes(1);
+      expect(generateText).toHaveBeenCalledTimes(1);
     });
 
     it("should handle feature requests differently than bugs", async () => {
@@ -143,8 +146,8 @@ describe("IssueEnrichmentService", () => {
 
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockFeatureEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockFeatureEnrichment,
       });
 
       const result = await service.enrichIssue({
@@ -172,8 +175,8 @@ describe("IssueEnrichmentService", () => {
 
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockDocsEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockDocsEnrichment,
       });
 
       const result = await service.enrichIssue({
@@ -202,8 +205,8 @@ describe("IssueEnrichmentService", () => {
 
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockCriticalEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockCriticalEnrichment,
       });
 
       const result = await service.enrichIssue({
@@ -241,9 +244,9 @@ describe("IssueEnrichmentService", () => {
       mockProjectService.listProjectItems.mockResolvedValue(mockIssues.items);
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock)
+      (generateText as Mock)
         .mockResolvedValueOnce({
-          object: {
+          output: {
             suggestedLabels: ["bug"],
             suggestedPriority: "high",
             suggestedType: "bug",
@@ -254,7 +257,7 @@ describe("IssueEnrichmentService", () => {
           },
         })
         .mockResolvedValueOnce({
-          object: {
+          output: {
             suggestedLabels: ["feature"],
             suggestedPriority: "medium",
             suggestedType: "feature",
@@ -274,7 +277,7 @@ describe("IssueEnrichmentService", () => {
       expect(result).toHaveLength(2);
       expect(result[0].suggestedType).toBe("bug");
       expect(result[1].suggestedType).toBe("feature");
-      expect(generateObject).toHaveBeenCalledTimes(2);
+      expect(generateText).toHaveBeenCalledTimes(2);
     });
 
     it("should filter issues by provided issueIds", async () => {
@@ -289,8 +292,8 @@ describe("IssueEnrichmentService", () => {
       mockProjectService.listProjectItems.mockResolvedValue(mockIssues.items);
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: {
+      (generateText as Mock).mockResolvedValue({
+        output: {
           suggestedLabels: ["bug"],
           suggestedPriority: "high",
           suggestedType: "bug",
@@ -422,7 +425,7 @@ describe("IssueEnrichmentService", () => {
     it("should handle malformed AI responses", async () => {
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockRejectedValue(new Error("Schema validation failed"));
+      (generateText as Mock).mockRejectedValue(new Error("Schema validation failed"));
 
       await expect(
         service.enrichIssue({
@@ -436,7 +439,7 @@ describe("IssueEnrichmentService", () => {
     it("should handle AI generation errors", async () => {
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockRejectedValue(new Error("AI model error"));
+      (generateText as Mock).mockRejectedValue(new Error("AI model error"));
 
       await expect(
         service.enrichIssue({
@@ -462,8 +465,8 @@ describe("IssueEnrichmentService", () => {
 
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockEnrichment,
       });
 
       const result = await service.enrichIssue({
@@ -493,8 +496,8 @@ describe("IssueEnrichmentService", () => {
 
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockEnrichment,
       });
 
       const result = await service.enrichIssue({
@@ -521,8 +524,8 @@ describe("IssueEnrichmentService", () => {
 
       mockProjectService.listMilestones.mockResolvedValue([]);
 
-      (generateObject as Mock).mockResolvedValue({
-        object: mockEnrichment,
+      (generateText as Mock).mockResolvedValue({
+        output: mockEnrichment,
       });
 
       const result = await service.enrichIssue({

@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import type {
   AITask,
   EnhancedTaskGenerationConfig,
@@ -468,15 +468,15 @@ export class TaskContextGenerationService {
         model,
         stats,
         async () => {
-          const result = await generateObject({
+          const result = await generateText({
             model,
-            system,
+            instructions: system,
             prompt,
-            schema: BusinessContextSchema,
+            output: Output.object({ schema: BusinessContextSchema }),
             maxOutputTokens: config.maxTokens,
             temperature: config.temperature,
           });
-          return { value: result.object, usage: result.usage };
+          return { value: result.output, usage: result.usage };
         }
       );
 
@@ -519,15 +519,15 @@ export class TaskContextGenerationService {
         model,
         stats,
         async () => {
-          const result = await generateObject({
+          const result = await generateText({
             model,
-            system,
+            instructions: system,
             prompt,
-            schema: TechnicalContextSchema,
+            output: Output.object({ schema: TechnicalContextSchema }),
             maxOutputTokens: config.maxTokens,
             temperature: config.temperature,
           });
-          return { value: result.object, usage: result.usage };
+          return { value: result.output, usage: result.usage };
         }
       );
 
@@ -597,15 +597,15 @@ export class TaskContextGenerationService {
         model,
         stats,
         async () => {
-          const result = await generateObject({
+          const result = await generateText({
             model,
-            system,
+            instructions: system,
             prompt,
-            schema: config.schema,
+            output: Output.object({ schema: config.schema }),
             maxOutputTokens: config.maxTokens,
             temperature: config.temperature,
           });
-          return { value: result.object, usage: result.usage };
+          return { value: result.output, usage: result.usage };
         }
       );
 

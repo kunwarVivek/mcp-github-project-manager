@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import type { AITask } from "../../domain/ai-types";
 import type { CodeExample } from "../../domain/task-context-schemas";
@@ -62,16 +62,16 @@ export class CodeExampleGenerator {
 
       const prompt = this.buildCodeExamplePrompt(task, technicalContext);
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: this.getSystemPrompt(),
+        instructions: this.getSystemPrompt(),
         prompt,
-        schema: CodeExamplesSchema,
+        output: Output.object({ schema: CodeExamplesSchema }),
         maxOutputTokens: 2000,
         temperature: 0.4,
       });
 
-      return result.object.examples.slice(0, maxExamples) as CodeExample[];
+      return result.output.examples.slice(0, maxExamples) as CodeExample[];
     } catch (error) {
       this.logger.error("Error generating code examples", error);
       // Fallback to templates

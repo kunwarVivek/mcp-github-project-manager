@@ -1,4 +1,4 @@
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import type { AITask, EnhancedTaskDependency, TaskDependency } from "../../domain/ai-types";
 import type { Dependency, DependencyContext } from "../../domain/task-context-schemas";
@@ -71,16 +71,16 @@ export class DependencyContextGenerator {
 
       const prompt = this.buildDependencyPrompt(task, allTasks, dependencies);
 
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: this.getSystemPrompt(),
+        instructions: this.getSystemPrompt(),
         prompt,
-        schema: DependencyContextGenerationSchema,
+        output: Output.object({ schema: DependencyContextGenerationSchema }),
         maxOutputTokens: 1500,
         temperature: 0.3,
       });
 
-      return result.object as DependencyContext;
+      return result.output as DependencyContext;
     } catch (error) {
       this.logger.error("Error generating dependency context", error);
       // Fallback to basic analysis

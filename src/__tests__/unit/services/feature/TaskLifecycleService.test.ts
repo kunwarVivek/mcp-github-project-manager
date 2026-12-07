@@ -7,7 +7,7 @@ import { type MockedFunction, vi } from "vitest";
  * phase determination, and AI-powered recommendations.
  */
 
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import {
   type AITask,
   type TaskComplexity,
@@ -20,7 +20,7 @@ import type {
 } from "../../../../domain/feature-lifecycle-types";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { TaskLifecycleService } from "../../../../services/feature/TaskLifecycleService";
-import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
+import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock dependencies
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -43,10 +43,14 @@ vi.mock("../../../../services/ai/AIServiceFactory", () => {
   };
 });
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
-const mockGenerateObject = generateObject as MockedFunction<typeof generateObject>;
+const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 const mockGetMainModel = vi.fn();
 const mockGetBestAvailableModel = vi.fn();
 
@@ -466,8 +470,8 @@ describe("TaskLifecycleService", () => {
       beforeEach(() => {
         mockGetMainModel.mockReturnValue({ id: "test-model" });
         // partial mock — only fields consumed by getNextTaskActions
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             nextActions: ["Focus on core functionality first", "Implement comprehensive testing"],
             recommendations: [
               "Focus on core functionality first",
@@ -503,7 +507,7 @@ describe("TaskLifecycleService", () => {
       it("should pass lifecycle data to AI prompt", async () => {
         await service.getNextTaskActions(mockLifecycle);
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("task-1"),
           })
@@ -527,8 +531,8 @@ describe("TaskLifecycleService", () => {
         mockGetMainModel.mockReturnValue(null);
         mockGetBestAvailableModel.mockReturnValue({ id: "backup-model" });
         // partial mock — only fields consumed by getNextTaskActions
-        mockGenerateObject.mockResolvedValue(
-          generateObjectResult({
+        mockGenerateText.mockResolvedValue(
+          structuredOutputResult({
             nextActions: ["Continue with current tasks"],
             recommendations: ["Continue with current tasks"],
           })

@@ -10,7 +10,7 @@
  * Implements requirement AI-10: Backlog prioritization (multi-factor).
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import { DependencyGraph, type GraphAnalysisResult } from "../../analysis/DependencyGraph";
 import {
@@ -208,9 +208,9 @@ export class BacklogPrioritizer {
     }
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.prioritizationSystem),
+        instructions: defaultPromptRegistry.render(SPRINT_PROMPT_IDS.prioritizationSystem),
         prompt: defaultPromptRegistry.render(
           SPRINT_PROMPT_IDS.prioritizationUser,
           prioritizationPromptVariables(
@@ -218,11 +218,11 @@ export class BacklogPrioritizer {
             goals?.map((g) => InputSanitizer.sanitizeText(g)) ?? []
           )
         ),
-        schema: AIBusinessValueSchema,
+        output: Output.object({ schema: AIBusinessValueSchema }),
         temperature: 0.3,
       });
 
-      return result.object;
+      return result.output;
     } catch (error) {
       // Fallback on AI error
       logger.error("AI business value scoring failed:", error);

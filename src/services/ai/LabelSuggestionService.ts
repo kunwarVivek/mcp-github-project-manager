@@ -12,7 +12,7 @@
  * - Supports new label proposals when existing labels don't fit
  */
 
-import { generateObject } from "ai";
+import { generateText, Output } from "ai";
 import { z } from "zod";
 import type { ConfidenceFactors, ConfidenceTier, SectionConfidence } from "../../domain/ai-types";
 import type {
@@ -129,9 +129,9 @@ export class LabelSuggestionService {
     }
 
     try {
-      const result = await generateObject({
+      const result = await generateText({
         model,
-        system: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.labelSuggestionSystem),
+        instructions: defaultPromptRegistry.render(ISSUE_PROMPT_IDS.labelSuggestionSystem),
         prompt: defaultPromptRegistry.render(
           ISSUE_PROMPT_IDS.labelSuggestionUser,
           labelPromptVariables({
@@ -141,11 +141,11 @@ export class LabelSuggestionService {
             issueHistory: params.issueHistory,
           })
         ),
-        schema: AILabelResponseSchema,
+        output: Output.object({ schema: AILabelResponseSchema }),
         temperature: 0.3, // Low temperature for consistent labeling
       });
 
-      return this.formatLabelResult(result.object, params);
+      return this.formatLabelResult(result.output, params);
     } catch (error) {
       // Fallback on AI error
       logger.error("Label suggestion AI call failed:", error);

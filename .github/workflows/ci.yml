@@ -18,9 +18,10 @@ jobs:
     strategy:
       matrix:
         # Node 24 is the supported target (see .node-version). 22.x is the
-        # declared engines floor and is tested so the floor stays honest;
-        # vitest 5 supports ^22.12.0 || ^24.0.0, ai 7 requires node >=22.
-        node-version: [22.x, 24.x]
+        # declared engines floor (>=22.15.0, required by @opentelemetry 3.1)
+        # and is tested so the floor stays honest; 26.x is the newest LTS.
+        # vitest 5 supports ^22.12.0 || ^24.0.0 || >=26, ai 7 requires node >=22.
+        node-version: [22.x, 24.x, 26.x]
         # The repo is installable with npm or pnpm and both lockfiles are
         # maintained. Testing both is what catches a dependency that only
         # resolves under one of them - e.g. a package imported directly but

@@ -19,14 +19,17 @@ vi.mock("ai", () => ({
   // AIServiceFactory wraps every model for usage metering; a module mock
   // must provide this or model construction throws.
   wrapLanguageModel: ({ model }: { model: unknown }) => model,
-  generateObject: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
   generateText: vi.fn(),
 }));
 
-import { generateObject, generateText } from "ai";
+import { generateText } from "ai";
 import type { MCPResponse, MCPSuccessResponse } from "../../domain/mcp-types";
 import { executeParsePRD, parsePRDTool } from "../../infrastructure/tools/ai-tasks/ParsePRDTool";
-import { generateObjectResult, generateTextResult } from "../helpers/aiFakes";
+import { generateTextResult, structuredOutputResult } from "../helpers/aiFakes";
 import { must } from "../helpers/must";
 
 /** The slice of the parse_prd structured payload these tests read. */
@@ -135,18 +138,26 @@ describe("ParsePRDTool - Enhanced Context Generation", () => {
     ];
 
     // Mock different responses based on what's being generated
-    vi.mocked(generateObject).mockImplementation((params) => {
+    vi.mocked(generateText).mockImplementation((params) => {
+      // Plain text calls (no structured `output`) get the canned completion text.
+      if (!("output" in params)) {
+        return Promise.resolve(
+          generateTextResult(
+            "Task generation completed successfully. Generated comprehensive tasks with enhanced context."
+          )
+        );
+      }
       const prompt =
         "prompt" in params && typeof params.prompt === "string" ? params.prompt : undefined;
       // Check if this is a task generation call
       if (prompt?.includes("task")) {
-        return Promise.resolve(generateObjectResult(mockTasks));
+        return Promise.resolve(structuredOutputResult(mockTasks));
       }
 
       // Mock feature extraction response (expects array of features)
       if (prompt && (prompt.includes("PRD") || prompt.includes("feature"))) {
         return Promise.resolve(
-          generateObjectResult([
+          structuredOutputResult([
             {
               id: "user-auth",
               title: "User Authentication",
@@ -186,14 +197,8 @@ describe("ParsePRDTool - Enhanced Context Generation", () => {
       }
 
       // Default response
-      return Promise.resolve(generateObjectResult(mockTasks));
+      return Promise.resolve(structuredOutputResult(mockTasks));
     });
-
-    vi.mocked(generateText).mockResolvedValue(
-      generateTextResult(
-        "Task generation completed successfully. Generated comprehensive tasks with enhanced context."
-      )
-    );
   });
 
   const samplePRD = `# E-commerce Platform PRD

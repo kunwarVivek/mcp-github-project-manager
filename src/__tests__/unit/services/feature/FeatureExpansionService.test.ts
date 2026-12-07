@@ -7,7 +7,7 @@ import { type Mocked, type MockedFunction, vi } from "vitest";
  * and dependency detection.
  */
 
-import { generateObject } from "ai";
+import { generateText } from "ai";
 import {
   type AITask,
   type FeatureRequirement,
@@ -18,7 +18,7 @@ import {
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import { FeatureExpansionService } from "../../../../services/feature/FeatureExpansionService";
 import type { TaskGenerationService } from "../../../../services/TaskGenerationService";
-import { generateObjectResult, partialFake } from "../../../helpers/aiFakes";
+import { partialFake, structuredOutputResult } from "../../../helpers/aiFakes";
 
 // Mock dependencies
 vi.mock("../../../../services/ai/AIServiceFactory", () => {
@@ -49,10 +49,14 @@ vi.mock("../../../../services/TaskGenerationService", () => ({
   }),
 }));
 vi.mock("ai", () => ({
-  generateObject: vi.fn(),
+  generateText: vi.fn(),
+  Output: {
+    object: ({ schema }: { schema: unknown }) => ({ schema }),
+    array: ({ element }: { element: unknown }) => ({ element }),
+  },
 }));
 
-const mockGenerateObject = generateObject as MockedFunction<typeof generateObject>;
+const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 const mockGetMainModel = vi.fn();
 const mockGetBestAvailableModel = vi.fn();
 const mockDetectTaskDependencies = vi.fn();
@@ -138,7 +142,7 @@ describe("FeatureExpansionService", () => {
     describe("AI Path", () => {
       beforeEach(() => {
         mockGetMainModel.mockReturnValue({ id: "test-model" });
-        mockGenerateObject.mockResolvedValue(generateObjectResult(mockAITasks));
+        mockGenerateText.mockResolvedValue(structuredOutputResult(mockAITasks));
         mockDetectTaskDependencies.mockImplementation((tasks) => Promise.resolve(tasks));
       });
 
@@ -199,7 +203,7 @@ describe("FeatureExpansionService", () => {
           feature: mockFeature,
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("User Authentication"),
           })
@@ -212,7 +216,7 @@ describe("FeatureExpansionService", () => {
           systemContext: { techStack: "Node.js, React" },
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("Node.js"),
           })
@@ -225,7 +229,7 @@ describe("FeatureExpansionService", () => {
           integrationPoints: ["GitHub OAuth", "Auth0"],
         });
 
-        expect(mockGenerateObject).toHaveBeenCalledWith(
+        expect(mockGenerateText).toHaveBeenCalledWith(
           expect.objectContaining({
             prompt: expect.stringContaining("GitHub OAuth"),
           })
@@ -250,7 +254,7 @@ describe("FeatureExpansionService", () => {
       it("should fall back to best available model", async () => {
         mockGetMainModel.mockReturnValue(null);
         mockGetBestAvailableModel.mockReturnValue({ id: "backup-model" });
-        mockGenerateObject.mockResolvedValue(generateObjectResult(mockAITasks));
+        mockGenerateText.mockResolvedValue(structuredOutputResult(mockAITasks));
         mockDetectTaskDependencies.mockImplementation((tasks) => Promise.resolve(tasks));
 
         const result = await service.expandFeatureToTasks({
@@ -268,7 +272,7 @@ describe("FeatureExpansionService", () => {
       });
 
       it("should handle AI generation errors", async () => {
-        mockGenerateObject.mockRejectedValue(new Error("API error"));
+        mockGenerateText.mockRejectedValue(new Error("API error"));
 
         await expect(
           service.expandFeatureToTasks({
@@ -278,7 +282,7 @@ describe("FeatureExpansionService", () => {
       });
 
       it("should handle task dependency detection errors", async () => {
-        mockGenerateObject.mockResolvedValue(generateObjectResult(mockAITasks));
+        mockGenerateText.mockResolvedValue(structuredOutputResult(mockAITasks));
         mockDetectTaskDependencies.mockRejectedValue(new Error("Detection failed"));
 
         await expect(
