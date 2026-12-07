@@ -6,6 +6,8 @@ import type { ResourceEvent } from "./GitHubWebhookHandler";
 export interface EventFilter {
   resourceType?: ResourceType;
   eventType?: ResourceEvent["type"];
+  /** Fine-grained kind, e.g. `check_run.completed`, `insight.raised`. */
+  kind?: string;
   resourceId?: string;
   tags?: string[];
   source?: ResourceEvent["source"];
@@ -46,6 +48,8 @@ export class EventSubscriptionManager extends EventEmitter {
   private clientSubscriptions = new Map<string, Set<string>>();
   private resourceTypeIndex = new Map<ResourceType, Set<string>>();
   private eventTypeIndex = new Map<ResourceEvent["type"], Set<string>>();
+  /** Subscriptions with a filter the type indices cannot narrow (kind/id/source/tag only, or none). */
+  private unindexedSubscriptions = new Set<string>();
 
   constructor(logger?: ILogger) {
     super();
@@ -213,6 +217,11 @@ export class EventSubscriptionManager extends EventEmitter {
       });
     }
 
+    // Subscriptions the indices cannot narrow are always candidates
+    for (const id of this.unindexedSubscriptions) {
+      potentialMatches.add(id);
+    }
+
     // If no index matches, check all subscriptions (for subscriptions with no filters)
     if (potentialMatches.size === 0) {
       this.subscriptions.forEach((_, id) => {
@@ -314,6 +323,12 @@ export class EventSubscriptionManager extends EventEmitter {
    * Index subscription for efficient lookup
    */
   private indexSubscription(subscriptionId: string, subscription: EventSubscription): void {
+    if (
+      subscription.filters.length === 0 ||
+      subscription.filters.some((f) => !f.resourceType && !f.eventType)
+    ) {
+      this.unindexedSubscriptions.add(subscriptionId);
+    }
     for (const filter of subscription.filters) {
       // Index by resource type
       if (filter.resourceType) {
@@ -331,6 +346,7 @@ export class EventSubscriptionManager extends EventEmitter {
    * Remove subscription from indices
    */
   private removeFromIndices(subscriptionId: string, subscription: EventSubscription): void {
+    this.unindexedSubscriptions.delete(subscriptionId);
     for (const filter of subscription.filters) {
       // Remove from resource type index
       if (filter.resourceType) {
@@ -380,6 +396,11 @@ export class EventSubscriptionManager extends EventEmitter {
 
     // Check event type
     if (filter.eventType && filter.eventType !== event.type) {
+      return false;
+    }
+
+    // Check fine-grained kind
+    if (filter.kind && filter.kind !== event.kind) {
       return false;
     }
 

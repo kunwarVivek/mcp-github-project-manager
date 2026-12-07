@@ -152,7 +152,19 @@ describe("inbound HTTP authentication", () => {
     const eventStore = {
       storeEvents: vi.fn(async () => {}),
       getEventsFromTimestamp: vi.fn(async () => []),
-      getRecentEvents: vi.fn(async () => [{ id: "evt-1" }]),
+      getEventsPage: vi.fn(async () => ({
+        events: [
+          {
+            id: "evt-1",
+            type: "created",
+            resourceType: "issue",
+            resourceId: "1",
+            timestamp: "2026-01-01T00:00:00.000Z",
+            data: {},
+            source: "github",
+          },
+        ],
+      })),
       getStats: vi.fn(async () => ({ totalEvents: 7 })),
     };
     const server = new WebhookServer(
@@ -213,7 +225,9 @@ describe("inbound HTTP authentication", () => {
       const res = await fetch(`${url}/events/recent`);
 
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ events: [{ id: "evt-1" }] });
+      const body = (await res.json()) as { events: Array<{ id: string; specversion: string }> };
+      expect(body.events).toHaveLength(1);
+      expect(body.events[0]).toMatchObject({ id: "evt-1", specversion: "1.0" });
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining("EVENTS_ALLOW_UNAUTHENTICATED is enabled")
       );

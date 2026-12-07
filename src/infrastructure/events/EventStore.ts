@@ -15,11 +15,83 @@ export interface EventQuery {
   resourceType?: string;
   resourceId?: string;
   eventType?: string;
+  /** Fine-grained kind, e.g. `issues.labeled`, `insight.raised`. */
+  kind?: string;
   source?: string;
   fromTimestamp?: string;
   toTimestamp?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface EventPageQuery extends Omit<EventQuery, "offset" | "limit" | "fromTimestamp"> {
+  /** Opaque cursor from a previous page's `nextCursor`; omit for the first page. */
+  cursor?: string;
+  /** Page size, 1..{@link MAX_EVENT_PAGE_SIZE}; default {@link DEFAULT_EVENT_PAGE_SIZE}. */
+  limit?: number;
+}
+
+export interface EventPage {
+  /** Newest first. */
+  events: ResourceEvent[];
+  /** Pass back as `cursor` for the next (older) page; absent on the last page. */
+  nextCursor?: string;
+}
+
+export const DEFAULT_EVENT_PAGE_SIZE = 100;
+export const MAX_EVENT_PAGE_SIZE = 1000;
+
+/** Thrown for a cursor that was not issued by {@link EventStore.getEventsPage}. */
+export class InvalidEventCursorError extends Error {
+  constructor() {
+    super("Invalid event cursor: pass the nextCursor value returned by a previous page unchanged");
+    this.name = "InvalidEventCursorError";
+  }
+}
+
+interface CursorPosition {
+  t: string;
+  i: string;
+}
+
+/** Total order, newest first: timestamp desc, then id desc (ids are unique). */
+function compareNewestFirst(a: ResourceEvent, b: ResourceEvent): number {
+  if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? 1 : -1;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
+}
+
+function encodeCursor(event: ResourceEvent): string {
+  const position: CursorPosition = { t: event.timestamp, i: event.id };
+  return Buffer.from(JSON.stringify(position), "utf8").toString("base64url");
+}
+
+function decodeCursor(cursor: string): CursorPosition {
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof (parsed as CursorPosition).t === "string" &&
+      typeof (parsed as CursorPosition).i === "string"
+    ) {
+      return parsed as CursorPosition;
+    }
+  } catch {
+    // fall through
+  }
+  throw new InvalidEventCursorError();
+}
+
+function matchesQuery(event: ResourceEvent, query: EventQuery): boolean {
+  if (query.resourceType && event.resourceType !== query.resourceType) return false;
+  if (query.resourceId && event.resourceId !== query.resourceId) return false;
+  if (query.eventType && event.type !== query.eventType) return false;
+  if (query.kind && event.kind !== query.kind) return false;
+  if (query.source && event.source !== query.source) return false;
+  if (query.fromTimestamp && event.timestamp < query.fromTimestamp) return false;
+  if (query.toTimestamp && event.timestamp > query.toTimestamp) return false;
+  return true;
 }
 
 export interface EventStoreStats {
@@ -137,6 +209,68 @@ export class EventStore {
       fromTimestamp: timestamp,
       limit: limit || 1000,
     });
+  }
+
+  /**
+   * Cursor-paginated read, newest first, in a total order (timestamp, id) that does
+   * not change as events arrive: paging to the end returns every matching event
+   * exactly once, and events stored mid-walk (newer than the first page) never
+   * shift later pages. Memory is read first; disk only when memory cannot fill the
+   * page.
+   */
+  async getEventsPage(query: EventPageQuery = {}): Promise<EventPage> {
+    const limit = Math.min(
+      Math.max(1, Math.floor(query.limit ?? DEFAULT_EVENT_PAGE_SIZE)),
+      MAX_EVENT_PAGE_SIZE
+    );
+    const position = query.cursor ? decodeCursor(query.cursor) : undefined;
+    // Cursor position is inclusive for the disk/memory filters, exact for the cut below.
+    const filter: EventQuery = {
+      resourceType: query.resourceType,
+      resourceId: query.resourceId,
+      eventType: query.eventType,
+      kind: query.kind,
+      source: query.source,
+      toTimestamp:
+        position && (!query.toTimestamp || position.t < query.toTimestamp)
+          ? position.t
+          : query.toTimestamp,
+    };
+    const afterCursor = (e: ResourceEvent): boolean =>
+      !position || e.timestamp < position.t || (e.timestamp === position.t && e.id < position.i);
+
+    // Fetch one extra to know whether another page exists.
+    let candidates = this.queryMemoryBuffer(filter).filter(afterCursor);
+    if (candidates.length <= limit) {
+      const disk = (await this.queryDiskEvents(filter)).filter(afterCursor);
+      candidates = this.mergeAndDeduplicateEvents(candidates, disk);
+    }
+    candidates.sort(compareNewestFirst);
+
+    const events = candidates.slice(0, limit);
+    const page: EventPage = { events };
+    if (candidates.length > limit) {
+      page.nextCursor = encodeCursor(events[events.length - 1]);
+    }
+    return page;
+  }
+
+  /**
+   * Events strictly newer than `lastEventId` (SSE `Last-Event-ID` resume), oldest
+   * first so a client replays in order. An id the store no longer holds resumes from
+   * nothing rather than guessing a time.
+   */
+  async getEventsSince(lastEventId: string, limit = 100): Promise<ResourceEvent[]> {
+    const all = this.mergeAndDeduplicateEvents(
+      this.queryMemoryBuffer({}),
+      await this.queryDiskEvents({})
+    );
+    const anchor = all.find((e) => e.id === lastEventId);
+    if (!anchor) return [];
+    return all
+      .filter((e) => compareNewestFirst(e, anchor) < 0)
+      .sort((a, b) => compareNewestFirst(b, a))
+      .slice(0, limit);
   }
 
   /**
@@ -292,30 +426,7 @@ export class EventStore {
    * Query events from memory buffer
    */
   private queryMemoryBuffer(query: EventQuery): ResourceEvent[] {
-    let events = [...this.memoryBuffer];
-
-    // Apply filters
-    if (query.resourceType) {
-      events = events.filter((e) => e.resourceType === query.resourceType);
-    }
-    if (query.resourceId) {
-      events = events.filter((e) => e.resourceId === query.resourceId);
-    }
-    if (query.eventType) {
-      events = events.filter((e) => e.type === query.eventType);
-    }
-    if (query.source) {
-      events = events.filter((e) => e.source === query.source);
-    }
-    const { fromTimestamp, toTimestamp } = query;
-    if (fromTimestamp) {
-      events = events.filter((e) => e.timestamp >= fromTimestamp);
-    }
-    if (toTimestamp) {
-      events = events.filter((e) => e.timestamp <= toTimestamp);
-    }
-
-    return events;
+    return this.memoryBuffer.filter((e) => matchesQuery(e, query));
   }
 
   /**
@@ -334,16 +445,7 @@ export class EventStore {
           const content = await fs.readFile(filepath, "utf8");
           const fileEvents: ResourceEvent[] = JSON.parse(content);
 
-          // Apply basic filtering
-          const filteredEvents = fileEvents.filter((event) => {
-            if (query.resourceType && event.resourceType !== query.resourceType) return false;
-            if (query.resourceId && event.resourceId !== query.resourceId) return false;
-            if (query.eventType && event.type !== query.eventType) return false;
-            if (query.source && event.source !== query.source) return false;
-            if (query.fromTimestamp && event.timestamp < query.fromTimestamp) return false;
-            if (query.toTimestamp && event.timestamp > query.toTimestamp) return false;
-            return true;
-          });
+          const filteredEvents = fileEvents.filter((event) => matchesQuery(event, query));
 
           events.push(...filteredEvents);
         } catch (error) {

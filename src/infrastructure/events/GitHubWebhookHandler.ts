@@ -22,6 +22,14 @@ export interface GitHubWebhookPayload {
   milestone?: WebhookResource;
   issue?: WebhookResource;
   pull_request?: WebhookResource;
+  review?: WebhookResource;
+  check_run?: WebhookResource;
+  check_suite?: WebhookResource;
+  parent_issue?: WebhookResource;
+  sub_issue?: WebhookResource;
+  blocked_issue?: WebhookResource;
+  blocking_issue?: WebhookResource;
+  repository?: { full_name?: string; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -41,8 +49,19 @@ export interface ResourceEvent {
   resourceId: string;
   timestamp: string;
   data: unknown;
-  source: "github" | "api";
+  /** `system` = produced by this server itself (insight push). */
+  source: "github" | "api" | "system";
   metadata?: Record<string, unknown>;
+  /**
+   * Fine-grained name, `<x-github-event>.<action>` for webhooks (e.g. `issues.labeled`,
+   * `check_run.completed`) or a domain kind (`insight.raised`, `mutation.completed`).
+   * Absent on events stored before the envelope existed.
+   */
+  kind?: string;
+  /** What the event is about, e.g. `owner/repo#12`. */
+  subject?: string;
+  /** `owner/repo` the event belongs to, when known. */
+  repo?: string;
 }
 
 export interface WebhookProcessingResult {
@@ -184,6 +203,19 @@ export class GitHubWebhookHandler {
         case "pull_request":
           events.push(...(await this.handlePullRequestEvent(webhook)));
           break;
+        case "pull_request_review":
+          events.push(...this.handlePullRequestReviewEvent(webhook));
+          break;
+        case "check_run":
+        case "check_suite":
+          events.push(...this.handleCheckEvent(webhook));
+          break;
+        case "sub_issues":
+          events.push(...this.handleSubIssuesEvent(webhook));
+          break;
+        case "issue_dependencies":
+          events.push(...this.handleIssueDependenciesEvent(webhook));
+          break;
         case "project_card":
         case "project_column":
         case "project":
@@ -198,6 +230,34 @@ export class GitHubWebhookHandler {
     }
 
     return events;
+  }
+
+  /**
+   * Envelope fields shared by every webhook-derived event: fine-grained kind,
+   * subject and repository, so consumers can route without parsing `data`.
+   */
+  private envelope(
+    webhook: WebhookEvent,
+    subject: string | undefined
+  ): Pick<ResourceEvent, "kind" | "subject" | "repo"> {
+    const repo = webhook.payload.repository?.full_name;
+    const out: Pick<ResourceEvent, "kind" | "subject" | "repo"> = {
+      kind: `${webhook.type}.${webhook.payload.action ?? "unknown"}`,
+    };
+    if (subject) out.subject = subject;
+    if (repo) out.repo = repo;
+    return out;
+  }
+
+  /** `owner/repo#12`, or `#12` when the payload names no repository. */
+  private issueSubject(webhook: WebhookEvent, number: unknown): string | undefined {
+    if (typeof number !== "number" && typeof number !== "string") return undefined;
+    const repo = webhook.payload.repository?.full_name;
+    return `${repo ?? ""}#${number}`;
+  }
+
+  private numberOf(resource: WebhookResource | undefined): unknown {
+    return resource?.number;
   }
 
   /**
@@ -224,6 +284,7 @@ export class GitHubWebhookHandler {
         timestamp: webhook.timestamp,
         data: project,
         source: "github",
+        ...this.envelope(webhook, `project/${project.id}`),
         metadata: {
           action,
           webhookId: webhook.id,
@@ -234,40 +295,42 @@ export class GitHubWebhookHandler {
   }
 
   /**
-   * Handle GitHub Projects v2 item events
+   * Handle GitHub Projects v2 item events (issues, pull requests and draft issues).
    */
   private async handleProjectsV2ItemEvent(webhook: WebhookEvent): Promise<ResourceEvent[]> {
     const { action, projects_v2_item: item } = webhook.payload;
 
-    if (!item) {
+    if (!item?.content_node_id) {
       return [];
     }
 
-    const events: ResourceEvent[] = [];
-
-    // Handle the item itself (could be an issue or pull request)
-    if (item.content_type === "Issue" && item.content_node_id) {
-      const eventType = this.mapActionToEventType(action);
-      if (eventType) {
-        events.push({
-          id: `${webhook.id}-issue-${item.content_node_id}`,
-          type: eventType,
-          resourceType: ResourceType.ISSUE,
-          resourceId: item.content_node_id,
-          timestamp: webhook.timestamp,
-          data: item,
-          source: "github",
-          metadata: {
-            action,
-            projectId: item.project_node_id,
-            webhookId: webhook.id,
-            delivery: webhook.delivery,
-          },
-        });
-      }
+    const eventType = this.mapActionToEventType(action) ?? this.fallbackType(action);
+    if (!eventType) {
+      return [];
     }
 
-    return events;
+    return [
+      {
+        id: `${webhook.id}-issue-${item.content_node_id}`,
+        type: eventType,
+        resourceType: ResourceType.ISSUE,
+        resourceId: item.content_node_id,
+        timestamp: webhook.timestamp,
+        data: item,
+        source: "github",
+        ...this.envelope(
+          webhook,
+          `project/${item.project_node_id ?? "unknown"}/${item.content_node_id}`
+        ),
+        metadata: {
+          action,
+          contentType: item.content_type,
+          projectId: item.project_node_id,
+          webhookId: webhook.id,
+          delivery: webhook.delivery,
+        },
+      },
+    ];
   }
 
   /**
@@ -280,11 +343,12 @@ export class GitHubWebhookHandler {
       return [];
     }
 
-    const eventType = this.mapActionToEventType(action);
+    const eventType = this.mapActionToEventType(action) ?? this.fallbackType(action);
     if (!eventType) {
       return [];
     }
 
+    const repo = webhook.payload.repository?.full_name;
     return [
       {
         id: `${webhook.id}-milestone-${milestone.id}`,
@@ -294,6 +358,10 @@ export class GitHubWebhookHandler {
         timestamp: webhook.timestamp,
         data: milestone,
         source: "github",
+        ...this.envelope(
+          webhook,
+          `${repo ? `${repo}/` : ""}milestones/${milestone.number ?? milestone.id}`
+        ),
         metadata: {
           action,
           webhookId: webhook.id,
@@ -304,7 +372,7 @@ export class GitHubWebhookHandler {
   }
 
   /**
-   * Handle issue events
+   * Handle issue events (every action: labeled, assigned, … map to "updated")
    */
   private async handleIssueEvent(webhook: WebhookEvent): Promise<ResourceEvent[]> {
     const { action, issue } = webhook.payload;
@@ -313,7 +381,7 @@ export class GitHubWebhookHandler {
       return [];
     }
 
-    const eventType = this.mapActionToEventType(action);
+    const eventType = this.mapActionToEventType(action) ?? this.fallbackType(action);
     if (!eventType) {
       return [];
     }
@@ -327,6 +395,7 @@ export class GitHubWebhookHandler {
         timestamp: webhook.timestamp,
         data: issue,
         source: "github",
+        ...this.envelope(webhook, this.issueSubject(webhook, issue.number)),
         metadata: {
           action,
           webhookId: webhook.id,
@@ -346,7 +415,7 @@ export class GitHubWebhookHandler {
       return [];
     }
 
-    const eventType = this.mapActionToEventType(action);
+    const eventType = this.mapActionToEventType(action) ?? this.fallbackType(action);
     if (!eventType) {
       return [];
     }
@@ -360,12 +429,132 @@ export class GitHubWebhookHandler {
         timestamp: webhook.timestamp,
         data: pull_request,
         source: "github",
+        ...this.envelope(webhook, this.issueSubject(webhook, pull_request.number)),
         metadata: {
           action,
           isPullRequest: true,
           webhookId: webhook.id,
           delivery: webhook.delivery,
         },
+      },
+    ];
+  }
+
+  /**
+   * PR review submitted / edited / dismissed. The event is about the PR (its
+   * resource id), the review rides in `data`.
+   */
+  private handlePullRequestReviewEvent(webhook: WebhookEvent): ResourceEvent[] {
+    const { action, pull_request, review } = webhook.payload;
+    if (!pull_request || !review) return [];
+    const eventType = this.mapActionToEventType(action) ?? this.fallbackType(action);
+    if (!eventType) return [];
+    return [
+      {
+        id: `${webhook.id}-review-${review.id}`,
+        type: eventType,
+        resourceType: ResourceType.ISSUE,
+        resourceId: pull_request.id.toString(),
+        timestamp: webhook.timestamp,
+        data: review,
+        source: "github",
+        ...this.envelope(webhook, this.issueSubject(webhook, pull_request.number)),
+        metadata: {
+          action,
+          isPullRequest: true,
+          reviewState: review.state,
+          webhookId: webhook.id,
+          delivery: webhook.delivery,
+        },
+      },
+    ];
+  }
+
+  /**
+   * check_run / check_suite. The subject is the first associated PR when there is
+   * one (what a reviewer or merge gate cares about), else the commit.
+   */
+  private handleCheckEvent(webhook: WebhookEvent): ResourceEvent[] {
+    const { action } = webhook.payload;
+    const check =
+      webhook.type === "check_run" ? webhook.payload.check_run : webhook.payload.check_suite;
+    if (!check) return [];
+    const eventType = this.mapActionToEventType(action) ?? this.fallbackType(action);
+    if (!eventType) return [];
+
+    const prs = check.pull_requests;
+    const firstPr = Array.isArray(prs) ? (prs[0] as { number?: unknown } | undefined) : undefined;
+    const sha = typeof check.head_sha === "string" ? check.head_sha.slice(0, 7) : undefined;
+    const repo = webhook.payload.repository?.full_name;
+    const subject = firstPr?.number
+      ? this.issueSubject(webhook, firstPr.number)
+      : sha
+        ? `${repo ?? ""}@${sha}`
+        : undefined;
+
+    return [
+      {
+        id: `${webhook.id}-${webhook.type}-${check.id}`,
+        type: eventType,
+        resourceType: ResourceType.WORKFLOW,
+        resourceId: check.id.toString(),
+        timestamp: webhook.timestamp,
+        data: check,
+        source: "github",
+        ...this.envelope(webhook, subject),
+        metadata: {
+          action,
+          status: check.status,
+          conclusion: check.conclusion,
+          webhookId: webhook.id,
+          delivery: webhook.delivery,
+        },
+      },
+    ];
+  }
+
+  /**
+   * sub_issues: sub_issue_added / removed / parent_issue_added / removed. The
+   * subject is the parent when the payload names it, else the issue itself.
+   */
+  private handleSubIssuesEvent(webhook: WebhookEvent): ResourceEvent[] {
+    const { action, parent_issue, sub_issue } = webhook.payload;
+    const anchor = parent_issue ?? sub_issue;
+    if (!anchor || !action) return [];
+    return [
+      {
+        id: `${webhook.id}-sub-issues-${anchor.id}-${sub_issue?.id ?? ""}`,
+        type: "updated",
+        resourceType: ResourceType.ISSUE,
+        resourceId: anchor.id.toString(),
+        timestamp: webhook.timestamp,
+        data: { parent_issue, sub_issue },
+        source: "github",
+        ...this.envelope(webhook, this.issueSubject(webhook, this.numberOf(anchor))),
+        metadata: { action, webhookId: webhook.id, delivery: webhook.delivery },
+      },
+    ];
+  }
+
+  /**
+   * issue_dependencies: blocked_by_added / removed, blocking_added / removed.
+   * The subject is the blocked issue (the one whose schedule is at risk).
+   */
+  private handleIssueDependenciesEvent(webhook: WebhookEvent): ResourceEvent[] {
+    const { action, blocked_issue, blocking_issue, issue } = webhook.payload;
+    const blocked = blocked_issue ?? issue;
+    if (!blocked || !action) return [];
+    return [
+      {
+        id: `${webhook.id}-issue-dependencies-${blocked.id}-${blocking_issue?.id ?? ""}`,
+        type: "updated",
+        resourceType: ResourceType.RELATIONSHIP,
+        resourceId: blocked.id.toString(),
+        timestamp: webhook.timestamp,
+        data: { blocked_issue: blocked, blocking_issue },
+        source: "github",
+        ...this.envelope(webhook, this.issueSubject(webhook, this.numberOf(blocked))),
+        metadata: { action, webhookId: webhook.id, delivery: webhook.delivery },
       },
     ];
   }
@@ -399,6 +588,16 @@ export class GitHubWebhookHandler {
       default:
         return null;
     }
+  }
+
+  /**
+   * GitHub actions without a lifecycle meaning (labeled, assigned, completed,
+   * submitted, converted, …) are still changes: report them as "updated" so the
+   * stream and the insight layer do not go blind to them. A payload without an
+   * action yields nothing.
+   */
+  private fallbackType(action: string | undefined): ResourceEvent["type"] | null {
+    return action ? "updated" : null;
   }
 
   /**
@@ -441,6 +640,16 @@ export class GitHubWebhookHandler {
         return !!(candidate.issue && candidate.action);
       case "pull_request":
         return !!(candidate.pull_request && candidate.action);
+      case "pull_request_review":
+        return !!(candidate.pull_request && candidate.review && candidate.action);
+      case "check_run":
+        return !!(candidate.check_run && candidate.action);
+      case "check_suite":
+        return !!(candidate.check_suite && candidate.action);
+      case "sub_issues":
+        return !!((candidate.parent_issue || candidate.sub_issue) && candidate.action);
+      case "issue_dependencies":
+        return !!((candidate.blocked_issue || candidate.issue) && candidate.action);
       default:
         return true; // Allow unknown event types for future compatibility
     }

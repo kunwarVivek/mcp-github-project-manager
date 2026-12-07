@@ -106,7 +106,11 @@ interface SubscriptionManagerMock {
 interface EventStoreMock {
   storeEvents: (events: unknown[]) => Promise<void>;
   getEventsFromTimestamp: (timestamp: string, limit?: number) => Promise<unknown[]>;
-  getRecentEvents: (limit?: number) => Promise<unknown[]>;
+  getEventsPage: (query?: { limit?: number; cursor?: string }) => Promise<{
+    events: unknown[];
+    nextCursor?: string;
+  }>;
+  getEventsSince: (lastEventId: string, limit?: number) => Promise<unknown[]>;
   getStats: () => Promise<unknown>;
 }
 
@@ -168,7 +172,8 @@ describe("WebhookServer", () => {
     eventStore = {
       storeEvents: vi.fn(async () => {}),
       getEventsFromTimestamp: vi.fn(async () => []),
-      getRecentEvents: vi.fn(async () => []),
+      getEventsPage: vi.fn(async () => ({ events: [] })),
+      getEventsSince: vi.fn(async () => []),
       getStats: vi.fn(async () => ({})),
     };
     logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -398,7 +403,7 @@ describe("WebhookServer", () => {
       const res = createMockRes();
       await internals(server).handleRequest(eventsReq(path, {}, method), res);
       expect(res.statusCode).toBe(503);
-      expect(eventStore.getRecentEvents).not.toHaveBeenCalled();
+      expect(eventStore.getEventsPage).not.toHaveBeenCalled();
       expect(subscriptionManager.subscribe).not.toHaveBeenCalled();
     });
 
@@ -408,7 +413,7 @@ describe("WebhookServer", () => {
       await internals(server).handleRequest(eventsReq("/events/recent"), res);
       expect(res.statusCode).toBe(401);
       expect(res.headers["WWW-Authenticate"]).toBe('Bearer realm="github-project-manager-events"');
-      expect(eventStore.getRecentEvents).not.toHaveBeenCalled();
+      expect(eventStore.getEventsPage).not.toHaveBeenCalled();
       expect(securityLog.record).toHaveBeenCalledWith(
         expect.objectContaining({ type: "unauthorized_access" })
       );
@@ -432,7 +437,7 @@ describe("WebhookServer", () => {
         res
       );
       expect(res.statusCode).toBe(200);
-      expect(eventStore.getRecentEvents).toHaveBeenCalledWith(3);
+      expect(eventStore.getEventsPage).toHaveBeenCalledWith(expect.objectContaining({ limit: 3 }));
     });
 
     it("leaves /health open without a token", async () => {

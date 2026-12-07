@@ -12,7 +12,8 @@ import {
   WEBHOOK_TIMEOUT_MS,
   WEBHOOK_TRUSTED_PROXIES,
 } from "../../env";
-import type { EventStore } from "../events/EventStore";
+import { toCloudEvent } from "../events/EventEnvelope";
+import { type EventStore, InvalidEventCursorError } from "../events/EventStore";
 import type {
   EventSubscription,
   EventSubscriptionManager,
@@ -492,9 +493,9 @@ export class WebhookServer {
     // Send missed events if lastEventId is provided
     if (lastEventId) {
       try {
-        const missedEvents = await this.eventStore.getEventsFromTimestamp(lastEventId, 100);
+        const missedEvents = await this.eventStore.getEventsSince(lastEventId, 100);
         for (const event of missedEvents) {
-          this.sendSSEEvent(res, "event", event);
+          this.sendResourceEvent(res, event);
         }
       } catch (error) {
         this.logger.error("Error sending missed events:", error);
@@ -583,7 +584,7 @@ export class WebhookServer {
 
     try {
       const events = await this.eventStore.getEventsFromTimestamp(timestamp, 1000);
-      this.sendJSONResponse(res, 200, { events });
+      this.sendJSONResponse(res, 200, { events: events.map(toCloudEvent) });
     } catch (error) {
       this.logger.error("Error replaying events:", error);
       this.sendErrorResponse(res, 500, "Error replaying events");
@@ -598,12 +599,26 @@ export class WebhookServer {
     res: http.ServerResponse,
     query: URLSearchParams
   ): Promise<void> {
-    const limit = parseInt(query.get("limit") ?? "", 10) || 100;
+    const limit = parseInt(query.get("limit") ?? "", 10) || undefined;
 
     try {
-      const events = await this.eventStore.getRecentEvents(limit);
-      this.sendJSONResponse(res, 200, { events });
+      const page = await this.eventStore.getEventsPage({
+        limit,
+        cursor: query.get("cursor") ?? undefined,
+        resourceType: query.get("resourceType") ?? undefined,
+        resourceId: query.get("resourceId") ?? undefined,
+        eventType: query.get("eventType") ?? undefined,
+        kind: query.get("kind") ?? undefined,
+      });
+      this.sendJSONResponse(res, 200, {
+        events: page.events.map(toCloudEvent),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      });
     } catch (error) {
+      if (error instanceof InvalidEventCursorError) {
+        this.sendErrorResponse(res, 400, error.message);
+        return;
+      }
       this.logger.error("Error getting recent events:", error);
       this.sendErrorResponse(res, 500, "Error getting recent events");
     }
@@ -710,10 +725,15 @@ export class WebhookServer {
       // Find SSE connections for this subscription
       for (const connection of this.sseConnections.values()) {
         if (connection.clientId === subscription.clientId) {
-          this.sendSSEEvent(connection.response, "event", event);
+          this.sendResourceEvent(connection.response, event);
         }
       }
     }
+  }
+
+  /** Send a stored event as a CloudEvents 1.0 JSON frame on the SSE stream. */
+  private sendResourceEvent(res: http.ServerResponse, event: ResourceEvent): void {
+    this.sendSSEEvent(res, "event", toCloudEvent(event));
   }
 
   /**
