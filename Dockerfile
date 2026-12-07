@@ -29,8 +29,14 @@ COPY scripts/seed ./scripts/seed/
 
 # Same pinned uid as the runtime image. .seed holds run artifacts and is
 # meant to be bind-mounted; the host directory must be writable by uid 10001.
+# The server the seed spawns writes its cache and audit log like the runtime
+# image does, so it gets the same writable directories.
 RUN groupadd -r -g 10001 seeduser && useradd -r -u 10001 -g seeduser -m -d /home/seed seeduser \
-    && mkdir /app/.seed && chown seeduser:seeduser /app/.seed
+    && mkdir /app/.seed /app/cache /app/audit \
+    && chown seeduser:seeduser /app/.seed /app/cache /app/audit
+ENV CACHE_DIRECTORY=/app/cache
+# hadolint ignore=DL3064
+ENV AUDIT_LOG_PATH=/app/audit/mutations.jsonl
 
 ENV NODE_ENV=production
 ENV NODE_OPTIONS="--no-warnings"
@@ -66,6 +72,7 @@ VOLUME /data
 RUN mkdir /app/cache /app/audit \
     && chown mcpuser:mcpuser /app/cache /app/audit \
     && chmod 0700 /app/cache /app/audit
+ENV CACHE_DIRECTORY=/app/cache
 # A file path, not a secret.
 # hadolint ignore=DL3064
 ENV AUDIT_LOG_PATH=/app/audit/mutations.jsonl
