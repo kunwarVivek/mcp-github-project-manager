@@ -439,7 +439,7 @@ export const journey = defineJourney({
             (error: unknown) => (error instanceof Error ? error.message : String(error))
           );
         j.expect(
-          unconfigured !== undefined && unconfigured.includes("INSIGHT_PROJECT_ID"),
+          unconfigured?.includes("INSIGHT_PROJECT_ID") === true,
           `an unconfigured digest must name INSIGHT_PROJECT_ID, got: ${String(unconfigured).slice(0, 200)}`
         );
 
