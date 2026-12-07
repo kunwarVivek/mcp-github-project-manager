@@ -448,7 +448,10 @@ export class EventStore {
         }
       }
     } catch (error) {
-      this.logger.error("Failed to cleanup disk files:", error);
+      // No events directory means nothing was ever persisted: nothing to clean.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.logger.error("Failed to cleanup disk files:", error);
+      }
     }
 
     return deletedFiles;

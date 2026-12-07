@@ -51,9 +51,99 @@ export class GitHubErrorHandler {
   }
 
   /**
+   * Classify a GraphQL response error (Octokit `GraphqlResponseError`): it has no
+   * HTTP status, only an `errors` array whose entries carry a `type`.
+   * Returns undefined when the error is not of that shape.
+   */
+  private handleGraphqlError(error: unknown, context?: string): GitHubApiError | undefined {
+    if (!(error instanceof Error)) return undefined;
+    if ("status" in error && typeof error.status === "number") return undefined;
+    if (!("errors" in error) || !Array.isArray(error.errors) || error.errors.length === 0) {
+      return undefined;
+    }
+    const raw: unknown[] = error.errors;
+    const entries = raw.filter(
+      (e): e is { type?: string; message?: string; path?: unknown[] } =>
+        typeof e === "object" && e !== null
+    );
+    if (entries.length === 0 || !entries.some((e) => typeof e.type === "string")) {
+      return undefined;
+    }
+
+    const contextMessage = context ? ` while ${context}` : "";
+    const types = new Set(entries.map((e) => e.type).filter((t): t is string => !!t));
+    const cap = 10;
+    const details = {
+      graphqlErrors: entries.slice(0, cap).map((e) => ({
+        type: e.type,
+        message: e.message,
+        path: e.path,
+      })),
+      totalErrors: entries.length,
+    };
+
+    if (types.has("INSUFFICIENT_SCOPES")) {
+      const scopes = new Set<string>();
+      for (const e of entries) {
+        if (e.type !== "INSUFFICIENT_SCOPES" || !e.message) continue;
+        for (const m of e.message.matchAll(/requires one of the following scopes: \[([^\]]*)\]/g)) {
+          for (const s of (m[1] ?? "").split(",")) {
+            const scope = s.trim().replace(/^'|'$/g, "");
+            if (scope) scopes.add(scope);
+          }
+        }
+      }
+      const required = scopes.size > 0 ? [...scopes].join(", ") : "read:project";
+      return new GitHubApiError(
+        `Permission denied${contextMessage}: the token lacks a required scope (one of: ${required}). Grant it with a classic PAT scope, \`gh auth refresh -s project\`, or the fine-grained "Projects" permission.`,
+        undefined,
+        "INSUFFICIENT_SCOPES",
+        MCPErrorCode.UNAUTHORIZED,
+        { ...details, requiredScopes: [...scopes] }
+      );
+    }
+    if (types.has("NOT_FOUND")) {
+      return new GitHubApiError(
+        `Resource not found${contextMessage}: ${entries.find((e) => e.type === "NOT_FOUND")?.message ?? error.message}`,
+        undefined,
+        "NOT_FOUND",
+        MCPErrorCode.RESOURCE_NOT_FOUND,
+        details
+      );
+    }
+    if (types.has("FORBIDDEN")) {
+      return new GitHubApiError(
+        `Permission denied${contextMessage}: ${entries.find((e) => e.type === "FORBIDDEN")?.message ?? error.message}`,
+        undefined,
+        "FORBIDDEN",
+        MCPErrorCode.UNAUTHORIZED,
+        details
+      );
+    }
+    if (types.has("RATE_LIMITED") || types.has("RATE_LIMIT")) {
+      return new RateLimitError(
+        `GitHub API rate limit exceeded${contextMessage}.`,
+        undefined,
+        details
+      );
+    }
+    const first = entries[0]?.message ?? error.message;
+    const more = entries.length > 1 ? ` (+${entries.length - 1} more errors)` : "";
+    return new GitHubApiError(
+      `GitHub GraphQL error${contextMessage}: ${first}${more}`,
+      undefined,
+      [...types][0] ?? "API_ERROR",
+      MCPErrorCode.INTERNAL_ERROR,
+      details
+    );
+  }
+
+  /**
    * Handle GitHub API errors by converting them to structured error types
    */
   handleError(error: unknown, context?: string): Error {
+    const graphql = this.handleGraphqlError(error, context);
+    if (graphql) return graphql;
     if (this.isGitHubError(error)) {
       const status = error.status || error.response?.status;
       const message =

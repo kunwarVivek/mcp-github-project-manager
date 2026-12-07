@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { GitHubApiError } from "../../../../domain/errors";
+import { MCPErrorCode } from "../../../../domain/mcp-types";
+import { GitHubErrorHandler } from "../../../../infrastructure/github/GitHubErrorHandler";
+import { ToolValidator } from "../../../../infrastructure/tools/ToolValidator";
+
+/** Mimics Octokit's GraphqlResponseError: no HTTP status, an `errors` array. */
+class FakeGraphqlResponseError extends Error {
+  readonly response: unknown = { data: null };
+  constructor(readonly errors: Array<Record<string, unknown>>) {
+    super(
+      `Request failed due to following response errors:\n${errors.map((e) => ` - ${e.message}`).join("\n")}`
+    );
+  }
+}
+
+const fields = [
+  "id",
+  "number",
+  "title",
+  "shortDescription",
+  "public",
+  "closed",
+  "createdAt",
+  "updatedAt",
+  "url",
+  "readme",
+  "owner",
+  "items",
+];
+
+function scopeErrors() {
+  return fields.map((f) => ({
+    type: "INSUFFICIENT_SCOPES",
+    path: ["viewer", "projectsV2", "nodes", f],
+    message: `Your token has not been granted the required scopes to execute this query. The '${f}' field requires one of the following scopes: ['read:project', 'project'], but your token has only been granted the: ['repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.`,
+  }));
+}
+
+describe("GitHubErrorHandler GraphQL errors", () => {
+  const handler = new GitHubErrorHandler();
+
+  it("collapses repeated INSUFFICIENT_SCOPES errors into one short permission message", () => {
+    const result = handler.handleError(
+      new FakeGraphqlResponseError(scopeErrors()),
+      "listing projects"
+    );
+    expect(result).toBeInstanceOf(GitHubApiError);
+    const err = result as GitHubApiError;
+    expect(err.message).not.toContain("undefined");
+    expect(err.message.length).toBeLessThan(400);
+    expect(err.message.match(/read:project/g)).toHaveLength(1);
+    expect(err.mcpErrorCode).toBe(MCPErrorCode.UNAUTHORIZED);
+    expect(err.details?.totalErrors).toBe(12);
+  });
+
+  it("reaches the tool response with the permission code and the short message", () => {
+    const err = handler.handleError(new FakeGraphqlResponseError(scopeErrors()));
+    const mapped = ToolValidator.classifyError(err, "manage_project");
+    expect(mapped.code).toBe(MCPErrorCode.GITHUB_UNAUTHORIZED);
+    expect(mapped.message).not.toContain("undefined");
+    expect(mapped.message.length).toBeLessThan(400);
+  });
+
+  it("classifies a GraphQL NOT_FOUND error", () => {
+    const err = handler.handleError(
+      new FakeGraphqlResponseError([
+        { type: "NOT_FOUND", message: "Could not resolve to a Repository" },
+      ])
+    ) as GitHubApiError;
+    expect(err.mcpErrorCode).toBe(MCPErrorCode.RESOURCE_NOT_FOUND);
+    expect(err.message).not.toContain("undefined");
+  });
+
+  it("keeps REST messages unchanged", () => {
+    const rest = Object.assign(new Error("Not Found"), { status: 404 });
+    expect(handler.handleError(rest).message).toBe("Resource not found: Not Found");
+    const server = Object.assign(new Error("boom"), { status: 500 });
+    expect(handler.handleError(server).message).toBe("GitHub API error (500): boom");
+  });
+});

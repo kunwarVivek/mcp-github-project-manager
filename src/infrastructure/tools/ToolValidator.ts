@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { GitHubApiError } from "../../domain/errors";
 import {
   createErrorResponse,
   MCPErrorCode,
@@ -280,6 +281,12 @@ export const ToolValidator = {
                 data,
               };
       }
+    }
+
+    // A status-less GitHubApiError (e.g. a classified GraphQL error) already
+    // carries the code and a curated message.
+    if (error instanceof GitHubApiError) {
+      return { code: error.mcpErrorCode, message: error.message, data };
     }
 
     if (error instanceof Error) {
