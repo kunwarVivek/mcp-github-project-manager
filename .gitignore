@@ -16,7 +16,16 @@ dist/
 # IDE and editor files
 .idea/
 .vscode/
-.claude/
+.claude/*
+# Shared Claude Code setup is tracked: project settings (hooks), hook scripts,
+# and project skills. settings.local.json, caches and other skills stay local.
+!.claude/settings.json
+!.claude/hooks/
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/gitnexus-*/
+!.claude/skills/tool-surface-change/
+!.claude/skills/release/
 *.swp
 *.swo
 

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@4"]
+    },
+    "project-manager-dev": {
+      "command": "node",
+      "args": ["build/bin.js"],
+      "env": {
+        "GITHUB_OWNER": "${DOGFOOD_GITHUB_OWNER}",
+        "GITHUB_REPO": "${DOGFOOD_GITHUB_REPO}",
+        "SSE_ENABLED": "false"
+      }
+    }
+  }
+}
