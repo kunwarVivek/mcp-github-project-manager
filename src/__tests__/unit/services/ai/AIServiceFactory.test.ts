@@ -96,6 +96,8 @@ describe("AIServiceFactory", () => {
         "google-vertex",
         "perplexity",
         "openai-compatible",
+        "claude-cli",
+        "codex-cli",
       ]);
     });
   });

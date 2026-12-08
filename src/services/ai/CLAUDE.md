@@ -34,6 +34,11 @@ and the key-stripping code.
   `finish`) to `getTraceContext()?.usage`. No active trace context → nothing is
   counted. Only server spend is metered; agent-side spend arrives through
   `record_usage`. The debit itself is in `ToolDispatcher` (once per tool call).
+- CLI providers (`claude-cli`, `codex-cli`; `CliLanguageModel.ts`, `CliBackends.ts`):
+  opt-in via `AI_<ROLE>_PROVIDER` only, never in the fallback chain or inferred
+  from a model name; no key and no model needed. Prompts go on stdin; a
+  `CliProviderError` with `retryable: false` is not retried by the resilience
+  policy. `CliProbe.ts` backs `system doctor` (no model call).
 - Prompts: `prompts/PromptRegistry.ts` (ADR-011). One module per domain,
   `{{var}}` templates, registered at a version into `defaultPromptRegistry`;
   services call `defaultPromptRegistry.render(id, vars)`. Re-registering an

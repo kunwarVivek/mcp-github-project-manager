@@ -21,6 +21,7 @@ import {
   WEBHOOK_ALLOW_UNSIGNED,
   WEBHOOK_SECRET,
 } from "../../env";
+import { probeAllClis, rolesSelecting } from "../../services/ai/CliProbe";
 import {
   type DoctorConfig,
   type DoctorScopeInspection,
@@ -103,6 +104,11 @@ export function createDoctorService(
     health: () => health.check(),
     config: doctorConfigFromEnv,
     storage: probeStorage,
+    aiClis: async () =>
+      (await probeAllClis()).map((cli) => ({
+        ...cli,
+        selectedRoles: rolesSelecting(cli.provider),
+      })),
     ...(factory
       ? {
           scopes: () => inspectScopes(factory),

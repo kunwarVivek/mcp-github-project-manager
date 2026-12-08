@@ -160,7 +160,7 @@ Full parameter reference: [docs/TOOLS.md](docs/TOOLS.md).
 
 **Deterministic GitHub surface** — projects, issues, pull requests, milestones, sprints, labels, branches, releases, workflows, project automations, events, status updates, and analytics, all with plain `action` routing and no model in the loop.
 
-The AI tools are optional. Without a provider key, everything else works unchanged.
+The AI tools are optional. Without a provider key, everything else works unchanged. To use your own Claude Code or Codex subscription instead of an API key, set `AI_MAIN_PROVIDER=claude-cli` (or `codex-cli`); see [CONFIGURATION](docs/CONFIGURATION.md#subscription-ai-through-a-local-cli-claude-cli-codex-cli).
 
 ### The agent loop, end to end
 

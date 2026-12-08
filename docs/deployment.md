@@ -91,6 +91,13 @@ the container (`docker run ... mcp-github-project-manager auth status`).
 - *Vertex AI Gemini:* set `GOOGLE_VERTEX_PROJECT`; credentials come from Google
   ADC — workload identity / the metadata server on GCP, or a mounted service
   account key referenced by `GOOGLE_APPLICATION_CREDENTIALS`.
+- *Subscription AI (`claude-cli` / `codex-cli`):* the image does not include
+  either CLI. Install it in your own image so `claude` / `codex` is on `PATH`
+  (or point `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` at it), and pass
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) as a secret, e.g. a
+  mounted `/run/secrets/CLAUDE_CODE_OAUTH_TOKEN` under `SECRETS_DIR`. For Codex,
+  mount a signed-in `CODEX_HOME`. `system doctor` reports whether each CLI is
+  found and logged in.
 - *`/events/*`:* publishing port `3001` now also needs `EVENTS_AUTH_TOKEN` or
   `OAUTH_*` (see Security below).
 

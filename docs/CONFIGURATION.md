@@ -162,7 +162,7 @@ A GitHub personal access token with the following scopes:
 
 ### AI Provider Configuration
 
-At least one AI API key is required for AI-powered features (PRD generation, task analysis, etc.).
+At least one AI API key (or a signed-in local CLI, see [Subscription AI](#subscription-ai-through-a-local-cli-claude-cli-codex-cli)) is required for AI-powered features (PRD generation, task analysis, etc.).
 
 | Variable | Provider | Purpose |
 |----------|----------|---------|
@@ -203,7 +203,7 @@ The pattern is `AI_<ROLE>_<SETTING>`, where `<ROLE>` is one of `MAIN`,
 
 | Variable | Description |
 |----------|-------------|
-| `AI_MAIN_PROVIDER` / `AI_RESEARCH_PROVIDER` / `AI_FALLBACK_PROVIDER` / `AI_PRD_PROVIDER` | Provider for this role: `anthropic`, `openai`, `google`, `google-vertex` (see [Gemini via Vertex AI](#gemini-via-vertex-ai-google-adc)), `perplexity`, or `openai-compatible` |
+| `AI_MAIN_PROVIDER` / `AI_RESEARCH_PROVIDER` / `AI_FALLBACK_PROVIDER` / `AI_PRD_PROVIDER` | Provider for this role: `anthropic`, `openai`, `google`, `google-vertex` (see [Gemini via Vertex AI](#gemini-via-vertex-ai-google-adc)), `perplexity`, `openai-compatible`, or a local CLI (`claude-cli`, `codex-cli`: see [Subscription AI](#subscription-ai-through-a-local-cli-claude-cli-codex-cli)) |
 | `AI_MAIN_API_KEY` / `AI_RESEARCH_API_KEY` / `AI_FALLBACK_API_KEY` / `AI_PRD_API_KEY` | API key for this role, overrides the global `*_API_KEY` |
 | `AI_MAIN_BASE_URL` / `AI_RESEARCH_BASE_URL` / `AI_FALLBACK_BASE_URL` / `AI_PRD_BASE_URL` | Custom endpoint for this role (required for `openai-compatible`) |
 | `AI_MAIN_MODEL` / `AI_RESEARCH_MODEL` / `AI_FALLBACK_MODEL` / `AI_PRD_MODEL` | Model name for this role |
@@ -254,6 +254,55 @@ AI_FALLBACK_MODEL=llama3.1
 ANTHROPIC_API_KEY=sk-ant-your-anthropic-key
 AI_MAIN_MODEL=claude-opus-5
 ```
+
+### Subscription AI through a local CLI (`claude-cli`, `codex-cli`)
+
+Run a role's AI calls through the Claude Code or Codex command-line tool you
+are already signed in to, with **no API key**. This is explicit opt-in: a CLI is
+never auto-detected, and no key or model is required for such a role.
+
+```env
+AI_MAIN_PROVIDER=claude-cli        # or codex-cli
+# AI_MAIN_MODEL=sonnet             # optional; the CLI's own default otherwise
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AI_<ROLE>_PROVIDER` | _(none)_ | `claude-cli` spawns `claude -p`; `codex-cli` spawns `codex exec --json` |
+| `AI_<ROLE>_MODEL` | CLI default | Passed to the CLI as `--model` / `-m` |
+| `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | `claude` / `codex` | Binary to run when it is not on `PATH` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | _(none)_ | Long-lived subscription token (`claude setup-token`) forwarded to the `claude` child, for headless hosts and containers. Read through the secret chain; never logged or stored |
+| `AI_CLI_TIMEOUT_MS` | `180000` | Wall-clock limit for one CLI process |
+| `AI_CLI_MAX_CONCURRENCY` | `2` | Maximum CLI processes running at once |
+
+How it behaves:
+
+- Every call is one tool-less generation: `claude` runs with `--tools ""`, an
+  empty `--strict-mcp-config` and `--no-session-persistence`; `codex` runs with
+  a read-only sandbox, `--ephemeral`, `--ignore-user-config` and `--ignore-rules`.
+  Prompts travel on stdin, never in argv or logs.
+- Structured (object) answers: the schema goes to `--json-schema` (Claude) or
+  `--output-schema` (Codex, when the schema is OpenAI-strict; otherwise it is
+  put in the prompt). A reply that is not valid JSON for the schema is repaired
+  with one retry.
+- Usage is metered from the token counts the CLI reports (Claude's cache reads
+  and writes count as input). Claude's reported cost is attached to the model
+  result as `providerMetadata["claude-cli"].costUsd`.
+- When a role selects a CLI, the AI resilience timeout is raised to
+  `AI_CLI_TIMEOUT_MS` plus 10 s (read at startup). A missing binary, a logged-out
+  CLI, an exhausted quota and a timeout are not retried.
+- Failures are typed: `AI_UNAVAILABLE` (not installed, not logged in) or
+  `AI_CALL_FAILED` (quota, timeout, crash), each with a fix hint such as
+  `claude /login`, `claude setup-token` or `codex login`.
+- `system doctor` lists each CLI found on `PATH` with its version and login
+  state, and flags one that is installed but not selected.
+- Claude Code authenticates with `ANTHROPIC_API_KEY` when it is set in the
+  environment, in preference to the subscription; unset it for the server
+  process if the subscription is what you want to use.
+
+Docker: the image does not bundle either CLI. To use one in a container, install
+it in your own image so it is on `PATH` and pass `CLAUDE_CODE_OAUTH_TOKEN` as a
+secret (see [deployment](deployment.md)).
 
 ### Gemini via Vertex AI (Google ADC)
 

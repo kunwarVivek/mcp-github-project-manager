@@ -22,7 +22,7 @@ describe("resolveProvider", () => {
     expect(resolveProvider("typo-cluade-opus")).toBeUndefined();
   });
 
-  it("exposes the six supported providers", () => {
+  it("exposes the supported providers", () => {
     expect([...SUPPORTED_PROVIDERS]).toEqual([
       "anthropic",
       "openai",
@@ -30,6 +30,8 @@ describe("resolveProvider", () => {
       "google-vertex",
       "perplexity",
       "openai-compatible",
+      "claude-cli",
+      "codex-cli",
     ]);
   });
 

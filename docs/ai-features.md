@@ -255,6 +255,14 @@ AUTO_EFFORT_ESTIMATION=true
 2. Create an API key
 3. Set `GOOGLE_API_KEY` in your environment
 
+#### Your Claude or Codex subscription (no API key)
+1. Sign the CLI in once: `claude /login` (or `claude setup-token` for a token), or `codex login`
+2. Set `AI_MAIN_PROVIDER=claude-cli` (or `codex-cli`) — nothing else is required
+3. Run `system doctor` to confirm the CLI is found and logged in
+
+Selection is always explicit; see [Subscription AI](CONFIGURATION.md#subscription-ai-through-a-local-cli-claude-cli-codex-cli)
+for the flags the server runs the CLI with, limits and error handling.
+
 #### Perplexity (For Research)
 1. Sign up at [Perplexity API](https://www.perplexity.ai/settings/api)
 2. Create an API key

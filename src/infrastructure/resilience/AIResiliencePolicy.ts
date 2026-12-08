@@ -15,6 +15,7 @@ import {
   ExponentialBackoff,
   fallback,
   handleAll,
+  handleWhen,
   retry,
   TaskCancelledError,
   TimeoutStrategy,
@@ -127,10 +128,15 @@ export class AIResiliencePolicy {
     this.timeoutPolicy = timeout(this.config.timeoutMs, TimeoutStrategy.Cooperative);
 
     // Create retry policy with exponential backoff
-    this.retryPolicy = retry(handleAll, {
-      maxAttempts: this.config.maxRetries,
-      backoff: new ExponentialBackoff(),
-    });
+    // An error that declares `retryable: false` (a CLI provider that is missing,
+    // logged out, out of quota or timed out) cannot succeed on a repeat.
+    this.retryPolicy = retry(
+      handleWhen((error) => (error as { retryable?: unknown }).retryable !== false),
+      {
+        maxAttempts: this.config.maxRetries,
+        backoff: new ExponentialBackoff(),
+      }
+    );
 
     process.stderr.write(
       `[AIResiliencePolicy] Initialized with: maxRetries=${this.config.maxRetries}, ` +

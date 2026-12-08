@@ -113,11 +113,28 @@ export interface DoctorStorageProbe {
   error?: string;
 }
 
+/** One local AI CLI (`claude`, `codex`) as probed on PATH, without a model call. */
+export interface DoctorAiCliStatus {
+  /** Provider id used in `AI_<ROLE>_PROVIDER`, e.g. `claude-cli`. */
+  provider: string;
+  binary: string;
+  installed: boolean;
+  version?: string;
+  /** Undefined when the CLI cannot tell. */
+  loggedIn?: boolean;
+  /** Roles whose `AI_<ROLE>_PROVIDER` selects this CLI. */
+  selectedRoles: readonly string[];
+  /** Shell command that signs the CLI in. */
+  loginCommand: string;
+}
+
 export interface DoctorDeps {
   health(): Promise<DoctorHealthSnapshot>;
   config(): DoctorConfig;
   /** Directories the server writes (cache, audit log); absent when not probed. */
   storage?(): Promise<DoctorStorageProbe[]>;
+  /** Local AI CLIs on PATH with version and login state; absent when not probed. */
+  aiClis?(): Promise<readonly DoctorAiCliStatus[]>;
   /** Absent for credential tiers without scopes (GitHub App). */
   scopes?(): Promise<DoctorScopeInspection>;
   /** Names of the project's custom fields; absent when no project can be inspected. */
@@ -170,7 +187,7 @@ export class DoctorService {
     await this.checkRegistry(findings, probed);
     this.checkEvents(config, findings);
     await this.checkStorage(findings);
-    this.checkAi(health, findings);
+    await this.checkAi(health, findings);
     this.checkPolicy(config, findings);
 
     for (const area of Object.keys(checks) as DoctorArea[]) {
@@ -408,7 +425,7 @@ export class DoctorService {
     }
   }
 
-  private checkAi(health: DoctorHealthSnapshot, findings: DoctorFinding[]): void {
+  private async checkAi(health: DoctorHealthSnapshot, findings: DoctorFinding[]): Promise<void> {
     const ai = health.services.ai;
     if (!ai.available) {
       findings.push({
@@ -435,6 +452,76 @@ export class DoctorService {
           nextAction: projectCall("system", { action: "health_check" }, "read"),
         },
       });
+    }
+    await this.checkAiClis(findings);
+  }
+
+  /** Each local AI CLI found on PATH, whether it is signed in, and whether any role uses it. */
+  private async checkAiClis(findings: DoctorFinding[]): Promise<void> {
+    if (!this.deps.aiClis) return;
+    let clis: readonly DoctorAiCliStatus[];
+    try {
+      clis = await this.deps.aiClis();
+    } catch (error) {
+      findings.push({
+        id: "ai.cli-probe-failed",
+        severity: "info",
+        area: "ai",
+        message: `The local AI CLI probe failed: ${errorText(error)}`,
+      });
+      return;
+    }
+    for (const cli of clis) {
+      const selected = cli.selectedRoles.length > 0;
+      const roles = cli.selectedRoles.map((role) => `AI_${role.toUpperCase()}_PROVIDER`).join(", ");
+      if (!cli.installed) {
+        if (!selected) continue;
+        findings.push({
+          id: `ai.cli.${cli.provider}.missing`,
+          severity: "warning",
+          area: "ai",
+          message: `${roles} selects ${cli.provider} but "${cli.binary}" was not found on PATH: those roles' AI calls will fail.`,
+          fix: {
+            reason: `Install the CLI so it is on PATH, or point ${cli.provider === "claude-cli" ? "CLAUDE_CLI_PATH" : "CODEX_CLI_PATH"} at it.`,
+            env: { name: cli.provider === "claude-cli" ? "CLAUDE_CLI_PATH" : "CODEX_CLI_PATH" },
+          },
+        });
+        continue;
+      }
+      const version = cli.version ? ` ${cli.version}` : "";
+      const login =
+        cli.loggedIn === true
+          ? "logged in"
+          : cli.loggedIn === false
+            ? "NOT logged in"
+            : "login state unknown";
+      if (cli.loggedIn === false) {
+        findings.push({
+          id: `ai.cli.${cli.provider}.not-logged-in`,
+          severity: selected ? "warning" : "info",
+          area: "ai",
+          message: `${cli.provider} (${cli.binary}${version}) is installed but not logged in${selected ? `; ${roles} selects it, so those roles' AI calls will fail` : ""}.`,
+          fix: { reason: "Sign the CLI in with your subscription.", command: cli.loginCommand },
+        });
+      } else if (!selected) {
+        findings.push({
+          id: `ai.cli.${cli.provider}.not-selected`,
+          severity: "info",
+          area: "ai",
+          message: `${cli.provider} (${cli.binary}${version}) is installed, ${login}, but not selected: AI calls cannot use your subscription until a role opts in.`,
+          fix: {
+            reason: "Opt a role in to run its AI calls through this CLI (no API key needed).",
+            env: { name: "AI_MAIN_PROVIDER", value: cli.provider },
+          },
+        });
+      } else {
+        findings.push({
+          id: `ai.cli.${cli.provider}.ready`,
+          severity: "info",
+          area: "ai",
+          message: `${cli.provider} (${cli.binary}${version}) is installed, ${login} and selected by ${roles}.`,
+        });
+      }
     }
   }
 

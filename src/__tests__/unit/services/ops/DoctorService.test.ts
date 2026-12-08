@@ -41,6 +41,18 @@ const config: DoctorConfig = {
   rateLimitFloor: 100,
 };
 
+function cli(provider: string) {
+  return {
+    provider,
+    binary: provider === "claude-cli" ? "claude" : "codex",
+    installed: true,
+    version: "1.0.0",
+    loggedIn: true as boolean | undefined,
+    selectedRoles: [] as string[],
+    loginCommand: provider === "claude-cli" ? "claude /login" : "codex login",
+  };
+}
+
 function doctor(overrides: Partial<DoctorDeps> & { cfg?: Partial<DoctorConfig> } = {}) {
   const { cfg, ...deps } = overrides;
   return new DoctorService({
@@ -279,6 +291,26 @@ describe("DoctorService findings always say how to resolve them", () => {
       },
     ],
     ["policy", { cfg: { auditEnabled: false, readOnly: true, denyActions: ["x.y"] } }],
+    [
+      "ai cli probe failure",
+      {
+        aiClis: async () => {
+          throw new Error("spawn exploded");
+        },
+      },
+    ],
+    [
+      "ai clis: missing but selected, logged out and selected, unselected",
+      {
+        aiClis: async () => [
+          { ...cli("claude-cli"), installed: false, selectedRoles: ["main"] },
+          { ...cli("codex-cli"), loggedIn: false, selectedRoles: ["prd"] },
+          { ...cli("claude-cli"), loggedIn: true, selectedRoles: [] },
+          { ...cli("codex-cli"), loggedIn: true, selectedRoles: ["main"] },
+          { ...cli("codex-cli"), loggedIn: false, selectedRoles: [] },
+        ],
+      },
+    ],
   ];
 
   async function allFindings() {

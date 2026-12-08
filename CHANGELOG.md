@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Subscription AI through your local CLI.** `AI_<ROLE>_PROVIDER=claude-cli` runs a role's AI calls through `claude -p`, and `codex-cli` through `codex exec --json`, on your own Claude or Codex subscription: no API key and no model required. Explicit opt-in only (never auto-detected). Structured answers are validated with one repair retry; usage is metered from what the CLI reports; a missing, logged-out or out-of-quota CLI fails with a typed `AI_UNAVAILABLE` / `AI_CALL_FAILED` and a fix hint (`claude /login`, `claude setup-token`, `codex login`). New settings: `CLAUDE_CLI_PATH`, `CODEX_CLI_PATH`, `AI_CLI_TIMEOUT_MS`, `AI_CLI_MAX_CONCURRENCY`; `CLAUDE_CODE_OAUTH_TOKEN` is forwarded to the CLI for headless hosts. See [CONFIGURATION](docs/CONFIGURATION.md#subscription-ai-through-a-local-cli-claude-cli-codex-cli).
+- `system doctor` lists each local AI CLI on `PATH` with its version and login state, and flags one that is installed but not selected.
+
 ## [6.0.0] - 2026-12-08
 
 Everything since 5.1.1. Upgrading from 5.x: read the [6.0 migration guide](docs/MIGRATION-6.0.md). The server now exposes 21 tools and 195 actions (5.x: 21 / 175).

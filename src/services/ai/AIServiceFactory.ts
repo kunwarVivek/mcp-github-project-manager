@@ -18,6 +18,15 @@ import {
   AIResiliencePolicy,
   type DegradedResult,
 } from "../../infrastructure/resilience/AIResiliencePolicy";
+import { cliBackend } from "./CliBackends";
+import {
+  CLI_PROVIDERS,
+  CliLanguageModel,
+  type CliProviderId,
+  cliTimeoutMs,
+  isCliProvider,
+} from "./CliLanguageModel";
+import { probeCli } from "./CliProbe";
 import type { SamplingRequestFn } from "./SamplingLanguageModel";
 import { SamplingLanguageModel } from "./SamplingLanguageModel";
 
@@ -109,7 +118,8 @@ export type AIProvider =
   | "google"
   | "google-vertex"
   | "perplexity"
-  | "openai-compatible";
+  | "openai-compatible"
+  | CliProviderId;
 
 /** The four model roles the server configures independently. */
 export type AIModelRole = "main" | "research" | "fallback" | "prd";
@@ -121,6 +131,7 @@ export const SUPPORTED_PROVIDERS: readonly AIProvider[] = [
   "google-vertex",
   "perplexity",
   "openai-compatible",
+  ...CLI_PROVIDERS,
 ] as const;
 
 /**
@@ -137,10 +148,17 @@ const PROVIDER_API_KEYS: Record<AIProvider, () => string> = {
   // No single global key for generic OpenAI-compatible endpoints — always
   // resolved per-role (AI_<ROLE>_API_KEY); this entry is never invoked.
   "openai-compatible": () => "",
+  // CLI providers authenticate through the CLI's own login — never invoked
+  // (see usesApiKey).
+  "claude-cli": () => "",
+  "codex-cli": () => "",
 };
 
 /** Global key variable per provider, for the "missing" report. */
-const PROVIDER_KEY_NAMES: Record<Exclude<AIProvider, "openai-compatible">, string> = {
+const PROVIDER_KEY_NAMES: Record<
+  Exclude<AIProvider, "openai-compatible" | CliProviderId>,
+  string
+> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
   google: "GOOGLE_API_KEY",
@@ -150,12 +168,12 @@ const PROVIDER_KEY_NAMES: Record<Exclude<AIProvider, "openai-compatible">, strin
 
 /** Providers that authenticate with a key (not ADC, not per-role-only). */
 const usesApiKey = (provider: AIProvider): boolean =>
-  provider !== "openai-compatible" && provider !== "google-vertex";
+  provider !== "openai-compatible" && provider !== "google-vertex" && !isCliProvider(provider);
 
 /** Whether a provider is configured globally (key set, or Vertex project set). */
 const isGloballyConfigured = (provider: AIProvider): boolean => {
   if (provider === "google-vertex") return getGoogleVertexProject() !== "";
-  if (provider === "openai-compatible") return false;
+  if (provider === "openai-compatible" || isCliProvider(provider)) return false;
   return PROVIDER_API_KEYS[provider]() !== "";
 };
 
@@ -306,6 +324,12 @@ export class AIServiceFactory {
     role: AIModelRole
   ): { config: AIModelConfig } | { reason: string; configured: boolean } {
     const modelString = getOptionalConfigValue(ROLE_MODEL_ENV[role], "");
+    // CLI providers are chosen only by an explicit AI_<ROLE>_PROVIDER and need
+    // no model (the CLI's default applies) and no key (the CLI's own login).
+    const explicit = PER_ROLE_CONFIG[role].provider().trim().toLowerCase();
+    if (isCliProvider(explicit)) {
+      return { config: { provider: explicit, model: modelString, apiKey: "" } };
+    }
     if (!modelString) {
       return { reason: `no model configured (set ${ROLE_MODEL_ENV[role]})`, configured: false };
     }
@@ -397,6 +421,10 @@ export class AIServiceFactory {
         })(config.model);
       case "perplexity":
         return createPerplexity(options)(config.model);
+      case "claude-cli":
+      case "codex-cli":
+        // Spawns the user's own CLI; binary path, token and limits are read per call.
+        return new CliLanguageModel(cliBackend(config.provider), config.model);
       default:
         throw new Error(`Unsupported AI provider: ${config.provider}`);
     }
@@ -609,7 +637,14 @@ export class AIServiceFactory {
    * @param policy - Optional custom resilience policy. If not provided, creates default.
    */
   public enableResilience(policy?: AIResiliencePolicy): void {
-    this.resiliencePolicy = policy ?? new AIResiliencePolicy();
+    // A CLI call outlasts the 30 s default timeout: when a role selects a CLI
+    // provider, the policy timeout covers the CLI's own limit plus headroom.
+    const cliSelected = MODEL_ROLES.some((role) =>
+      isCliProvider(PER_ROLE_CONFIG[role].provider().trim().toLowerCase())
+    );
+    this.resiliencePolicy =
+      policy ??
+      new AIResiliencePolicy(cliSelected ? { timeoutMs: cliTimeoutMs() + 10_000 } : undefined);
     this.logger.info("[AIServiceFactory] Resilience enabled");
   }
 
@@ -728,6 +763,12 @@ export class AIServiceFactory {
         const config = MODEL_ROLES.map((r) => roles[r]).find((c) => c?.provider === provider);
         if (!config) return;
         try {
+          if (isCliProvider(provider)) {
+            // No model call: a probe must not spend subscription quota.
+            const status = await probeCli(provider);
+            results[provider] = status.installed && status.loggedIn !== false;
+            return;
+          }
           await generateText({
             model: this.createProviderModel(config),
             prompt: "Reply with OK.",
