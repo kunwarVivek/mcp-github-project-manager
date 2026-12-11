@@ -129,7 +129,7 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "@octokit/auth-app": "^8.3.1",
     "@octokit/auth-oauth-user": "^6.0.4",
-    "@octokit/openapi-types": "^29.0.1",
+    "@octokit/openapi-types": "^30.0.0",
     "@octokit/rest": "^22.0.1",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.1.2",
