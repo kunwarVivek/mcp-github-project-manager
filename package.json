@@ -159,7 +159,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@modelcontextprotocol/client": "^2.4.0",
-    "@octokit/types": "^18.0.0",
+    "@octokit/types": "^19.0.0",
     "@types/graphlib": "^2.1.12",
     "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
