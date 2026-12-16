@@ -68,6 +68,18 @@ function describeGitHubAuth():
   }
 }
 
+/**
+ * A worker's digest is about one agent, so the bare worker resource carries no insights:
+ * listing every agent's CI failures and budgets to any worker would leak the fleet.
+ */
+function bareWorkerDigest(uri: URL): { role: "worker"; items: []; hint: string } {
+  return {
+    role: "worker",
+    items: [],
+    hint: `A worker's attention digest is per agent: read github://attention/worker/{agentId} (for example ${uri.href}/<your-agent-id>).`,
+  };
+}
+
 /** Registers `github://attention/{role}`: the role's attention digest for the configured project. */
 function registerAttentionResource(
   server: McpServer,
@@ -88,7 +100,7 @@ function registerAttentionResource(
     {
       title: "Attention Digest",
       description:
-        "What needs a role's attention in the configured project (PROJECT_ID), ranked, with the next calls. Roles: exec, pm, em, orchestrator, worker, reviewer.",
+        "What needs a role's attention in the configured project (PROJECT_ID), ranked, with the next calls. Roles: exec, pm, em, orchestrator, reviewer; a worker reads github://attention/worker/{agentId}.",
       mimeType: "application/json",
     },
     async (uri, variables) => {
@@ -106,6 +118,7 @@ function registerAttentionResource(
           "The attention digest needs PROJECT_ID (a GitHub Project node id) set on the server."
         );
       }
+      if (role.data === "worker") return jsonResource(uri, bareWorkerDigest(uri));
       try {
         return jsonResource(
           uri,
@@ -122,8 +135,55 @@ function registerAttentionResource(
   );
 }
 
+/** Registers `github://attention/worker/{agentId}`: only the insights that name that agent. */
+function registerWorkerAttentionResource(
+  server: McpServer,
+  attention: NonNullable<RegisterResourcesDeps["attention"]>,
+  logger: ILogger
+): void {
+  server.registerResource(
+    "attention-worker",
+    new ResourceTemplate("github://attention/worker/{agentId}", { list: undefined }),
+    {
+      title: "Worker Attention Digest",
+      description:
+        "What needs one worker agent's attention (its claims, PRs and budget) in the configured project (PROJECT_ID), ranked, with the next calls. Insights about other agents are never included.",
+      mimeType: "application/json",
+    },
+    async (uri, variables) => {
+      logger.debug(`Resource read: ${uri.href}`);
+      const agentId = Array.isArray(variables.agentId) ? variables.agentId[0] : variables.agentId;
+      if (!agentId) {
+        throw new McpError(INVALID_PARAMS, "A worker digest needs an agent id.");
+      }
+      if (!attention.projectId) {
+        throw new McpError(
+          ErrorCode.InternalError,
+          "The attention digest needs PROJECT_ID (a GitHub Project node id) set on the server."
+        );
+      }
+      try {
+        return jsonResource(
+          uri,
+          await attention.insights.list({
+            projectId: attention.projectId,
+            role: "worker",
+            agentId,
+          })
+        );
+      } catch (error) {
+        logger.error(`Failed to read ${uri.href}`, error);
+        throw new McpError(
+          ErrorCode.InternalError,
+          `Failed to build the attention digest: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  );
+}
+
 /**
- * Registers the six `github://…` MCP resources, plus the attention digest when
+ * Registers the six `github://…` MCP resources, plus the attention digests when
  * `deps.attention` is given.
  *
  * Resources are read-only, addressable state snapshots — unlike tools, a
@@ -134,7 +194,10 @@ function registerAttentionResource(
  */
 export function registerResources(server: McpServer, deps: RegisterResourcesDeps): void {
   const { service, toolRegistry, agentStore, aiFactory, logger, serverVersion } = deps;
-  if (deps.attention) registerAttentionResource(server, deps.attention, logger);
+  if (deps.attention) {
+    registerAttentionResource(server, deps.attention, logger);
+    registerWorkerAttentionResource(server, deps.attention, logger);
+  }
 
   server.registerResource(
     "config",

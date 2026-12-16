@@ -33,7 +33,7 @@ interface LifecycleResult {
 function lifecycleOutcome<R extends LifecycleResult>(
   result: R,
   onSuccess: () => ActionOutcome["nextActions"],
-  agentId: string | undefined,
+  agentId: string,
   projectId?: string,
   taskId?: string,
   reviewQueue?: boolean
@@ -66,12 +66,17 @@ function checkoutService(): TaskCheckoutService {
   );
 }
 
+/** The agent that currently holds `taskId`, if any. */
+async function holderOf(taskId: string): Promise<{ id: string } | undefined> {
+  return (await getSharedAgentStore().listAgents()).find((a) => a.currentTaskId === taskId);
+}
+
 /**
  * The way out of "no PR recorded for this task": the holder submits its work product.
  * Without a holder there is no agent to submit as, so nothing is offered.
  */
 async function submitWorkProductActions(taskId: string): Promise<ActionOutcome["nextActions"]> {
-  const holder = (await getSharedAgentStore().listAgents()).find((a) => a.currentTaskId === taskId);
+  const holder = await holderOf(taskId);
   if (!holder) return [];
   return [
     nextAction(
@@ -108,7 +113,12 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
       const result = await new AgentRegistrationService(getSharedAgentStore()).register(
         withoutAction(args)
       );
-      if (!result.ok) return failedOutcome(result.code, { data: { message: result.message } });
+      if (!result.ok) {
+        return failedOutcome(result.code, {
+          data: { message: result.message },
+          nextActions: recoveryActions(result.code, args.parentAgentId ?? args.name),
+        });
+      }
       return okOutcome(result.agent, {
         nextActions: checkoutActions(
           result.agent.id,
@@ -125,6 +135,7 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
       if (!state) {
         return failedOutcome("AGENT_NOT_FOUND", {
           data: { message: `Agent not found: ${args.agentId}` },
+          nextActions: recoveryActions("AGENT_NOT_FOUND", args.agentId),
         });
       }
       return okOutcome(state, { nextActions: nextActionsForState(state) });
@@ -155,7 +166,9 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
             "The task is back in the pool: claim another one",
             result.projectId
           ),
-        args.agentId
+        args.agentId,
+        undefined,
+        args.taskId
       );
     }
 
@@ -184,44 +197,18 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
       });
       return lifecycleOutcome(
         result,
-        () =>
-          args.taskId === undefined
-            ? [getMyStateAction(args.agentId, "See the held task and what to do next")]
-            : [
-                nextAction(
-                  agentWorkTool,
-                  { action: "submit_for_review", agentId: args.agentId, taskId: args.taskId },
-                  "Hand the work to a reviewer once it is done"
-                ),
-                nextAction(
-                  agentWorkTool,
-                  {
-                    action: "release_task",
-                    agentId: args.agentId,
-                    taskId: args.taskId,
-                    reason: args.blockerDescription ?? "Cannot finish",
-                  },
-                  "Give the task back if it is blocked or cannot be finished"
-                ),
-              ],
-        args.agentId
+        () => heartbeatActions(args),
+        args.agentId,
+        undefined,
+        args.taskId
       );
     }
 
     case "check_work_status": {
       const { structuredContent: status } = await executeCheckWorkStatus(withoutAction(args));
-      if (status.reviewStatus === "changes_requested") {
-        return okOutcome(status, {
-          nextActions: [
-            nextAction(
-              agentWorkTool,
-              { action: "get_handoff_context", taskId: args.taskId },
-              "Read the reviewers' feedback before pushing fixes"
-            ),
-          ],
-        });
+      if (status.prState !== "none") {
+        return okOutcome(status, { nextActions: await prStateActions(args.taskId, status) });
       }
-      if (status.prState !== "none") return okOutcome(status, { nextActions: [] });
       // No PR is recorded: the holder submits its work product. With no holder the
       // status says so explicitly: there is nothing for anyone to call.
       const nextActions = await submitWorkProductActions(args.taskId);
@@ -295,7 +282,9 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
             result.projectId,
             true
           ),
-        args.reviewerId
+        args.reviewerId,
+        undefined,
+        args.taskId
       );
     }
 
@@ -325,7 +314,9 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
             true
           ),
         ],
-        args.reviewerId
+        args.reviewerId,
+        undefined,
+        args.taskId
       );
     }
 

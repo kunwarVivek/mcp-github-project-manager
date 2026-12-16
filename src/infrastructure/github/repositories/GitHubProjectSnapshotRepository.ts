@@ -395,6 +395,8 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
       : []
   );
 
+  const claimedBy = pickText(fields, AGENT_FIELDS.CLAIMED_BY);
+  const claimedAt = toIso(pickText(fields, AGENT_FIELDS.CLAIMED_AT));
   return {
     itemId: node.id,
     number: content.number,
@@ -414,11 +416,13 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     points: pickNumber(numbers, POINTS_FIELDS),
     fields,
     sprint,
-    claimedBy: pickText(fields, AGENT_FIELDS.CLAIMED_BY),
-    claimedAt: toIso(pickText(fields, AGENT_FIELDS.CLAIMED_AT)),
+    claimedBy,
+    claimedAt,
     heartbeat: toIso(pickText(fields, AGENT_FIELDS.HEARTBEAT_AT)),
     agentStatus,
     reviewState: agentStatus === "review" ? "awaiting_review" : undefined,
+    // Submission stamps claimed-at while it clears the claimant; a reviewer's claim overwrites it.
+    reviewRequestedAt: agentStatus === "review" && claimedBy === undefined ? claimedAt : undefined,
     rejectionCount,
     blockedBy,
     parentNumber: content.parent?.number,

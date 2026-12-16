@@ -30,6 +30,8 @@ export const MilestoneHealthSchema = z.object({
   }),
   /** Items closed per day over the sampling window; absent when there is no history. */
   throughputPerDay: z.number().nonnegative().optional(),
+  /** True when the item list was capped: closed history is incomplete, so the rate is a lower bound. */
+  throughputLowerBound: z.boolean().optional(),
   projectedFinish: iso.optional(),
   /** projectedFinish - dueOn in whole days (positive = late). */
   slipDays: z.number().int().optional(),
@@ -140,8 +142,10 @@ export const SprintHealthSchema = z.object({
   scope: z.number().nonnegative(),
   completed: z.number().nonnegative(),
   remaining: z.number().nonnegative(),
-  scopeAdded: z.number().nonnegative(),
-  scopeRemoved: z.number().nonnegative(),
+  /** Scope that arrived during the sprint, as far as the read can tell (see the brief's caveats). */
+  scopeAdded: z.number().nonnegative().optional(),
+  /** Absent: removal from a sprint is not observable from a point-in-time read. */
+  scopeRemoved: z.number().nonnegative().optional(),
   burndown: z.object({
     idealRemaining: z.number().nonnegative(),
     /** remaining - idealRemaining (positive = behind). */
@@ -208,8 +212,8 @@ export function assessSprintHealth(input: SprintHealthInput): SprintHealth {
     scope,
     completed,
     remaining,
-    scopeAdded: input.scopeAdded ?? 0,
-    scopeRemoved: input.scopeRemoved ?? 0,
+    ...(input.scopeAdded !== undefined ? { scopeAdded: input.scopeAdded } : {}),
+    ...(input.scopeRemoved !== undefined ? { scopeRemoved: input.scopeRemoved } : {}),
     burndown: { idealRemaining, delta, verdict: burn },
     daysLeft,
     projectedSpill,

@@ -4,7 +4,7 @@ import { useNow } from "../app/useNow";
 import { summarizeDigest, toInsightCards } from "../lib/digest";
 import type { AttentionModel } from "../lib/models";
 import type { UiRole } from "../lib/roles";
-import { InsightRow, Notice, PanelHeader, RegionState } from "../molecules";
+import { Caveats, InsightRow, Notice, PanelHeader, RegionState } from "../molecules";
 
 function Ledger({ model }: { model: AttentionModel }) {
   const now = useNow();
@@ -23,11 +23,7 @@ function Ledger({ model }: { model: AttentionModel }) {
       {model.incomplete ? (
         <Notice tone="caution">This read is a lower bound: {model.incomplete}</Notice>
       ) : null}
-      {model.warnings.map((warning) => (
-        <Notice key={warning} tone="caution">
-          {warning}
-        </Notice>
-      ))}
+      <Caveats items={model.warnings} />
       <ol className="ledger">
         {cards.map((card, index) => (
           <InsightRow key={card.id} card={card} rank={index + 1} />

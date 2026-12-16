@@ -16,7 +16,7 @@ import type {
 } from "../../domain/dashboard/api";
 import { ValidationError } from "../../domain/errors";
 import { type InsightRole, InsightRoleSchema } from "../../domain/insights/types";
-import type { OpsPolicyProvider } from "../../domain/policy";
+import type { Milestone } from "../../domain/types";
 import type { AgentQueryService } from "../../services/agent/AgentQueryService";
 import type { BriefService } from "../../services/briefs/BriefService";
 import type { InsightService } from "../../services/insights/InsightService";
@@ -49,8 +49,6 @@ export interface DashboardApiDeps {
     | "fleetBudget"
   >;
   insights(): Pick<InsightService, "list" | "listAllPage">;
-  /** The team policy whose stale threshold the agents view applies. */
-  opsPolicy(): OpsPolicyProvider;
   agents(): Pick<AgentQueryService, "activityPage" | "getAgentState">;
   sprints(): Pick<SprintPlanningService, "listSprintsPage" | "getCurrentSprint">;
   milestones(): Pick<MilestoneService, "listMilestonesPage">;
@@ -131,12 +129,9 @@ export class DashboardApi {
         case "milestone_health":
           return briefs.milestoneHealth(projectId, options.milestone);
         case "release_readiness":
-          if (options.milestone === undefined) {
-            throw new ValidationError(
-              "release_readiness needs ?milestone=<number or title> to judge one release."
-            );
-          }
-          return briefs.releaseReadiness(projectId, options.milestone);
+          return options.milestone === undefined
+            ? this.nearestReleaseReadiness(projectId)
+            : briefs.releaseReadiness(projectId, options.milestone);
         case "status_draft":
           return briefs.statusUpdateDraft(projectId);
         case "sprint_plan_preview":
@@ -156,10 +151,8 @@ export class DashboardApi {
   }
 
   async agents(options: PageParams & { includeOffline: boolean }): Promise<DashboardAgents> {
-    const { stale } = await this.deps.opsPolicy().get();
     return this.deps.agents().activityPage({
       includeOffline: options.includeOffline,
-      staleAfterMinutes: stale.defaultMinutes,
       limit: options.limit,
       cursor: options.cursor,
     });

@@ -86,4 +86,36 @@ export class InMemoryAgentStore {
       return next;
     }
   );
+
+  /** Like the real store: claim and agent record change together, or neither does. */
+  readonly acquireIssueClaimWithAgent = vi.fn(
+    async (claim: IssueClaim, mutateAgent: (fresh: Agent) => Agent): Promise<ClaimAcquisition> => {
+      if (!(this.agents.get(claim.agentId) ?? (await this.getAgent(claim.agentId)))) {
+        throw new AgentNotFoundError(claim.agentId);
+      }
+      const existing = this.claims.get(claim.issueNumber);
+      const holderGone = existing !== undefined && !this.agents.has(existing.agentId);
+      if (existing && existing.agentId !== claim.agentId && !holderGone) {
+        return { acquired: false, holder: structuredClone(existing) };
+      }
+      this.claims.set(claim.issueNumber, structuredClone(claim));
+      await this.updateAgent(claim.agentId, mutateAgent);
+      return { acquired: true, claim };
+    }
+  );
+
+  readonly releaseIssueClaimWithAgent = vi.fn(
+    async (
+      issueNumber: number,
+      holders: readonly string[],
+      agentId: string,
+      mutateAgent: (fresh: Agent) => Agent
+    ): Promise<IssueClaim | undefined> => {
+      const removed = await this.releaseIssueClaim(issueNumber, holders);
+      if (this.agents.get(agentId) ?? (await this.getAgent(agentId))) {
+        await this.updateAgent(agentId, mutateAgent);
+      }
+      return removed;
+    }
+  );
 }

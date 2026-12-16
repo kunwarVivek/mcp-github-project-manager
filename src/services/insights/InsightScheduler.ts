@@ -2,15 +2,24 @@ import { hasWorsened } from "../../domain/insights/scoring";
 import type { Insight } from "../../domain/insights/types";
 import { type ILogger, Logger } from "../../infrastructure/logger/index";
 
-export type InsightPushKind = "insight.raised" | "insight.worsened";
+export type InsightPushKind = "insight.raised" | "insight.worsened" | "insight.resolved";
 
 /** What the scheduler hands to its sink; the infrastructure layer turns it into a stream event. */
-export interface InsightPushEvent {
-  kind: InsightPushKind;
-  insight: Insight;
-  /** Baseline score the insight worsened from; absent for `insight.raised`. */
-  previousScore?: number;
-}
+export type InsightPushEvent =
+  | {
+      kind: "insight.raised" | "insight.worsened";
+      insight: Insight;
+      /** Baseline score the insight worsened from; absent for `insight.raised`. */
+      previousScore?: number;
+    }
+  | {
+      kind: "insight.resolved";
+      insightId: string;
+      /** The insight as last seen; absent when it was announced before this process started. */
+      insight?: Insight;
+      /** Score at which it was last announced. */
+      previousScore: number;
+    };
 
 /**
  * Durable home of the scores the scheduler last announced, so a restart (or a second
@@ -36,6 +45,8 @@ export interface InsightSchedulerOptions {
 export interface InsightTickResult {
   raised: string[];
   worsened: string[];
+  /** Ids of announced insights that stopped firing. */
+  resolved: string[];
   /** Insight ids whose event could not be published; retried on the next tick. */
   failed: string[];
   /** Set when `run` itself failed or a tick was already in flight. */
@@ -48,14 +59,16 @@ export interface InsightTickResult {
  * materially worse (`hasWorsened`) — instead of waiting for someone to ask.
  *
  * Per insight id it remembers the score it last announced. Unchanged or slightly
- * changed insights stay silent every tick; an insight that disappears is forgotten,
- * so its recurrence is announced as new; a score that drops lowers the baseline, so
+ * changed insights stay silent every tick; an insight that disappears is announced as
+ * `insight.resolved` and forgotten, so its recurrence is announced as new; a score that drops lowers the baseline, so
  * a later climb of the resurface delta is announced again.
  */
 export class InsightScheduler {
   private readonly logger: ILogger;
   /** insight id -> score at which it was last announced (or the lower score seen since). */
   private readonly baseline = new Map<string, number>();
+  /** insight id -> the insight as last seen, so `insight.resolved` can say what resolved. */
+  private readonly lastSeen = new Map<string, Insight>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight = false;
   /** The persisted baseline has been read into {@link baseline} (or there is none to read). */
@@ -120,7 +133,7 @@ export class InsightScheduler {
 
   /** One diff-and-publish pass. Never rejects. */
   async tick(): Promise<InsightTickResult> {
-    const result: InsightTickResult = { raised: [], worsened: [], failed: [] };
+    const result: InsightTickResult = { raised: [], worsened: [], resolved: [], failed: [] };
     if (this.inFlight) {
       result.skipped = "in-flight";
       return result;
@@ -144,8 +157,9 @@ export class InsightScheduler {
       const seen = new Set<string>();
       for (const insight of insights) {
         seen.add(insight.id);
+        this.lastSeen.set(insight.id, insight);
         const previous = this.baseline.get(insight.id);
-        let kind: InsightPushKind | undefined;
+        let kind: "insight.raised" | "insight.worsened" | undefined;
         if (previous === undefined) kind = "insight.raised";
         else if (hasWorsened(previous, insight.score)) kind = "insight.worsened";
         else if (insight.score < previous) this.baseline.set(insight.id, insight.score);
@@ -166,8 +180,24 @@ export class InsightScheduler {
         (kind === "insight.raised" ? result.raised : result.worsened).push(insight.id);
       }
 
-      for (const id of [...this.baseline.keys()]) {
-        if (!seen.has(id)) this.baseline.delete(id);
+      for (const [id, previousScore] of [...this.baseline]) {
+        if (seen.has(id)) continue;
+        const insight = this.lastSeen.get(id);
+        try {
+          await this.options.publish({
+            kind: "insight.resolved",
+            insightId: id,
+            ...(insight ? { insight } : {}),
+            previousScore,
+          });
+        } catch (error) {
+          this.logger.warn(`Insight push: publishing insight.resolved for ${id} failed`, error);
+          result.failed.push(id);
+          continue;
+        }
+        this.baseline.delete(id);
+        this.lastSeen.delete(id);
+        result.resolved.push(id);
       }
       await this.saveBaseline();
       return result;

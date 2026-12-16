@@ -20,7 +20,7 @@ export function useApiContext(): ApiContextValue {
 
 export interface DashboardContextValue {
   meta: DashboardMeta;
-  live: { status: LiveStatus; state: DashboardState | undefined };
+  live: { status: LiveStatus; state: DashboardState | undefined; updatedAt: Date | undefined };
 }
 
 export const DashboardContext = createContext<DashboardContextValue | undefined>(undefined);

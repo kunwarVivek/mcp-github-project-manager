@@ -154,5 +154,18 @@
   cursor: pointer;
   font-size: var(--text-sm);
   color: var(--color-accent);
-  min-height: 28px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0.75rem 0;
+}
+.updated {
+  margin-top: var(--space-md);
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+}
+.healthbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-top: var(--space-md);
 }

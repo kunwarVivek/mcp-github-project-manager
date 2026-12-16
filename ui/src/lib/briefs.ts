@@ -78,7 +78,6 @@ const BLOCKER_LABEL: Record<ReleaseBlocker["kind"], string> = {
   open_pr: "Open pull requests",
   failing_ci: "Failing CI",
   unreviewed_pr: "Unreviewed pull requests",
-  missing_notes: "Missing release notes",
 };
 
 /** Blockers grouped by kind, groups in the order a release manager clears them. */
@@ -88,7 +87,6 @@ export function groupBlockers(blocking: readonly ReleaseBlocker[]): BlockerGroup
     "unreviewed_pr",
     "open_pr",
     "open_issue",
-    "missing_notes",
   ];
   return order
     .map((kind) => ({

@@ -209,6 +209,14 @@ describe("DoctorService findings always say how to resolve them", () => {
   const scopes = (s: NonNullable<DoctorDeps["scopes"]>) => ({ scopes: s });
   const bucket = (remaining: number) => ({ remaining, limit: 5000 });
   const events = { eventsEnabled: true, webhookHost: "0.0.0.0" };
+  const AVAILABLE_AI = {
+    available: true,
+    circuitState: "closed",
+    models: { available: ["main"], unavailable: [] },
+  };
+  const UNAVAILABLE = withServices({
+    ai: { available: false, circuitState: "closed", models: { available: [], unavailable: [] } },
+  });
 
   /** Every scenario the doctor can be asked about, together reaching each finding id. */
   const SCENARIOS: Array<[string, Partial<DoctorDeps> & { cfg?: Partial<DoctorConfig> }]> = [
@@ -289,6 +297,28 @@ describe("DoctorService findings always say how to resolve them", () => {
             },
           }),
       },
+    ],
+    [
+      "ai sampling registered but the client has none",
+      {
+        health: async () => UNAVAILABLE,
+        aiSampling: () => ({ registered: true, usable: false }),
+      },
+    ],
+    [
+      "ai sampling serving",
+      {
+        health: async () => withServices({ ai: AVAILABLE_AI }),
+        aiSampling: () => ({ registered: true, usable: true }),
+      },
+    ],
+    [
+      "allow-list without a default repo",
+      { cfg: { repo: { owner: "", repo: "" }, repoAllowList: { entries: ["acme/api"] } } },
+    ],
+    [
+      "allow-list only repeats the default repo",
+      { cfg: { repo: { owner: "acme", repo: "api" }, repoAllowList: { entries: ["ACME/api"] } } },
     ],
     ["policy", { cfg: { auditEnabled: false, readOnly: true, denyActions: ["x.y"] } }],
     [

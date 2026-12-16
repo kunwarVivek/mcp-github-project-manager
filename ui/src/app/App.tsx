@@ -3,7 +3,7 @@ import type { DashboardMeta } from "../../../src/domain/dashboard/api";
 import { Button, Skeleton } from "../atoms";
 import { createApiClient } from "../lib/api";
 import { createTokenStore } from "../lib/auth";
-import { ROLE_VIEWS, roleFromHash, visibleRoles } from "../lib/roles";
+import { correctedHash, ROLE_VIEWS, roleFromHash, visibleRoles } from "../lib/roles";
 import { TokenPrompt } from "../organisms";
 import { RolePage } from "../pages/RolePage";
 import { AppShell } from "../templates/AppShell";
@@ -115,6 +115,11 @@ function Dashboard({
   const roles = useMemo(() => visibleRoles(meta.roles), [meta.roles]);
   const hash = useHash();
   const role = roleFromHash(hash, roles);
+  // An unknown hash shows the first role; make the address bar say so (no history entry, no reload).
+  useEffect(() => {
+    const corrected = correctedHash(hash, roles);
+    if (corrected !== undefined) window.history.replaceState(null, "", corrected);
+  }, [hash, roles]);
   const live = useLive({
     role,
     projectId: meta.projectId,

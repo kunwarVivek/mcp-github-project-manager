@@ -117,6 +117,34 @@ export interface BudgetOwnerInput {
   projectedExhaustionAt?: string;
 }
 
+/** Shorter windows give a burn rate too noisy to project from. */
+const MIN_PROJECTION_WINDOW_MS = 60_000;
+/** ISO-8601 years stop at 9999; a projection past that is "never" for any purpose here. */
+const MAX_PROJECTION_MS = Date.UTC(9999, 0, 1);
+
+/**
+ * When the budget runs out if spend continues at its average rate since the window started
+ * (linear: used / elapsed). `undefined` when not computable: no spend, no usable start, a window
+ * under a minute, or already exhausted. A fast and a slow burner at the same fraction used get
+ * different ETAs because the elapsed time differs.
+ */
+export function projectExhaustionAt(input: {
+  usedTokens: number;
+  totalTokens: number;
+  /** Start of the budget window: the last reset, else registration. */
+  since: string | undefined;
+  now: Date;
+}): string | undefined {
+  const { usedTokens, totalTokens, now } = input;
+  if (input.since === undefined || usedTokens <= 0 || usedTokens >= totalTokens) return undefined;
+  const start = Date.parse(input.since);
+  if (Number.isNaN(start)) return undefined;
+  const elapsed = now.getTime() - start;
+  if (elapsed < MIN_PROJECTION_WINDOW_MS) return undefined;
+  const eta = now.getTime() + ((totalTokens - usedTokens) / usedTokens) * elapsed;
+  return eta < MAX_PROJECTION_MS ? new Date(eta).toISOString() : undefined;
+}
+
 export function summarizeFleetBudget(owners: readonly BudgetOwnerInput[], now: Date): FleetBudget {
   const rows: FleetBudgetOwner[] = owners.map((o) => ({
     agentId: o.agentId,

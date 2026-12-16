@@ -72,6 +72,7 @@ function toSnapshotAgent(agent: Agent, byId: ReadonlyMap<string, Agent>): Snapsh
           total: budget.totalTokens,
           hardStop: budget.hardStop,
           warningFraction: budget.warningFraction,
+          lastResetAt: budget.lastResetAt,
           ownerId: owner.id,
         }
       : undefined,

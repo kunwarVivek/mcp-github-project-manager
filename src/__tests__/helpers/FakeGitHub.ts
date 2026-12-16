@@ -156,7 +156,22 @@ interface CreateBlobParams {
 interface CreateTreeParams {
   owner: string;
   repo: string;
+  base_tree?: string;
   tree: Array<{ path: string; mode: string; type: string; sha: string }>;
+}
+
+interface GetCommitParams {
+  owner: string;
+  repo: string;
+  commit_sha: string;
+}
+
+interface UpdateRefParams {
+  owner: string;
+  repo: string;
+  ref: string;
+  sha: string;
+  force?: boolean;
 }
 
 interface CreateCommitParams {
@@ -246,6 +261,7 @@ export class FakeGitHub {
   private readonly branches = new Map<string, string>();
   private contentWriteFailure: { status: number; message: string } | undefined;
   private gitDataFailure: { status: number; message: string } | undefined;
+  private refUpdateFailure: { status: number; message: string } | undefined;
   /** Runs on the server right before each content write is decided — a rival committing first. */
   beforeContentWrite: (() => void) | undefined;
 
@@ -341,6 +357,36 @@ export class FakeGitHub {
    */
   rejectContentWrites(failure: { status: number; message: string } | undefined): void {
     this.contentWriteFailure = failure;
+  }
+
+  /** Make `git.updateRef` fail with `failure` until cleared — a write dying before it becomes visible. */
+  rejectRefUpdates(failure: { status: number; message: string } | undefined): void {
+    this.refUpdateFailure = failure;
+  }
+
+  /**
+   * Commits of a branch from the oldest to the tip, each with the paths whose
+   * content it changed relative to its first parent (all paths for a root commit).
+   */
+  branchHistory(branch: string): Array<{ message: string; paths: string[] }> {
+    const chain: FakeCommit[] = [];
+    let cursor = this.branches.get(branch);
+    while (cursor) {
+      const commit = this.commits.get(cursor);
+      if (!commit) break;
+      chain.unshift(commit);
+      cursor = commit.parents[0];
+    }
+    return chain.map((commit) => {
+      const parent = commit.parents[0] ? this.commits.get(commit.parents[0]) : undefined;
+      const before = new Map(
+        (parent ? (this.trees.get(parent.tree) ?? []) : []).map((e) => [e.path, e.sha])
+      );
+      const paths = (this.trees.get(commit.tree) ?? [])
+        .filter((e) => before.get(e.path) !== e.sha)
+        .map((e) => e.path);
+      return { message: commit.message, paths };
+    });
   }
 
   /** Make `git.createBlob` fail until cleared — a token that cannot create the registry branch. */
@@ -583,12 +629,13 @@ export class FakeGitHub {
       getContent: async (params: GetContentParams) => {
         this.contentReads++;
         const branch = params.ref ?? "main";
-        const tip = this.branches.get(branch);
+        // A commit sha is an immutable ref: served exactly, never from a lagging replica.
+        const tip = this.commits.has(branch) ? branch : this.branches.get(branch);
         const entry = tip
           ? this.treeEntries(tip).find((candidate) => candidate.path === params.path)
           : undefined;
         let served = entry;
-        const lag = this.staleReads.get(params.path);
+        const lag = this.commits.has(branch) ? undefined : this.staleReads.get(params.path);
         if (lag && lag.remaining > 0) {
           lag.remaining--;
           served = lag.sha === undefined ? undefined : { path: params.path, sha: lag.sha };
@@ -678,6 +725,39 @@ export class FakeGitHub {
         return { data: { ref: `refs/heads/${branch}`, object: { sha: tip } } };
       },
 
+      getCommit: async (params: GetCommitParams) => {
+        const commit = this.commits.get(params.commit_sha);
+        if (!commit) throw new FakeHttpError(404, "Not Found");
+        return { data: { sha: params.commit_sha, tree: { sha: commit.tree } } };
+      },
+
+      updateRef: async (params: UpdateRefParams) => {
+        const branch = FakeGitHub.branchOf(params.ref, "heads/");
+        return this.gated(() => {
+          if (this.refUpdateFailure) {
+            throw new FakeHttpError(this.refUpdateFailure.status, this.refUpdateFailure.message);
+          }
+          const tip = this.branches.get(branch);
+          if (!tip) throw new FakeHttpError(422, "Reference does not exist");
+          if (!this.commits.has(params.sha)) throw new FakeHttpError(422, "Object does not exist");
+          if (!params.force) {
+            // Fast-forward only: the current tip must be an ancestor of the new commit.
+            let cursor: string | undefined = params.sha;
+            let descends = false;
+            while (cursor) {
+              if (cursor === tip) {
+                descends = true;
+                break;
+              }
+              cursor = this.commits.get(cursor)?.parents[0];
+            }
+            if (!descends) throw new FakeHttpError(422, "Update is not a fast forward");
+          }
+          this.branches.set(branch, params.sha);
+          return { data: { ref: `refs/heads/${branch}`, object: { sha: params.sha } } };
+        });
+      },
+
       createBlob: async (params: CreateBlobParams) => {
         if (this.isEmptyRepository()) throw new FakeHttpError(409, REPOSITORY_EMPTY);
         if (this.gitDataFailure) {
@@ -692,7 +772,12 @@ export class FakeGitHub {
 
       createTree: async (params: CreateTreeParams) => {
         if (this.isEmptyRepository()) throw new FakeHttpError(409, REPOSITORY_EMPTY);
-        const entries = params.tree.map((entry) => ({ path: entry.path, sha: entry.sha }));
+        const written = params.tree.map((entry) => ({ path: entry.path, sha: entry.sha }));
+        const base = params.base_tree ? (this.trees.get(params.base_tree) ?? []) : [];
+        const entries = [
+          ...base.filter((entry) => !written.some((w) => w.path === entry.path)),
+          ...written,
+        ];
         return { data: { sha: this.storeTree(entries) } };
       },
 

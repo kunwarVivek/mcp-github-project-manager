@@ -32,7 +32,7 @@ The body is an AG-UI `RunAgentInput`; `forwardedProps` selects what to watch:
 | `RUN_STARTED` | immediately (`threadId` / `runId` echoed) |
 | `STATE_SNAPSHOT` | once the first state is computed; `snapshot` is a `DashboardState` |
 | `STATE_DELTA` | the state changed; `delta` is an RFC 6902 patch (`add` / `remove` / `replace`) against the previous state |
-| `CUSTOM` `name: "domain_event"` | every domain event (webhook, tool mutation, `insight.raised` / `insight.worsened`); `value` is the CloudEvent as on `/events/stream` |
+| `CUSTOM` `name: "domain_event"` | every domain event (webhook, tool mutation, `insight.raised` / `insight.worsened` / `insight.resolved`); `value` is the CloudEvent as on `/events/stream` |
 | `: keep-alive` (SSE comment) | every `AGUI_KEEPALIVE_MS` |
 | `RUN_FINISHED` | the server is stopping |
 | `RUN_ERROR` | the first state could not be computed, or the credential expired; the stream ends |
@@ -73,7 +73,7 @@ out to all of them. All channels share one subscription to the domain-event stre
 while someone is connected. Event bursts are coalesced into one recomputation per
 `AGUI_DEBOUNCE_MS`; recomputation reuses the short-lived project snapshot, so it is usually
 one GitHub read. Set `INSIGHT_PUSH_INTERVAL_MS` and `PROJECT_ID` so the insight scheduler
-publishes `insight.raised` / `insight.worsened` and the dashboard updates without GitHub webhooks.
+publishes `insight.raised` / `insight.worsened` / `insight.resolved` and the dashboard updates without GitHub webhooks.
 
 The AG-UI stream turns off the server-wide socket timeout (`HTTP_TIMEOUT_MS`) for its own
 connection; liveness is the keep-alive comment.

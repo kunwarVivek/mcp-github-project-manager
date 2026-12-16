@@ -58,6 +58,17 @@ export function urgencyFromHoursToBreach(hours: number | undefined): number {
   return 0.2;
 }
 
+/**
+ * Urgency for a condition with no due date, from how far past its threshold it is
+ * (`overRatio` = value / threshold - 1; 0 = just over, 3 = four times the threshold).
+ * Just over the threshold 0.4, rising linearly to 1.0 at three times over, so a
+ * long-neglected item outranks a fresh one instead of tying with it.
+ */
+export function urgencyFromAge(overRatio: number): number {
+  if (Number.isNaN(overRatio)) return 0.4;
+  return 0.4 + 0.6 * unit(overRatio / 3);
+}
+
 const SEVERITY_RANK: Record<InsightSeverity, number> = { critical: 3, high: 2, medium: 1, low: 0 };
 
 export function severityRank(severity: InsightSeverity): number {

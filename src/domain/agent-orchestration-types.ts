@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_HEALTH_STATES, type AgentHealth } from "./agent-health";
 
 // ============================================================================
 // Agent Registry Types
@@ -481,6 +482,8 @@ export interface AgentActivityEntry {
   lastHeartbeat?: string;
   heartbeatAge?: string;
   isStale: boolean;
+  /** The one health verdict (same rule as the attention panel); a stale agent holding a claim is `stale`, never `working`. */
+  health: AgentHealth;
   budgetStatus?: {
     usagePercent: number;
     isWarning: boolean;
@@ -515,6 +518,12 @@ export const AgentActivityEntrySchema = z.object({
   lastHeartbeat: z.string().optional(),
   heartbeatAge: z.string().optional(),
   isStale: z.boolean(),
+  health: z.object({
+    state: z.enum(AGENT_HEALTH_STATES),
+    silentMinutes: z.number().optional(),
+    staleLimitMinutes: z.number(),
+    holdsClaim: z.boolean(),
+  }),
   budgetStatus: z
     .object({
       usagePercent: z.number(),

@@ -13,9 +13,14 @@ interface LiveArgs {
 }
 
 /** One AG-UI stream per (role, project); the state it carries is for that role only. */
-export function useLive(args: LiveArgs): { status: LiveStatus; state: DashboardState | undefined } {
+export function useLive(args: LiveArgs): {
+  status: LiveStatus;
+  state: DashboardState | undefined;
+  /** When the current `state` frame was received. */
+  updatedAt: Date | undefined;
+} {
   const { role, projectId, enabled, authEpoch } = args;
-  const [state, setState] = useState<DashboardState | undefined>();
+  const [frame, setFrame] = useState<{ state: DashboardState; at: Date } | undefined>();
   const [status, setStatus] = useState<LiveStatus>("connecting");
   const callbacks = useRef(args);
   callbacks.current = args;
@@ -23,7 +28,7 @@ export function useLive(args: LiveArgs): { status: LiveStatus; state: DashboardS
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: authEpoch restarts the stream after a new token
   useEffect(() => {
-    setState(undefined);
+    setFrame(undefined);
     if (!enabled || role === undefined) {
       setStatus("unavailable");
       return;
@@ -37,10 +42,11 @@ export function useLive(args: LiveArgs): { status: LiveStatus; state: DashboardS
       getToken: () => callbacks.current.getToken(),
       onUnauthorized: () => callbacks.current.onUnauthorized(),
       onStatus: (next) => !controller.signal.aborted && setStatus(next),
-      onState: (next) => !controller.signal.aborted && setState(next as DashboardState),
+      onState: (next) =>
+        !controller.signal.aborted && setFrame({ state: next as DashboardState, at: new Date() }),
     });
     return () => controller.abort();
   }, [role, projectId, enabled, authEpoch]);
 
-  return { status, state };
+  return { status, state: frame?.state, updatedAt: frame?.at };
 }

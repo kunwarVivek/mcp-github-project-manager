@@ -96,7 +96,18 @@
   min-width: 96px;
   border-radius: var(--radius-pill);
   background: var(--color-paper-3);
+  border: 1px solid var(--color-rule-2);
   overflow: hidden;
+}
+.meter-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-sm);
+}
+.meter-row__caption {
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
 }
 .meter__fill {
   height: 100%;
@@ -155,6 +166,10 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.5;
+}
+.code--document {
+  max-height: none;
+  overflow: visible;
 }
 .code pre {
   white-space: pre-wrap;

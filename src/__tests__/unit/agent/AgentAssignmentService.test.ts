@@ -101,7 +101,6 @@ describe("AgentAssignmentService.smartAssign", () => {
         agent("busy", { status: "working" }),
         agent("old", { lastHeartbeat: minutesAgo(120) }),
         agent("broke"),
-        agent("misfit", { role: "pm", capabilities: ["design"] }),
       ],
       [issue(1)],
       { broke: true }
@@ -115,8 +114,54 @@ describe("AgentAssignmentService.smartAssign", () => {
       busy: "not_idle",
       old: "stale",
       broke: "budget_exhausted",
-      misfit: "no_matching_issue",
     });
+  });
+
+  it("offers an urgent unlabelled issue, and ranks it above routine work the agent fits", async () => {
+    const { service } = setup(
+      [agent("a", { role: "pm", capabilities: ["design"] })],
+      [issue(1, { labels: ["docs"] }), issue(2, { labels: ["P0"] })]
+    );
+
+    const result = await service.smartAssign({ projectId: "p", dryRun: true });
+
+    expect(result.assignments).toEqual([
+      expect.objectContaining({ issueNumber: 2, reason: expect.stringContaining("priority") }),
+    ]);
+  });
+
+  it("an agent without capabilities still gets work: unmatched issues are low-ranked, not dropped", async () => {
+    const { service } = setup(
+      [agent("a", { role: "pm", capabilities: [] })],
+      [issue(1, { labels: ["docs"] }), issue(2, { labels: ["P3"] })]
+    );
+
+    const result = await service.smartAssign({ projectId: "p", dryRun: true });
+
+    expect(result.assignments.map((a) => a.issueNumber)).toEqual([2]);
+    expect(result.skippedAgents).toEqual([]);
+  });
+
+  it("with no priority and no fit, an agent is still offered the unclaimed work", async () => {
+    const { service } = setup(
+      [agent("a", { role: "pm", capabilities: [] })],
+      [issue(1, { labels: ["docs"] })]
+    );
+
+    const result = await service.smartAssign({ projectId: "p", dryRun: true });
+
+    expect(result.assignments.map((a) => a.issueNumber)).toEqual([1]);
+  });
+
+  it("a priority label breaks ties between equally fitting issues", async () => {
+    const { service } = setup(
+      [agent("a")],
+      [issue(1, { labels: ["backend"] }), issue(2, { labels: ["backend", "priority:high"] })]
+    );
+
+    const result = await service.smartAssign({ projectId: "p", dryRun: true });
+
+    expect(result.assignments.map((a) => a.issueNumber)).toEqual([2]);
   });
 
   it("falls through to the next-best issue when the best one cannot be checked out", async () => {

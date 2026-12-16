@@ -5,7 +5,7 @@ import type {
   InsightSeverity,
   SuppressedSummary,
 } from "../../../src/domain/insights/types";
-import { formatDate, formatRelative, humanize } from "./format";
+import { formatDate, formatRelative, humanize, pluralize } from "./format";
 
 /** A recommended call shown as text the reader can copy into their agent. The UI never executes it. */
 export interface ToolCallModel {
@@ -20,7 +20,6 @@ export interface InsightCardModel {
   id: string;
   headline: string;
   severity: InsightSeverity;
-  score: number;
   family: string;
   subject: { label: string; url?: string };
   relatedCount: number;
@@ -32,7 +31,14 @@ export interface InsightCardModel {
 }
 
 export interface DigestSummary {
+  /** Everything visible to the role, not the page size. */
   total: number;
+  /** How many of them this page lists. */
+  shown: number;
+  /** `total` is only a floor: more exist and the server did not count them. */
+  atLeast: boolean;
+  /** The page lists fewer than exist. */
+  paged: boolean;
   bySeverity: Record<InsightSeverity, number>;
   suppressed: number;
   suppressedLine?: string;
@@ -47,13 +53,28 @@ export function toolCallModel(next: NextAction): ToolCallModel {
   };
 }
 
+/** "86.5" -> "86.5%" for percent metrics; everything else is printed as the server measured it. */
+function evidenceValue(metric: string, value: number | string | boolean): string {
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  return /(^|_)percent$/.test(metric) ? `${String(value)}%` : String(value);
+}
+
+/**
+ * One measurement as a reader would say it: "Usage: 86.5% (limit 80%)", "Blocked days: 5 (limit 2)".
+ * A metric that counts what is left (`*_remaining`) breaches by falling below its threshold, so its
+ * limit reads "alert below".
+ */
 export function formatEvidence(evidence: InsightEvidence): string {
-  const value =
-    typeof evidence.value === "boolean" ? (evidence.value ? "yes" : "no") : String(evidence.value);
-  const parts = [`${humanize(evidence.metric)}: ${value}`];
-  if (evidence.threshold !== undefined) parts.push(`limit ${String(evidence.threshold)}`);
-  if (evidence.window !== undefined) parts.push(`over ${evidence.window}`);
-  return parts.join(", ");
+  const remaining = /(^|_)remaining$/.test(evidence.metric);
+  const name = humanize(remaining ? evidence.metric.replace(/_?remaining$/, "") : evidence.metric);
+  const label = remaining ? `${name} remaining`.trim() : name;
+  let text = `${label}: ${evidenceValue(evidence.metric, evidence.value)}`;
+  if (evidence.threshold !== undefined) {
+    const threshold = evidenceValue(evidence.metric, evidence.threshold);
+    text += remaining ? ` (alert below ${threshold})` : ` (limit ${threshold})`;
+  }
+  if (evidence.window !== undefined) text += `, over ${evidence.window}`;
+  return text;
 }
 
 function statusOf(insight: Insight, now: Date): string | undefined {
@@ -78,7 +99,6 @@ export function toInsightCards(items: readonly Insight[], now: Date): InsightCar
     id: insight.id,
     headline: insight.headline,
     severity: insight.severity,
-    score: Math.round(insight.score),
     family: humanize(insight.family),
     subject: {
       label: insight.subject.title
@@ -95,22 +115,36 @@ export function toInsightCards(items: readonly Insight[], now: Date): InsightCar
   }));
 }
 
+/**
+ * The digest as one honest headline. `total` is everything visible to the role; `shown` is the page.
+ * When the page is shorter than the total (or the server says more exist), the headline says so
+ * ("showing 10 of 40") instead of presenting the page size as the count.
+ */
 export function summarizeDigest(digest: {
   items: readonly Insight[];
   suppressed: SuppressedSummary;
+  total?: number;
+  hasMore?: boolean;
 }): DigestSummary {
   const bySeverity: Record<InsightSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const item of digest.items) bySeverity[item.severity] += 1;
-  const types = Object.entries(digest.suppressed.byType).map(
-    ([type, count]) => `${count} ${humanize(type).toLowerCase()}`
+  const shown = digest.items.length;
+  const total = Math.max(digest.total ?? shown, shown);
+  const paged = total > shown || (digest.hasMore === true && digest.total === undefined);
+  const types = Object.entries(digest.suppressed.byType).map(([type, count]) =>
+    pluralize(count, humanize(type).toLowerCase())
   );
   return {
-    total: digest.items.length,
+    total,
+    shown,
+    // With no reported total, a page that has more behind it is "at least" what is shown.
+    atLeast: digest.hasMore === true && digest.total === undefined,
+    paged,
     bySeverity,
     suppressed: digest.suppressed.count,
     suppressedLine:
       digest.suppressed.count === 0
         ? undefined
-        : `${digest.suppressed.count} lower-ranked or acknowledged item${digest.suppressed.count === 1 ? "" : "s"} not shown (${types.join(", ")}).`,
+        : `${pluralize(digest.suppressed.count, "item")} hidden because they were acknowledged, snoozed or below the severity floor${types.length > 0 ? ` (${types.join(", ")})` : ""}.`,
   };
 }

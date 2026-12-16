@@ -54,4 +54,15 @@ describe("AttentionNotifier", () => {
     await notifier.notify(["em"]);
     expect(live.sent).toEqual(["github://attention/em", "github://attention/em"]);
   });
+
+  it("tells a worker's own digest subscribers, and no other worker's", async () => {
+    const notifier = new AttentionNotifier();
+    const c = fakeServer();
+    notifier.attach(c.server);
+    for (const uri of ["github://attention/worker/a1", "github://attention/worker/a2"]) {
+      await c.handlers.get("resources/subscribe")?.({ params: { uri } });
+    }
+    await notifier.notify(["worker"], ["a1"]);
+    expect(c.sent).toEqual(["github://attention/worker/a1"]);
+  });
 });

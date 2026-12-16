@@ -20,7 +20,6 @@ import { RateLimitError } from "../../../../../domain/errors";
 import type { ProjectSnapshot } from "../../../../../domain/insights/snapshot";
 import { emptyInsightState } from "../../../../../domain/insights/state";
 import type { InsightStateDocument } from "../../../../../domain/insights/types";
-import { defaultOpsPolicyDocument } from "../../../../../domain/policy";
 import { ResourceStatus } from "../../../../../domain/resource-types";
 import type { Milestone, Sprint } from "../../../../../domain/types";
 import { DashboardApi } from "../../../../../infrastructure/dashboard/DashboardApi";
@@ -227,7 +226,6 @@ describe("dashboard JSON API (/api/v1)", () => {
       },
       briefs: () => briefs,
       insights: () => insights,
-      opsPolicy: () => ({ get: async () => defaultOpsPolicyDocument(NOW) }),
       agents: () => queries,
       sprints: () => ({
         listSprintsPage: async ({ cursor, limit }) => {
@@ -448,11 +446,69 @@ describe("dashboard JSON API (/api/v1)", () => {
       }
     });
 
-    it("judges one release by milestone number and refuses to guess without one", async () => {
+    it("judges the nearest-due open milestone when none is named, and says which one", async () => {
+      milestones = [
+        { ...milestone(9), dueDate: "2099-06-01T00:00:00Z" },
+        { ...milestone(1), dueDate: "2099-01-01T00:00:00Z" },
+        { ...milestone(5), dueDate: "2001-01-01T00:00:00Z" },
+      ];
       const base = await start();
-      const missing = await get(base, "/briefs/release_readiness");
-      expect(missing.status).toBe(400);
-      expect((await missing.json()).error).toContain("milestone");
+      const res = await get(base, "/briefs/release_readiness");
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.readiness.milestone).toBe("v1");
+      expect(body.caveats.join(" ")).toContain("#1");
+      expect(milestoneStatusSeen).toBe("open");
+    });
+
+    it("answers an empty readiness, not an error, when no milestone is open", async () => {
+      snapshot = { ...snapshot, milestones: [] };
+      const base = await start();
+      const res = await get(base, "/briefs/release_readiness");
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.readiness).toMatchObject({ ready: true, blocking: [] });
+      expect(body.readiness.milestone).toBeUndefined();
+      expect(body.caveats.join(" ")).toContain("No open milestone");
+    });
+
+    it("picks the next release by due date, then the most overdue, then the most open issues", () => {
+      const m = (n: number, over: Partial<Milestone> = {}) => ({ ...milestone(n), ...over });
+      const now = Date.parse("2026-12-07T00:00:00Z");
+      expect(
+        nearestDueMilestone(
+          [
+            m(1, { dueDate: "2027-03-01T00:00:00Z" }),
+            m(2, { dueDate: "2026-12-20T00:00:00Z" }),
+            m(3, { dueDate: "2026-01-01T00:00:00Z" }),
+          ],
+          now
+        )?.number
+      ).toBe(2);
+      expect(
+        nearestDueMilestone(
+          [
+            m(1, { dueDate: "2026-11-01T00:00:00Z" }),
+            m(3, { dueDate: "2026-01-01T00:00:00Z" }),
+            m(4),
+          ],
+          now
+        )?.number
+      ).toBe(3);
+      expect(
+        nearestDueMilestone(
+          [
+            m(1, { progress: { percent: 90, complete: 9, total: 10 } }),
+            m(2, { progress: { percent: 10, complete: 1, total: 10 } }),
+          ],
+          now
+        )?.number
+      ).toBe(2);
+      expect(nearestDueMilestone([], now)).toBeUndefined();
+    });
+
+    it("still judges a named milestone by number", async () => {
+      const base = await start();
       const ok = await get(base, "/briefs/release_readiness?milestone=1");
       expect(ok.status).toBe(200);
       expect(await ok.json()).toHaveProperty("readiness");

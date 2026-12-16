@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RegistryFileSlot } from "./RegistryAtomicCommit.js";
 import type { RegistryBranchFile, RegistryBranchFileOptions } from "./RegistryBranchFile.js";
 
 /** File on the `agent-registry` branch that holds the issue-level claims. */
@@ -74,14 +75,7 @@ export class IssueClaimStore {
   async acquire(claim: IssueClaim): Promise<ClaimAcquisition> {
     let outcome: ClaimAcquisition | undefined;
     await this.file.update((doc) => {
-      const key = String(claim.issueNumber);
-      const existing = doc.claims[key];
-      if (existing && existing.agentId !== claim.agentId) {
-        outcome = { acquired: false, holder: existing };
-        return doc;
-      }
-      outcome = { acquired: true, claim };
-      doc.claims[key] = claim;
+      outcome = IssueClaimStore.applyAcquire(doc, claim);
       return doc;
     });
     if (!outcome) throw new Error(`Could not arbitrate the claim on #${claim.issueNumber}`);
@@ -98,12 +92,7 @@ export class IssueClaimStore {
   async release(issueNumber: number, holders?: readonly string[]): Promise<IssueClaim | undefined> {
     let removed: IssueClaim | undefined;
     await this.file.update((doc) => {
-      removed = undefined;
-      const key = String(issueNumber);
-      const existing = doc.claims[key];
-      if (!existing || (holders && !holders.includes(existing.agentId))) return doc;
-      removed = existing;
-      delete doc.claims[key];
+      removed = IssueClaimStore.applyRelease(doc, issueNumber, holders);
       return doc;
     });
     return removed;

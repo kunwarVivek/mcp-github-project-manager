@@ -153,9 +153,13 @@ export class AgentQueryService {
     return pageOfArray(agents, options);
   }
 
+  /**
+   * `staleAfterMinutes` is a flat limit; omitted, each agent's role limit in the team policy
+   * applies, as in the attention panel.
+   */
   async activityPage(options: {
     includeOffline: boolean;
-    staleAfterMinutes: number;
+    staleAfterMinutes?: number;
     limit: number;
     cursor?: string;
   }): Promise<ListResult<AgentActivityEntry>> {
@@ -166,8 +170,11 @@ export class AgentQueryService {
     const page = pageOfArray(visible, options);
     if (page.items.length === 0) return { ...page, items: [] };
 
-    const heartbeats = await this.deps.heartbeats.resolve(registry, page.items);
-    const completedToday = await this.deps.completedToday();
+    const [heartbeats, completedToday, stalePolicy] = await Promise.all([
+      this.deps.heartbeats.resolve(registry, page.items),
+      this.deps.completedToday(),
+      this.stalePolicy(),
+    ]);
     const now = this.now();
     const items = await Promise.all(
       page.items.map(async (agent): Promise<AgentActivityEntry> => {
@@ -185,6 +192,11 @@ export class AgentQueryService {
         } catch {
           // Budget status is optional on an activity row; absent when it cannot be read.
         }
+        const health = this.classify(agent, heartbeat?.lastHeartbeat, budgetStatus?.isExhausted, {
+          now: now.getTime(),
+          stalePolicy,
+          flatMinutes: options.staleAfterMinutes,
+        });
         return {
           agent: {
             id: agent.id,
@@ -209,9 +221,12 @@ export class AgentQueryService {
           isStale: isAgentStale(
             agent,
             now.getTime(),
-            staleThresholdMs(options.staleAfterMinutes),
+            staleThresholdMs(
+              options.staleAfterMinutes ?? staleLimitFor(stalePolicy, agent.role, undefined)
+            ),
             heartbeat?.lastHeartbeat
           ),
+          health,
           budgetStatus,
           completedToday: completedToday.get(agent.id) ?? 0,
         };

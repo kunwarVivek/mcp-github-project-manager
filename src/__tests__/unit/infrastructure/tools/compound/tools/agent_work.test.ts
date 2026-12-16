@@ -3,8 +3,14 @@ import type { Agent } from "../../../../../../domain/agent-orchestration-types";
 import type { ActionOutcome, NextAction } from "../../../../../../domain/contract";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeAgentWork } from "../../../../../../infrastructure/tools/compound/tools/agent_work/executor";
-import { nextActionsForState } from "../../../../../../infrastructure/tools/compound/tools/agent_work/next-actions";
+import {
+  AGENT_WORK_REFUSAL_CODES,
+  nextActionsForState,
+  recoveryActions,
+} from "../../../../../../infrastructure/tools/compound/tools/agent_work/next-actions";
 import { agentWorkTool } from "../../../../../../infrastructure/tools/compound/tools/agent_work/schema";
+import { manageIssuesTool } from "../../../../../../infrastructure/tools/compound/tools/manage_issues/schema";
+import { manageProjectTool } from "../../../../../../infrastructure/tools/compound/tools/manage_project/schema";
 import type { AgentState } from "../../../../../../services/agent/AgentQueryService";
 import { InMemoryAgentStore } from "../../../../../helpers/InMemoryAgentStore";
 

@@ -33,7 +33,6 @@ export function InsightRow({ card, rank }: { card: InsightCardModel; rank: numbe
           )}
           <span>{card.family}</span>
           <span>First seen {card.firstSeen}</span>
-          <span className="num">Score {card.score}</span>
           {card.relatedCount > 0 ? <span>{card.relatedCount} related</span> : null}
         </p>
         {card.status ? <p className="insight__status">{card.status}</p> : null}

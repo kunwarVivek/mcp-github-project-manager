@@ -1250,6 +1250,27 @@ describe("TaskCheckoutService", () => {
       mockAgentStore.agents.set("reviewer-1", makeAgent("reviewer-1", { role: "reviewer" }));
     });
 
+    describe("review hand-over timestamp", () => {
+      it("submit_for_review stamps claimed-at with the hand-over time instead of clearing it, so a later comment cannot reset the review wait", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        const before = Date.now();
+        const submitted = await serviceWith({}).submitForReview("agent-1", "42", "ready");
+        expect(submitted.success).toBe(true);
+
+        const writes = graphqlMock.mock.calls
+          .map(([query, vars]) => ({ query: String(query), vars: vars as Record<string, string> }))
+          .filter((c) => c.query.includes("ProjectV2ItemFieldValue"));
+        const stampedIndex = Object.entries(writes.at(-1)?.vars ?? {}).find(
+          ([, v]) => v === "f-claimed-at"
+        )?.[0];
+        expect(stampedIndex, "claimed-at was written").toBeDefined();
+        const i = (stampedIndex as string).slice(1);
+        const last = writes.at(-1);
+        expect(last?.query).toMatch(new RegExp(`w${i}: updateProjectV2ItemFieldValue`));
+        expect(Date.parse(last?.vars[`v${i}`] as string)).toBeGreaterThanOrEqual(before);
+      });
+    });
+
     describe("complete_task needs an approved review", () => {
       it("refuses REVIEW_REQUIRED by default, closes nothing, and the agent keeps the task", async () => {
         const result = await serviceWith({}).completeTask("agent-1", "42", "done");

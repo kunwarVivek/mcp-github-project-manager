@@ -13,6 +13,7 @@ import {
   fleetFromRest,
   fleetFromState,
   liveStateFor,
+  mergeLiveAttention,
 } from "../lib/models";
 import type { UiRole } from "../lib/roles";
 import { useDashboard } from "./context";
@@ -42,7 +43,10 @@ export function useAttention(role: UiRole): Resource<AttentionModel> {
     attentionFromRest(await api.get<RestAttention>(`${API}/attention?role=${role}`, signal))
   );
   const state = liveStateFor(live.state, role);
-  return preferLive(rest, state?.attention ? attentionFromState(state.attention) : undefined);
+  const liveModel = state?.attention
+    ? mergeLiveAttention(attentionFromState(state.attention), rest.data)
+    : undefined;
+  return preferLive(rest, liveModel, live.updatedAt);
 }
 
 export function useFleet(role: UiRole): Resource<FleetModel> {
@@ -55,24 +59,43 @@ export function useFleet(role: UiRole): Resource<FleetModel> {
     return fleetFromRest(swarm, budget);
   });
   const state = liveStateFor(live.state, role);
-  return preferLive(rest, state?.fleet ? fleetFromState(state.fleet) : undefined);
+  // A live frame carries no brief caveats; keep the ones the REST read reported.
+  const liveFleet = state?.fleet
+    ? { ...fleetFromState(state.fleet), caveats: rest.data?.caveats ?? [] }
+    : undefined;
+  return preferLive(rest, liveFleet, live.updatedAt);
+}
+
+/** The running sprint as the panel shows it: health, the calls to fix it, and what the brief could not measure. */
+export interface SprintModel {
+  health: DashboardSprint;
+  caveats: string[];
 }
 
 /** `null` data means no sprint is running, not a failed read. */
-export function useSprintHealth(role: UiRole): Resource<DashboardSprint | null> {
+export function useSprintHealth(role: UiRole): Resource<SprintModel | null> {
   const { live } = useDashboard();
-  const rest = useResource<DashboardSprint | null>(`sprint:${role}`, async (api, signal) => {
+  const rest = useResource<SprintModel | null>(`sprint:${role}`, async (api, signal) => {
     const brief = await api.get<DashboardBriefs["sprint_health"]>(
       `${API}/briefs/sprint_health`,
       signal
     );
-    return { ...brief.health, nextActions: brief.nextActions };
+    return {
+      health: { ...brief.health, nextActions: brief.nextActions },
+      caveats: brief.caveats,
+    };
   });
   const state = liveStateFor(live.state, role);
   // State carries `sprint: null` when no sprint runs today; only a section error leaves it unknown.
   const liveSprint =
     state !== undefined && state.errors.sprint === undefined ? state.sprint : undefined;
-  return preferLive(rest, liveSprint);
+  const liveModel =
+    liveSprint === undefined
+      ? undefined
+      : liveSprint === null
+        ? null
+        : { health: liveSprint, caveats: rest.data?.caveats ?? [] };
+  return preferLive(rest, liveModel, live.updatedAt);
 }
 
 export function useAgents(refreshToken?: unknown): Resource<DashboardAgents> {

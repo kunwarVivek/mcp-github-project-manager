@@ -239,6 +239,35 @@ describe("GitHubProjectSnapshotRepository", () => {
     });
   });
 
+  it("dates a review hand-over by claimed-at only while nobody holds the claim", async () => {
+    const field = (name: string, value: string) => ({
+      __typename: "ProjectV2ItemFieldSingleSelectValue",
+      name: value,
+      field: { name },
+    });
+    const handedOver = issueItem(5, {}, [
+      field("agent_status", "review"),
+      text("agent_claimed_at", "2026-12-04T10:00:00.000Z"),
+    ]);
+    const reviewerHolds = issueItem(6, {}, [
+      field("agent_status", "review"),
+      text("agent_claimed_by", "rev1"),
+      text("agent_claimed_at", "2026-12-05T10:00:00.000Z"),
+    ]);
+    const working = issueItem(7, {}, [
+      field("agent_status", "in_progress"),
+      text("agent_claimed_by", "a1"),
+      text("agent_claimed_at", "2026-12-05T10:00:00.000Z"),
+    ]);
+    const { repo } = harness({
+      items: [{ nodes: [handedOver, reviewerHolds, working], hasNext: false }],
+    });
+    const byNumber = new Map((await repo.read("PVT_1")).items.map((i) => [i.number, i]));
+    expect(byNumber.get(5)?.reviewRequestedAt).toBe("2026-12-04T10:00:00.000Z");
+    expect(byNumber.get(6)?.reviewRequestedAt).toBeUndefined();
+    expect(byNumber.get(7)?.reviewRequestedAt).toBeUndefined();
+  });
+
   it("skips draft issues and pull-request items, and keeps unclaimed items claim-free", async () => {
     const draft = {
       id: "PVTI_d",

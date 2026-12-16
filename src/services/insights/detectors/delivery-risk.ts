@@ -1,5 +1,5 @@
 import { assessMilestoneHealth, assessSprintHealth } from "../../../domain/briefs/health";
-import { urgencyFromHoursToBreach } from "../../../domain/insights/scoring";
+import { urgencyFromAge, urgencyFromHoursToBreach } from "../../../domain/insights/scoring";
 import type { SnapshotItem } from "../../../domain/insights/snapshot";
 import type { Insight } from "../../../domain/insights/types";
 import type { Detector } from "./policy";
@@ -263,9 +263,9 @@ export const detectThroughputDrop: Detector = (snapshot, policy, now) => {
         type: "throughput_drop",
         subject: projectSubject(snapshot),
         impact: clamp01(drop),
-        urgency: 0.5,
+        urgency: urgencyFromAge(drop / t.throughputDropFraction - 1),
         confidence: Math.min(1, 0.4 + baselinePerWeek / 20) * itemsCompleteness(snapshot),
-        headline: `Throughput fell ${Math.round(drop * 100)}%: ${round(recentPerWeek, 1)}/week now vs ${round(baselinePerWeek, 1)}/week before`,
+        headline: `Throughput fell ${Math.round(drop * 100)}%: ${round(recentPerWeek, 1)}/week now vs ${round(baselinePerWeek, 1)}/week before${snapshot.meta.truncation.items ? " (lower bound: item list capped)" : ""}`,
         evidence: [
           {
             metric: "closed_per_week_recent",
@@ -276,7 +276,7 @@ export const detectThroughputDrop: Detector = (snapshot, policy, now) => {
           {
             metric: "closed_per_week_baseline",
             value: round(baselinePerWeek, 1),
-            window: `${t.throughputBaselineDays}d`,
+            window: `${t.throughputBaselineDays}d${snapshot.meta.truncation.items ? ", lower bound (item list capped)" : ""}`,
           },
           { metric: "drop_fraction", value: round(drop), threshold: t.throughputDropFraction },
         ],
@@ -342,7 +342,7 @@ export const detectCycleTimeOutlier: Detector = (snapshot, policy, now) => {
         type: "cycle_time_outlier",
         subject: issueSubject(item),
         impact: 0.4 + 0.6 * ratio(ageDays / thresholdDays - 1, 3),
-        urgency: 0.5,
+        urgency: urgencyFromAge(ageDays / thresholdDays - 1),
         confidence: Math.min(0.9, 0.4 + samples.length / 40) * itemsCompleteness(snapshot),
         headline: `#${item.number} in progress ${Math.round(ageDays)}d, typical finish is under ${Math.round(thresholdDays)}d`,
         evidence: [
@@ -351,7 +351,11 @@ export const detectCycleTimeOutlier: Detector = (snapshot, policy, now) => {
             value: round(ageDays, 1),
             threshold: round(thresholdDays, 1),
           },
-          { metric: "closed_samples", value: samples.length, window: `${t.cycleTimeWindowDays}d` },
+          {
+            metric: "closed_samples",
+            value: samples.length,
+            window: `${t.cycleTimeWindowDays}d${snapshot.meta.truncation.items ? ", lower bound (item list capped)" : ""}`,
+          },
         ],
         roles: ["em", "orchestrator"],
         next: [
@@ -438,7 +442,7 @@ export const detectWipOverload: Detector = (snapshot, policy, now) => {
           type: "wip_overload",
           subject: { kind: "agent", ref: owner },
           impact: 0.4 + 0.6 * ratio(items.length - t.wipLimit, t.wipLimit),
-          urgency: 0.5,
+          urgency: urgencyFromAge(items.length / t.wipLimit - 1),
           confidence: 0.8 * itemsCompleteness(snapshot),
           headline: `${owner} has ${items.length} items in progress (limit ${t.wipLimit})`,
           evidence: [{ metric: "in_progress_items", value: items.length, threshold: t.wipLimit }],

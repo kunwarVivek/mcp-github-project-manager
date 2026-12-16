@@ -51,6 +51,7 @@ import { AgentHeartbeatResolver, claimantChain } from "./AgentHeartbeatResolver"
 import { isExternalWorker } from "./AgentStaleness";
 import { isWorkContainer } from "./ClaimableWork";
 import { checkPrLinksIssue } from "./PrLinkage";
+import { labelPriorityScore } from "./priority";
 import { hasOpenBlocker as issueHasOpenBlocker } from "./TaskBlockers";
 import { invalidTaskId, parseTaskId } from "./task-id";
 
@@ -628,12 +629,32 @@ export class TaskCheckoutService {
         projectId: projectItem.project.id,
         itemId: projectItem.id,
       };
-      let acquisition = await this.agentStore.acquireIssueClaim(claim);
-      if (!acquisition.acquired && !(await this.agentStore.getAgent(acquisition.holder.agentId))) {
-        // The holder was deregistered: nobody can release its claim any more.
-        await this.agentStore.releaseIssueClaim(issueNumber, [acquisition.holder.agentId]);
-        acquisition = await this.agentStore.acquireIssueClaim(claim);
+      try {
+        // After the first use in a process this is a no-op; a project that cannot be
+        // provisioned is refused before the registry is touched.
+        await this.fieldProvisioner.ensure(projectItem.project.id);
+      } catch (error) {
+        if (
+          error instanceof MissingAgentFieldError ||
+          error instanceof AgentFieldProvisioningError
+        ) {
+          return { success: false, code: "PROJECT_FIELDS_MISSING", message: error.message };
+        }
+        throw error;
       }
+      // The claim and the agent's current task are ONE registry commit, so a
+      // failure can never leave one without the other. Field-level on the record
+      // as stored now: a debit or budget change that landed since it was read is
+      // kept. A claim held by a deregistered agent is taken over (nobody could
+      // release it any more).
+      const acquisition = await this.agentStore.acquireIssueClaimWithAgent(claim, (fresh) => ({
+        ...fresh,
+        currentTaskId: String(candidate.issue.number),
+        currentTaskTitle: candidate.issue.title,
+        status: "working",
+        lastHeartbeat: claimedAt,
+        reworkReservation: undefined,
+      }));
       if (!acquisition.acquired) {
         return {
           success: false,
@@ -643,7 +664,7 @@ export class TaskCheckoutService {
       }
 
       // The registry has decided; what the answer needs is read while the board
-      // and the agent record are written. A claim that then fails discards both.
+      // is written. A projection that fails discards the claim and the task pointer.
       const contextRead = (async (): Promise<AgentTaskContext | undefined> => {
         try {
           return await this.contextService.getTaskContext(
@@ -658,14 +679,11 @@ export class TaskCheckoutService {
       // or re-claimed task must hand it to the agent that now does the rework.
       const reworkRead = this.getReworkFeedback(candidate.issue.number).catch(() => undefined);
 
-      // The board projection and the agent record are independent writes, so they
-      // run together; a failure of either discards the claim (and the record's pointer).
       try {
-        // After the first use in a process this is a no-op; a project that cannot be
-        // provisioned is refused before the registry record is touched.
-        await this.fieldProvisioner.ensure(projectItem.project.id);
+        await this.claimProjectItem(projectItem, issueNumber, agentId, claimedAt, claim.kind);
       } catch (error) {
-        await this.abandonClaim(issueNumber, agentId);
+        // One commit drops the claim and the task pointer together.
+        await this.abandonClaim(issueNumber, agentId, { taskId: String(issueNumber) });
         if (
           error instanceof MissingAgentFieldError ||
           error instanceof AgentFieldProvisioningError
@@ -673,41 +691,6 @@ export class TaskCheckoutService {
           return { success: false, code: "PROJECT_FIELDS_MISSING", message: error.message };
         }
         throw error;
-      }
-      const projectionWrite = this.claimProjectItem(
-        projectItem,
-        issueNumber,
-        agentId,
-        claimedAt,
-        claim.kind
-      );
-      // Field-level, on the record as stored now: a debit or budget change that
-      // landed since it was read is kept.
-      const recordWrite = this.agentStore.updateAgent(agentId, (fresh) => ({
-        ...fresh,
-        currentTaskId: String(candidate.issue.number),
-        currentTaskTitle: candidate.issue.title,
-        status: "working",
-        lastHeartbeat: claimedAt,
-        reworkReservation: undefined,
-      }));
-      const [projected, recorded] = await Promise.allSettled([projectionWrite, recordWrite]);
-      if (projected.status === "rejected" || recorded.status === "rejected") {
-        await this.abandonClaim(issueNumber, agentId);
-        if (recorded.status === "fulfilled") {
-          await this.dropLostTaskPointer(agentId, String(issueNumber));
-        }
-        if (projected.status === "rejected") {
-          const error: unknown = projected.reason;
-          if (
-            error instanceof MissingAgentFieldError ||
-            error instanceof AgentFieldProvisioningError
-          ) {
-            return { success: false, code: "PROJECT_FIELDS_MISSING", message: error.message };
-          }
-          throw error;
-        }
-        throw (recorded as PromiseRejectedResult).reason;
       }
 
       // 5. Enriched context
@@ -792,8 +775,11 @@ export class TaskCheckoutService {
       // meaningful failure instead of pretending the task is claimable.
       let releasedProjectId: string | undefined;
       try {
-        releasedProjectId = (await this.clearClaimFields(issueNumber, "released", [agentId]))
-          .projectId;
+        releasedProjectId = (
+          await this.clearClaimFields(issueNumber, "released", [agentId], {
+            keepRegistryClaim: true,
+          })
+        ).projectId;
       } catch (error) {
         if (error instanceof ClaimLostError) {
           await this.dropLostTaskPointer(agentId, taskId);
@@ -815,7 +801,8 @@ export class TaskCheckoutService {
       // The agent record and the audit comment are independent writes.
       const warnings: string[] = [];
       await Promise.all([
-        this.agentStore.updateAgent(agentId, (fresh) =>
+        // The claim and the agent's task pointer are dropped in ONE registry commit.
+        this.agentStore.releaseIssueClaimWithAgent(issueNumber, [agentId], agentId, (fresh) =>
           fresh.currentTaskId === taskId
             ? {
                 ...fresh,
@@ -2687,7 +2674,8 @@ export class TaskCheckoutService {
   private async clearClaimFields(
     issueNumber: number,
     requestedStatus: "unclaimed" | "completed" | "review" | "released",
-    holders: readonly string[]
+    holders: readonly string[],
+    options: { keepRegistryClaim?: boolean } = {}
   ): Promise<{ projectId?: string }> {
     const { record, item } = await this.resolveClaimItem(issueNumber, holders);
     const newStatus =
@@ -2701,7 +2689,9 @@ export class TaskCheckoutService {
       await this.clearBoardClaim(item.projectId, item.id, newStatus);
     }
     this.heartbeats.forget(issueNumber);
-    if (record) await this.agentStore.releaseIssueClaim(issueNumber, holders);
+    if (record && !options.keepRegistryClaim) {
+      await this.agentStore.releaseIssueClaim(issueNumber, holders);
+    }
     return { projectId: item?.projectId };
   }
 
@@ -2715,7 +2705,9 @@ export class TaskCheckoutService {
     const writes: FieldWrite[] = [];
 
     // Clear the claim, and the hot heartbeat state with it, so a board never
-    // shows a finished task as freshly beating.
+    // shows a finished task as freshly beating. Work handed over for review
+    // keeps a timestamp in claimed-at (with no claimant) so the review wait is
+    // measured from the hand-over, not from the issue's last comment.
     for (const name of [
       AGENT_FIELDS.CLAIMED_BY,
       AGENT_FIELDS.CLAIMED_AT,
@@ -2723,7 +2715,12 @@ export class TaskCheckoutService {
       AGENT_FIELDS.PROGRESS,
     ]) {
       const field = fields.get(name);
-      if (field) writes.push({ fieldId: field.id });
+      if (!field) continue;
+      writes.push(
+        name === AGENT_FIELDS.CLAIMED_AT && newStatus === "review"
+          ? { fieldId: field.id, text: new Date().toISOString() }
+          : { fieldId: field.id }
+      );
     }
 
     const statusField = fields.get(AGENT_FIELDS.STATUS);
@@ -2785,17 +2782,32 @@ export class TaskCheckoutService {
   private async abandonClaim(
     issueNumber: number,
     agentId: string,
-    options: { clearBoard?: boolean } = {}
+    options: { clearBoard?: boolean; taskId?: string } = {}
   ): Promise<void> {
+    // With `taskId` the agent's pointer to it is dropped in the same commit.
+    const dropRegistryClaim = (): Promise<unknown> =>
+      options.taskId === undefined
+        ? this.agentStore.releaseIssueClaim(issueNumber, [agentId])
+        : this.agentStore.releaseIssueClaimWithAgent(issueNumber, [agentId], agentId, (fresh) =>
+            fresh.currentTaskId === options.taskId
+              ? {
+                  ...fresh,
+                  currentTaskId: undefined,
+                  currentTaskTitle: undefined,
+                  status: statusAfterRelease(fresh),
+                }
+              : fresh
+          );
     try {
       if (options.clearBoard !== false) {
-        await this.clearClaimFields(issueNumber, "released", [agentId]);
-      } else {
-        await this.agentStore.releaseIssueClaim(issueNumber, [agentId]);
+        await this.clearClaimFields(issueNumber, "released", [agentId], {
+          keepRegistryClaim: true,
+        });
       }
+      await dropRegistryClaim();
     } catch (error) {
       this.logger.warn(`Could not roll back the claim of ${agentId} on #${issueNumber}`, error);
-      await this.agentStore.releaseIssueClaim(issueNumber, [agentId]).catch(() => undefined);
+      await dropRegistryClaim().catch(() => undefined);
     }
   }
 
@@ -2934,30 +2946,6 @@ function buildBranchName(issueNumber: number, title: string): string {
 // ---------------------------------------------------------------------------
 // Pure scoring helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Priority score derived from issue labels.
- * Supports both `P0`-`P3` and `priority:critical|high|medium|low` conventions.
- */
-function labelPriorityScore(labels: string[]): number {
-  let score = 0;
-  for (const label of labels) {
-    const normalized = label.toLowerCase();
-    if (
-      /^p0$/.test(normalized) ||
-      normalized.includes("priority:critical") ||
-      normalized.includes("priority:urgent")
-    )
-      score = Math.max(score, 4);
-    else if (/^p1$/.test(normalized) || normalized.includes("priority:high"))
-      score = Math.max(score, 3);
-    else if (/^p2$/.test(normalized) || normalized.includes("priority:medium"))
-      score = Math.max(score, 2);
-    else if (/^p3$/.test(normalized) || normalized.includes("priority:low"))
-      score = Math.max(score, 1);
-  }
-  return score;
-}
 
 /** Whether `issue` declares blockers that are still open (see {@link issueHasOpenBlocker}). */
 function hasOpenBlocker(issue: IssueWithProject, openNumbers: Set<number>): boolean {

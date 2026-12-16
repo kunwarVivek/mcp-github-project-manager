@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Faster `checkout_task` and `release_task`: the task claim and the agent's current task are now saved in one registry commit instead of two, roughly halving their latency. A crash or GitHub failure mid-way can no longer leave a claim without the matching agent record (or the reverse).
+
 ### Added
 - **Subscription AI through your local CLI.** `AI_<ROLE>_PROVIDER=claude-cli` runs a role's AI calls through `claude -p`, and `codex-cli` through `codex exec --json`, on your own Claude or Codex subscription: no API key and no model required. Explicit opt-in only (never auto-detected). Structured answers are validated with one repair retry; usage is metered from what the CLI reports; a missing, logged-out or out-of-quota CLI fails with a typed `AI_UNAVAILABLE` / `AI_CALL_FAILED` and a fix hint (`claude /login`, `claude setup-token`, `codex login`). New settings: `CLAUDE_CLI_PATH`, `CODEX_CLI_PATH`, `AI_CLI_TIMEOUT_MS`, `AI_CLI_MAX_CONCURRENCY`; `CLAUDE_CODE_OAUTH_TOKEN` is forwarded to the CLI for headless hosts. See [CONFIGURATION](docs/CONFIGURATION.md#subscription-ai-through-a-local-cli-claude-cli-codex-cli).
 - `system doctor` lists each local AI CLI on `PATH` with its version and login state, and flags one that is installed but not selected.
+- **Docker:** compose forwards the operator controls (`GITHUB_REPO_ALLOWLIST`, `MCP_READ_ONLY`, `MCP_DENY_ACTIONS`, `MCP_TOOL_PRESET`, audit, reclaim, insight push, `OTEL_*`) and every AI provider setting on every server profile; the events and remote profiles take the same HTTP and OAuth settings. New opt-in image targets `ai-cli` and `seed-ai` bundle the Claude Code and Codex CLIs (compose profile `ai`, `SEED_TARGET=seed-ai`); pass `CLAUDE_CODE_OAUTH_TOKEN` as a secret file.
+- `system doctor` gives the right AI advice for API keys, local CLIs, MCP sampling and containers (it no longer says AI "will fail" when a CLI or sampling can serve), and checks the repository allow-list.
+- A worker's attention digest is per agent: `github://attention/worker/{agentId}`. The preventive push publishes `insight.resolved` when an insight stops firing.
+
+### Fixed
+- Dashboard: the Executive release-readiness panel always answered 400; without `?milestone` the brief now judges the nearest-due open milestone and names it. Attention headlines count the real total ("showing the top N of T") on REST and live updates, and the lower-bound notice no longer disappears when a live frame arrives. The agent roster shows one health verdict per agent (a silent agent holding a claim reads "stale", never "working"), most urgent first, with a state-count bar.
+- Dashboard: tables become cards on narrow screens so the verdict and budget columns stay visible; brief caveats and per-panel "Updated" times are shown; raw tool-call JSON moved behind a disclosure; sprint bars carry legends; the Live indicator is not colour-only; unknown URLs are corrected; border contrast and 44px touch targets meet WCAG minimums.
+- Fleet budget projects each owner's run-out time (linear burn since the budget window began) instead of showing none. Release readiness answers "unknown" instead of Ready when the read was incomplete. Sprint health no longer shows a fabricated scope-removed 0. Throughput headlines from capped history are marked as lower bounds. Review wait counts from submission, so a comment no longer resets it.
+- Agent loop: every refusal names a next call (an unknown agent points to `register`, a bad task id explains the format), a blocked heartbeat no longer suggests submitting, and `check_work_status` guides each PR state. `smart_assign` weighs priority and offers unmatched work instead of dropping it.
+- Four flow insights rank by age instead of tying alphabetically.
 
 ## [6.0.0] - 2026-12-08
 

@@ -12,9 +12,13 @@ import type {
 
 export const DEFAULT_DIGEST_LIMIT = 10;
 
-/** Highest score first; ties by id so ordering is deterministic. */
+/** Highest score first; ties by age (longest-standing first), then id so ordering is deterministic. */
 export function compareInsights(a: Insight, b: Insight): number {
-  return b.score - a.score || a.id.localeCompare(b.id);
+  return (
+    b.score - a.score ||
+    Date.parse(a.firstSeenAt) - Date.parse(b.firstSeenAt) ||
+    a.id.localeCompare(b.id)
+  );
 }
 
 export interface BuildDigestOptions {

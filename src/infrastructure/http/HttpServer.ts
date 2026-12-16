@@ -71,6 +71,16 @@ export interface HttpServerOptions {
   extraRoutes: HttpRoute[];
 }
 
+/** True when `origin` names the host the request was sent to (same scheme-less authority). */
+function isSameOrigin(origin: string | undefined, host: string | undefined): boolean {
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The single HTTP listener. Owns what every route shares - security headers,
  * CORS, rate limiting, trusted-proxy client IP, inbound authentication, body
@@ -429,6 +439,9 @@ export class HttpServer {
    * Returns the reflected origin, '*', or undefined (no CORS headers).
    */
   private resolveAllowedOrigin(req: http.IncomingMessage): string | undefined {
+    // The page's own origin is never cross-origin: the bundled /ui (and any same-origin
+    // fetch a browser tags with Origin) must work with no allowlist configured.
+    if (isSameOrigin(req.headers.origin, req.headers.host)) return req.headers.origin;
     const cfg = this.options.allowedOrigins.trim();
     if (!cfg) return undefined; // empty = reject cross-origin
     if (cfg === "*") return "*";

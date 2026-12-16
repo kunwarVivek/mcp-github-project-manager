@@ -3,7 +3,7 @@ import { Figure, Meter } from "../atoms";
 import { toolCallModel } from "../lib/digest";
 import { formatCount, formatDate, pluralize } from "../lib/format";
 import type { UiRole } from "../lib/roles";
-import { PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
+import { Caveats, PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
 
 export function SprintPanel({ role }: { role: UiRole }) {
   const resource = useSprintHealth(role);
@@ -17,8 +17,8 @@ export function SprintPanel({ role }: { role: UiRole }) {
       <RegionState
         resource={resource}
         label="sprint health"
-        empty={(health) =>
-          health === null ? (
+        empty={(model) =>
+          model === null ? (
             <>
               <p className="region__title">No sprint is running</p>
               <p className="region__text">
@@ -28,8 +28,9 @@ export function SprintPanel({ role }: { role: UiRole }) {
           ) : undefined
         }
       >
-        {(health) => {
-          if (health === null) return null;
+        {(model) => {
+          if (model === null) return null;
+          const { health } = model;
           const done = health.scope === 0 ? 0 : (health.completed / health.scope) * 100;
           const ideal =
             health.scope === 0
@@ -49,33 +50,36 @@ export function SprintPanel({ role }: { role: UiRole }) {
                 <Meter
                   percent={done}
                   label={`Completed, ${Math.round(done)} percent of scope`}
+                  caption={`Done ${Math.round(done)}%`}
                   tone="good"
                 />
                 <Meter
                   percent={ideal}
                   label={`Ideal progress today, ${Math.round(ideal)} percent of scope`}
+                  caption={`Ideal today ${Math.round(ideal)}%`}
                   tone="neutral"
                 />
-                <p className="table__sub num">
-                  Completed {Math.round(done)}% against an ideal {Math.round(ideal)}%.
-                </p>
               </div>
+              <Caveats items={model.caveats} />
               <dl className="figures">
                 <Figure value={formatCount(health.scope)} label={`Scope (${health.unit})`} />
                 <Figure value={formatCount(health.completed)} label="Completed" />
                 <Figure value={formatCount(health.remaining)} label="Remaining" />
                 <Figure value={formatCount(health.projectedSpill)} label="Projected to spill" />
-                <Figure
-                  value={`+${health.scopeAdded} / -${health.scopeRemoved}`}
-                  label="Scope change"
-                />
+                {health.scopeAdded !== undefined ? (
+                  <Figure
+                    value={`+${formatCount(health.scopeAdded)}`}
+                    label="Created mid-sprint"
+                  />
+                ) : null}
               </dl>
               {health.verdict !== "on_track" && health.verdict !== "done"
                 ? health.nextActions.map((next) => {
                     const call = toolCallModel(next);
                     return <ToolCallBlock key={call.text} call={call} />;
-                  })
-                : null}
+                  })}
+                </details>
+              ) : null}
             </>
           );
         }}

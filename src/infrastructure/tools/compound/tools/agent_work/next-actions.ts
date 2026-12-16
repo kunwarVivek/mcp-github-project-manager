@@ -1,8 +1,10 @@
+import type { TaskRefusalCode } from "../../../../../domain/agent-orchestration-types";
 import type { NextAction } from "../../../../../domain/contract";
 import type { AgentState } from "../../../../../services/agent/AgentQueryService";
 import { defaultProjectId } from "../../../../../services/project/default-project";
 import { nextAction } from "../../shared/contract";
 import { agentManageTool } from "../agent_manage/schema";
+import { manageIssuesTool } from "../manage_issues/schema";
 import { manageProjectTool } from "../manage_project/schema";
 import { agentWorkTool } from "./schema";
 
@@ -80,19 +82,78 @@ export function getMyStateAction(agentId: string, reason: string): NextAction {
   return nextAction(agentWorkTool, { action: "get_my_state", agentId }, reason);
 }
 
-/** What to do after a refused lifecycle call, keyed by the refusal's stable code. */
+/** Refusals of `agent_work` that come from `register` rather than the task lifecycle. */
+type RegisterRefusalCode = "PARENT_NOT_FOUND" | "HIERARCHY_TOO_DEEP" | "TOO_MANY_SUBAGENTS";
+
+/**
+ * Every refusal code `agent_work` can answer with. The `Record` makes a new
+ * `TaskRefusalCode` fail to compile until it is listed here, and
+ * `recoveryActions` answers every listed code with at least one call.
+ */
+const REFUSAL_CODE_SET: Record<TaskRefusalCode | RegisterRefusalCode | "REFUSED", true> = {
+  INVALID_TASK_ID: true,
+  AGENT_NOT_FOUND: true,
+  NOT_TASK_OWNER: true,
+  NOT_HOLDING_TASK: true,
+  SUBAGENT_CANNOT_CHECKOUT: true,
+  TASK_ALREADY_HELD: true,
+  DEBITS_UNSETTLED: true,
+  BUDGET_EXHAUSTED: true,
+  VIEW_UNUSABLE: true,
+  ISSUE_NOT_IN_PROJECT: true,
+  NO_TASK_AVAILABLE: true,
+  TASK_NOT_CLAIMABLE: true,
+  TASK_BLOCKED: true,
+  PROJECT_FIELDS_MISSING: true,
+  CLAIM_CONFLICT: true,
+  CLAIM_LOST: true,
+  CLAIM_HELD: true,
+  RELEASE_FAILED: true,
+  CLOSE_FAILED: true,
+  CLAIM_CLEAR_FAILED: true,
+  FEEDBACK_NOT_RECORDED: true,
+  SELF_REVIEW: true,
+  NOT_IN_REVIEW: true,
+  REVIEW_REQUIRED: true,
+  PR_REQUIRED: true,
+  PR_NOT_FOUND: true,
+  PR_NOT_LINKED: true,
+  FEEDBACK_REQUIRED: true,
+  INVALID_HEARTBEAT_STATUS: true,
+  PARENT_NOT_FOUND: true,
+  HIERARCHY_TOO_DEEP: true,
+  TOO_MANY_SUBAGENTS: true,
+  REFUSED: true,
+};
+
+export const AGENT_WORK_REFUSAL_CODES: readonly string[] = Object.keys(REFUSAL_CODE_SET);
+
+/** Register as a (new) agent: the way out when the id in hand names nobody. */
+function registerAction(name: string, reason: string, parentAgentId?: string): NextAction {
+  return nextAction(
+    agentWorkTool,
+    { action: "register", name, ...(parentAgentId ? { parentAgentId } : {}) },
+    reason
+  );
+}
+
+/**
+ * What to do after a refused lifecycle call, keyed by the refusal's stable code.
+ * Never empty: a refusal always names a call that moves the agent on. `agentId`
+ * is the caller (the reviewer for review calls; the parent for a refused
+ * subagent registration).
+ */
 export function recoveryActions(
   code: string,
-  agentId: string | undefined,
+  agentId: string,
   projectId?: string,
   taskId?: string,
   reviewQueue = false
 ): NextAction[] {
-  if (agentId === undefined) return [];
   switch (code) {
     case "REVIEW_REQUIRED":
       return taskId === undefined
-        ? []
+        ? [getMyStateAction(agentId, "See the held task, then submit it for review")]
         : [
             nextAction(
               agentWorkTool,
@@ -104,7 +165,7 @@ export function recoveryActions(
     case "PR_NOT_FOUND":
     case "PR_NOT_LINKED":
       return taskId === undefined
-        ? []
+        ? [getMyStateAction(agentId, "See the held task, then record a work product with its PR")]
         : [
             nextAction(
               agentManageTool,
@@ -137,27 +198,130 @@ export function recoveryActions(
     case "NOT_HOLDING_TASK":
     case "TASK_ALREADY_HELD":
     case "CLAIM_LOST":
+    case "CLAIM_HELD":
       return [getMyStateAction(agentId, "See which task the agent actually holds and its state")];
     case "BUDGET_EXHAUSTED":
       return [
-        nextAction(
-          agentManageTool,
-          { action: "get_budget", agentId },
-          "Inspect the exhausted budget; a human must raise or reset it with set_budget"
+        getMyStateAction(
+          agentId,
+          "The budget is exhausted: read it from the state; a human must raise or reset it (set_budget) before work resumes"
         ),
       ];
-    case "PROJECT_FIELDS_MISSING":
-      return projectId === undefined
-        ? []
+    case "DEBITS_UNSETTLED":
+      return [
+        getMyStateAction(
+          agentId,
+          "Token debits of an earlier task are not settled yet: check the budget, then retry"
+        ),
+      ];
+    case "PROJECT_FIELDS_MISSING": {
+      const project = projectId ?? defaultProjectId();
+      return project === undefined
+        ? [chooseProjectAction()]
         : [
             nextAction(
               agentManageTool,
-              { action: "setup_fields", projectId },
+              { action: "setup_fields", projectId: project },
               "Create the agent_* fields the project is missing, then retry"
             ),
           ];
+    }
+    case "INVALID_TASK_ID":
+      return [
+        getMyStateAction(
+          agentId,
+          'A task id is the GitHub issue number as a digit string, e.g. "42": read the id of the held task from the state'
+        ),
+        nextAction(
+          manageIssuesTool,
+          { action: "list", status: "open" },
+          'Or list open issues and use one\'s number as the task id (a digit string, e.g. "42")'
+        ),
+      ];
+    case "AGENT_NOT_FOUND":
+      return [
+        registerAction(
+          agentId,
+          `No agent is registered as ${agentId} (lost context or a mistyped id): register again and use the id it returns`
+        ),
+      ];
+    case "NOT_IN_REVIEW":
+      return [
+        ...(taskId === undefined
+          ? []
+          : [
+              nextAction(
+                agentWorkTool,
+                { action: "check_work_status", taskId },
+                `Task ${taskId} is not awaiting review: check its PR and review state`
+              ),
+            ]),
+        getMyStateAction(agentId, "See which task is in review and what state the agent is in"),
+      ];
+    case "SUBAGENT_CANNOT_CHECKOUT":
+      return [
+        getMyStateAction(
+          agentId,
+          "A subagent works its parent's task and cannot claim its own: read the parent's task from the state"
+        ),
+      ];
+    case "ISSUE_NOT_IN_PROJECT":
+    case "VIEW_UNUSABLE":
+    case "TASK_NOT_CLAIMABLE":
+    case "TASK_BLOCKED":
+    case "CLAIM_CONFLICT":
+      return checkoutActions(
+        agentId,
+        "That task cannot be claimed now: claim the next claimable one instead",
+        projectId
+      );
+    case "RELEASE_FAILED":
+    case "CLOSE_FAILED":
+    case "CLAIM_CLEAR_FAILED":
+    case "FEEDBACK_NOT_RECORDED":
+      return [getMyStateAction(agentId, "See what the agent still holds, then retry the call")];
+    case "FEEDBACK_REQUIRED":
+      return taskId === undefined
+        ? [getMyStateAction(agentId, "A rejection needs feedback: see the task under review")]
+        : [
+            nextAction(
+              agentWorkTool,
+              {
+                action: "reject_task",
+                reviewerId: agentId,
+                taskId,
+                feedback: "<what must change before this can be approved>",
+              },
+              "A rejection needs feedback the author can act on: state what must change"
+            ),
+          ];
+    case "INVALID_HEARTBEAT_STATUS":
+      return [
+        nextAction(
+          agentWorkTool,
+          { action: "heartbeat", agentId, status: "working", ...(taskId ? { taskId } : {}) },
+          "A heartbeat reports working or blocked; hand work over with submit_for_review"
+        ),
+      ];
+    case "PARENT_NOT_FOUND":
+      return [
+        registerAction(
+          "<agent name>",
+          `Parent agent ${agentId} is not registered: register without parentAgentId, or register the parent first`
+        ),
+      ];
+    case "HIERARCHY_TOO_DEEP":
+    case "TOO_MANY_SUBAGENTS":
+      return [
+        getMyStateAction(
+          agentId,
+          code === "TOO_MANY_SUBAGENTS"
+            ? "This agent already has the maximum number of subagents: reuse one, or register the new agent without a parent"
+            : "Subagents cannot nest deeper: register under a shallower parent, or without one"
+        ),
+      ];
     default:
-      return [];
+      return [getMyStateAction(agentId, "The call was refused: see the agent's state and retry")];
   }
 }
 

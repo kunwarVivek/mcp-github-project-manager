@@ -12,9 +12,11 @@ const digest = {
   role: "pm",
   generatedAt: "2026-12-07T09:59:00.000Z",
   items: [],
+  total: 14,
+  pageInfo: { hasMore: true, nextCursor: "c2" },
   suppressed: { count: 2, byType: { stalled_item: 2 } },
   projectId: "P1",
-  snapshot: { takenAt: "x", truncated: false, truncationNotes: [] },
+  snapshot: { takenAt: "x", truncated: true, truncationNotes: ["items capped at 500"] },
   warnings: ["detector x failed"],
 };
 const fleet = {
@@ -66,6 +68,15 @@ describe("DashboardStateService", () => {
     });
     // A recomputation that finds nothing new must serialize identically.
     expect(JSON.stringify(state)).not.toContain("09:59:00");
+  });
+
+  it("carries the same total, pageInfo and truncation notes as GET /attention, so a live frame never overstates completeness", async () => {
+    const state = await build().compute("P1", "pm");
+    expect(state.attention).toMatchObject({
+      total: 14,
+      pageInfo: { hasMore: true, nextCursor: "c2" },
+      snapshot: { truncated: true, truncationNotes: ["items capped at 500"] },
+    });
   });
 
   it("treats 'no sprint running' as a normal null section, not an error", async () => {

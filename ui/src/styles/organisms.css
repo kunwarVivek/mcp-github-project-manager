@@ -232,6 +232,9 @@
   font-size: var(--text-sm);
   color: var(--color-muted);
 }
+.live__icon {
+  font-size: var(--text-xs);
+}
 .live--live .live__label {
   color: var(--color-good);
   font-weight: 600;
@@ -239,4 +242,48 @@
 .live--reconnecting .live__label {
   color: var(--color-medium);
   font-weight: 600;
+}
+
+/* Narrow screens: a table becomes a stack of cards, so the deciding column is never scrolled away. */
+@media (max-width: 40rem) {
+  .table--stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table--stack,
+  .table--stack tbody,
+  .table--stack tr,
+  .table--stack th,
+  .table--stack td {
+    display: block;
+    width: 100%;
+  }
+  .table--stack tr {
+    padding: var(--space-sm) 0;
+    border-top: 1px solid var(--color-rule);
+  }
+  .table--stack th,
+  .table--stack td {
+    border-top: 0;
+    padding: var(--space-3xs) 0;
+  }
+  .table--stack td[data-label] {
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    gap: var(--space-sm);
+    align-items: start;
+  }
+  .table--stack td[data-label]::before {
+    content: attr(data-label);
+    color: var(--color-muted);
+  }
+  .table__nowrap {
+    white-space: normal;
+  }
+  .meter-row {
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+  }
 }

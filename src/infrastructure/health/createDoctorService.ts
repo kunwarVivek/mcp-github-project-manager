@@ -4,6 +4,7 @@
  * project field listing, the agent registry branch and the server config.
  */
 
+import { existsSync } from "node:fs";
 import { access, constants, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
@@ -11,6 +12,9 @@ import {
   AUDIT_LOG_PATH,
   CACHE_DIRECTORY,
   EVENTS_ALLOW_UNAUTHENTICATED,
+  GITHUB_OWNER,
+  GITHUB_REPO,
+  getRepoAllowList,
   getSecret,
   HTTP_HOST,
   MCP_DENY_ACTIONS,
@@ -21,6 +25,7 @@ import {
   WEBHOOK_ALLOW_UNSIGNED,
   WEBHOOK_SECRET,
 } from "../../env";
+import { AIServiceFactory } from "../../services/ai/AIServiceFactory";
 import { probeAllClis, rolesSelecting } from "../../services/ai/CliProbe";
 import {
   type DoctorConfig,
@@ -32,6 +37,14 @@ import { AgentStore } from "../agent/AgentStore";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
 import { projectFieldUnionSelection } from "../github/project-field-fragments";
 import type { HealthService } from "./HealthService";
+
+function repoAllowListFromEnv(): DoctorConfig["repoAllowList"] {
+  try {
+    return { entries: getRepoAllowList() };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /** The event system runs when SSE is on or a webhook secret is set (mirrors index.ts startup). */
 export function doctorConfigFromEnv(): DoctorConfig {
@@ -48,6 +61,9 @@ export function doctorConfigFromEnv(): DoctorConfig {
       .map((entry) => entry.trim())
       .filter((entry) => entry.length > 0),
     rateLimitFloor: RATE_LIMIT_FLOOR,
+    inContainer: existsSync("/.dockerenv") || process.env.container !== undefined,
+    repo: { owner: GITHUB_OWNER, repo: GITHUB_REPO },
+    repoAllowList: repoAllowListFromEnv(),
   };
 }
 
@@ -109,6 +125,7 @@ export function createDoctorService(
         ...cli,
         selectedRoles: rolesSelecting(cli.provider),
       })),
+    aiSampling: () => AIServiceFactory.getInstance().getSamplingStatus(),
     ...(factory
       ? {
           scopes: () => inspectScopes(factory),

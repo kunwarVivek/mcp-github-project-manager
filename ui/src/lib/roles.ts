@@ -49,3 +49,14 @@ export function roleFromHash(hash: string, offered: readonly UiRole[]): UiRole |
 export function hashFor(role: UiRole): string {
   return `#/${role}`;
 }
+
+/**
+ * The hash to rewrite the address bar to when the current one names no offered role
+ * (`#/bogus`, `#`, a role this server does not offer); undefined when the URL is already honest.
+ */
+export function correctedHash(hash: string, offered: readonly UiRole[]): string | undefined {
+  const shown = roleFromHash(hash, offered);
+  if (shown === undefined) return undefined;
+  const wanted = hash.replace(/^#\/?/, "").split(/[/?]/)[0] ?? "";
+  return wanted === shown ? undefined : hashFor(shown);
+}

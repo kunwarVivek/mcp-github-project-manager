@@ -199,6 +199,21 @@ describe("BriefService.milestoneHealth", () => {
   });
 });
 
+describe("BriefService.milestoneHealth on a capped item list", () => {
+  it("flags the throughput as a lower bound only when items were capped", async () => {
+    const items = [item(1, { milestoneNumber: 1, state: "closed", closedAt: ago(DAY) })];
+    const milestones = [
+      { number: 1, title: "v1", state: "open" as const, openIssues: 4, closedIssues: 1 },
+    ];
+    const full = await service(snap({ items, milestones })).milestoneHealth("PVT_1");
+    const capped = await service(
+      snap({ items, milestones, truncation: { items: true } })
+    ).milestoneHealth("PVT_1");
+    expect(full.milestones[0]?.throughputLowerBound).toBeUndefined();
+    expect(capped.milestones[0]?.throughputLowerBound).toBe(true);
+  });
+});
+
 describe("BriefService.sprintHealth", () => {
   // 10-day sprint that started 5 days ago (50% elapsed); `done` of 10 items closed.
   function sprintSnap(done: number) {
@@ -253,6 +268,12 @@ describe("BriefService.sprintHealth", () => {
     });
     expect((cut?.args.issueIds as string[] | undefined)?.[0]).toBe("10");
     expectValidActions(brief.nextActions);
+  });
+
+  it("never reports a scope-removed figure it cannot know, and says what scopeAdded counts", async () => {
+    const brief = await service(sprintSnap(1)).sprintHealth("PVT_1");
+    expect(brief.health.scopeRemoved).toBeUndefined();
+    expect(brief.caveats.join(" ")).toMatch(/created after the sprint started/);
   });
 
   it("an on_track sprint needs no decision", async () => {
@@ -342,14 +363,27 @@ describe("BriefService.releaseReadiness", () => {
     expect(brief.readiness.blocking[0].reason).toMatch(/4 open issue/);
   });
 
-  it("warns that ready is unconfirmed when pull requests were capped", async () => {
+  it("is never Ready when a collection was capped: the verdict is unknown with a caveat", async () => {
+    for (const capped of ["pullRequests", "items", "milestones"]) {
+      const base = snap({ items: closedItems, milestones });
+      const brief = await service({
+        ...base,
+        meta: { ...base.meta, truncation: { ...base.meta.truncation, [capped]: true } },
+      }).releaseReadiness("PVT_1", 1);
+      expect(brief.snapshot.complete).toBe(false);
+      expect(brief.readiness.ready).toBe(false);
+      expect(brief.readiness.verdict).toBe("unknown");
+      expect(brief.caveats.join(" ")).toMatch(/unknown, not confirmed/);
+    }
+  });
+
+  it("is never Ready when the agent registry was unreadable", async () => {
     const base = snap({ items: closedItems, milestones });
     const brief = await service({
       ...base,
-      meta: { ...base.meta, truncation: { ...base.meta.truncation, pullRequests: true } },
+      platform: { ...base.platform, registryError: "boom" },
     }).releaseReadiness("PVT_1", 1);
-    expect(brief.snapshot.complete).toBe(false);
-    expect(brief.caveats.join(" ")).toMatch(/unconfirmed/);
+    expect(brief.readiness.verdict).toBe("unknown");
   });
 });
 
@@ -646,6 +680,32 @@ describe("BriefService.fleetBudget", () => {
     expectValidActions(brief.nextActions);
   });
 
+  it("projects run-out from burn since the window started: same percentage, different ETA", async () => {
+    const s = snap({
+      agents: [
+        agent("fast", { registeredAt: ago(2 * 3_600_000), budget: { used: 500, total: 1000 } }),
+        agent("slow", { registeredAt: ago(200 * 3_600_000), budget: { used: 500, total: 1000 } }),
+        // A reset restarts the window, whatever the registration date says.
+        agent("reset", {
+          registeredAt: ago(500 * 3_600_000),
+          budget: { used: 500, total: 1000, lastResetAt: ago(2 * 3_600_000) },
+        }),
+        agent("idle", { registeredAt: ago(3_600_000), budget: { used: 0, total: 1000 } }),
+        agent("nostart", { budget: { used: 500, total: 1000 } }),
+      ],
+    });
+    const brief = await service(s).fleetBudget("PVT_1");
+    const eta = (id: string) =>
+      brief.fleet.owners.find((o) => o.agentId === id)?.projectedExhaustionAt;
+    expect(eta("fast")).toBe(fromNow(2 * 3_600_000));
+    expect(eta("slow")).toBe(fromNow(200 * 3_600_000));
+    expect(eta("reset")).toBe(eta("fast"));
+    expect(eta("idle")).toBeUndefined();
+    expect(eta("nostart")).toBeUndefined();
+    expect(brief.caveats.join(" ")).toMatch(/linear/);
+    expect(brief.caveats.join(" ")).not.toMatch(/not recorded/);
+  });
+
   it("recommends nothing when every budget is healthy", async () => {
     const s = snap({ agents: [agent("a", { budget: { used: 1, total: 100 } })] });
     expect((await service(s).fleetBudget("PVT_1")).nextActions).toEqual([]);
@@ -691,6 +751,22 @@ describe("swarm review queue", () => {
       taskId: "6",
     });
     expectValidActions(swarm.reviewQueue.items.flatMap((i) => i.next));
+  });
+
+  it("review wait runs from the hand-over, so a later comment does not reset it", async () => {
+    const s = snap({
+      agents: [agent("rev1", { role: "reviewer", status: "idle", lastHeartbeat: ago(60_000) })],
+      items: [
+        item(8, {
+          reviewState: "awaiting_review",
+          reviewRequestedAt: ago(6 * 3_600_000),
+          updatedAt: ago(60_000), // a comment a minute ago
+        }),
+      ],
+    });
+    const { swarm } = await service(s).swarmAttention("PVT_1");
+    expect(swarm.reviewQueue.items[0]?.waitingMinutes).toBe(360);
+    expect(swarm.reviewQueue.oldestMinutes).toBe(360);
   });
 
   it("never names the submitter as the reviewer, and asks to register one when nobody else can review", async () => {

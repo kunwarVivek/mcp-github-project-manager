@@ -77,6 +77,33 @@ describe("InsightScheduler", () => {
     expect((await s.scheduler.tick()).raised).toEqual(["stuck_issue:issue:#1"]);
   });
 
+  it("tells subscribers an announced insight resolved, once, with what it was", async () => {
+    const s = setup([insight("#1", 60)]);
+    await s.scheduler.tick();
+    s.set([]);
+    const tick = await s.scheduler.tick();
+    expect(tick.resolved).toEqual(["stuck_issue:issue:#1"]);
+    expect(s.published.at(-1)).toMatchObject({
+      kind: "insight.resolved",
+      insightId: "stuck_issue:issue:#1",
+      previousScore: 60,
+      insight: { subject: { ref: "#1" }, roles: ["em"] },
+    });
+    expect((await s.scheduler.tick()).resolved).toEqual([]);
+    expect(s.published.filter((e) => e.kind === "insight.resolved")).toHaveLength(1);
+  });
+
+  it("retries a resolution whose event could not be published", async () => {
+    const s = setup([insight("#1", 60)]);
+    await s.scheduler.tick();
+    s.set([]);
+    s.publish.mockRejectedValueOnce(new Error("store down"));
+    const first = await s.scheduler.tick();
+    expect(first.failed).toEqual(["stuck_issue:issue:#1"]);
+    expect(first.resolved).toEqual([]);
+    expect((await s.scheduler.tick()).resolved).toEqual(["stuck_issue:issue:#1"]);
+  });
+
   it("retries an insight whose event could not be published", async () => {
     const s = setup([insight("#1", 60), insight("#2", 60)]);
     s.publish.mockRejectedValueOnce(new Error("store down"));
@@ -161,7 +188,13 @@ describe("InsightScheduler persisted baseline", () => {
     const d = durable([insight("#1", 60)], { "stuck_issue:issue:#9": 50 });
     const result = await d.make().tick();
     expect(result.raised).toEqual(["stuck_issue:issue:#1"]);
-    // the resolved #9 is forgotten, so its recurrence would be announced as new
+    // the resolved #9 is announced (by id only: this process never saw it) and forgotten
+    expect(result.resolved).toEqual(["stuck_issue:issue:#9"]);
+    expect(d.published.find((e) => e.kind === "insight.resolved")).toEqual({
+      kind: "insight.resolved",
+      insightId: "stuck_issue:issue:#9",
+      previousScore: 50,
+    });
     expect(d.port.stored).toEqual({ "stuck_issue:issue:#1": 60 });
   });
 

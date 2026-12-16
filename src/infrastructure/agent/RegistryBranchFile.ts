@@ -1,5 +1,6 @@
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
+import type { RegistryFileSlot } from "./RegistryAtomicCommit.js";
 import { registryReadGuard, writtenSha } from "./RegistryReadGuard.js";
 
 function httpStatus(error: unknown): number | undefined {
@@ -90,6 +91,40 @@ export class RegistryBranchFile<T> {
     throw new Error(
       `Could not update ${AGENT_REGISTRY_BRANCH}:${this.options.path}: ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. Retry the operation.`
     );
+  }
+
+  /** This file as one half of a multi-file atomic commit ({@link commitRegistryFiles}). */
+  asSlot(): RegistryFileSlot<T> {
+    return {
+      path: this.options.path,
+      readAt: (commitSha) => this.readAt(commitSha),
+      serialize: (value) => JSON.stringify(value, null, 2),
+    };
+  }
+
+  /** The file at one commit: exact, never served from a lagging replica. */
+  private async readAt(commitSha: string): Promise<FileState<T>> {
+    const octokit = this.factory.getOctokit();
+    const { owner, repo } = this.factory.getConfig();
+    try {
+      const { data } = await octokit.rest.repos.getContent({
+        owner,
+        repo,
+        path: this.options.path,
+        ref: commitSha,
+      });
+      if (Array.isArray(data) || data.type !== "file") {
+        throw new Error(`${AGENT_REGISTRY_BRANCH}:${this.options.path} is not a file.`);
+      }
+      const base64 =
+        data.encoding === "base64"
+          ? data.content
+          : (await octokit.rest.git.getBlob({ owner, repo, file_sha: data.sha })).data.content;
+      return this.parseText(Buffer.from(base64, "base64").toString("utf8"), data.sha);
+    } catch (error) {
+      if (httpStatus(error) === 404) return { value: this.options.empty(), sha: undefined };
+      throw error;
+    }
   }
 
   private async fetch(): Promise<FileState<T>> {

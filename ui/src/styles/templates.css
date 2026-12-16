@@ -40,3 +40,40 @@
   margin: 0 auto;
   padding: var(--space-xl) var(--gutter) var(--space-2xl);
 }
+
+@media (max-width: 40rem) {
+  :root {
+    --gutter: 16px;
+  }
+  .topbar__version {
+    display: none;
+  }
+  .topbar__inner {
+    gap: var(--space-3xs) var(--space-md);
+  }
+  /* One row for the tabs: swipe sideways instead of wrapping onto three lines. */
+  .topbar__inner--nav {
+    flex-wrap: nowrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .rolenav {
+    max-width: 100%;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+  }
+  .rolenav__list {
+    flex-wrap: nowrap;
+    width: max-content;
+  }
+  .rolenav__link {
+    white-space: nowrap;
+    scroll-snap-align: start;
+  }
+  .topbar__readonly {
+    font-size: var(--text-xs);
+    padding: var(--space-3xs) 0 var(--space-xs);
+  }
+}

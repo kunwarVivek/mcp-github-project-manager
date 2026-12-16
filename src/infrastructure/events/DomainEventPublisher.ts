@@ -11,6 +11,7 @@ import type { ResourceEvent } from "./GitHubWebhookHandler";
 export const DOMAIN_EVENT_KINDS = {
   insightRaised: "insight.raised",
   insightWorsened: "insight.worsened",
+  insightResolved: "insight.resolved",
   mutationCompleted: "mutation.completed",
 } as const;
 

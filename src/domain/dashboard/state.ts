@@ -1,5 +1,6 @@
 import type { FleetBudget, SprintHealth, SwarmAttention } from "../briefs";
 import type { NextAction } from "../contract/actions";
+import type { PageInfo } from "../contract/list-result";
 import type { Insight, InsightRole, SuppressedSummary } from "../insights/types";
 
 /**
@@ -40,6 +41,11 @@ export interface DashboardSprint extends SprintHealth {
 
 export interface DashboardAttention {
   items: Insight[];
+  /** Everything visible to the role is `total` (first page only); `items` is the top of it. Same fields as `GET /attention`. */
+  total?: number;
+  pageInfo: PageInfo;
+  /** Whether the snapshot behind the digest was capped; a capped read makes `total` a lower bound. */
+  snapshot: { truncated: boolean; truncationNotes: string[] };
   suppressed: SuppressedSummary;
   /** Non-fatal problems (a detector that failed, unreadable ack state). */
   warnings: string[];

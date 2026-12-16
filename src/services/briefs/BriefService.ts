@@ -11,6 +11,7 @@ import {
   type MilestoneHealthBrief,
   type PlanExclusion,
   previewSprintPlan,
+  projectExhaustionAt,
   type ReleaseBlocker,
   type ReleaseReadinessBrief,
   type SprintHealth,
@@ -25,12 +26,13 @@ import {
 import type { NextAction } from "../../domain/contract/actions";
 import type { ListView } from "../../domain/contract/list-result";
 import { ValidationError } from "../../domain/errors";
-import type {
-  ProjectSnapshot,
-  SnapshotAgent,
-  SnapshotItem,
-  SnapshotIteration,
-  SnapshotMilestone,
+import {
+  type ProjectSnapshot,
+  reviewWaitingSince,
+  type SnapshotAgent,
+  type SnapshotItem,
+  type SnapshotIteration,
+  type SnapshotMilestone,
 } from "../../domain/insights/snapshot";
 import { DEFAULT_STALE_POLICY, type StalePolicy } from "../../domain/policy";
 import { ResourceNotFoundError, ResourceType } from "../../domain/resource-types";
@@ -180,6 +182,9 @@ export class BriefService {
       ...(throughputPerDay !== undefined ? { throughputPerDay } : {}),
       now,
     });
+    if (throughputPerDay !== undefined && snapshot.meta.truncation.items) {
+      health.throughputLowerBound = true;
+    }
     const id = String(m.number);
     const nextActions: NextAction[] = [];
     if (health.verdict === "off_track" || health.verdict === "at_risk") {
@@ -231,7 +236,7 @@ export class BriefService {
 
     const caveats = snapshotCaveats(snapshot);
     caveats.push(
-      "Scope removed mid-sprint cannot be derived from a point-in-time read (reported as 0)."
+      "Scope removed mid-sprint cannot be derived from a point-in-time read, so it is not reported. `scopeAdded` counts items created after the sprint started; items moved in from elsewhere are not seen."
     );
     if (snapshot.meta.truncation.items) {
       caveats.push("Sprint scope is measured on a capped item list; the sprint may be larger.");
@@ -416,12 +421,15 @@ export class BriefService {
       }
     }
 
-    const readiness = buildReleaseReadiness(blocking, now, m.title);
+    const complete = isComplete(snapshot) && snapshot.platform.registryError === undefined;
+    const readiness = buildReleaseReadiness(blocking, now, m.title, complete);
     const caveats = snapshotCaveats(snapshot);
-    if (snapshot.meta.truncation.pullRequests) {
+    if (readiness.verdict === "unknown") {
       caveats.push(
-        "Pull requests were capped: `ready:true` may miss a red or unreviewed PR. Treat as unconfirmed."
+        "Nothing blocking was found, but the read was incomplete (a capped list or an unreadable source): readiness is unknown, not confirmed. Resolve the caveats above, or check the open issues and PRs directly."
       );
+    } else if (readiness.verdict === "blocked" && !complete) {
+      caveats.push("The blocker list is a lower bound: the read was incomplete.");
     }
     const nextActions: NextAction[] =
       blocking.length > 0
@@ -815,7 +823,7 @@ export class BriefService {
     const ready = readyWork(snapshot.items);
     const reviewItems = snapshot.items.filter((i) => i.state === "open" && isInReview(i));
     const oldestReview = reviewItems.reduce<number | undefined>((oldest, i) => {
-      const age = minutesBetween(i.updatedAt, now);
+      const age = minutesBetween(reviewWaitingSince(i), now);
       return oldest === undefined || age > oldest ? age : oldest;
     }, undefined);
 
@@ -881,7 +889,7 @@ export class BriefService {
       .filter((a) => a.role === "reviewer")
       .sort((a, b) => Number(b.status === "idle") - Number(a.status === "idle"));
     return reviewItems
-      .map((item) => ({ item, waitingMinutes: minutesBetween(item.updatedAt, now) }))
+      .map((item) => ({ item, waitingMinutes: minutesBetween(reviewWaitingSince(item), now) }))
       .sort((a, b) => b.waitingMinutes - a.waitingMinutes || a.item.number - b.item.number)
       .map(({ item, waitingMinutes }) => {
         const taskId = String(item.number);
@@ -945,8 +953,9 @@ export class BriefService {
     const now = this.clock();
     const byOwner = new Map<string, BudgetOwnerInput>();
     const unbudgetedRoots: string[] = [];
+    const agentsById = new Map(snapshot.agents.map((a) => [a.id, a]));
     for (const agent of snapshot.agents) {
-      const owned = this.ownedBudget(agent);
+      const owned = this.ownedBudget(agent, agentsById, now);
       if (owned === undefined) {
         if (agent.parentId === undefined) unbudgetedRoots.push(agent.id);
         continue;
@@ -963,7 +972,9 @@ export class BriefService {
         `${countOf(unbudgetedRoots.length, "agent")} ${plural(unbudgetedRoots.length, "has", "have")} no budget and ${plural(unbudgetedRoots.length, "is", "are")} not counted: ${unbudgetedRoots.slice(0, LIST_CAP).join(", ")}.`
       );
     }
-    caveats.push("Burn rate history is not recorded, so no exhaustion time is projected.");
+    caveats.push(
+      "Exhaustion times are linear projections: tokens used so far divided by time since the budget window began (last reset, else registration). Recent bursts or idle spells are not reflected; no projection is shown without spend."
+    );
     const nextActions: NextAction[] = fleet.owners
       .filter((o) => o.state !== "ok")
       .slice(0, LIST_CAP)
@@ -979,14 +990,27 @@ export class BriefService {
     return { ...this.envelope(snapshot, now, caveats, nextActions), fleet };
   }
 
-  private ownedBudget(agent: SnapshotAgent): BudgetOwnerInput | undefined {
+  private ownedBudget(
+    agent: SnapshotAgent,
+    byId: ReadonlyMap<string, SnapshotAgent>,
+    now: Date
+  ): BudgetOwnerInput | undefined {
     const b = agent.budget;
     if (b === undefined) return undefined;
+    const ownerId = b.ownerId ?? agent.id;
+    const since = b.lastResetAt ?? (byId.get(ownerId) ?? agent).registeredAt;
+    const projectedExhaustionAt = projectExhaustionAt({
+      usedTokens: b.used,
+      totalTokens: b.total,
+      since,
+      now,
+    });
     return {
-      agentId: b.ownerId ?? agent.id,
+      agentId: ownerId,
       totalTokens: b.total,
       usedTokens: b.used,
       warningFraction: b.warningFraction ?? DEFAULT_WARNING_FRACTION,
+      ...(projectedExhaustionAt !== undefined ? { projectedExhaustionAt } : {}),
     };
   }
 

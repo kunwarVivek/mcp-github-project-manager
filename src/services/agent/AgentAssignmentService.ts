@@ -16,6 +16,7 @@ import { Logger } from "../../infrastructure/logger";
 import type { AgentBudgetService } from "./AgentBudgetService";
 import { isAgentStale, isExternalWorker, lastSeenAt } from "./AgentStaleness";
 import { isWorkContainer } from "./ClaimableWork";
+import { labelPriorityScore } from "./priority";
 import { hasOpenBlocker } from "./TaskBlockers";
 
 /** Board statuses that mean someone already holds the issue. */
@@ -128,6 +129,9 @@ function isClaimed(issue: ProjectIssueItem, released?: ReadonlySet<number>): boo
   return Boolean(issue.claimedBy) || CLAIMED_STATUSES.has(issue.agentStatus ?? "");
 }
 
+/** `labelPriorityScore` value -> the name shown in a match reason. */
+const PRIORITY_NAMES: Record<number, string> = { 1: "low", 2: "medium", 3: "high", 4: "critical" };
+
 function scoreIssue(
   agent: Agent,
   issue: ProjectIssueItem,
@@ -153,6 +157,12 @@ function scoreIssue(
   if (agent.role === "engineer" && !labels.includes("review")) score += 1;
   if (agent.role === "reviewer" && labels.includes("review")) score += 3;
   if (agent.role === "qa" && (labels.includes("testing") || labels.includes("qa"))) score += 3;
+  // Urgent work outranks equally fitting work, and is offered even when no label fits.
+  const priority = labelPriorityScore(labels);
+  if (priority > 0) {
+    score += priority;
+    reasons.push(`priority:${PRIORITY_NAMES[priority]}`);
+  }
   // Budget-aware: prefer cheaper tasks for low-budget agents.
   if (budget && budget.usagePercent > 70) score -= 1;
 
@@ -277,17 +287,20 @@ export class AgentAssignmentService {
         continue;
       }
 
-      const ranked = offered
+      const scored = offered
         .filter((i) => !taken.has(i.number) && !refused.has(i.number))
         .map((issue) => ({ issue, ...scoreIssue(agent, issue, budget) }))
-        .filter((c) => c.score > 0)
         .sort((a, b) => b.score - a.score);
+      // Anything that fits (a capability, the role, or urgency) is offered first; an agent
+      // with nothing that fits still gets the unclaimed work, lowest-ranked, not nothing.
+      const fitting = scored.filter((c) => c.score > 0);
+      const ranked = fitting.length > 0 ? fitting : scored;
       if (ranked.length === 0) {
         skip(
           "no_matching_issue",
           offered.length === 0
             ? "no unclaimed open issues on the project"
-            : "no unclaimed issue matches its role or capabilities (add a capability or label the issues)"
+            : "every unclaimed issue was already assigned to another agent or refused"
         );
         continue;
       }

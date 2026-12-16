@@ -82,6 +82,12 @@ export const SnapshotItemSchema = z.object({
   agentStatus: z.string().optional(),
   /** `awaiting_review` while agent_status is `review`; absent otherwise. */
   reviewState: z.string().optional(),
+  /**
+   * When the work was handed over for review (the submission stamps the board's claimed-at field).
+   * Unlike `updatedAt` a comment does not move it. Absent for items not awaiting review, review
+   * claimed by a reviewer, and submissions that predate the stamp: fall back to `updatedAt`.
+   */
+  reviewRequestedAt: isoDate.optional(),
   /** Rejections found in the item's 10 most recent comments (a lower bound on busy threads). */
   rejectionCount: z.number().int().nonnegative().default(0),
   /** Native issue dependencies (`blockedBy`), with the blocker's own open/closed state. */
@@ -91,6 +97,11 @@ export const SnapshotItemSchema = z.object({
   issueType: z.string().optional(),
 });
 export type SnapshotItem = z.infer<typeof SnapshotItemSchema>;
+
+/** When the work started waiting for a reviewer: the hand-over, else the last update (which a comment also moves). */
+export function reviewWaitingSince(item: SnapshotItem): string {
+  return item.reviewRequestedAt ?? item.updatedAt;
+}
 
 export const SnapshotMilestoneSchema = z.object({
   number: z.number().int().positive(),
@@ -157,6 +168,8 @@ export const SnapshotAgentSchema = z.object({
       /** Whether reaching `total` stops the agent (default true). */
       hardStop: z.boolean().optional(),
       warningFraction: z.number().min(0).max(1).optional(),
+      /** Start of the current budget window: the last period reset; absent before any reset. */
+      lastResetAt: isoDate.optional(),
       /** Agent whose budget this agent draws on (root ancestor). */
       ownerId: z.string().optional(),
     })

@@ -17,6 +17,7 @@ import {
   recordFirstSeen,
   resolveRootCause,
   scoreInsight,
+  urgencyFromAge,
   urgencyFromHoursToBreach,
   validateBands,
 } from "../../../../domain/insights";
@@ -77,6 +78,14 @@ describe("scoring", () => {
     expect(bandForScore(60, { critical: 90, high: 70, medium: 30 })).toBe("medium");
     expect(validateBands(DEFAULT_INSIGHT_BANDS)).toBe(true);
     expect(validateBands({ critical: 50, high: 50, medium: 10 })).toBe(false);
+  });
+
+  it("age urgency grows with how far past the threshold, and stays in (0,1]", () => {
+    const u = [0, 0.5, 1, 3, 10].map(urgencyFromAge);
+    expect(u[0]).toBeGreaterThan(0);
+    for (let i = 1; i < u.length; i++) expect(u[i]).toBeGreaterThanOrEqual(u[i - 1] ?? 0);
+    expect(u[3]).toBe(1);
+    expect(u[4]).toBe(1);
   });
 
   it("urgency grows as time-to-breach shrinks", () => {

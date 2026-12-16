@@ -300,9 +300,25 @@ How it behaves:
   environment, in preference to the subscription; unset it for the server
   process if the subscription is what you want to use.
 
-Docker: the image does not bundle either CLI. To use one in a container, install
-it in your own image so it is on `PATH` and pass `CLAUDE_CODE_OAUTH_TOKEN` as a
-secret (see [deployment](deployment.md)).
+Docker: the default image does not bundle either CLI. Build the opt-in `ai-cli`
+target (compose profile `ai`; `seed-ai` for the seed) and pass
+`CLAUDE_CODE_OAUTH_TOKEN` as a secret file under `SECRETS_HOST_DIR` (see
+[deployment](deployment.md#ai-through-a-cli-in-docker)).
+
+### MCP sampling fallback
+
+When no role has a provider key or CLI at startup, the server registers **MCP
+sampling** as a zero-config fallback: the connected client's own model does the
+completion. It serves only while the connected client declares the `sampling`
+capability and the connection allows server-to-client requests (stdio and
+stateful transports; not remote `POST /mcp`, nor a 2026-07-28 connection).
+Otherwise `ai_generate`, `ai_plan` and `ai_analyze` are refused with
+`AI_UNAVAILABLE`. As of 2026-12 Claude Code, Codex and omp clients do not
+declare sampling, so with those clients configure a provider key or a CLI
+provider. Sampling spend is metered and counts against the agent budget.
+`system doctor` reports whether sampling is serving (`ai.sampling-active`) or
+the client lacks it (`ai.sampling-unsupported`). A configured key or CLI always
+wins over sampling.
 
 ### Gemini via Vertex AI (Google ADC)
 
@@ -463,7 +479,7 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 | `A2A_PUBLIC_URL` | _(derived)_ | Public base URL published in the agent card (`<url>/a2a` is the JSON-RPC endpoint). Default `http://HTTP_HOST:HTTP_PORT` (`localhost` for a wildcard bind). Set it behind a reverse proxy. |
 | `DASHBOARD_ENABLED` | `false` | Serve the read-only dashboard JSON API under `/api/v1` on the HTTP listener (and `/ui` when the UI is built). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); `projectId` defaults to `PROJECT_ID`. Turning it on starts the listener. See [features/dashboard-api.md](features/dashboard-api.md). |
 | `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |
-| `INSIGHT_PUSH_INTERVAL_MS` | `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` events are published to the event stream; a persistent insight is not re-published until it worsens |
+| `INSIGHT_PUSH_INTERVAL_MS` | `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` / `insight.resolved` events are published to the event stream; a persistent insight is not re-published until it worsens |
 | `PROJECT_ID` | _(unset)_ | The default GitHub Project (v2 node id, `PVT_...`). Every project-scoped action uses it when `projectId` is omitted (an explicit `projectId` wins; destructive actions such as `manage_project.delete` always need an explicit one); with neither, the call fails `PROJECT_REQUIRED`. It is also the project the insight push watches: when unset the push stays off and the server logs why |
 | `MAX_EVENTS_IN_MEMORY` | `1000` | Max events held in memory |
 

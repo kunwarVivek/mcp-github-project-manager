@@ -132,6 +132,25 @@ describe("attention resource", () => {
     expect(JSON.parse((read.contents[0] as { text: string }).text)).toEqual(digest);
   });
 
+  it("never lists the fleet on the bare worker resource: it points at the per-agent one", async () => {
+    const { client, list } = await connectResources("PVT_1");
+
+    const read = await client.readResource({ uri: "github://attention/worker" });
+    const body = JSON.parse((read.contents[0] as { text: string }).text);
+
+    expect(list).not.toHaveBeenCalled();
+    expect(body.items).toEqual([]);
+    expect(body.hint).toContain("github://attention/worker/{agentId}");
+  });
+
+  it("scopes a worker's digest to that agent", async () => {
+    const { client, list } = await connectResources("PVT_1");
+
+    await client.readResource({ uri: "github://attention/worker/agent-7" });
+
+    expect(list).toHaveBeenCalledWith({ projectId: "PVT_1", role: "worker", agentId: "agent-7" });
+  });
+
   it("rejects an unknown role and says what is valid", async () => {
     const { client, list } = await connectResources("PVT_1");
 

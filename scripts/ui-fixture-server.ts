@@ -5,8 +5,10 @@
  *   pnpm run build:ui && pnpm run dev:ui:fixture
  *   open http://127.0.0.1:3901/ui/   (token: fixture-token)
  *
- * The live state drifts every few seconds (budgets climb, a stale agent recovers)
- * so STATE_DELTA handling is visible. Fixture mode only: nothing here talks to GitHub.
+ * Data is deterministic; FIXTURE_DRIFT=1 makes it move every few seconds (budgets climb,
+ * a stale agent recovers) so STATE_DELTA handling is visible. The API is the real
+ * DashboardApi over fixture services, so validation and defaults are the server's own.
+ * Fixture mode only: nothing here talks to GitHub.
  */
 import "reflect-metadata";
 import {
@@ -22,7 +24,7 @@ import {
   type Insight,
   type InsightRole,
 } from "../src/domain/insights/types";
-import type { DashboardApi } from "../src/infrastructure/dashboard/DashboardApi";
+import { DashboardApi } from "../src/infrastructure/dashboard/DashboardApi";
 import { EventStore } from "../src/infrastructure/events/EventStore";
 import { EventSubscriptionManager } from "../src/infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../src/infrastructure/events/GitHubWebhookHandler";
@@ -31,6 +33,7 @@ import type {
   InboundAuthResult,
 } from "../src/infrastructure/http/auth/InboundAuthenticator";
 import { HttpServer } from "../src/infrastructure/http/HttpServer";
+import { pageOfArray } from "../src/services/agent/AgentQueryService";
 import { pluralize } from "../ui/src/lib/format";
 
 const PORT = Number(process.env.FIXTURE_PORT ?? 3901);
@@ -56,7 +59,13 @@ const FAILING = SCENARIO === "error";
 const WARNING_FRACTION = 0.8;
 const STALE_AFTER_MINUTES = 30;
 
+/**
+ * Off by default: every load of the page shows the same numbers. FIXTURE_DRIFT=1 makes the
+ * state move every few seconds (budgets climb, a stale agent recovers) to exercise STATE_DELTA.
+ */
+const DRIFT = process.env.FIXTURE_DRIFT === "1";
 let tick = 0;
+const drift = (): number => (DRIFT ? tick : 0);
 
 interface FixtureAgent {
   id: string;
@@ -84,7 +93,7 @@ function registry(): FixtureAgent[] {
       task: { number: 219, title: "Dashboard role routing", claimedMinutesAgo: 130 },
       heartbeatMinutesAgo: 2,
       budgetTotal: 20000,
-      budgetUsed: Math.min(19000, 16400 + tick * 150),
+      budgetUsed: Math.min(19000, 16400 + drift() * 150),
       completedToday: 3,
     },
     {
@@ -94,7 +103,7 @@ function registry(): FixtureAgent[] {
       runtime: "codex",
       status: "working",
       task: { number: 231, title: "Budget meter component", claimedMinutesAgo: 220 },
-      heartbeatMinutesAgo: tick > 3 ? 1 : 47,
+      heartbeatMinutesAgo: drift() > 3 ? 1 : 47,
       budgetTotal: 20000,
       budgetUsed: 5200,
       completedToday: 1,
@@ -434,17 +443,13 @@ function insights(): Insight[] {
   return found;
 }
 
-function digestFor(role: InsightRole): {
-  items: Insight[];
-  suppressed: { count: number; byType: Record<string, number> };
-  warnings: string[];
-} {
-  const items = insights()
-    .filter((i) => i.roles.includes(role))
-    .sort((a, b) => b.score - a.score);
-  if (role === "worker" || EMPTY) {
-    return { items: [], suppressed: { count: 0, byType: {} }, warnings: [] };
-  }
+function digestFor(role: InsightRole): DashboardAttention {
+  const items =
+    role === "worker" || EMPTY
+      ? []
+      : insights()
+          .filter((i) => i.roles.includes(role))
+          .sort((a, b) => b.score - a.score);
   return {
     items,
     suppressed: { count: 3, byType: { stalled_item: 2, throughput_drop: 1 } },
@@ -617,7 +622,7 @@ function state(role: InsightRole): DashboardState {
     return {
       projectId: PROJECT,
       role,
-      asOf: new Date(started + tick * 1000).toISOString(),
+      asOf: new Date(started + drift() * 1000).toISOString(),
       attention: null,
       fleet: null,
       sprint: null,
@@ -628,7 +633,7 @@ function state(role: InsightRole): DashboardState {
   return {
     projectId: PROJECT,
     role,
-    asOf: new Date(started + tick * 1000).toISOString(),
+    asOf: new Date(started + drift() * 1000).toISOString(),
     attention: digestFor(role),
     fleet: fleet(),
     sprint: health === null ? null : { ...health, nextActions: sprintActions() },
@@ -692,17 +697,6 @@ function brief(name: DashboardBriefName): unknown {
       };
     }
     case "release_readiness": {
-      if (EMPTY) {
-        return {
-          ...envelope(),
-          readiness: {
-            milestone: "v2.1 Dashboard release",
-            checkedAt: new Date().toISOString(),
-            ready: true,
-            blocking: [],
-          },
-        };
-      }
       const unreviewed = reviews()[0];
       return {
         ...envelope(),
@@ -807,57 +801,128 @@ const api = {
   meta: (): DashboardMeta => ({
     owner: "acme",
     repo: "app",
-    projectId: PROJECT,
+    defaultProjectId: PROJECT,
     version: "0.0.0-fixture",
-    roles: ["exec", "pm", "em", "orchestrator", "worker", "reviewer"],
     features: { agui: true, dashboard: true },
-  }),
-  attention: async (projectId: string, role: InsightRole) => {
-    if (FAILING) failing("the attention digest");
-    return {
-      role,
-      generatedAt: new Date().toISOString(),
-      projectId,
-      snapshot: { takenAt: ago(1), truncated: false, truncationNotes: [] },
-      ...digestFor(role),
+  },
+  briefs: () => {
+    const run = async (name: DashboardBriefName) => {
+      if (FAILING) failing(`the ${name} brief`);
+      return brief(name) as never;
     };
-  },
-  brief: async (name: DashboardBriefName) => {
-    if (FAILING) failing(`the ${name} brief`);
-    return brief(name);
-  },
-  agents: async () => {
-    if (FAILING) failing("the agent registry");
-    const items = registry().map((a) => ({
-      agent: { id: a.id, name: a.name, role: a.role, runtime: a.runtime, status: a.status },
-      ...(a.task
-        ? {
-            currentTask: {
-              issueId: `I_${a.task.number}`,
-              issueNumber: a.task.number,
-              title: a.task.title,
-              claimedAt: ago(a.task.claimedMinutesAgo),
-            },
-          }
-        : {}),
-      lastHeartbeat: ago(a.heartbeatMinutesAgo),
-      isStale: isStale(a),
-      budgetStatus: {
-        usagePercent: percentOf(a),
-        isWarning: isWarning(a),
-        isExhausted: isExhausted(a),
+    return {
+      sprintHealth: () => run("sprint_health"),
+      milestoneHealth: () => run("milestone_health"),
+      statusUpdateDraft: () => run("status_draft"),
+      sprintPlanPreview: () => run("sprint_plan_preview"),
+      swarmAttention: () => run("swarm_attention"),
+      fleetBudget: () => run("fleet_budget"),
+      releaseReadiness: async (_projectId, ref) => {
+        if (FAILING) failing("the release_readiness brief");
+        const found = fixtureMilestones().find(
+          (m) => m.number === Number(ref) || m.title.toLowerCase() === String(ref).toLowerCase()
+        );
+        if (!found) throw new ResourceNotFoundError(ResourceType.MILESTONE, String(ref));
+        if (found.number === 4) return brief("release_readiness") as never;
+        const open = found.progress ? found.progress.total - found.progress.complete : 0;
+        return {
+          ...envelope(),
+          readiness: buildReleaseReadiness(
+            open === 0
+              ? []
+              : [
+                  {
+                    kind: "open_issue" as const,
+                    ref: `milestone:${found.number}`,
+                    reason: `${pluralize(open, "issue")} still open in "${found.title}"`,
+                  },
+                ],
+            new Date(),
+            found.title
+          ),
+        } as never;
       },
-      completedToday: a.completedToday,
-    }));
-    return {
-      items,
-      total: items.length,
-      pageInfo: { hasMore: false },
-      truncated: false,
-      view: "summary",
     };
   },
-};
+  insights: () => ({
+    list: async ({ projectId, role }) => {
+      if (FAILING) failing("the attention digest");
+      return {
+        role,
+        generatedAt: new Date().toISOString(),
+        projectId,
+        ...digestFor(role),
+        snapshot: { takenAt: ago(1), truncated: false, truncationNotes: [] },
+      } as never;
+    },
+    listAllPage: async (_projectId, page) => {
+      if (FAILING) failing("the insights list");
+      return pageOfArray(
+        insights().sort((a, b) => b.score - a.score),
+        page
+      );
+    },
+  }),
+  agents: () => ({
+    activityPage: async ({ includeOffline, limit, cursor }) => {
+      if (FAILING) failing("the agent registry");
+      const rows = registry().map(activityEntry);
+      return pageOfArray(
+        includeOffline ? rows : rows.filter((r) => r.agent.status !== ("offline" as string)),
+        { limit, cursor }
+      );
+    },
+    getAgentState: async (agentId) => {
+      if (FAILING) failing("the agent registry");
+      const a = registry().find((r) => r.id === agentId);
+      if (!a) return undefined;
+      const entry = activityEntry(a);
+      return {
+        agent: { ...entry.agent, capabilities: [] },
+        task: a.task
+          ? { taskId: String(a.task.number), issueNumber: a.task.number, title: a.task.title }
+          : null,
+        budget: null,
+        heartbeat: {
+          lastHeartbeat: entry.lastHeartbeat,
+          staleAfterMinutes: STALE_AFTER_MINUTES,
+          isStale: entry.isStale,
+        },
+        caveats: [],
+      } as never;
+    },
+  }),
+  sprints: () => ({
+    listSprintsPage: async (options) => {
+      if (FAILING) failing("the sprint list");
+      const current = fixtureSprint();
+      return pageOfArray(current ? [current] : [], options);
+    },
+    getCurrentSprint: async () => {
+      if (FAILING) failing("the current sprint");
+      return fixtureSprint();
+    },
+  }),
+  milestones: () => ({
+    listMilestonesPage: async (options) => {
+      if (FAILING) failing("the milestone list");
+      return pageOfArray(fixtureMilestones(), options);
+    },
+  }),
+  events: () => eventStore,
+  audit: () => ({
+    enabled: false,
+    queryPage: async () => failing("the audit log"),
+  }),
+  doctor: () => ({
+    run: async () => ({
+      status: "ok" as const,
+      checkedAt: new Date().toISOString(),
+      checks: {} as never,
+      findings: [],
+    }),
+  }),
+});
 
 class FixtureAuthenticator implements InboundAuthenticator {
   async authenticate(header: string | undefined): Promise<InboundAuthResult> {
@@ -870,7 +935,7 @@ class FixtureAuthenticator implements InboundAuthenticator {
 const server = new HttpServer(
   {} as unknown as GitHubWebhookHandler,
   new EventSubscriptionManager(),
-  new EventStore(),
+  eventStore,
   {
     port: PORT,
     host: "127.0.0.1",
@@ -878,7 +943,7 @@ const server = new HttpServer(
     trustedProxies: [],
     allowedOrigins: "",
     credentialsConfigured: true,
-    dashboardApi: api as unknown as DashboardApi,
+    dashboardApi: api,
     agui: {
       source: {
         compute: async (_projectId, role) => {

@@ -33,6 +33,18 @@ Budget, checkout and staleness logic: `src/services/agent/CLAUDE.md`.
   `projectId`/`itemId` it was projected onto, so a release clears that board
   only. Release is holder-conditional — never drop another agent's claim.
 
+- **A claim and the agent's `currentTaskId` are ONE commit.** Checkout and
+  release use `AgentStore.acquireIssueClaimWithAgent` /
+  `releaseIssueClaimWithAgent`, which call `commitRegistryFiles`
+  (`RegistryAtomicCommit.ts`): read both files at the branch head commit, apply
+  a mutator, then blob → tree (`base_tree`) → commit → `updateRef` **without
+  force**. A non-fast-forward (422) is the CAS loss: re-read at the new head,
+  re-apply the mutator, jittered backoff, bounded by `maxWriteAttempts`. The
+  mutator runs once per attempt, so it must be a pure function of its
+  arguments. Never write the claim and the agent record as two commits again —
+  a crash between them left an orphan claim. Single-file writers (Contents API
+  sha CAS) still work and retry when a combined commit moved the file.
+
 ## Hot state on the project item (`ItemHeartbeatStore.ts`)
 
 - Heartbeat, progress and branch live in the claimed item's fields

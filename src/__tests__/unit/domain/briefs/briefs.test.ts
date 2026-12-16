@@ -159,6 +159,13 @@ describe("release readiness", () => {
     expect(ReleaseReadinessSchema.safeParse(blocked).success).toBe(true);
     expect(ReleaseReadinessSchema.safeParse({ ...blocked, ready: true }).success).toBe(false);
   });
+
+  it("an incomplete read with nothing blocking is unknown, never ready", () => {
+    const unknown = buildReleaseReadiness([], NOW, "v2", false);
+    expect(unknown).toMatchObject({ ready: false, verdict: "unknown" });
+    expect(ReleaseReadinessSchema.safeParse(unknown).success).toBe(true);
+    expect(ReleaseReadinessSchema.safeParse({ ...unknown, ready: true }).success).toBe(false);
+  });
 });
 
 describe("sprint plan preview", () => {

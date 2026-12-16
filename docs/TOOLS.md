@@ -1010,7 +1010,7 @@ What needs attention, ranked for a role. Detectors read one snapshot of the proj
 
 **Action enum:** `list` | `list_all` | `ack` | `snooze` | `unsnooze`
 
-`projectId` defaults to the server's `PROJECT_ID`; one of the two is required. Roles: `exec`, `pm`, `em`, `orchestrator`, `worker`, `reviewer`. The same digest is readable as the resource `github://attention/{role}`; the prompts `pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage`, `review_queue` and `worker_loop` (args `projectId`, `agentId`) walk a role through its ritual. `github://attention/{role}` is subscribable (`resources/subscribe`): the server sends `notifications/resources/updated` when the push scheduler raises or worsens an insight for the role.
+`projectId` defaults to the server's `PROJECT_ID`; one of the two is required. Roles: `exec`, `pm`, `em`, `orchestrator`, `worker`, `reviewer`. The same digest is readable as the resource `github://attention/{role}`; a worker reads `github://attention/worker/{agentId}`, which holds only the insights naming that agent (the bare `github://attention/worker` is empty with a hint, never the whole fleet); the prompts `pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage`, `review_queue` and `worker_loop` (args `projectId`, `agentId`) walk a role through its ritual. `github://attention/{role}` is subscribable (`resources/subscribe`): the server sends `notifications/resources/updated` when the push scheduler raises, worsens or resolves an insight for the role (or, for workers, the agent).
 
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|

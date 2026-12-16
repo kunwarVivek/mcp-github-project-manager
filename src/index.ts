@@ -8,6 +8,7 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { DependencyContainer } from "tsyringe";
 import { configureContainer } from "./container";
+import { InsightRoleSchema } from "./domain/insights/types";
 import { countOf } from "./domain/text";
 import {
   A2A_ENABLED,
@@ -432,7 +433,10 @@ class GitHubProjectManagerServer {
       publish: async (push) => {
         await publisher.publish(insightPushToDomainEvent(push));
         // MCP clients subscribed to github://attention/{role} learn of it within this tick.
-        void this.attentionNotifier.notify(push.insight.roles);
+        void this.attentionNotifier.notify(
+          push.insight?.roles ?? InsightRoleSchema.options,
+          push.insight?.agentIds
+        );
       },
       logger: this.logger,
     });

@@ -1,5 +1,6 @@
 import { classifySnapshotFleet } from "../../../domain/insights/fleet-health";
 import { resolveRootCause } from "../../../domain/insights/grouping";
+import { urgencyFromAge } from "../../../domain/insights/scoring";
 import type { ProjectSnapshot, SnapshotItem } from "../../../domain/insights/snapshot";
 import type { Insight, InsightSubject } from "../../../domain/insights/types";
 import { isWorkContainer } from "../../agent/ClaimableWork";
@@ -128,7 +129,7 @@ export const detectStalledItem: Detector = (snapshot, policy, now) => {
         type: "stalled_item",
         subject: issueSubject(item),
         impact: 0.4 + 0.6 * ratio(ageDays / t.stalledItemDays - 1, 3),
-        urgency: 0.5,
+        urgency: urgencyFromAge(ageDays / t.stalledItemDays - 1),
         confidence: 0.75 * itemsCompleteness(snapshot),
         headline: `#${item.number} in progress but untouched for ${Math.floor(ageDays)}d`,
         evidence: [
@@ -292,7 +293,7 @@ export const detectPrdUnplanned: Detector = (snapshot, policy, now) => {
             "ai_generate",
             { action: "generate_tasks", prd: String(prd.number) },
             "read",
-            "Break the PRD into a task plan, then create the issues with materialize_tasks"
+            "Spends AI tokens (writes nothing): break the PRD into a task plan, then create the issues with materialize_tasks"
           ),
           toolCall(
             "manage_issues",

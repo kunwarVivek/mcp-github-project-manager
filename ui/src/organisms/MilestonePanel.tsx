@@ -1,7 +1,7 @@
 import { useBrief, useLiveRefreshToken } from "../app/data";
 import { Meter } from "../atoms";
 import { milestoneRows, verdictBadge } from "../lib/briefs";
-import { Notice, PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
+import { Caveats, PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
 
 export function MilestonePanel() {
   const resource = useBrief("milestone_health", useLiveRefreshToken());
@@ -23,13 +23,9 @@ export function MilestonePanel() {
       >
         {(brief) => (
           <>
-            {brief.caveats.map((caveat) => (
-              <Notice key={caveat} tone="caution">
-                {caveat}
-              </Notice>
-            ))}
+            <Caveats items={brief.caveats} />
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table--stack">
                 <caption className="sr-only">Milestones by health, worst first</caption>
                 <thead>
                   <tr>
@@ -54,8 +50,10 @@ export function MilestonePanel() {
                           </details>
                         ) : null}
                       </th>
-                      <td className="table__nowrap">{row.due}</td>
-                      <td>
+                      <td className="table__nowrap" data-label="Due">
+                        {row.due}
+                      </td>
+                      <td data-label="Progress">
                         <Meter
                           percent={row.percent}
                           label={`${row.title} progress`}
@@ -65,7 +63,7 @@ export function MilestonePanel() {
                           {row.percent}%, {row.progress}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Verdict">
                         <VerdictBadge verdict={row.verdict} />
                         {row.slip ? <span className="table__sub">{row.slip}</span> : null}
                       </td>

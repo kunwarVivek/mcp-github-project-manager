@@ -48,8 +48,24 @@ USER seeduser
 ENTRYPOINT ["npx", "tsx", "scripts/seed/cli.ts"]
 CMD ["run", "--tier", "smoke"]
 
-# --- Runtime stage (keep LAST: a plain `docker build .` produces this) ---
-FROM node:24-slim AS runtime
+# --- Seed with AI CLIs (opt-in) ---
+# The seed image plus the Claude Code and Codex CLIs, so the seed's AI journeys
+# can run with AI_MAIN_PROVIDER=claude-cli. HOME (/home/seed) is already
+# writable by uid 10001; the CLIs keep their login state under it.
+# Build: docker build --target seed-ai -t gpm-seed-ai .
+FROM seed AS seed-ai
+ARG CLAUDE_CODE_VERSION=latest
+ARG CODEX_VERSION=latest
+USER root
+# hadolint ignore=DL3016
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+    && npm cache clean --force
+USER seeduser
+
+# --- Server image stage ---
+# The server image itself. The final `runtime` stage below is an alias of it so
+# that `ai-cli` can derive from it while `runtime` stays the last stage.
+FROM node:24-slim AS runtime-base
 
 WORKDIR /app
 
@@ -98,3 +114,23 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 USER mcpuser
 
 ENTRYPOINT ["node", "build/bin.js"]
+
+# --- Server image with AI CLIs (opt-in) ---
+# runtime plus the Claude Code and Codex CLIs, for AI_<ROLE>_PROVIDER=claude-cli
+# or codex-cli in a container. The runtime user's home (/app) is root-owned, so
+# the CLIs get a writable HOME for the pinned uid 10001. Pass the subscription
+# token as the secret file CLAUDE_CODE_OAUTH_TOKEN (see docs/deployment.md).
+# Build: docker build --target ai-cli -t gpm-ai-cli .
+FROM runtime-base AS ai-cli
+ARG CLAUDE_CODE_VERSION=latest
+ARG CODEX_VERSION=latest
+USER root
+# hadolint ignore=DL3016
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+    && npm cache clean --force \
+    && mkdir /home/mcpuser && chown mcpuser:mcpuser /home/mcpuser && chmod 0700 /home/mcpuser
+ENV HOME=/home/mcpuser
+USER mcpuser
+
+# --- Runtime stage (keep LAST: a plain `docker build .` produces this) ---
+FROM runtime-base AS runtime

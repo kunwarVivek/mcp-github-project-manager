@@ -5,9 +5,15 @@ import {
   groupBlockers,
   milestoneRows,
 } from "../../../../ui/src/lib/briefs";
-import { summarizeDigest, toInsightCards } from "../../../../ui/src/lib/digest";
+import { formatEvidence, summarizeDigest, toInsightCards } from "../../../../ui/src/lib/digest";
 import { formatMinutes, humanize, pluralize } from "../../../../ui/src/lib/format";
-import { hashFor, roleFromHash, visibleRoles } from "../../../../ui/src/lib/roles";
+import { sortByHealth } from "../../../../ui/src/lib/health";
+import {
+  attentionFromWire,
+  mergeLiveAttention,
+  type RosterEntry,
+} from "../../../../ui/src/lib/models";
+import { correctedHash, hashFor, roleFromHash, visibleRoles } from "../../../../ui/src/lib/roles";
 import type { Insight } from "../../../domain/insights/types";
 
 const NOW = new Date("2026-03-10T12:00:00Z");
@@ -42,12 +48,11 @@ describe("attention cards", () => {
     expect(a?.id).toBe("i1");
     expect(b?.id).toBe("i2");
     expect(a).toMatchObject({
-      score: 78,
       family: "Flow blockers",
       firstSeen: "2 h ago",
       relatedCount: 1,
     });
-    expect(a?.evidence).toEqual(["Blocked items: 3, limit 2, over 7d"]);
+    expect(a?.evidence).toEqual(["Blocked items: 3 (limit 2), over 7d"]);
     expect(JSON.parse(a?.actions[0]?.text ?? "")).toEqual({
       name: "manage_issues",
       arguments: { action: "get", issueNumber: 7 },
@@ -75,7 +80,7 @@ describe("attention cards", () => {
     });
     expect(s.bySeverity).toMatchObject({ high: 1, low: 1, critical: 0 });
     expect(s.suppressedLine).toBe(
-      "3 lower-ranked or acknowledged items not shown (2 stalled item, 1 throughput drop)."
+      "3 items hidden because they were acknowledged, snoozed or below the severity floor (2 stalled items, 1 throughput drop)."
     );
     expect(
       summarizeDigest({ items: [], suppressed: { count: 0, byType: {} } }).suppressedLine
@@ -151,6 +156,15 @@ describe("formatting and routing", () => {
     expect(roleFromHash("", roles)).toBe("exec");
     expect(roleFromHash("#/em", [])).toBeUndefined();
     expect(hashFor("pm")).toBe("#/pm");
+  });
+
+  it("corrects an address bar that names no offered role, and leaves a good one alone", () => {
+    const roles = visibleRoles(["exec", "pm"]);
+    expect(correctedHash("#/bogus", roles)).toBe("#/exec");
+    expect(correctedHash("#/em", roles)).toBe("#/exec");
+    expect(correctedHash("#/pm", roles)).toBeUndefined();
+    expect(correctedHash("#/pm/agent/x", roles)).toBeUndefined();
+    expect(correctedHash("#/pm", [])).toBeUndefined();
   });
 });
 

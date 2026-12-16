@@ -210,6 +210,19 @@ describe("HttpServer", () => {
       expect(securityLog.record).not.toHaveBeenCalled();
     });
 
+    it("always allows the page's own origin, even with no allowlist, and logs nothing", () => {
+      const req = createMockReq({ origin: "http://127.0.0.1:3901", host: "127.0.0.1:3901" });
+      const res = createMockRes();
+
+      internals(server).setCORSHeaders(req, res);
+
+      expect(internals(server).resolveAllowedOrigin(req)).toBe("http://127.0.0.1:3901");
+      expect(securityLog.record).not.toHaveBeenCalled();
+
+      const foreign = createMockReq({ origin: "http://evil.example", host: "127.0.0.1:3901" });
+      expect(internals(server).resolveAllowedOrigin(foreign)).toBeUndefined();
+    });
+
     it("omits CORS headers and logs a security event for a disallowed origin", () => {
       vi.spyOn(internals(server), "resolveAllowedOrigin").mockReturnValue(undefined);
       const req = createMockReq({ origin: "https://evil.com" });

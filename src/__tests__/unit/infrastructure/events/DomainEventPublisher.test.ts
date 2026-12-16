@@ -85,4 +85,33 @@ describe("DomainEventPublisher", () => {
       metadata: { severity: "high", score: 66 },
     });
   });
+
+  it("maps a resolved insight to an insight.resolved event, with or without the insight", () => {
+    const insight = {
+      id: "stuck_issue:issue:acme/api#7",
+      type: "stuck_issue",
+      family: "flow_blockers",
+      subject: { kind: "issue", ref: "acme/api#7" },
+    };
+    expect(
+      insightPushToDomainEvent({
+        kind: "insight.resolved",
+        insightId: insight.id,
+        insight: insight as never,
+        previousScore: 55,
+      })
+    ).toMatchObject({
+      kind: DOMAIN_EVENT_KINDS.insightResolved,
+      subject: "acme/api#7",
+      repo: "acme/api",
+      data: { insightId: insight.id, previousScore: 55 },
+    });
+    expect(
+      insightPushToDomainEvent({
+        kind: "insight.resolved",
+        insightId: insight.id,
+        previousScore: 55,
+      })
+    ).toMatchObject({ kind: "insight.resolved", resourceId: insight.id });
+  });
 });

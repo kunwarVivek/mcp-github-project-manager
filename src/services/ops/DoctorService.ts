@@ -1,5 +1,6 @@
 import { AGENT_FIELDS } from "../../domain/agent-orchestration-types";
 import type { NextAction } from "../../domain/contract/actions";
+import { isRepoAllowed, parseRepoRef } from "../../domain/repo-ref";
 
 /**
  * DoctorService: one call that checks everything an operator would otherwise
@@ -100,6 +101,20 @@ export interface DoctorConfig {
   denyActions: readonly string[];
   /** Quota below which GitHub calls wait for the reset. */
   rateLimitFloor: number;
+  /** The server runs inside a container (changes the advice for CLI-provider fixes). */
+  inContainer?: boolean;
+  /** The configured `GITHUB_OWNER` / `GITHUB_REPO`. */
+  repo?: { owner: string; repo: string };
+  /** `GITHUB_REPO_ALLOWLIST` parsed, or the reason it is invalid. */
+  repoAllowList?: { entries: readonly string[] } | { error: string };
+}
+
+/** MCP sampling as the zero-config AI fallback. */
+export interface DoctorAiSampling {
+  /** The fallback was registered (no provider key or CLI was configured at start). */
+  registered: boolean;
+  /** The connected client declares `sampling`, so the fallback can serve now. */
+  usable: boolean;
 }
 
 /** One directory the server must write to, probed by creating it when absent. */
@@ -135,6 +150,8 @@ export interface DoctorDeps {
   storage?(): Promise<DoctorStorageProbe[]>;
   /** Local AI CLIs on PATH with version and login state; absent when not probed. */
   aiClis?(): Promise<readonly DoctorAiCliStatus[]>;
+  /** MCP sampling fallback state; absent when not probed. */
+  aiSampling?(): DoctorAiSampling;
   /** Absent for credential tiers without scopes (GitHub App). */
   scopes?(): Promise<DoctorScopeInspection>;
   /** Names of the project's custom fields; absent when no project can be inspected. */
@@ -187,7 +204,7 @@ export class DoctorService {
     await this.checkRegistry(findings, probed);
     this.checkEvents(config, findings);
     await this.checkStorage(findings);
-    await this.checkAi(health, findings);
+    await this.checkAi(health, config, findings);
     this.checkPolicy(config, findings);
 
     for (const area of Object.keys(checks) as DoctorArea[]) {
@@ -425,20 +442,53 @@ export class DoctorService {
     }
   }
 
-  private async checkAi(health: DoctorHealthSnapshot, findings: DoctorFinding[]): Promise<void> {
+  private async checkAi(
+    health: DoctorHealthSnapshot,
+    config: DoctorConfig,
+    findings: DoctorFinding[]
+  ): Promise<void> {
     const ai = health.services.ai;
-    if (!ai.available) {
+    const clis = await this.probeAiClis(findings);
+    const sampling = this.deps.aiSampling?.();
+    const inContainer = config.inContainer === true;
+    const selected = (clis ?? []).filter((cli) => cli.selectedRoles.length > 0);
+    const cliServes = selected.some((cli) => cli.installed && cli.loggedIn !== false);
+    const cliBroken = selected.some((cli) => !cli.installed || cli.loggedIn === false);
+
+    if (sampling?.usable && !cliServes) {
       findings.push({
-        id: "ai.unavailable",
+        id: "ai.sampling-active",
         severity: "info",
         area: "ai",
         message:
-          "No AI provider configured: ai_generate, ai_plan and ai_analyze actions will fail. Everything else works.",
-        fix: {
-          reason: "Set at least one provider key (e.g. ANTHROPIC_API_KEY).",
-          env: { name: "ANTHROPIC_API_KEY" },
-        },
+          "No provider key or CLI is configured: AI actions are served by the connected client through MCP sampling, which spends that client's model quota.",
       });
+    } else if (!ai.available && !cliServes && !cliBroken) {
+      if (sampling?.registered) {
+        findings.push({
+          id: "ai.sampling-unsupported",
+          severity: "info",
+          area: "ai",
+          message:
+            "No AI provider is configured. AI actions fall back to MCP sampling, but the connected client does not declare sampling (Claude Code, Codex and omp do not as of 2026-12), so ai_generate, ai_plan and ai_analyze are refused with AI_UNAVAILABLE. Everything else works.",
+          fix: {
+            reason: aiProviderAdvice(inContainer),
+            env: { name: "AI_MAIN_PROVIDER", value: "claude-cli" },
+          },
+        });
+      } else {
+        findings.push({
+          id: "ai.unavailable",
+          severity: "info",
+          area: "ai",
+          message:
+            "No AI provider configured: ai_generate, ai_plan and ai_analyze actions will fail. Everything else works.",
+          fix: {
+            reason: aiProviderAdvice(inContainer),
+            env: { name: "ANTHROPIC_API_KEY" },
+          },
+        });
+      }
     } else if (ai.circuitState === "open") {
       findings.push({
         id: "ai.circuit-open",
@@ -453,15 +503,16 @@ export class DoctorService {
         },
       });
     }
-    await this.checkAiClis(findings);
+    if (clis) this.checkAiClis(clis, inContainer, findings);
   }
 
-  /** Each local AI CLI found on PATH, whether it is signed in, and whether any role uses it. */
-  private async checkAiClis(findings: DoctorFinding[]): Promise<void> {
-    if (!this.deps.aiClis) return;
-    let clis: readonly DoctorAiCliStatus[];
+  /** Probes the local AI CLIs; undefined when not probed or the probe failed (a finding is added). */
+  private async probeAiClis(
+    findings: DoctorFinding[]
+  ): Promise<readonly DoctorAiCliStatus[] | undefined> {
+    if (!this.deps.aiClis) return undefined;
     try {
-      clis = await this.deps.aiClis();
+      return await this.deps.aiClis();
     } catch (error) {
       findings.push({
         id: "ai.cli-probe-failed",
@@ -469,21 +520,32 @@ export class DoctorService {
         area: "ai",
         message: `The local AI CLI probe failed: ${errorText(error)}`,
       });
-      return;
+      return undefined;
     }
+  }
+
+  /** Each local AI CLI found on PATH, whether it is signed in, and whether any role uses it. */
+  private checkAiClis(
+    clis: readonly DoctorAiCliStatus[],
+    inContainer: boolean,
+    findings: DoctorFinding[]
+  ): void {
     for (const cli of clis) {
       const selected = cli.selectedRoles.length > 0;
       const roles = cli.selectedRoles.map((role) => `AI_${role.toUpperCase()}_PROVIDER`).join(", ");
       if (!cli.installed) {
         if (!selected) continue;
+        const pathVar = cli.provider === "claude-cli" ? "CLAUDE_CLI_PATH" : "CODEX_CLI_PATH";
         findings.push({
           id: `ai.cli.${cli.provider}.missing`,
           severity: "warning",
           area: "ai",
           message: `${roles} selects ${cli.provider} but "${cli.binary}" was not found on PATH: those roles' AI calls will fail.`,
           fix: {
-            reason: `Install the CLI so it is on PATH, or point ${cli.provider === "claude-cli" ? "CLAUDE_CLI_PATH" : "CODEX_CLI_PATH"} at it.`,
-            env: { name: cli.provider === "claude-cli" ? "CLAUDE_CLI_PATH" : "CODEX_CLI_PATH" },
+            reason: inContainer
+              ? `This image has no ${cli.binary}. Run the ai-cli image target (docker compose --profile ai up mcp-remote-ai, or docker build --target ai-cli)${cli.provider === "claude-cli" ? ", and put the token from `claude setup-token` in SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN" : ", and sign Codex in with a persisted HOME (`codex login`)"}. Or switch the role to an API key (ANTHROPIC_API_KEY).`
+              : `Install the CLI so it is on PATH (${cli.provider === "claude-cli" ? "npm i -g @anthropic-ai/claude-code" : "npm i -g @openai/codex"}), or point ${pathVar} at it. Or switch the role to an API key.`,
+            env: { name: pathVar },
           },
         });
         continue;
@@ -496,12 +558,18 @@ export class DoctorService {
             ? "NOT logged in"
             : "login state unknown";
       if (cli.loggedIn === false) {
+        const claudeToken = inContainer && cli.provider === "claude-cli";
         findings.push({
           id: `ai.cli.${cli.provider}.not-logged-in`,
           severity: selected ? "warning" : "info",
           area: "ai",
           message: `${cli.provider} (${cli.binary}${version}) is installed but not logged in${selected ? `; ${roles} selects it, so those roles' AI calls will fail` : ""}.`,
-          fix: { reason: "Sign the CLI in with your subscription.", command: cli.loginCommand },
+          fix: {
+            reason: claudeToken
+              ? "Run `claude setup-token` on a machine where you are signed in to your subscription and put the token in SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN (mounted at /run/secrets)."
+              : "Sign the CLI in with your subscription.",
+            command: claudeToken ? "claude setup-token" : cli.loginCommand,
+          },
         });
       } else if (!selected) {
         findings.push({
@@ -547,6 +615,7 @@ export class DoctorService {
         fix: { reason: "Allow writes.", env: { name: "MCP_READ_ONLY", value: "false" } },
       });
     }
+    this.checkRepoAllowList(config, findings);
     if (config.denyActions.length > 0) {
       findings.push({
         id: "policy.deny-list",
@@ -557,6 +626,13 @@ export class DoctorService {
       });
     }
   }
+}
+
+/** How to get AI actions working when nothing can serve them yet. */
+function aiProviderAdvice(inContainer: boolean): string {
+  return inContainer
+    ? "Set a provider key (e.g. ANTHROPIC_API_KEY), or use your subscription: run the ai-cli image target (docker compose --profile ai up mcp-remote-ai), set AI_MAIN_PROVIDER=claude-cli and put the token from `claude setup-token` in SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN."
+    : "Set a provider key (e.g. ANTHROPIC_API_KEY), or use your subscription with AI_MAIN_PROVIDER=claude-cli or codex-cli (the CLI must be installed and signed in).";
 }
 
 function projectCall(

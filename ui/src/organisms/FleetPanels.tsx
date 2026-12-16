@@ -5,8 +5,16 @@ import { Badge, Figure, Meter } from "../atoms";
 import { budgetRows, groupAttentionByAgent } from "../lib/briefs";
 import { toolCallModel } from "../lib/digest";
 import { formatMinutes, formatRelative } from "../lib/format";
-import type { FleetModel } from "../lib/models";
-import { Notice, PanelHeader, RegionState, ToolCallBlock } from "../molecules";
+import { HEALTH_VIEW, healthDetail, sortByHealth } from "../lib/health";
+import type { FleetModel, RosterEntry } from "../lib/models";
+import {
+  Caveats,
+  HealthCounts,
+  Notice,
+  PanelHeader,
+  RegionState,
+  ToolCallBlock,
+} from "../molecules";
 
 /** The registry could not be read: say so instead of showing an empty fleet as a healthy one. */
 function RegistryNotice({ fleet }: { fleet: FleetModel }) {
@@ -18,11 +26,7 @@ function RegistryNotice({ fleet }: { fleet: FleetModel }) {
           not empty.
         </Notice>
       ) : null}
-      {fleet.caveats.map((caveat) => (
-        <Notice key={caveat} tone="caution">
-          {caveat}
-        </Notice>
-      ))}
+      <Caveats items={fleet.caveats} />
     </>
   );
 }
@@ -54,6 +58,7 @@ export function FleetSummary({ resource }: { resource: Resource<FleetModel> }) {
                 note={`${fleet.budget.warning} warning, ${fleet.budget.exhausted} exhausted`}
               />
             </dl>
+            <HealthCounts counts={fleet.swarm.fleet} />
           </>
         )}
       </RegionState>
@@ -150,7 +155,7 @@ export function BudgetPanel({ resource }: { resource: Resource<FleetModel> }) {
       >
         {(fleet) => (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--stack">
               <caption className="sr-only">Token budget per root agent, most used first</caption>
               <thead>
                 <tr>
@@ -163,7 +168,7 @@ export function BudgetPanel({ resource }: { resource: Resource<FleetModel> }) {
                 {budgetRows(fleet.budget, now).map((row) => (
                   <tr key={row.agentId}>
                     <th scope="row">{row.agentId}</th>
-                    <td>
+                    <td data-label="Used">
                       <Meter
                         percent={row.meterPercent}
                         label={`${row.agentId} budget used, ${row.usageLabel}`}
@@ -173,7 +178,7 @@ export function BudgetPanel({ resource }: { resource: Resource<FleetModel> }) {
                         {row.usageLabel}, {row.tokens}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="State">
                       <Badge tone={row.tone}>
                         {row.state === "ok"
                           ? "Within budget"
@@ -194,9 +199,10 @@ export function BudgetPanel({ resource }: { resource: Resource<FleetModel> }) {
   );
 }
 
-export function AgentRosterPanel() {
+export function AgentRosterPanel({ fleet }: { fleet?: Resource<FleetModel> }) {
   const resource = useAgents(useLiveRefreshToken());
   const now = useNow();
+  const counts = fleet?.data?.swarm.fleet;
   return (
     <section aria-labelledby="roster-title" className="panel">
       <PanelHeader
@@ -220,13 +226,15 @@ export function AgentRosterPanel() {
       >
         {(agents) => (
           <>
+            {counts ? <HealthCounts counts={counts} /> : null}
             {agents.pageInfo.hasMore ? (
               <Notice>
-                Showing the first {agents.items.length} of {agents.total ?? "more"} agents.
+                Showing the first {agents.items.length} of {agents.total ?? "more"} agents, most
+                urgent first.
               </Notice>
             ) : null}
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table--stack">
                 <caption className="sr-only">
                   Registered agents with their current claim and heartbeat
                 </caption>
@@ -240,7 +248,7 @@ export function AgentRosterPanel() {
                   </tr>
                 </thead>
                 <tbody>
-                  {agents.items.map((entry) => (
+                  {sortByHealth(agents.items as RosterEntry[]).map((entry) => (
                     <tr key={entry.agent.id}>
                       <th scope="row">
                         <span className="table__title">{entry.agent.name}</span>
@@ -251,20 +259,15 @@ export function AgentRosterPanel() {
                           {entry.agent.role}, {entry.agent.runtime}
                         </span>
                       </th>
-                      <td>
-                        <Badge
-                          tone={
-                            entry.agent.status === "blocked"
-                              ? "bad"
-                              : entry.agent.status === "working"
-                                ? "good"
-                                : "neutral"
-                          }
-                        >
-                          {entry.agent.status}
+                      <td data-label="Status">
+                        <Badge tone={HEALTH_VIEW[entry.health.state].tone}>
+                          {HEALTH_VIEW[entry.health.state].label}
                         </Badge>
+                        {healthDetail(entry.health) ? (
+                          <span className="table__sub">{healthDetail(entry.health)}</span>
+                        ) : null}
                       </td>
-                      <td>
+                      <td data-label="Claim">
                         {entry.currentTask ? (
                           <>
                             <span className="table__title">
@@ -281,23 +284,17 @@ export function AgentRosterPanel() {
                           <span className="table__sub">No claim</span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Last heartbeat">
                         {entry.lastHeartbeat ? formatRelative(entry.lastHeartbeat, now) : "Never"}
-                        {entry.isStale ? (
-                          <>
-                            {" "}
-                            <Badge tone="warn">Stale</Badge>
-                          </>
-                        ) : null}
                       </td>
-                      <td className="num">
+                      <td className="num" data-label="Budget">
                         {entry.budgetStatus ? (
                           <>
-                            {entry.budgetStatus.usagePercent}%{" "}
+                            {entry.budgetStatus.usagePercent}% used
                             {entry.budgetStatus.isExhausted ? (
-                              <Badge tone="bad">Exhausted</Badge>
+                              <span className="table__sub">Exhausted</span>
                             ) : entry.budgetStatus.isWarning ? (
-                              <Badge tone="warn">Warning</Badge>
+                              <span className="table__sub">Near its limit</span>
                             ) : null}
                           </>
                         ) : (

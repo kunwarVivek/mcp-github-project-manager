@@ -105,13 +105,17 @@ the container (`docker run ... mcp-github-project-manager auth status`).
 
 `docker-compose.yml` defines one service per **profile**. Shared environment
 lives in YAML anchors (`x-*` fields), so each service only states what differs.
-The Dockerfile has three named stages: `builder`, `seed` and `runtime`;
-`runtime` is last, so a plain `docker build .` still produces the server image.
+The Dockerfile's named stages are `builder`, `seed`, `seed-ai`, `runtime-base`,
+`ai-cli` and `runtime`; `runtime` is last (an alias of `runtime-base`), so a
+plain `docker build .` still produces the small server image. `ai-cli` and
+`seed-ai` are opt-in targets that add the Claude Code and Codex CLIs.
 
 | Profile | Service | What it does |
 |---|---|---|
 | *(none)* | `mcp-server` | stdio MCP server. No HTTP listener (`SSE_ENABLED=false`). |
 | `events` | `mcp-events` | Server with the webhook/SSE HTTP listener, published port, real HTTP healthcheck. |
+| `remote` | `mcp-remote` | Remote MCP (`POST /mcp`) on the shared HTTP listener; see [Remote MCP](#remote-mcp). |
+| `ai` | `mcp-remote-ai` | The `remote` server on the `ai-cli` image (Claude Code and Codex CLIs installed). See [AI through a CLI in Docker](#ai-through-a-cli-in-docker). |
 | `seed` | `seed` | Drives the built server over stdio against the real GitHub API and seeds a scratch repo. |
 | `journey` | `seed-journey` | Runs the role journeys against an existing seed run. |
 
@@ -136,6 +140,18 @@ The `health_check` action reports the failure reason (bad credentials, missing
 scope, rate limited, network), the credential tier and source, the
 authenticated user, and the REST and GraphQL rate-limit buckets. The healthcheck only checks the process,
 because stdio mode has no listener.
+
+Every server profile forwards the same operator controls from your shell or
+`.env`: `GITHUB_REPO_ALLOWLIST`, `MCP_READ_ONLY`, `MCP_DENY_ACTIONS`,
+`MCP_TOOL_PRESET`, `MCP_TOOL_GROUPS`, `AUDIT_LOG_ENABLED`,
+`AGENT_RECLAIM_ENABLED` / `AGENT_RECLAIM_INTERVAL_MS`,
+`INSIGHT_PUSH_INTERVAL_MS`, `RATE_LIMIT_FLOOR` and `OTEL_*`; all AI settings
+(`AI_<ROLE>_PROVIDER|MODEL|BASE_URL|API_KEY`, `AI_CLI_*`, `CLAUDE_CLI_PATH`,
+`CODEX_CLI_PATH`, `GOOGLE_VERTEX_*`); and, on `events` and `remote`, the
+inbound HTTP settings (`EVENTS_AUTH_TOKEN`, `OAUTH_*`, `HTTP_*`,
+`DASHBOARD_ENABLED`, `AGUI_ENABLED`, `A2A_*`). An unset variable keeps the
+server's own default. `AUDIT_LOG_PATH` and `CACHE_DIRECTORY` are fixed by the
+image to its writable volumes.
 
 **`events` profile**
 
@@ -173,6 +189,10 @@ GITHUB_TOKEN=$(gh auth token) SEED_TIER=full docker compose --profile seed run -
   be writable by that uid. Create it yourself (`mkdir -p .seed`) or Docker
   creates it root-owned.
 - Exit code: 0 all green, 1 a domain or journey failed, 2 usage/preflight error.
+- AI journeys: `SEED_TARGET=seed-ai` builds the seed on the image with the AI
+  CLIs (see below), e.g.
+  `SEED_TARGET=seed-ai AI_MAIN_PROVIDER=claude-cli GITHUB_TOKEN=$(gh auth token) docker compose --profile seed run --rm seed`.
+  `SEED_TARGET` applies to `seed-journey` too.
 
 **`journey` profile**
 
@@ -193,6 +213,41 @@ GITHUB_TOKEN=$(gh auth token) docker compose --profile seed run --rm seed report
 The seed image alone: `docker build --target seed -t gpm-seed .`.
 See [CONFIGURATION.md](CONFIGURATION.md#docker-configuration) for the
 environment variables.
+
+#### AI through a CLI in Docker
+
+The default image bundles no AI CLI. To run roles on your Claude Code or Codex
+subscription (no API key), use the opt-in targets:
+
+| Target | Built from | Use |
+|---|---|---|
+| `ai-cli` | the server image | `docker build --target ai-cli -t gpm-ai-cli .`, or compose profile `ai` (`mcp-remote-ai`) |
+| `seed-ai` | `seed` | `docker build --target seed-ai -t gpm-seed-ai .`, or `SEED_TARGET=seed-ai` with the `seed` / `journey` profiles |
+
+Both install `@anthropic-ai/claude-code` and `@openai/codex` globally
+(override with build args `CLAUDE_CODE_VERSION` / `CODEX_VERSION`) and give uid
+`10001` a writable `HOME`. The `runtime` target is unchanged.
+
+Claude Code in a container has no browser to log in with. Mint a long-lived
+token once, on a machine where you are signed in, and hand it over as a secret
+file (it is read through the secret chain, never from plain env, and never
+logged):
+
+```bash
+claude setup-token                      # prints the token
+mkdir -p .secrets && umask 077
+printf %s "<token>" > .secrets/CLAUDE_CODE_OAUTH_TOKEN
+AI_MAIN_PROVIDER=claude-cli EVENTS_AUTH_TOKEN=$(openssl rand -hex 32) \
+  docker compose --profile ai up -d mcp-remote-ai
+```
+
+`SECRETS_HOST_DIR` (default `./.secrets`) is mounted read-only at
+`/run/secrets`. Unset `ANTHROPIC_API_KEY` for that container if you want the
+subscription: Claude Code prefers the key when it is set. Codex keeps its login
+under `HOME`, which is not persisted by default; prefer `claude-cli` in
+containers, or mount a volume at `/home/mcpuser/.codex` after `codex login`.
+`system doctor` reports a selected CLI that is missing or logged out and the
+fix for Docker.
 
 ## MCP Client Configuration
 
@@ -278,7 +333,7 @@ HTTP_ALLOWED_ORIGINS=https://app.example.com   # only for browser clients
 - `/mcp` requires `Authorization: Bearer`. Without credentials: `401` with a `WWW-Authenticate` challenge; with no authenticator configured: `503`. Terminate TLS in front of the server and list the proxy in `HTTP_TRUSTED_PROXIES`.
 - A request with an `Origin` header that is not on `HTTP_ALLOWED_ORIGINS` gets `403`. Non-browser clients send none.
 - With OAuth, set `OAUTH_RESOURCE_URL=https://mcp.example.com/mcp` so the RFC 9728 metadata (`/.well-known/oauth-protected-resource/mcp`) and the challenge advertise `/mcp` as the resource. The token `sub` becomes the audit actor.
-- `GET`/`DELETE /mcp` are `405`: there are no sessions and no standing stream. Sampling is unavailable, so AI tools need a provider key.
+- `GET`/`DELETE /mcp` are `405`: there are no sessions and no standing stream. MCP sampling is unavailable here, so AI tools need a provider key or a CLI provider.
 - `/mcp` requests count against `HTTP_RATE_LIMIT` (per client IP).
 
 Docker Compose profile `remote` (runtime image, `HTTP_HOST=0.0.0.0`, `MCP_HTTP_ENABLED=true`, healthcheck on `/health`); it refuses to start without a credential:

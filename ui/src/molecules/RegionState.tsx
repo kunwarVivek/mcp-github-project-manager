@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { Resource } from "../app/useResource";
 import { Button, Skeleton } from "../atoms";
 import { Notice } from "./Notice";
+import { Updated } from "./Updated";
 
 interface RegionStateProps<T> {
   resource: Resource<T>;
@@ -52,6 +53,7 @@ export function RegionState<T>({
       ) : (
         children(data)
       )}
+      {resource.updatedAt ? <Updated at={resource.updatedAt} /> : null}
     </>
   );
 }

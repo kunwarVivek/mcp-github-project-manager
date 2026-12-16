@@ -2,8 +2,10 @@
 #   (none)   mcp-server   stdio MCP server
 #   events   mcp-events   server with the webhook/SSE HTTP listener
 #   remote   mcp-remote   server with remote MCP (POST /mcp) over Streamable HTTP
+#   ai       mcp-remote-ai remote MCP on the ai-cli image (Claude Code + Codex CLIs)
 #   seed     seed         seed run against the real GitHub API (scratch repo)
 #   journey  seed-journey role journeys over an existing seed run
+# SEED_TARGET=seed-ai runs seed / seed-journey on the image with the AI CLIs.
 # See docs/deployment.md#docker-compose.
 
 x-ai-env: &ai-env
@@ -15,11 +17,83 @@ x-ai-env: &ai-env
   AI_PRD_MODEL: ${AI_PRD_MODEL:-}
   AI_RESEARCH_MODEL: ${AI_RESEARCH_MODEL:-}
   AI_FALLBACK_MODEL: ${AI_FALLBACK_MODEL:-}
+  AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
+  # Per-role provider, endpoint and key. A provider of claude-cli / codex-cli
+  # runs the role through the Claude Code / Codex CLI (image target ai-cli).
+  AI_MAIN_PROVIDER: ${AI_MAIN_PROVIDER:-}
+  AI_MAIN_BASE_URL: ${AI_MAIN_BASE_URL:-}
+  AI_MAIN_API_KEY: ${AI_MAIN_API_KEY:-}
+  AI_PRD_PROVIDER: ${AI_PRD_PROVIDER:-}
+  AI_PRD_BASE_URL: ${AI_PRD_BASE_URL:-}
+  AI_PRD_API_KEY: ${AI_PRD_API_KEY:-}
+  AI_RESEARCH_PROVIDER: ${AI_RESEARCH_PROVIDER:-}
+  AI_RESEARCH_BASE_URL: ${AI_RESEARCH_BASE_URL:-}
+  AI_RESEARCH_API_KEY: ${AI_RESEARCH_API_KEY:-}
+  AI_FALLBACK_PROVIDER: ${AI_FALLBACK_PROVIDER:-}
+  AI_FALLBACK_BASE_URL: ${AI_FALLBACK_BASE_URL:-}
+  AI_FALLBACK_API_KEY: ${AI_FALLBACK_API_KEY:-}
+  AI_EMBEDDING_BASE_URL: ${AI_EMBEDDING_BASE_URL:-}
+  AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
+  AI_SESSION_TOKEN_LIMIT: ${AI_SESSION_TOKEN_LIMIT:-}
+  # CLI providers. The subscription token CLAUDE_CODE_OAUTH_TOKEN is read
+  # through the secret chain: put it in SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN
+  # (mounted at /run/secrets), not in the environment.
+  CLAUDE_CLI_PATH: ${CLAUDE_CLI_PATH:-}
+  CODEX_CLI_PATH: ${CODEX_CLI_PATH:-}
+  AI_CLI_TIMEOUT_MS: ${AI_CLI_TIMEOUT_MS:-}
+  AI_CLI_MAX_CONCURRENCY: ${AI_CLI_MAX_CONCURRENCY:-}
+  # Gemini via Vertex AI (ADC). Mount the key under SECRETS_HOST_DIR and point
+  # GOOGLE_APPLICATION_CREDENTIALS at /run/secrets/<file>.
+  GOOGLE_VERTEX_PROJECT: ${GOOGLE_VERTEX_PROJECT:-}
+  GOOGLE_VERTEX_LOCATION: ${GOOGLE_VERTEX_LOCATION:-}
+  GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+
+# Operator controls advertised in README / docs/CONFIGURATION.md, forwarded to
+# every server profile. Empty values mean "use the code default". AUDIT_LOG_PATH
+# and the cache path are fixed by the image (writable volumes), so they are not
+# forwarded.
+x-ops-env: &ops-env
+  GITHUB_REPO_ALLOWLIST: ${GITHUB_REPO_ALLOWLIST:-}
+  MCP_READ_ONLY: ${MCP_READ_ONLY:-}
+  MCP_DENY_ACTIONS: ${MCP_DENY_ACTIONS:-}
+  MCP_TOOL_PRESET: ${MCP_TOOL_PRESET:-}
+  MCP_TOOL_GROUPS: ${MCP_TOOL_GROUPS:-}
+  AUDIT_LOG_ENABLED: ${AUDIT_LOG_ENABLED:-}
+  AGENT_RECLAIM_ENABLED: ${AGENT_RECLAIM_ENABLED:-}
+  AGENT_RECLAIM_INTERVAL_MS: ${AGENT_RECLAIM_INTERVAL_MS:-}
+  INSIGHT_PUSH_INTERVAL_MS: ${INSIGHT_PUSH_INTERVAL_MS:-}
+  RATE_LIMIT_FLOOR: ${RATE_LIMIT_FLOOR:-}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-}
+
+# Inbound HTTP surfaces on the shared listener: identical on events and remote.
+x-http-env: &http-env
+  HTTP_PORT: ${HTTP_PORT:-3001}
+  # Containers must bind all interfaces for the published port to be reachable
+  HTTP_HOST: 0.0.0.0
+  EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
+  OAUTH_ISSUER: ${OAUTH_ISSUER:-}
+  OAUTH_AUDIENCE: ${OAUTH_AUDIENCE:-}
+  OAUTH_JWKS_URI: ${OAUTH_JWKS_URI:-}
+  OAUTH_REQUIRED_SCOPES: ${OAUTH_REQUIRED_SCOPES:-}
+  OAUTH_RESOURCE_URL: ${OAUTH_RESOURCE_URL:-}
+  HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
+  HTTP_TRUSTED_PROXIES: ${HTTP_TRUSTED_PROXIES:-}
+  # Other HTTP surfaces, off unless set in your shell or .env
+  # (see docs/deployment.md#http-surfaces). Each needs the credential above:
+  #   DASHBOARD_ENABLED=true            /api/v1 and /ui
+  #   AGUI_ENABLED=true                 POST /agui
+  #   A2A_ENABLED=true + A2A_PROJECT_ID=PVT_...   agent card + POST /a2a
+  DASHBOARD_ENABLED: ${DASHBOARD_ENABLED:-false}
+  AGUI_ENABLED: ${AGUI_ENABLED:-false}
+  A2A_ENABLED: ${A2A_ENABLED:-false}
+  A2A_PROJECT_ID: ${A2A_PROJECT_ID:-}
+  A2A_PUBLIC_URL: ${A2A_PUBLIC_URL:-}
 
 # GITHUB_TOKEN stays optional: the OAuth store in /data or GitHub App vars can
 # supply credentials instead (see docs/deployment.md).
 x-server-env: &server-env
-  <<: *ai-env
+  <<: [*ai-env, *ops-env]
   GITHUB_TOKEN: ${GITHUB_TOKEN:-}
   GITHUB_OWNER: ${GITHUB_OWNER:-}
   GITHUB_REPO: ${GITHUB_REPO:-}
@@ -53,11 +127,39 @@ x-server: &server
     # Secret files, read fresh on every use (rotation without restart)
     - ${SECRETS_HOST_DIR:-./.secrets}:/run/secrets:ro
 
+x-remote: &remote
+  # Remote MCP is an authenticated endpoint: refuse to start without a credential
+  # (EVENTS_AUTH_TOKEN env or secret file, or an OAuth issuer).
+  entrypoint:
+    - sh
+    - -c
+    - '[ -n "$$EVENTS_AUTH_TOKEN" ] || [ -s /run/secrets/EVENTS_AUTH_TOKEN ] || [ -n "$$OAUTH_ISSUER" ] || { echo "Set EVENTS_AUTH_TOKEN (or put it in SECRETS_HOST_DIR/EVENTS_AUTH_TOKEN) or OAUTH_ISSUER for the remote profile" >&2; exit 1; }; exec node build/bin.js "$$@"'
+    - --
+  environment:
+    <<: [*server-env, *http-env]
+    MCP_HTTP_ENABLED: "true"
+    SSE_ENABLED: "false"
+  ports:
+    - "${HTTP_PORT:-3001}:${HTTP_PORT:-3001}"
+  # The server also speaks stdio; keep stdin open so it does not exit on EOF
+  stdin_open: true
+  healthcheck:
+    test:
+      - CMD
+      - node
+      - -e
+      - "fetch('http://127.0.0.1:'+(process.env.HTTP_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+    interval: 30s
+    timeout: 5s
+    start_period: 10s
+    retries: 3
+
 x-seed: &seed
   build:
     context: .
-    target: seed
-  image: gpm-seed
+    # SEED_TARGET=seed-ai adds the Claude Code and Codex CLIs (AI journeys)
+    target: ${SEED_TARGET:-seed}
+  image: gpm-${SEED_TARGET:-seed}
   restart: "no"
   # Compose interpolates every service, selected or not, so `${VAR:?}` would
   # break the default profile. The required-variable check runs at start instead.
@@ -67,13 +169,16 @@ x-seed: &seed
     - '[ -n "$$GITHUB_TOKEN" ] || { echo "GITHUB_TOKEN is required for the seed (e.g. GITHUB_TOKEN=$$(gh auth token) docker compose --profile seed run --rm seed)" >&2; exit 1; }; exec npx tsx scripts/seed/cli.ts "$$@"'
     - --
   environment:
-    <<: *ai-env
+    <<: [*ai-env, *ops-env]
     GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    # CLAUDE_CODE_OAUTH_TOKEN is read from SECRETS_HOST_DIR (mounted below)
+    SECRETS_DIR: /run/secrets
     SEED_GITHUB_OWNER: ${SEED_GITHUB_OWNER:-kunwarVivek}
     SEED_GITHUB_REPO: ${SEED_GITHUB_REPO:-mcp-gpm-e2e-scratch}
   volumes:
     # Run artifacts; the host directory must be writable by uid 10001
     - ./.seed:/app/.seed
+    - ${SECRETS_HOST_DIR:-./.secrets}:/run/secrets:ro
 
 services:
   mcp-server:
@@ -96,17 +201,12 @@ services:
     entrypoint:
       - sh
       - -c
-      - '[ -n "$$EVENTS_AUTH_TOKEN" ] && [ -n "$$WEBHOOK_SECRET" ] || { echo "EVENTS_AUTH_TOKEN and WEBHOOK_SECRET are required for the events profile" >&2; exit 1; }; exec node build/bin.js "$$@"'
+      - '{ [ -n "$$EVENTS_AUTH_TOKEN" ] || [ -s /run/secrets/EVENTS_AUTH_TOKEN ] || [ -n "$$OAUTH_ISSUER" ]; } && [ -n "$$WEBHOOK_SECRET" ] || { echo "EVENTS_AUTH_TOKEN (or OAUTH_ISSUER) and WEBHOOK_SECRET are required for the events profile" >&2; exit 1; }; exec node build/bin.js "$$@"'
       - --
     environment:
-      <<: *server-env
+      <<: [*server-env, *http-env]
       SSE_ENABLED: "true"
-      HTTP_PORT: ${HTTP_PORT:-3001}
-      # Containers must bind all interfaces for the published port to be reachable
-      HTTP_HOST: 0.0.0.0
-      EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
-      HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
     ports:
       - "${HTTP_PORT:-3001}:${HTTP_PORT:-3001}"
     # The server also speaks stdio; keep stdin open so it does not exit on EOF
@@ -123,53 +223,22 @@ services:
       retries: 3
 
   mcp-remote:
-    <<: *server
+    <<: [*server, *remote]
     profiles: [remote]
     container_name: mcp-github-pm-remote
-    # Remote MCP is an authenticated endpoint: refuse to start without a credential
-    # (EVENTS_AUTH_TOKEN env or secret file, or an OAuth issuer).
-    entrypoint:
-      - sh
-      - -c
-      - '[ -n "$$EVENTS_AUTH_TOKEN" ] || [ -s /run/secrets/EVENTS_AUTH_TOKEN ] || [ -n "$$OAUTH_ISSUER" ] || { echo "Set EVENTS_AUTH_TOKEN (or put it in SECRETS_HOST_DIR/EVENTS_AUTH_TOKEN) or OAUTH_ISSUER for the remote profile" >&2; exit 1; }; exec node build/bin.js "$$@"'
-      - --
-    environment:
-      <<: *server-env
-      MCP_HTTP_ENABLED: "true"
-      SSE_ENABLED: "false"
-      HTTP_PORT: ${HTTP_PORT:-3001}
-      # Containers must bind all interfaces for the published port to be reachable
-      HTTP_HOST: 0.0.0.0
-      EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
-      OAUTH_ISSUER: ${OAUTH_ISSUER:-}
-      OAUTH_AUDIENCE: ${OAUTH_AUDIENCE:-}
-      OAUTH_RESOURCE_URL: ${OAUTH_RESOURCE_URL:-}
-      HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
-      HTTP_TRUSTED_PROXIES: ${HTTP_TRUSTED_PROXIES:-}
-      # Other HTTP surfaces on the same listener, off unless set in your shell or .env
-      # (see docs/deployment.md#http-surfaces). Each needs the credential above:
-      #   DASHBOARD_ENABLED=true            /api/v1 and /ui
-      #   AGUI_ENABLED=true                 POST /agui
-      #   A2A_ENABLED=true + A2A_PROJECT_ID=PVT_...   agent card + POST /a2a
-      DASHBOARD_ENABLED: ${DASHBOARD_ENABLED:-false}
-      AGUI_ENABLED: ${AGUI_ENABLED:-false}
-      A2A_ENABLED: ${A2A_ENABLED:-false}
-      A2A_PROJECT_ID: ${A2A_PROJECT_ID:-}
-      A2A_PUBLIC_URL: ${A2A_PUBLIC_URL:-}
-    ports:
-      - "${HTTP_PORT:-3001}:${HTTP_PORT:-3001}"
-    # The server also speaks stdio; keep stdin open so it does not exit on EOF
-    stdin_open: true
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://127.0.0.1:'+(process.env.HTTP_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
+
+  # Same remote server on the ai-cli image: Claude Code and Codex CLIs installed
+  # so AI_<ROLE>_PROVIDER=claude-cli|codex-cli works in the container. Put the
+  # subscription token in SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN
+  # (docs/deployment.md#ai-through-a-cli-in-docker).
+  mcp-remote-ai:
+    <<: [*server, *remote]
+    build:
+      context: .
+      target: ai-cli
+    image: gpm-ai-cli
+    profiles: [ai]
+    container_name: mcp-github-pm-remote-ai
 
   seed:
     <<: *seed

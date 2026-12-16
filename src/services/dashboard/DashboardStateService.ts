@@ -75,6 +75,12 @@ export class DashboardStateService implements DashboardStateSource {
       attention.status === "fulfilled"
         ? {
             items: attention.value.items,
+            ...(attention.value.total === undefined ? {} : { total: attention.value.total }),
+            pageInfo: attention.value.pageInfo,
+            snapshot: {
+              truncated: attention.value.snapshot.truncated,
+              truncationNotes: attention.value.snapshot.truncationNotes,
+            },
             suppressed: attention.value.suppressed,
             warnings: attention.value.warnings,
           }

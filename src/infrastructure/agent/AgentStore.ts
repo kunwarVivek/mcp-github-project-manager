@@ -7,11 +7,13 @@ import {
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import {
   type ClaimAcquisition,
+  type ClaimsDocument,
   type IssueClaim,
   IssueClaimStore,
   issueClaimsFileOptions,
 } from "./IssueClaimStore.js";
 import { LegacyAgentRegistry } from "./LegacyAgentRegistry.js";
+import { commitRegistryFiles, type RegistryFileSlot } from "./RegistryAtomicCommit.js";
 import { RegistryBranchFile, type RegistryBranchFileOptions } from "./RegistryBranchFile.js";
 import { registryReadGuard, writtenSha } from "./RegistryReadGuard.js";
 
@@ -413,6 +415,115 @@ export class AgentStore {
     holders?: readonly string[]
   ): Promise<IssueClaim | undefined> {
     return this.claimStore().release(issueNumber, holders);
+  }
+
+  /** `registry.json` as one half of a multi-file atomic commit. */
+  private registrySlot(): RegistryFileSlot<Agent[]> {
+    return {
+      path: AGENT_REGISTRY_FILE,
+      readAt: async (commitSha) => {
+        const octokit = this.factory.getOctokit();
+        const { owner, repo } = this.factory.getConfig();
+        const { data } = await octokit.rest.repos
+          .getContent({ owner, repo, path: AGENT_REGISTRY_FILE, ref: commitSha })
+          .catch((error: unknown) => {
+            if (httpStatus(error) !== 404) throw error;
+            throw new Error(
+              `Branch ${AGENT_REGISTRY_BRANCH} exists but has no ${AGENT_REGISTRY_FILE}; the agent registry cannot be read. Restore the file or delete the branch.`
+            );
+          });
+        if (Array.isArray(data) || data.type !== "file") {
+          throw new Error(`${REGISTRY_LOCATION} is not a file; the agent registry cannot be read.`);
+        }
+        const base64 =
+          data.encoding === "base64"
+            ? data.content
+            : await this.fetchBlobContent(data.sha, data.size);
+        return {
+          value: AgentStore.parseRegistry(Buffer.from(base64, "base64").toString("utf8")),
+          sha: data.sha,
+        };
+      },
+      serialize: AgentStore.serialize,
+    };
+  }
+
+  /** Commit `claims.json` and `registry.json` together in one Git commit. */
+  private async commitClaimsAndRegistry<R>(
+    message: string,
+    mutator: (claims: ClaimsDocument, agents: Agent[]) => R
+  ): Promise<R> {
+    let result: R | undefined;
+    const claims = this.claimStore();
+    try {
+      await commitRegistryFiles(
+        {
+          factory: this.factory,
+          message,
+          maxWriteAttempts: this.maxWriteAttempts,
+          sleep: this.sleep,
+          ensureBranch: () => this.readRegistry(),
+        },
+        claims.slot(),
+        this.registrySlot(),
+        (doc, agents) => {
+          result = mutator(doc, agents);
+          return { a: doc, b: agents };
+        }
+      );
+    } catch (error) {
+      if (error instanceof AgentNotFoundError) throw error;
+      throw AgentStore.writeFailure(error, `write to the ${AGENT_REGISTRY_BRANCH} branch`);
+    }
+    return result as R;
+  }
+
+  /**
+   * Take an issue for an agent AND record it as the agent's current task in
+   * ONE commit: no state exists in which only one of the two is written. The
+   * claim is arbitrated exactly as in {@link acquireIssueClaim}; a claim held
+   * by a deregistered agent is taken over. `mutateAgent` runs on the agent's
+   * fresh record on every attempt (pure function of its argument).
+   *
+   * @returns the acquisition; when it is not `acquired`, nothing was written.
+   * @throws {AgentNotFoundError} when `claim.agentId` is not registered (nothing written).
+   */
+  async acquireIssueClaimWithAgent(
+    claim: IssueClaim,
+    mutateAgent: (fresh: Agent) => Agent
+  ): Promise<ClaimAcquisition> {
+    return this.commitClaimsAndRegistry("Claim issue and update agent", (doc, agents) => {
+      const idx = agents.findIndex((a) => a.id === claim.agentId);
+      const current = agents[idx];
+      if (!current) throw new AgentNotFoundError(claim.agentId);
+      const holder = doc.claims[String(claim.issueNumber)]?.agentId;
+      const holderGone = holder !== undefined && !agents.some((a) => a.id === holder);
+      const outcome = IssueClaimStore.applyAcquire(doc, claim, holderGone);
+      if (outcome.acquired) agents[idx] = mutateAgent(structuredClone(current));
+      return outcome;
+    });
+  }
+
+  /**
+   * Drop an issue claim (only when one of `holders` holds it) AND update the
+   * releasing agent's record in ONE commit. An agent that is no longer
+   * registered is skipped. `mutateAgent` is a pure function of the fresh record.
+   *
+   * @returns the claim that was dropped, or `undefined` when none was.
+   */
+  async releaseIssueClaimWithAgent(
+    issueNumber: number,
+    holders: readonly string[],
+    agentId: string,
+    mutateAgent: (fresh: Agent) => Agent
+  ): Promise<IssueClaim | undefined> {
+    return this.commitClaimsAndRegistry("Release issue and update agent", (doc, agents) => {
+      const removed = IssueClaimStore.applyRelease(doc, issueNumber, holders);
+      const idx = agents.findIndex((a) => a.id === agentId);
+      const current = agents[idx];
+      if (current) agents[idx] = mutateAgent(structuredClone(current));
+      return removed;
+    });
   }
 
   /**

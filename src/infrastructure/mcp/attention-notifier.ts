@@ -7,6 +7,11 @@ export function attentionResourceUri(role: InsightRole): string {
   return `github://attention/${role}`;
 }
 
+/** URI of one worker agent's digest. */
+export function workerAttentionResourceUri(agentId: string): string {
+  return `github://attention/worker/${agentId}`;
+}
+
 interface Connection {
   server: McpServer;
   subscribed: Set<string>;
@@ -37,10 +42,11 @@ export class AttentionNotifier {
   }
 
   /** Sends `resources/updated` for each role's digest to the connections subscribed to it. */
-  async notify(roles: readonly InsightRole[]): Promise<void> {
+  async notify(roles: readonly InsightRole[], agentIds: readonly string[] = []): Promise<void> {
+    const uris = roles.map(attentionResourceUri);
+    if (roles.includes("worker")) uris.push(...agentIds.map(workerAttentionResourceUri));
     for (const connection of [...this.connections]) {
-      for (const role of roles) {
-        const uri = attentionResourceUri(role);
+      for (const uri of uris) {
         if (!connection.subscribed.has(uri)) continue;
         try {
           await connection.server.server.sendResourceUpdated({ uri });

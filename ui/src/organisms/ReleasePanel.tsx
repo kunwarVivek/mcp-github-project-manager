@@ -1,7 +1,7 @@
 import { useBrief, useLiveRefreshToken } from "../app/data";
 import { Badge } from "../atoms";
 import { groupBlockers } from "../lib/briefs";
-import { Notice, PanelHeader, RegionState, ToolCallBlock } from "../molecules";
+import { Caveats, Notice, PanelHeader, RegionState, ToolCallBlock } from "../molecules";
 
 export function ReleasePanel() {
   const resource = useBrief("release_readiness", useLiveRefreshToken());
@@ -39,11 +39,7 @@ export function ReleasePanel() {
                   may exist.
                 </Notice>
               ) : null}
-              {brief.caveats.map((caveat) => (
-                <Notice key={caveat} tone="caution">
-                  {caveat}
-                </Notice>
-              ))}
+              <Caveats items={brief.caveats} />
               {groups.map((group) => (
                 <div key={group.kind} className="blockers">
                   <h3 className="blockers__title">

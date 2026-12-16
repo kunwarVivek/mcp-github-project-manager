@@ -75,7 +75,7 @@ function FleetPage({ role }: { role: UiRole }) {
         <AgentAttentionPanel resource={fleet} />
         <BudgetPanel resource={fleet} />
         <div className="page__wide">
-          <AgentRosterPanel />
+          <AgentRosterPanel fleet={fleet} />
         </div>
         <div className="page__wide">
           <AttentionLedger

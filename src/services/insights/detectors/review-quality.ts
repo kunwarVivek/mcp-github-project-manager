@@ -1,3 +1,4 @@
+import { reviewWaitingSince } from "../../../domain/insights/snapshot";
 import type { Insight } from "../../../domain/insights/types";
 import type { Detector } from "./policy";
 import {
@@ -56,7 +57,7 @@ export const detectReviewPending: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
   const waiting = snapshot.items
     .filter(isAwaitingReview)
-    .map((item) => ({ item, hours: minutesSince(item.updatedAt, now) / 60 }))
+    .map((item) => ({ item, hours: minutesSince(reviewWaitingSince(item), now) / 60 }))
     .sort((a, b) => b.hours - a.hours);
   const [oldest] = waiting;
   if (!oldest) return [];
@@ -130,7 +131,7 @@ export const detectReviewQueueAging: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
   const waiting = snapshot.items
     .filter(isAwaitingReview)
-    .map((item) => ({ item, hours: minutesSince(item.updatedAt, now) / 60 }))
+    .map((item) => ({ item, hours: minutesSince(reviewWaitingSince(item), now) / 60 }))
     .filter((w) => w.hours > t.reviewQueueHours);
   if (waiting.length === 0) return [];
   const oldest = Math.max(...waiting.map((w) => w.hours));

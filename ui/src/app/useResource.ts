@@ -7,6 +7,8 @@ export interface Resource<T> {
   error: ApiError | undefined;
   /** True while a request is in flight (including a refresh behind existing data). */
   loading: boolean;
+  /** When `data` was last received; drives the "Updated 2 min ago" label. */
+  updatedAt: Date | undefined;
   reload(): void;
 }
 
@@ -46,13 +48,14 @@ export function useResource<T>(
       .then((data) => {
         if (controller.signal.aborted) return;
         armed.current = true;
-        setState({ key, data });
+        setState({ key, data, at: new Date() });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setState((previous) => ({
           key,
           data: previous.key === key ? previous.data : undefined,
+          at: previous.key === key ? previous.at : undefined,
           error: toApiError(error),
         }));
       })
@@ -70,5 +73,11 @@ export function useResource<T>(
 /** Prefers live data when the server pushed some for this view; REST otherwise. */
 export function preferLive<T>(rest: Resource<T>, live: T | undefined): Resource<T> {
   if (live === undefined) return rest;
-  return { data: live, error: undefined, loading: false, reload: rest.reload };
+  return {
+    data: live,
+    error: undefined,
+    loading: false,
+    updatedAt: liveAt ?? rest.updatedAt,
+    reload: rest.reload,
+  };
 }

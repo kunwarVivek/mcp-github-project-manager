@@ -26,7 +26,7 @@
 
   --container: 1200px;
   --gutter: 24px;
-  --control-h: 36px;
+  --control-h: 44px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-micro: 120ms;
@@ -39,8 +39,9 @@
   --color-ink: oklch(22% 0.02 260);
   --color-ink-2: oklch(38% 0.02 260);
   --color-muted: oklch(47% 0.016 258);
-  --color-rule: oklch(90% 0.008 250);
-  --color-rule-2: oklch(80% 0.01 250);
+  /* Boundaries (table rows, meter tracks, control borders) are non-text UI: at least 3:1 on paper. */
+  --color-rule: oklch(64% 0.01 250);
+  --color-rule-2: oklch(58% 0.012 250);
 
   --color-accent: oklch(47% 0.17 258);
   --color-accent-ink: oklch(99% 0 0);
@@ -67,8 +68,8 @@
     --color-ink: oklch(94% 0.006 250);
     --color-ink-2: oklch(83% 0.01 250);
     --color-muted: oklch(72% 0.015 255);
-    --color-rule: oklch(29% 0.014 260);
-    --color-rule-2: oklch(38% 0.016 260);
+    --color-rule: oklch(50% 0.016 260);
+    --color-rule-2: oklch(56% 0.016 260);
 
     --color-accent: oklch(74% 0.13 258);
     --color-accent-ink: oklch(18% 0.02 260);

@@ -36,7 +36,13 @@ function dashboardState(usedTokens: number, warnings: string[] = []): DashboardS
     projectId: "P1",
     role: "pm",
     asOf: new Date(1_800_000_000_000 + usedTokens).toISOString(),
-    attention: { items: [], suppressed: { count: 0, byType: {} }, warnings },
+    attention: {
+      items: [],
+      pageInfo: { hasMore: false },
+      snapshot: { truncated: false, truncationNotes: [] },
+      suppressed: { count: 0, byType: {} },
+      warnings,
+    },
     fleet: {
       budget: {
         totalTokens: 100,

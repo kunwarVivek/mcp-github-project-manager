@@ -7,6 +7,7 @@ import {
   type InsightType,
 } from "../../../../../domain/insights/types";
 import { DEFAULT_STALE_POLICY } from "../../../../../domain/policy";
+import { isAiSpendingTool } from "../../../../../infrastructure/tools/ai-spending-tools";
 import { effectOf, effectOfCall } from "../../../../../infrastructure/tools/compound/shared/spec";
 import { compoundSchemas, specTools } from "../../../../../infrastructure/tools/compound/tools";
 import {
@@ -333,6 +334,43 @@ describe("detectors", () => {
         }
       }
     });
+  });
+
+  it("a next action that spends AI tokens says so, so it is never mistaken for a free read", () => {
+    for (const type of INSIGHT_TYPES) {
+      for (const insight of detect(FIRING[type](), type)) {
+        for (const call of insight.next) {
+          if (isAiSpendingTool(call.tool)) {
+            expect(call.reason, `${type}: ${call.tool} next action`).toMatch(/AI tokens/i);
+          }
+        }
+      }
+    }
+    const prd = detect(FIRING.prd_unplanned(), "prd_unplanned")[0];
+    expect(prd?.next[0]).toMatchObject({ tool: "ai_generate", effect: "read" });
+  });
+
+  it("a long-neglected item outranks a fresh one instead of tying on a flat urgency", () => {
+    const days = DEFAULT_INSIGHT_POLICY.thresholds.stalledItemDays;
+    const scoreAfter = (idle: number) =>
+      detect(
+        withHealthy({
+          items: [
+            ...healthySnapshot().items,
+            item({
+              number: 430,
+              status: "In Progress",
+              assignees: ["carol"],
+              updatedAt: ago(idle * DAY),
+            }),
+          ],
+        }),
+        "stalled_item"
+      ).find((i) => i.subject.ref.endsWith("#430"))?.score;
+    const fresh = scoreAfter(days * 1.2);
+    const neglected = scoreAfter(days * 3);
+    expect(fresh).toBeDefined();
+    expect(neglected).toBeGreaterThan(fresh ?? 0);
   });
 
   it("insight ids are stable across runs and independent of time", () => {
@@ -741,5 +779,41 @@ describe("every insight names the call that resolves it", () => {
       "unowned_ready_work"
     );
     expect(insight?.evidence.find((e) => e.metric === "unowned_ready_items")?.value).toBe(2);
+  });
+});
+
+describe("review wait is measured from the hand-over, not from the last comment", () => {
+  const waiting = (over: Partial<Parameters<typeof item>[0]>) =>
+    withHealthy({
+      items: [
+        ...healthySnapshot().items,
+        item({
+          number: 460,
+          status: "Review",
+          reviewState: "awaiting_review",
+          updatedAt: ago(DAY / 24),
+          ...over,
+        }),
+      ],
+      agents: [agent({ id: "rev1", role: "reviewer", status: "idle" })],
+    });
+
+  it("a fresh comment does not hide work that was submitted days ago", () => {
+    const aged = detect(waiting({ reviewRequestedAt: ago(3 * DAY) }), "review_queue_aging");
+    expect(aged).toHaveLength(1);
+    // Without a recorded hand-over the last update is the only clock, and it was an hour ago.
+    expect(detect(waiting({}), "review_queue_aging")).toEqual([]);
+  });
+});
+
+describe("headlines from a capped closed history are flagged as lower bounds", () => {
+  it("throughput_drop says so when items were capped", () => {
+    const base = FIRING.throughput_drop();
+    const capped = {
+      ...base,
+      meta: { ...base.meta, truncation: { ...base.meta.truncation, items: true } },
+    };
+    expect(detect(base, "throughput_drop")[0]?.headline).not.toMatch(/lower bound/);
+    expect(detect(capped, "throughput_drop")[0]?.headline).toMatch(/lower bound/);
   });
 });

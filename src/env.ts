@@ -344,7 +344,7 @@ export const DASHBOARD_ENABLED = getBooleanConfigValue("DASHBOARD_ENABLED", fals
 export const EVENT_RETENTION_DAYS = getNumericConfigValue("EVENT_RETENTION_DAYS", 7);
 export const MAX_EVENTS_IN_MEMORY = getNumericConfigValue("MAX_EVENTS_IN_MEMORY", 1000);
 // Preventive push: every INSIGHT_PUSH_INTERVAL_MS the server recomputes insights and publishes
-// `insight.raised` / `insight.worsened` events for new or worsened ones. 0 = off (default).
+// `insight.raised` / `insight.worsened` / `insight.resolved` events for new, worsened or resolved ones. 0 = off (default).
 export const INSIGHT_PUSH_INTERVAL_MS = getNumericConfigValue("INSIGHT_PUSH_INTERVAL_MS", 0);
 // The default GitHub Project (v2 node id, `PVT_...`): every project-scoped action uses it when
 // `projectId` is omitted, and the preventive push watches it (the push stays off without it).
