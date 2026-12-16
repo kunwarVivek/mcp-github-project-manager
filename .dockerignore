@@ -33,11 +33,9 @@ vitest.config.ts
 .codex/
 .mcp-cache/
 .mcp-audit/
-.planning/
 .gitnexus/
 .beads/
 handoffs/
-thoughts/
 CONTEXT.md
 HANDOFF.md
 
@@ -62,10 +60,6 @@ examples/
 
 # Debug scripts
 debug-*.js
-scripts/demo-test-client.sh
-scripts/test-mcp*.sh
-scripts/test-mcp*.js
-scripts/README-test-client.md
 
 # OS files
 .DS_Store

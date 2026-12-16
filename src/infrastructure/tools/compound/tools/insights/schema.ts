@@ -120,12 +120,19 @@ const ack = defineAction({
   name: "ack",
   effect: "write",
   summary:
-    "Acknowledge an insight for your role so it stops showing in that role's digest until it gets worse; refuses with INSIGHT_NOT_FOUND when nothing raises it any more and INSIGHT_NOT_FOR_ROLE when it is not addressed to your role",
+    "Acknowledge an insight for your role so it stops showing in that role's digest until it gets worse or ttlHours pass; refuses with INSIGHT_NOT_FOUND when nothing raises it any more and INSIGHT_NOT_FOR_ROLE when it is not addressed to your role",
   input: z.strictObject({
     projectId,
     insightId,
     role: actingRole,
     note: z.string().min(1).max(500).optional().describe("Why it is acknowledged"),
+    ttlHours: z
+      .number()
+      .positive()
+      .optional()
+      .describe(
+        "Hours the ack hides the insight before it shows again (default: the team policy's insights.ackTtlHours, 168)"
+      ),
     agentId,
   }),
   output: actionOutcomeSchema(z.object({ ack: InsightAckSchema })),

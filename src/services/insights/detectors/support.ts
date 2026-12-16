@@ -8,6 +8,7 @@ import type {
 } from "../../../domain/insights/snapshot";
 import type {
   Insight,
+  InsightDecision,
   InsightEvidence,
   InsightForecast,
   InsightRole,
@@ -153,7 +154,11 @@ export interface InsightDraft {
   roles: InsightRole[];
   /** Agents the insight concerns; lets a worker's digest be scoped to the caller. */
   agentIds?: string[];
+  /** The choice the insight asks of its reader (exec/pm-facing detectors). */
+  decision?: InsightDecision;
   next: NextAction[];
+  /** Calls a role gets instead of `next`, for roles whose tool preset cannot send those. */
+  nextByRole?: Partial<Record<InsightRole, NextAction[]>>;
 }
 
 /** The one place an Insight is assembled: id, family, score and severity are derived, never typed. */
@@ -175,7 +180,9 @@ export function buildInsight(draft: InsightDraft, policy: InsightPolicy, now: Da
     relatedSubjects: draft.related ?? [],
     roles: draft.roles,
     ...(draft.agentIds && draft.agentIds.length > 0 ? { agentIds: draft.agentIds } : {}),
+    ...(draft.decision ? { decision: draft.decision } : {}),
     next: draft.next,
+    ...(draft.nextByRole ? { nextByRole: draft.nextByRole } : {}),
     firstSeenAt: now.toISOString(),
   };
 }

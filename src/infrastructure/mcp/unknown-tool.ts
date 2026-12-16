@@ -9,6 +9,8 @@ export interface UnknownToolData {
   tool: string;
   replacementTool?: string;
   replacementAction?: string;
+  /** Present when the replacement is not a like-for-like swap. */
+  note?: string;
   suggestions?: string[];
 }
 
@@ -62,11 +64,16 @@ export function closestToolNames(
 export function unknownToolError(name: string, publicToolNames: readonly string[]): ProtocolError {
   const replacement = findToolReplacement(name);
   if (replacement && publicToolNames.includes(replacement.replacementTool)) {
-    const { replacementTool, replacementAction } = replacement;
-    const data: UnknownToolData = { tool: name, replacementTool, replacementAction };
+    const { replacementTool, replacementAction, note } = replacement;
+    const data: UnknownToolData = {
+      tool: name,
+      replacementTool,
+      replacementAction,
+      ...(note ? { note } : {}),
+    };
     return new ProtocolError(
       INVALID_PARAMS,
-      `Tool '${name}' is not available. Use tool '${replacementTool}' with {"action": "${replacementAction}"}.`,
+      `Tool '${name}' is not available. Use tool '${replacementTool}' with {"action": "${replacementAction}"}.${note ? ` ${note}` : ""}`,
       data
     );
   }

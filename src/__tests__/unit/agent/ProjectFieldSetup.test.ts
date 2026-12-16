@@ -49,6 +49,7 @@ const ALL_FIELDS_RESPONSE: InspectedFieldsResponse = {
         { id: "f-e", name: "agent_pr_number", dataType: "NUMBER" },
         { id: "f-f", name: "agent_heartbeat_at", dataType: "TEXT" },
         { id: "f-g", name: "agent_progress", dataType: "NUMBER" },
+        { id: "f-h", name: "Status Entered At", dataType: "TEXT" },
       ],
     },
   },
@@ -90,6 +91,7 @@ describe("ProjectFieldSetup", () => {
       "agent_pr_number",
       "agent_heartbeat_at",
       "agent_progress",
+      "Status Entered At",
     ]);
     expect(result.created).toEqual([]);
     expect(result.optionsAdded).toEqual([]);
@@ -109,7 +111,8 @@ describe("ProjectFieldSetup", () => {
     expect(result.created).toContain("agent_pr_number");
     expect(result.created).toContain("agent_heartbeat_at");
     expect(result.created).toContain("agent_progress");
-    expect(createField).toHaveBeenCalledTimes(6);
+    expect(result.created).toContain("Status Entered At");
+    expect(createField).toHaveBeenCalledTimes(7);
   });
 
   it("creates agent_status with the full option set", async () => {
@@ -162,6 +165,7 @@ describe("ProjectFieldSetup", () => {
               { id: "f-e", name: "agent_pr_number", dataType: "NUMBER" },
               { id: "f-f", name: "agent_heartbeat_at", dataType: "TEXT" },
               { id: "f-g", name: "agent_progress", dataType: "NUMBER" },
+              { id: "f-h", name: "Status Entered At", dataType: "TEXT" },
             ],
           },
         },

@@ -1,8 +1,13 @@
 import { assessMilestoneHealth, assessSprintHealth } from "../../../domain/briefs/health";
 import { urgencyFromAge, urgencyFromHoursToBreach } from "../../../domain/insights/scoring";
-import type { SnapshotItem } from "../../../domain/insights/snapshot";
+import type {
+  ProjectSnapshot,
+  SnapshotItem,
+  SnapshotMilestone,
+} from "../../../domain/insights/snapshot";
 import type { Insight } from "../../../domain/insights/types";
-import type { Detector } from "./policy";
+import { blockedByEdges, dominantBlockedRoot, milestoneBlockedRoots } from "./flow-blockers";
+import type { Detector, InsightPolicy } from "./policy";
 import {
   buildInsight,
   clamp01,
@@ -29,32 +34,54 @@ const SATURATED_SLIP_DAYS = 14;
 /** Confidence factor of a milestone with no recent activity and no projection (below any live slip). */
 const DORMANT_CONFIDENCE_FACTOR = 0.15;
 
+/**
+ * The schedule verdict of an open milestone with a due date, from its recent closes: the one
+ * measurement `milestone_at_risk` and the `release_unlikely` roll-up share.
+ */
+export function milestoneForecast(
+  snapshot: ProjectSnapshot,
+  policy: InsightPolicy,
+  milestone: SnapshotMilestone & { dueOn: string },
+  now: Date
+) {
+  const t = policy.thresholds;
+  const windowMs = t.milestoneThroughputWindowDays * MS_PER_DAY;
+  const closedInWindow = snapshot.items.filter((item) => {
+    if (item.milestoneNumber !== milestone.number || item.closedAt === undefined) return false;
+    const age = now.getTime() - Date.parse(item.closedAt);
+    return age >= 0 && age <= windowMs;
+  }).length;
+  const rate = closedInWindow / t.milestoneThroughputWindowDays;
+  const health = assessMilestoneHealth({
+    milestone: { number: milestone.number, title: milestone.title, dueOn: milestone.dueOn },
+    open: milestone.openIssues,
+    closed: milestone.closedIssues,
+    throughputPerDay: rate,
+    now,
+    atRiskSlipDays: t.milestoneAtRiskSlipDays,
+  });
+  return { health, rate, closedInWindow };
+}
+
 /** A milestone that is slipping or overdue. Breach date is projected from recent closes. */
 export const detectMilestoneAtRisk: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
-  const windowMs = t.milestoneThroughputWindowDays * MS_PER_DAY;
+  const edges = blockedByEdges(snapshot);
   const out: Insight[] = [];
 
   for (const milestone of snapshot.milestones) {
     if (milestone.state !== "open" || milestone.dueOn === undefined || milestone.openIssues === 0) {
       continue;
     }
-    const closedInWindow = snapshot.items.filter((item) => {
-      if (item.milestoneNumber !== milestone.number || item.closedAt === undefined) return false;
-      const age = now.getTime() - Date.parse(item.closedAt);
-      return age >= 0 && age <= windowMs;
-    }).length;
-    const rate = closedInWindow / t.milestoneThroughputWindowDays;
-
-    const health = assessMilestoneHealth({
-      milestone: { number: milestone.number, title: milestone.title, dueOn: milestone.dueOn },
-      open: milestone.openIssues,
-      closed: milestone.closedIssues,
-      throughputPerDay: rate,
-      now,
-      atRiskSlipDays: t.milestoneAtRiskSlipDays,
-    });
+    const { health, rate, closedInWindow } = milestoneForecast(
+      snapshot,
+      policy,
+      { ...milestone, dueOn: milestone.dueOn },
+      now
+    );
     if (health.verdict !== "at_risk" && health.verdict !== "off_track") continue;
+    // The blocked chain holding the most of this milestone's open items: the cause `collapseByCause` folds into.
+    const rootCause = dominantBlockedRoot(milestoneBlockedRoots(snapshot, edges, milestone.number));
 
     const hoursToDue = (Date.parse(milestone.dueOn) - now.getTime()) / MS_PER_HOUR;
     const thin = closedInWindow < 3;
@@ -125,11 +152,13 @@ export const detectMilestoneAtRisk: Detector = (snapshot, policy, now) => {
               threshold: 0,
             },
             { metric: "open_issues", value: milestone.openIssues },
-            {
-              metric: "throughput_per_day",
-              value: round(rate),
-              window: `${t.milestoneThroughputWindowDays}d`,
-            },
+            rootCause === undefined
+              ? {
+                  metric: "throughput_per_day",
+                  value: round(rate),
+                  window: `${t.milestoneThroughputWindowDays}d`,
+                }
+              : { metric: "root_cause", value: rootCause },
           ],
           ...(health.projectedFinish
             ? {
@@ -192,7 +221,10 @@ export const detectSprintOffTrack: Detector = (snapshot, policy, now) => {
           subject: { kind: "sprint", ref: iteration.id, title: iteration.title },
           impact: Math.max(0.3, ratio(health.projectedSpill, scope)),
           urgency: urgencyFromHoursToBreach((end - now.getTime()) / MS_PER_HOUR),
-          confidence: (0.4 + 0.5 * elapsed) * itemsCompleteness(snapshot),
+          confidence:
+            (health.verdict === "off_track" ? 1 : 0.75) *
+            (0.4 + 0.5 * elapsed) *
+            itemsCompleteness(snapshot),
           headline: `Sprint ${iteration.title} is ${health.burndown.delta} ${unit} behind; ~${health.projectedSpill} will spill`,
           evidence: [
             {
@@ -294,10 +326,10 @@ export const detectThroughputDrop: Detector = (snapshot, policy, now) => {
             "See the weekly throughput trend"
           ),
           toolCall(
-            "agent_manage",
-            { action: "get_swarm_status", staleAfterMinutes: policy.stale.defaultMinutes },
+            "analytics",
+            { action: "bottlenecks", projectId: snapshot.meta.projectId },
             "read",
-            "Check whether agents are idle, stale or blocked"
+            "See which stage holds work longest: stale agents, reviews or blocked items"
           ),
         ],
       },

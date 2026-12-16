@@ -1,5 +1,5 @@
 import { GitHubApiError, ResourceNotFoundError } from "../../domain/errors";
-import { mapErrorToMCPError } from "./ErrorMapper";
+import { mapErrorToMCPError, ToolFailure } from "./ErrorMapper";
 
 /** An expected business refusal of GitHub: a stable `code` and GitHub's own explanation. */
 export interface Refusal {
@@ -29,10 +29,21 @@ export function refusalOf(
   error: unknown,
   overrides: Partial<Record<number, string>> = {}
 ): Refusal | undefined {
+  // Service calls wrap the real failure (see `mapErrorToMCPError`).
+  if (error instanceof ToolFailure) return refusalOf(error.cause, overrides);
   if (error instanceof ResourceNotFoundError) {
     return { code: overrides[404] ?? "NOT_FOUND", message: error.message };
   }
-  if (!(error instanceof GitHubApiError) || error.status === undefined) return undefined;
+  if (!(error instanceof GitHubApiError)) return undefined;
+  // A GraphQL `NOT_FOUND` (unknown node id) has no HTTP status.
+  if (error.status === undefined) {
+    return error.code === "NOT_FOUND"
+      ? { code: overrides[404] ?? "NOT_FOUND", message: error.message }
+      : undefined;
+  }
+  if (error.code === "ALREADY_EXISTS") {
+    return { code: overrides[422] ?? "ALREADY_EXISTS", message: error.message };
+  }
   if (error.status === 403 && PLAN_REQUIRED_MESSAGE.test(error.message)) {
     return { code: "PLAN_REQUIRED", message: error.message };
   }

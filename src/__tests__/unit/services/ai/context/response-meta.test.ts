@@ -23,6 +23,16 @@ describe("AIResponseMeta recording", () => {
     generate.mockReset();
   });
 
+  it("turns the AI SDK's own retry off (the resilience policy retries), unless the caller sets it", async () => {
+    generate.mockResolvedValue(modelResult("a", { input: 1, output: 1 }));
+
+    await call();
+    await trackedGenerateText({ model: fakeModel, prompt: "p", maxRetries: 4 });
+
+    expect(generate.mock.calls[0][0]).toMatchObject({ maxRetries: 0 });
+    expect(generate.mock.calls[1][0]).toMatchObject({ maxRetries: 4 });
+  });
+
   it("sums provider-reported input/output tokens across calls (ai@7 {total} objects, no NaN)", async () => {
     generate
       .mockResolvedValueOnce(modelResult("a", { input: 120, output: 30 }))

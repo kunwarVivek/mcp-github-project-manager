@@ -1,5 +1,10 @@
+import {
+  describeInsightThresholds,
+  type InsightThresholdReport,
+} from "../../domain/insights/thresholds";
 import type {
   ActionPolicy,
+  InsightsPolicy,
   OpsPolicyDocument,
   StalePolicy,
   WorkLoopPolicy,
@@ -28,6 +33,9 @@ export interface PolicyReport {
     /** When the stored document last changed; the defaults' creation time when none is stored. */
     updatedAt: string;
     workLoop: WorkLoopPolicy;
+    insights: InsightsPolicy;
+    /** The thresholds the detectors and review SLA run on: defaults plus the overrides in `insights.thresholds`. */
+    insightThresholds: InsightThresholdReport;
   };
   audit: { enabled: boolean };
 }
@@ -59,6 +67,8 @@ export function describePolicy(input: PolicyReportInput): PolicyReport {
       source: "ops/policy.json on the agent-registry branch",
       updatedAt: input.opsPolicy.updatedAt,
       workLoop: input.opsPolicy.workLoop,
+      insights: input.opsPolicy.insights,
+      insightThresholds: describeInsightThresholds(input.opsPolicy.insights.thresholds),
     },
     audit: { enabled: input.auditEnabled },
   };

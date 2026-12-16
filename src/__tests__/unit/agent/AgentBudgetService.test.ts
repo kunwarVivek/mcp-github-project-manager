@@ -325,7 +325,7 @@ describe("AgentBudgetService", () => {
     });
   });
 
-  describe("assertCanSpend / resetBudgetIfDue", () => {
+  describe("reserveSpend / resetBudgetIfDue", () => {
     const budgetOf = (usedTokens: number, hardStop: boolean) => ({
       totalTokens: 1000,
       meteredTokens: usedTokens,
@@ -338,13 +338,14 @@ describe("AgentBudgetService", () => {
     it("resolves while budget remains", async () => {
       mockStore.getAgent.mockResolvedValue(makeAgent("agent-1", { budget: budgetOf(900, true) }));
 
-      await expect(service.assertCanSpend("agent-1")).resolves.toBeUndefined();
+      const reservation = await service.reserveSpend("agent-1");
+      reservation.release();
     });
 
     it("throws BudgetExhaustedError when a hard-stop budget is used up", async () => {
       mockStore.getAgent.mockResolvedValue(makeAgent("agent-1", { budget: budgetOf(1000, true) }));
 
-      const error = await service.assertCanSpend("agent-1").catch((e: unknown) => e);
+      const error = await service.reserveSpend("agent-1").catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(BudgetExhaustedError);
       expect((error as BudgetExhaustedError).agentId).toBe("agent-1");
@@ -353,7 +354,34 @@ describe("AgentBudgetService", () => {
     it("does not throw when the budget is exceeded but hardStop is off", async () => {
       mockStore.getAgent.mockResolvedValue(makeAgent("agent-1", { budget: budgetOf(1500, false) }));
 
-      await expect(service.assertCanSpend("agent-1")).resolves.toBeUndefined();
+      (await service.reserveSpend("agent-1")).release();
+    });
+
+    it("lets concurrent calls through only while the budget left is not spoken for", async () => {
+      // 30000 left: one call holds 20000, the next the remaining 10000, the third finds nothing.
+      mockStore.getAgent.mockResolvedValue(
+        makeAgent("agent-1", {
+          budget: { ...budgetOf(70_000, true), totalTokens: 100_000 },
+        })
+      );
+
+      const first = await service.reserveSpend("agent-1");
+      const second = await service.reserveSpend("agent-1");
+      const third = await service.reserveSpend("agent-1").catch((e: unknown) => e);
+
+      expect(third).toBeInstanceOf(BudgetExhaustedError);
+      first.release();
+      const afterRelease = await service.reserveSpend("agent-1");
+      afterRelease.release();
+      second.release();
+    });
+
+    it("an unregistered agent has no budget to protect; a registry read failure throws (fail closed)", async () => {
+      mockStore.getAgent.mockResolvedValueOnce(undefined);
+      (await service.reserveSpend("ghost")).release();
+
+      mockStore.getAgent.mockRejectedValueOnce(new Error("registry unreachable"));
+      await expect(service.reserveSpend("agent-1")).rejects.toThrow("registry unreachable");
     });
 
     it("resets a daily budget that is due", async () => {

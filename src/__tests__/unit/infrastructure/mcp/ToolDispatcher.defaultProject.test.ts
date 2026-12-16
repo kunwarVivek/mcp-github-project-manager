@@ -43,7 +43,7 @@ function setup() {
   const execute = vi.fn(async (_tool: string, _args: unknown) => ({ ok: true }));
   const dispatcher = new ToolDispatcher({
     registry: { getTool: ((name: string) => tools[name]) as never, execute },
-    budget: () => ({ assertCanSpend: vi.fn(), debitMeteredWithRetry: vi.fn() }) as never,
+    budget: () => ({ reserveSpend: vi.fn(), debitMeteredWithRetry: vi.fn() }) as never,
     audit: createMutationAuditLog(
       { enabled: false, path: "unused" },
       { append: () => undefined, flush: async () => undefined, close: async () => undefined }

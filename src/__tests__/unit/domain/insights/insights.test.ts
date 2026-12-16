@@ -4,6 +4,7 @@ import {
   applySnooze,
   bandForScore,
   buildAttentionDigest,
+  collapseByCause,
   collapseByRootCause,
   DEFAULT_INSIGHT_BANDS,
   emptyInsightState,
@@ -13,6 +14,7 @@ import {
   InsightSchema,
   InsightStateDocumentSchema,
   insightId,
+  isInsightSuppressed,
   pruneInsightState,
   recordFirstSeen,
   resolveRootCause,
@@ -280,5 +282,152 @@ describe("attention digest and state", () => {
       NOW
     );
     expect(InsightStateDocumentSchema.parse(JSON.parse(JSON.stringify(doc)))).toEqual(doc);
+  });
+});
+
+describe("wave 3 insight additions", () => {
+  const NEW_TYPES = {
+    agent_stale_soon: "agent_health",
+    claim_at_risk: "agent_health",
+    review_sla_forecast: "review_quality",
+    release_unlikely: "delivery_risk",
+    scope_creep: "delivery_risk",
+    single_point_of_failure: "agent_health",
+    backlog_unprioritized: "backlog",
+    backlog_unestimated: "backlog",
+    backlog_stale: "backlog",
+    backlog_orphaned: "backlog",
+  } as const;
+
+  it("new types are valid insight types in their family", () => {
+    for (const [type, family] of Object.entries(NEW_TYPES)) {
+      expect(INSIGHT_TYPES).toContain(type);
+      expect(familyOf(type as Insight["type"])).toBe(family);
+    }
+    const ok = make({ ref: "#1", type: "backlog_stale" });
+    expect(InsightSchema.safeParse(ok).success).toBe(true);
+  });
+
+  it("validates a decision and rejects one without options", () => {
+    const base = make({ ref: "#1" });
+    const decision = {
+      question: "Cut scope or move the date?",
+      options: [
+        { label: "Cut scope", consequence: "Ships on time without 3 items" },
+        {
+          label: "Move date",
+          consequence: "Slips 6 days",
+          next: { tool: "manage_milestones", args: {}, effect: "write", reason: "re-baseline" },
+        },
+      ],
+      decideBy: "2026-12-10T00:00:00Z",
+      owner: { role: "pm" },
+    };
+    expect(InsightSchema.safeParse({ ...base, decision }).success).toBe(true);
+    expect(
+      InsightSchema.safeParse({ ...base, decision: { ...decision, options: [] } }).success
+    ).toBe(false);
+  });
+
+  it("an expired ack reveals the insight again; an unexpired one still hides it", () => {
+    const insight = make({ ref: "#1", score: 40 });
+    const acked = applyAck(
+      emptyInsightState(NOW),
+      { insightId: insight.id, by: "pm1", role: "pm", scoreAtAck: 40, ttlHours: 24 },
+      NOW
+    );
+    const ack = acked.acks[`pm|${insight.id}`];
+    expect(ack?.expiresAt).toBe("2026-12-08T12:00:00.000Z");
+    const inHours = (h: number) => new Date(NOW.getTime() + h * 3_600_000);
+    expect(isInsightSuppressed(insight, acked, inHours(23), "pm")).toBe(true);
+    expect(isInsightSuppressed(insight, acked, inHours(25), "pm")).toBe(false);
+    expect(
+      buildAttentionDigest({ role: "pm", insights: [insight], state: acked, now: inHours(25) })
+        .items
+    ).toHaveLength(1);
+    expect(pruneInsightState(acked, new Set([insight.id]), inHours(25)).acks).toEqual({});
+  });
+
+  it("an ack without ttlHours never expires; a non-positive ttl is refused", () => {
+    const insight = make({ ref: "#1" });
+    const acked = applyAck(
+      emptyInsightState(NOW),
+      { insightId: insight.id, by: "pm1", role: "pm", scoreAtAck: 40 },
+      NOW
+    );
+    expect(isInsightSuppressed(insight, acked, new Date("2030-01-01T00:00:00Z"), "pm")).toBe(true);
+    expect(() =>
+      applyAck(
+        emptyInsightState(NOW),
+        { insightId: insight.id, by: "pm1", scoreAtAck: 40, ttlHours: 0 },
+        NOW
+      )
+    ).toThrow(RangeError);
+  });
+
+  describe("collapseByCause", () => {
+    const exhausted = make({
+      ref: "agent-x",
+      type: "budget_exhausted",
+      subject: { kind: "agent", ref: "agent-x" },
+      severity: "critical",
+      score: 90,
+      roles: ["orchestrator"],
+    });
+    const blocked = make({
+      ref: "agent-x",
+      type: "agent_blocked",
+      subject: { kind: "agent", ref: "agent-x" },
+      roles: ["em"],
+    });
+    const claim = make({
+      ref: "#7",
+      type: "claim_without_progress",
+      agentIds: ["agent-x"],
+    });
+    const otherClaim = make({ ref: "#8", type: "claim_without_progress", agentIds: ["agent-y"] });
+
+    it("folds an exhausted agent's blocked and stalled-claim insights into it, keeping their ids", () => {
+      const out = collapseByCause([blocked, claim, otherClaim, exhausted]);
+      expect(out.map((i) => i.id)).toEqual([otherClaim.id, exhausted.id]);
+      const root = out[1] as Insight;
+      expect(root.foldedIds).toEqual([blocked.id, claim.id].sort());
+      expect(root.relatedSubjects.map((s) => s.ref)).toEqual(["#7"]);
+      expect(root.roles).toEqual(expect.arrayContaining(["orchestrator", "em", "pm"]));
+      expect(root.severity).toBe("critical");
+      expect(InsightSchema.safeParse(root).success).toBe(true);
+    });
+
+    it("is idempotent and input-order independent", () => {
+      const once = collapseByCause([claim, exhausted, blocked]);
+      expect(collapseByCause(once)).toEqual(once);
+      expect(collapseByCause([blocked, exhausted, claim])).toEqual(once);
+    });
+
+    it("does not fold across different repos", () => {
+      const url = (repo: string, tail: string) => `https://github.com/${repo}/${tail}`;
+      const rootB = make({
+        ref: "#1",
+        type: "blocked_chain",
+        subject: { kind: "issue", ref: "#1", url: url("org/b", "issues/1") },
+      });
+      const msA = make({
+        ref: "9",
+        type: "milestone_at_risk",
+        subject: { kind: "milestone", ref: "9", url: url("org/a", "milestone/9") },
+        evidence: [{ metric: "root_cause", value: "#1" }],
+      });
+      expect(collapseByCause([rootB, msA]).map((i) => i.id)).toEqual([rootB.id, msA.id]);
+
+      const msB = make({
+        ref: "10",
+        type: "milestone_at_risk",
+        subject: { kind: "milestone", ref: "10", url: url("org/b", "milestone/10") },
+        evidence: [{ metric: "root_cause", value: "#1" }],
+      });
+      const out = collapseByCause([rootB, msA, msB]);
+      expect(out.map((i) => i.id)).toEqual([rootB.id, msA.id]);
+      expect(out[0]?.foldedIds).toEqual([msB.id]);
+    });
   });
 });

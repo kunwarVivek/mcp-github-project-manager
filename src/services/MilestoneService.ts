@@ -39,6 +39,15 @@ export interface MilestoneMetrics {
 }
 
 /** Overdue milestones with no issues, summarised once so a listing does not repeat them. */
+/** The open work a milestone would be closed over; `openIssues` is bounded, `openCount` is not. */
+export interface MilestoneClosePreview {
+  title: string;
+  alreadyClosed: boolean;
+  openCount: number;
+  openIssues: Array<{ number: number; title: string; url: string }>;
+  truncated: boolean;
+}
+
 export interface EmptyPastDue {
   count: number;
   /** Milestone numbers, oldest due first, capped. */
@@ -422,6 +431,33 @@ export class MilestoneService {
       const milestone = await this.milestoneRepo.update(data.milestoneId, milestoneData);
       // Return plain object for MCP compatibility
       return milestone;
+    });
+  }
+
+  /**
+   * What closing a milestone would leave behind: how many of its issues are still open and
+   * the first `cap` of them. An already closed milestone has nothing to preview.
+   *
+   * @throws ResourceNotFoundError if the milestone doesn't exist
+   */
+  async previewClose(milestoneId: string, cap = 20): Promise<MilestoneClosePreview> {
+    return safeCall(async () => {
+      const milestone = await this.milestoneRepo.findById(milestoneId);
+      if (!milestone) throw new ResourceNotFoundError(ResourceType.MILESTONE, milestoneId);
+      const alreadyClosed =
+        milestone.status === ResourceStatus.CLOSED || milestone.status === ResourceStatus.COMPLETED;
+      const open = alreadyClosed
+        ? []
+        : (await this.issueRepo.findByMilestone(milestone.id)).filter(
+            (i) => i.status !== ResourceStatus.CLOSED && i.status !== ResourceStatus.COMPLETED
+          );
+      return {
+        title: milestone.title,
+        alreadyClosed,
+        openCount: open.length,
+        openIssues: open.slice(0, cap).map(({ number, title, url }) => ({ number, title, url })),
+        truncated: open.length > cap,
+      };
     });
   }
 

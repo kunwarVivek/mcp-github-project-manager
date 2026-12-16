@@ -1,4 +1,4 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import type {
   AITask,
   EnhancedTaskGenerationConfig,
@@ -20,8 +20,9 @@ import {
   INCLUDE_TECHNICAL_CONTEXT,
 } from "../env";
 import { getLogger, type ILogger } from "../infrastructure/logger";
-import { AIResponseCache } from "./ai/AIResponseCache";
+import type { AIResponseCache } from "./ai/AIResponseCache";
 import { AIServiceFactory } from "./ai/AIServiceFactory";
+import { trackedGenerateText } from "./ai/context/response-meta";
 import { defaultPromptRegistry } from "./ai/prompts";
 import {
   type BusinessContext,
@@ -31,38 +32,15 @@ import {
   type TechnicalContext,
   TechnicalContextSchema,
 } from "./ai/prompts/ContextGenerationPrompts";
-import {
-  tokenBudgetManager as sharedTokenBudgetManager,
-  TokenBudgetExceededError,
-  type TokenBudgetManager,
-} from "./ai/TokenBudgetManager";
+import type { TokenBudgetManager } from "./ai/TokenBudgetManager";
 import { TokenCounter } from "./ai/TokenCounter";
+import { type AICacheStats, BudgetedAI } from "./context/BudgetedAI";
 // Import new context generation services
 import { CodeExampleGenerator } from "./context/CodeExampleGenerator";
 import { ContextualReferenceGenerator } from "./context/ContextualReferenceGenerator";
 import { DependencyContextGenerator } from "./context/DependencyContextGenerator";
 import { InputSanitizer } from "./utils/InputSanitizer";
 import { ContextQualityValidator } from "./validation/ContextQualityValidator";
-
-/** Hit/miss counters for the AI generation calls of one context build. */
-interface AICacheStats {
-  calls: number;
-  hits: number;
-}
-
-/** Process-wide cache shared by default across service instances. */
-const sharedAIResponseCache = new AIResponseCache();
-
-/** Stable identity string for a language model (string id or provider/modelId object). */
-function describeModel(model: unknown): string {
-  if (typeof model === "string") return model;
-  if (model && typeof model === "object") {
-    const provider = "provider" in model ? model.provider : undefined;
-    const modelId = "modelId" in model ? model.modelId : undefined;
-    return `${String(provider ?? "")}:${String(modelId ?? "")}`;
-  }
-  return "unknown";
-}
 
 /**
  * Service for generating comprehensive task context using AI and traceability.
@@ -76,8 +54,7 @@ export class TaskContextGenerationService {
   private dependencyContextGenerator: DependencyContextGenerator;
   private qualityValidator: ContextQualityValidator;
   private readonly logger: ILogger;
-  private readonly responseCache: AIResponseCache;
-  private readonly tokenBudget: TokenBudgetManager;
+  private readonly budgeted: BudgetedAI;
 
   /**
    * @param aiFactory - AI service factory for model access. When omitted (DI mode),
@@ -97,13 +74,20 @@ export class TaskContextGenerationService {
     tokenBudget?: TokenBudgetManager
   ) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
-    this.contextualRefGenerator = new ContextualReferenceGenerator(this.aiFactory);
-    this.codeExampleGenerator = new CodeExampleGenerator(this.aiFactory, logger);
-    this.dependencyContextGenerator = new DependencyContextGenerator(this.aiFactory);
-    this.qualityValidator = new ContextQualityValidator();
     this.logger = logger ?? getLogger("TaskContextGenerationService");
-    this.responseCache = responseCache ?? sharedAIResponseCache;
-    this.tokenBudget = tokenBudget ?? sharedTokenBudgetManager;
+    this.budgeted = new BudgetedAI(this.logger, responseCache, tokenBudget);
+    this.contextualRefGenerator = new ContextualReferenceGenerator(
+      this.aiFactory,
+      undefined,
+      this.budgeted
+    );
+    this.codeExampleGenerator = new CodeExampleGenerator(this.aiFactory, logger, this.budgeted);
+    this.dependencyContextGenerator = new DependencyContextGenerator(
+      this.aiFactory,
+      undefined,
+      this.budgeted
+    );
+    this.qualityValidator = new ContextQualityValidator();
   }
 
   /**
@@ -323,7 +307,8 @@ export class TaskContextGenerationService {
       const contextualRefs = await this.contextualRefGenerator.generateReferences(
         task,
         prdContent,
-        features
+        features,
+        stats
       );
       if (contextualRefs) {
         enhancedContext.contextualReferences = contextualRefs;
@@ -337,7 +322,8 @@ export class TaskContextGenerationService {
         const examples = await this.codeExampleGenerator.generateExamples(
           task,
           technicalContext ?? undefined,
-          3
+          3,
+          stats
         );
         const merged = this.mergeCodeExamples(enhancedContext.contextualReferences, examples);
         if (
@@ -357,7 +343,8 @@ export class TaskContextGenerationService {
         const depContext = await this.dependencyContextGenerator.generateDependencyContext(
           task,
           allTasks,
-          task.dependencies
+          task.dependencies,
+          stats
         );
         if (depContext) {
           enhancedContext.dependencyContext = depContext;
@@ -374,66 +361,6 @@ export class TaskContextGenerationService {
       this.logger.error("Error generating AI-enhanced context", error);
       return { context: {}, estimatedTokens: totalTokens, cacheHit: false };
     }
-  }
-
-  /**
-   * Run an AI object generation through the response cache and the session token
-   * budget. The cache key covers every prompt-affecting input (kind, system prompt,
-   * prompt, sampling settings) plus the model identity. Cache hits consume no
-   * budget. Only successful results are stored; a throwing `produce` propagates,
-   * releases its reservation and leaves the cache untouched. Returns null (after a
-   * warning) when the session budget cannot cover the call.
-   */
-  private async generateCachedObject<T>(
-    request: {
-      kind: string;
-      system: string;
-      prompt: string;
-      maxOutputTokens?: number;
-      temperature?: number;
-    },
-    model: unknown,
-    stats: AICacheStats | undefined,
-    produce: () => Promise<{ value: T; usage?: unknown }>
-  ): Promise<T | null> {
-    const modelId = describeModel(model);
-    const content = JSON.stringify(request);
-    const cached = this.responseCache.get(content, modelId);
-    if (stats) stats.calls += 1;
-    if (cached.hit) {
-      if (stats) stats.hits += 1;
-      return cached.response as T;
-    }
-
-    const estimated =
-      TokenCounter.estimate(request.system) +
-      TokenCounter.estimate(request.prompt) +
-      (request.maxOutputTokens ?? 0);
-    let sessionId: string | undefined;
-    try {
-      sessionId = this.tokenBudget.reserve(undefined, estimated);
-    } catch (error) {
-      if (error instanceof TokenBudgetExceededError) {
-        this.logger.warn(
-          `AI token budget exhausted; skipping ${request.kind} generation: ${error.message}`
-        );
-        return null;
-      }
-      throw error;
-    }
-
-    let produced: { value: T; usage?: unknown };
-    try {
-      produced = await produce();
-    } catch (error) {
-      this.tokenBudget.release(sessionId, estimated);
-      throw error;
-    }
-    this.tokenBudget.commit(sessionId, produced.usage, estimated);
-    // Responses are plain JSON; round-trip so later mutation of the returned
-    // object cannot corrupt the cached copy.
-    this.responseCache.set(content, JSON.parse(JSON.stringify(produced.value)), modelId);
-    return produced.value;
   }
 
   /**
@@ -457,7 +384,7 @@ export class TaskContextGenerationService {
         taskPriority: String(task.priority),
       });
 
-      const object = await this.generateCachedObject(
+      const object = await this.budgeted.run(
         {
           kind: "businessContext",
           system,
@@ -468,7 +395,7 @@ export class TaskContextGenerationService {
         model,
         stats,
         async () => {
-          const result = await generateText({
+          const result = await trackedGenerateText({
             model,
             instructions: system,
             prompt,
@@ -508,7 +435,7 @@ export class TaskContextGenerationService {
         taskComplexity: String(task.complexity),
       });
 
-      const object = await this.generateCachedObject(
+      const object = await this.budgeted.run(
         {
           kind: "technicalContext",
           system,
@@ -519,7 +446,7 @@ export class TaskContextGenerationService {
         model,
         stats,
         async () => {
-          const result = await generateText({
+          const result = await trackedGenerateText({
             model,
             instructions: system,
             prompt,
@@ -586,7 +513,7 @@ export class TaskContextGenerationService {
           : "Not available",
       });
 
-      const object = await this.generateCachedObject(
+      const object = await this.budgeted.run(
         {
           kind: "implementationGuidance",
           system,
@@ -597,7 +524,7 @@ export class TaskContextGenerationService {
         model,
         stats,
         async () => {
-          const result = await generateText({
+          const result = await trackedGenerateText({
             model,
             instructions: system,
             prompt,

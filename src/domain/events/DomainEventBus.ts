@@ -7,27 +7,22 @@
  * ## Design Decisions
  * - Singleton pattern for application-wide event bus
  * - Type-safe subscriptions using generic event types
+ * - Subscriptions are keyed by event type name (`eventType`), or `*` for all
  * - Support for both sync and async handlers
  * - Error isolation: handler errors don't affect other handlers
- * - Event history for debugging and replay
  *
  * ## Usage
  * ```typescript
- * // Subscribe to events
- * domainEventBus.subscribe(IssueCreatedEvent, (event) => {
- *   console.log(`Issue created: ${event.data.title}`);
+ * // Subscribe by event type name (async handler)
+ * domainEventBus.subscribeByNameAsync("PoolWebhookSignal", async (event) => {
+ *   await refresh(event.data.prNumbers);
  * });
+ *
+ * // Subscribe to everything
+ * domainEventBus.subscribeToAll((event) => forward(event));
  *
  * // Publish events
- * domainEventBus.publish(IssueCreatedEvent.create({
- *   issueId: 'issue-1',
- *   title: 'Fix bug',
- * }));
- *
- * // Async subscription
- * domainEventBus.subscribeAsync(IssueCreatedEvent, async (event) => {
- *   await sendNotification(event.data.assignees);
- * });
+ * domainEventBus.publish(PoolWebhookSignalEvent.create({ ... }));
  * ```
  */
 
@@ -77,17 +72,6 @@ export class DomainEventBus {
   private subscriptions: Map<string, SubscriptionRecord<DomainEvent>[]> = new Map();
 
   /**
-   * Event history for debugging (bounded)
-   */
-  private history: DomainEvent[] = [];
-  private readonly maxHistorySize = 100;
-
-  /**
-   * Whether to record events in history
-   */
-  private enableHistory = true;
-
-  /**
    * Sink for handler failures. The default prints only the error's name, never
    * its message or stack (those can carry credentials); the composition root
    * replaces it with the redacting logger via setErrorReporter.
@@ -127,23 +111,6 @@ export class DomainEventBus {
   // =========================================================================
 
   /**
-   * Subscribe to a specific event type by name
-   */
-  subscribeByName(
-    eventTypeName: string,
-    handler: EventHandler<DomainEvent>,
-    options: SubscriptionOptions = {}
-  ): () => void {
-    const record: SubscriptionRecord<DomainEvent> = {
-      handler,
-      options: { priority: 0, catchErrors: false, ...options },
-      isAsync: false,
-    };
-
-    return this.addSubscription(eventTypeName, record);
-  }
-
-  /**
    * Subscribe to a specific event type with async handler by name
    */
   subscribeByNameAsync(
@@ -176,17 +143,6 @@ export class DomainEventBus {
     return this.addSubscription("*", record);
   }
 
-  /**
-   * Unsubscribe from all events for a specific type
-   */
-  unsubscribeAll(eventType?: string): void {
-    if (eventType) {
-      this.subscriptions.delete(eventType);
-    } else {
-      this.subscriptions.clear();
-    }
-  }
-
   // =========================================================================
   // Publishing Methods
   // =========================================================================
@@ -195,11 +151,6 @@ export class DomainEventBus {
    * Publish a domain event synchronously
    */
   publish<T extends DomainEvent>(event: T): void {
-    // Record in history
-    if (this.enableHistory) {
-      this.recordEvent(event);
-    }
-
     // Get handlers for this event type
     const handlers = this.getHandlersForEvent(event);
 
@@ -229,11 +180,6 @@ export class DomainEventBus {
    * Publish a domain event asynchronously (awaits all handlers)
    */
   async publishAsync<T extends DomainEvent>(event: T): Promise<void> {
-    // Record in history
-    if (this.enableHistory) {
-      this.recordEvent(event);
-    }
-
     // Get handlers for this event type
     const handlers = this.getHandlersForEvent(event);
 
@@ -260,71 +206,6 @@ export class DomainEventBus {
     }
 
     await Promise.all(promises);
-  }
-
-  // =========================================================================
-  // History Methods
-  // =========================================================================
-
-  /**
-   * Get event history
-   */
-  getHistory(limit?: number): readonly DomainEvent[] {
-    if (limit) {
-      return this.history.slice(-limit);
-    }
-    return [...this.history];
-  }
-
-  /**
-   * Get history for a specific aggregate
-   */
-  getHistoryForAggregate(aggregateId: string, limit?: number): readonly DomainEvent[] {
-    const filtered = this.history.filter((e) => e.aggregateId === aggregateId);
-    if (limit) {
-      return filtered.slice(-limit);
-    }
-    return filtered;
-  }
-
-  /**
-   * Clear event history
-   */
-  clearHistory(): void {
-    this.history = [];
-  }
-
-  /**
-   * Enable or disable history recording
-   */
-  setHistoryEnabled(enabled: boolean): void {
-    this.enableHistory = enabled;
-  }
-
-  // =========================================================================
-  // Utility Methods
-  // =========================================================================
-
-  /**
-   * Get the number of subscriptions for an event type
-   */
-  getSubscriptionCount(eventType?: string): number {
-    if (eventType) {
-      return this.subscriptions.get(eventType)?.length ?? 0;
-    }
-
-    let count = 0;
-    for (const subs of this.subscriptions.values()) {
-      count += subs.length;
-    }
-    return count;
-  }
-
-  /**
-   * Check if there are any subscriptions
-   */
-  hasSubscriptions(): boolean {
-    return this.subscriptions.size > 0;
   }
 
   // =========================================================================
@@ -371,15 +252,6 @@ export class DomainEventBus {
     }
 
     return handlers;
-  }
-
-  private recordEvent(event: DomainEvent): void {
-    this.history.push(event);
-
-    // Trim history if it exceeds max size
-    if (this.history.length > this.maxHistorySize) {
-      this.history = this.history.slice(-this.maxHistorySize);
-    }
   }
 }
 

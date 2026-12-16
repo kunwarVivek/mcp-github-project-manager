@@ -1,7 +1,7 @@
 import type { RepoAllowList, RepoRef } from "../../domain/repo-ref";
 import { isRepoAllowed } from "../../domain/repo-ref";
 import type { GitHubAuth } from "./auth/GitHubAuth";
-import { RepoNotAllowedError } from "./GitHubRepositoryFactory";
+import { RepoNotAllowedError } from "./RepoNotAllowedError";
 
 export interface RepoScopedMemoOptions<T> {
   /** The configured repository; used when a call names none, always allowed. */

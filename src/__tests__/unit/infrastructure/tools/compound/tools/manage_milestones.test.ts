@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { z } from "zod";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
 import { ResourceStatus } from "../../../../../../domain/resource-types";
 import type { Issue, Milestone } from "../../../../../../domain/types";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeManageMilestones } from "../../../../../../infrastructure/tools/compound/tools/manage_milestones/executor";
-import { manageMilestonesTool } from "../../../../../../infrastructure/tools/compound/tools/manage_milestones/schema";
+import {
+  manageMilestonesSchema,
+  manageMilestonesTool,
+} from "../../../../../../infrastructure/tools/compound/tools/manage_milestones/schema";
 import { MilestoneService } from "../../../../../../services/MilestoneService";
 import { asFactory } from "../../../../../helpers/mockTypes";
 
@@ -26,6 +30,10 @@ const milestone = (number: number, extra: Partial<Milestone> = {}): Milestone =>
 });
 
 const all = [1, 2, 3, 4, 5].map((n) => milestone(n, { dueDate: `2026-0${n}-15T00:00:00Z` }));
+
+/** Runs the executor on the parsed input, as the dispatcher does, so defaulted fields are filled in. */
+const run = (input: z.input<typeof manageMilestonesSchema>) =>
+  executeManageMilestones(manageMilestonesSchema.parse(input));
 
 /** A GraphQL-like milestone connection: opaque `endCursor` = index of the last node returned. */
 function fakeMilestoneRepo() {
@@ -89,6 +97,64 @@ describe("manage_milestones", () => {
     pms.milestones = new MilestoneService(
       asFactory({ createMilestoneRepository: () => repo, createIssueRepository: () => issueRepo })
     );
+  });
+
+  describe("update to closed", () => {
+    const closeArgs = { action: "update", milestoneId: "1", state: "closed" } as const;
+
+    it("is refused with MILESTONE_HAS_OPEN_ITEMS and writes nothing while issues are open", async () => {
+      const outcome = await run(closeArgs);
+
+      expect(repo.update).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({
+        ok: false,
+        code: "MILESTONE_HAS_OPEN_ITEMS",
+        state: { openCount: 1, openIssues: [{ number: 1 }], truncated: false },
+      });
+      const { nextActions } = outcome as { nextActions: Array<{ args: Record<string, unknown> }> };
+      expect(nextActions.map((n) => n.args)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ action: "update", dryRun: true, state: "closed" }),
+          expect.objectContaining({ action: "update", confirm: true, state: "closed" }),
+        ])
+      );
+      for (const n of nextActions) {
+        expect(manageMilestonesTool.schema.safeParse(n.args).success).toBe(true);
+      }
+    });
+
+    it("previews the open issues with dryRun and writes nothing", async () => {
+      const outcome = await run({ ...closeArgs, dryRun: true });
+
+      expect(repo.update).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({
+        ok: true,
+        data: { dryRun: true, wouldClose: true, openCount: 1, openIssues: [{ number: 1 }] },
+      });
+      const output = manageMilestonesTool.specs.find((s) => s.name === "update")?.output;
+      expect(output?.safeParse(outcome).success).toBe(true);
+    });
+
+    it("closes with confirm: true although issues are open", async () => {
+      const outcome = await run({ ...closeArgs, confirm: true });
+
+      expect(repo.update).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject({ ok: true });
+    });
+
+    it("closes an empty milestone without confirm", async () => {
+      issueRepo.findByMilestone.mockResolvedValue([issue("I_2", ResourceStatus.CLOSED, "MI_1")]);
+
+      const outcome = await run(closeArgs);
+
+      expect(repo.update).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject({ ok: true });
+    });
+
+    it("does not look at issues when the update does not close", async () => {
+      await run({ action: "update", milestoneId: "1", title: "Renamed" });
+      expect(issueRepo.findByMilestone).not.toHaveBeenCalled();
+    });
   });
 
   describe("list", () => {
@@ -255,14 +321,14 @@ describe("manage_milestones", () => {
     });
 
     it("update with nothing to change is a refusal with a code and writes nothing", async () => {
-      const outcome = await executeManageMilestones({ action: "update", milestoneId: "3" });
+      const outcome = await run({ action: "update", milestoneId: "3" });
 
       expect(outcome).toMatchObject({ ok: false, code: "NOTHING_TO_UPDATE" });
       expect(repo.update).not.toHaveBeenCalled();
     });
 
     it("update changes only the given fields and never sends a state it was not asked for", async () => {
-      await executeManageMilestones({ action: "update", milestoneId: "3", title: "Renamed" });
+      await run({ action: "update", milestoneId: "3", title: "Renamed" });
 
       expect(repo.update).toHaveBeenCalledOnce();
       const [, patch] = repo.update.mock.calls[0];

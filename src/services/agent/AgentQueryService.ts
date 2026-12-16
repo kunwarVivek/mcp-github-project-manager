@@ -9,21 +9,24 @@ import {
   staleBulkNext,
   staleLimitFor,
 } from "../../domain/agent-health";
-import type {
-  Agent,
-  AgentActivityEntry,
-  AgentOperationalStatus,
-  AgentRole,
-  BudgetStatus,
-  WorkProduct,
+import {
+  type Agent,
+  type AgentActivityEntry,
+  type AgentOperationalStatus,
+  type AgentRole,
+  agentKey,
+  type BudgetStatus,
+  type WorkProduct,
 } from "../../domain/agent-orchestration-types";
 import { type ListResult, makeListResult } from "../../domain/contract";
 import type { NextAction } from "../../domain/contract/actions";
 import { listFromRestPage, restPageFromCursor } from "../../domain/contract/paging";
+import { effectiveInsightThresholds } from "../../domain/insights/thresholds";
 import { defaultOpsPolicyDocument, type OpsPolicyProvider } from "../../domain/policy";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import type { WorkProductStore } from "../../infrastructure/agent/WorkProductStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
+import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
 import type { AgentBudgetService } from "./AgentBudgetService";
 import type { AgentHeartbeatResolver, ResolvedHeartbeat } from "./AgentHeartbeatResolver";
 import {
@@ -86,7 +89,17 @@ export interface AgentState {
   };
   /** The newest rejection feedback on the held task, while the agent is (re)working on it. */
   reworkFeedback?: { body: string; rejectedAt: string };
+  /** Present while the held task awaits review: how long it has waited since submission, against the SLA. */
+  review?: ReviewWait;
   caveats: string[];
+}
+
+/** A submission's wait for a verdict. `submittedAt` is absent when the record predates the stamp. */
+export interface ReviewWait {
+  submittedAt?: string;
+  waitingMinutes?: number;
+  slaMinutes: number;
+  overSla: boolean;
 }
 
 export interface SwarmAgentStatus {
@@ -124,6 +137,8 @@ export interface AgentQueryDeps {
   ) => Promise<{ body: string; rejectedAt: string } | undefined>;
   /** Team policy: each role's stale limit. Defaults to the policy defaults. */
   opsPolicy?: OpsPolicyProvider;
+  /** Minutes a submission may wait for a verdict. Defaults to the team policy's `reviewQueueHours` threshold. */
+  reviewSlaMinutes?: number;
   now?: () => Date;
 }
 
@@ -297,6 +312,28 @@ export class AgentQueryService {
       }
     }
 
+    let review: ReviewWait | undefined;
+    if (task && agent.status === "needs_review") {
+      const slaMinutes =
+        this.deps.reviewSlaMinutes ??
+        effectiveInsightThresholds((await this.policy()).insights.thresholds).reviewQueueHours * 60;
+      const submittedMs = agent.reviewSubmittedAt
+        ? new Date(agent.reviewSubmittedAt).getTime()
+        : Number.NaN;
+      if (Number.isNaN(submittedMs)) {
+        caveats.push("The submission time is not recorded: the review wait cannot be measured.");
+        review = { slaMinutes, overSla: false };
+      } else {
+        const waitingMinutes = Math.max(0, Math.floor((now.getTime() - submittedMs) / 60000));
+        review = {
+          submittedAt: agent.reviewSubmittedAt,
+          waitingMinutes,
+          slaMinutes,
+          overSla: waitingMinutes > slaMinutes,
+        };
+      }
+    }
+
     const lastHeartbeat = heartbeat?.lastHeartbeat ?? agent.lastHeartbeat;
     return {
       agent: {
@@ -325,8 +362,50 @@ export class AgentQueryService {
         ),
       },
       ...(reworkFeedback ? { reworkFeedback } : {}),
+      ...(review ? { review } : {}),
       caveats,
     };
+  }
+
+  /**
+   * The state of the root agent registered under `name` (and `runtime`, when given): how a
+   * restarted agent finds itself without its id. Identity is the normalized (name, runtime,
+   * owner login); the owner defaults to the remote principal, else `local`. Subagents are not
+   * found by name. Undefined when none matches; when several owners share the name, the caller's
+   * own record wins, else the most recently seen, and a caveat says so.
+   */
+  async getAgentStateByName(
+    name: string,
+    runtime?: Agent["runtime"],
+    options: { ownerLogin?: string; staleAfterMinutes?: number } = {}
+  ): Promise<AgentState | undefined> {
+    const wantName = agentKey(name, "x", "x").split(":")[0];
+    const wantRuntime =
+      runtime === undefined ? undefined : agentKey("x", runtime, "x").split(":")[1];
+    const keyOf = (a: Agent): string[] =>
+      (a.agentKey ?? agentKey(a.name, a.runtime, a.ownerPrincipal ?? "local")).split(":");
+    const matches = (await this.deps.store.listAgents()).filter((a) => {
+      if (a.parentAgentId) return false;
+      const [keyName, keyRuntime] = keyOf(a);
+      return keyName === wantName && (wantRuntime === undefined || keyRuntime === wantRuntime);
+    });
+    if (matches.length === 0) return undefined;
+
+    const wantOwner = agentKey("x", "x", options.ownerLogin ?? currentPrincipal() ?? "local").split(
+      ":"
+    )[2];
+    const own = matches.find((a) => keyOf(a)[2] === wantOwner);
+    const newest = [...matches].sort(
+      (a, b) => Date.parse(lastSeenAt(b)) - Date.parse(lastSeenAt(a))
+    )[0];
+    const chosen = own ?? newest;
+    const state = await this.getAgentState(chosen.id, options);
+    if (state && matches.length > 1) {
+      state.caveats.push(
+        `${matches.length} agents are registered under the name "${name}"; this is ${own ? "the one owned by the caller" : "the most recently seen"} (${chosen.id}).`
+      );
+    }
+    return state;
   }
 
   /**
@@ -435,10 +514,12 @@ export class AgentQueryService {
     };
   }
 
+  private async policy() {
+    return (this.deps.opsPolicy ?? { get: async () => defaultOpsPolicyDocument(this.now()) }).get();
+  }
+
   private async stalePolicy() {
-    return (
-      await (this.deps.opsPolicy ?? { get: async () => defaultOpsPolicyDocument(this.now()) }).get()
-    ).stale;
+    return (await this.policy()).stale;
   }
 
   private classify(

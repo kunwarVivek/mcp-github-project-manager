@@ -5,9 +5,10 @@ Abbreviation: `C/` = `compound/`. Dispatch order and error contract live in
 
 ## Surface
 
-- Only **compound** tools are public (`ToolRegistry._publicTools`,
-  `getToolsForMCP`). Granular tools stay in `_internalTools` as implementation
-  contracts. An executor registered under a granular name is dead code.
+- Only **compound** tools exist (`ToolRegistry._publicTools`, `getToolsForMCP`).
+  The granular tool layer is deleted; a `tools/call` with a retired granular name
+  gets the unknown-tool hint from the static table in
+  `C/legacy-tool-replacements.ts` (it never executes).
 - JSON Schema comes from zod 4 `z.toJSONSchema({io:'input'})` in `toJsonSchema`
   (`C/compound-tool-definitions.ts`), not in `ToolRegistry`. It merges a
   discriminated union's `oneOf` into one schema with a top-level `action` enum.
@@ -24,17 +25,29 @@ Abbreviation: `C/` = `compound/`. Dispatch order and error contract live in
    crashes with a TypeError and the action sweep reports `crash-before-request`.
 3. Add the action to `TOOL_CATALOG` (`C/tools/discover_tools/executor.ts`; `discover_tools`
    reads it, `tool-registration.test.ts` checks it matches the schema).
-4. Bump the tool in `C/schema-version.ts`: new enum value / optional field =
+4. Declare the action's `output` zod schema in the spec (`defineAction`): it is
+   part of the tool's full output contract: enforced on every result and
+   returned by `discover_tools` (`tools/list` shows only the envelope; see
+   `../mcp/CLAUDE.md`, "Typed results"). `specToolDefinition` throws for a spec
+   without one. The schema
+   describes what the executor really returns: the bare value / `ListResult`, or
+   `actionOutcomeSchema(data)` for an `{ok, data, nextActions}` outcome. A list
+   that returns more than the envelope passes the extra fields to
+   `listResultSchema(item, extra)`. Refusals need no declaration.
+5. Bump the tool in `C/schema-version.ts` (it versions the **input** contract; an output-only change
+   does not move the snapshot hash, so it needs no bump): new enum value / optional field =
    minor; removed, renamed, narrowed or new required field = major;
    description only = patch. Then `pnpm run schema:snapshot`.
    `schema-snapshot.test.ts` fails on a schema change without a bump **and** on
    a bump without a change.
-5. Update the counts: `PUBLISHED_SURFACE` in
+6. Update the counts: `PUBLISHED_SURFACE` in
    `src/__tests__/e2e/utils/action-catalog.ts`; the `<!-- count:actions -->`
    markers in `/CLAUDE.md`, `README.md`, `docs/TOOLS.md`, `docs/architecture.md`;
    the per-tool `(N actions)` line in `docs/TOOLS.md`; the
    `"N tools (M actions)"` phrase in `package.json` `description`.
-6. Verify: `pnpm run check:docs && pnpm run test:e2e:sweep && pnpm run test:e2e:coverage`.
+7. Verify: `pnpm run check:docs && pnpm run test:e2e:sweep && pnpm run test:e2e:coverage`,
+   plus the output contract: `pnpm vitest run src/__tests__/e2e/tools/output-contract.e2e.ts
+   src/__tests__/unit/infrastructure/tools/tool-output-schemas.test.ts`.
 
 ## Add a new top-level tool
 

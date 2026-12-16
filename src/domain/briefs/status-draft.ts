@@ -37,6 +37,8 @@ export function suggestProjectStatus(verdicts: readonly HealthVerdict[]): Projec
 }
 
 export interface StatusBodySections {
+  /** What changed since the last posted update; rendered first and only when present. */
+  changes?: readonly string[];
   shipped: readonly string[];
   inFlight: readonly string[];
   risks: readonly string[];
@@ -48,6 +50,7 @@ export function composeStatusBody(sections: StatusBodySections): string {
   const block = (title: string, lines: readonly string[]) =>
     lines.length === 0 ? "" : `## ${title}\n${lines.map((l) => `- ${l}`).join("\n")}\n`;
   const body = [
+    block("Changed since the last update", sections.changes ?? []),
     block("Shipped", sections.shipped),
     block("In flight", sections.inFlight),
     block("Risks", sections.risks),

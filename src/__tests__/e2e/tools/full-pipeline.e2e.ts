@@ -309,7 +309,7 @@ describe("Full Pipeline E2E: Prompt → PRD → Tasks → Issues → Agent → P
 
     // Submit work product
     const wp = asRecord(
-      await utils.callTool("agent_manage", {
+      await utils.callTool("agent_work", {
         action: "submit_work_product",
         agentId: engineerAgentId,
         taskId: String(assignedIssueNumber),

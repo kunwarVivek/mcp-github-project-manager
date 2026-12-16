@@ -11,6 +11,7 @@ import {
 } from "../../../../../../infrastructure/observability/MutationAuditLog";
 import { executeSystem } from "../../../../../../infrastructure/tools/compound/tools/system/executor";
 import { systemTool } from "../../../../../../infrastructure/tools/compound/tools/system/schema";
+import { AuditSummaryService } from "../../../../../../services/ops/AuditSummaryService";
 import { FakeGitHub } from "../../../../../helpers/FakeGitHub";
 
 const runtime = vi.hoisted(() => ({
@@ -20,6 +21,7 @@ const runtime = vi.hoisted(() => ({
 }));
 vi.mock("../../../../../../infrastructure/tools/compound/shared/runtime", () => ({
   getAuditLog: () => runtime.audit,
+  getAuditSummaryService: () => new AuditSummaryService(runtime.audit as MutationAuditLog),
   getDoctorService: () => runtime.doctor,
   getOpsPolicyProvider: () => runtime.policy,
 }));
@@ -144,24 +146,59 @@ describe("system policy", () => {
       defaultMinutes: 90,
       perRole: { reviewer: 240 },
     });
-    expect(outcome.data.team.workLoop).toEqual({ requireReview: true, requireLinkedPr: false });
+    expect(outcome.data.team.workLoop).toEqual({
+      requireReview: true,
+      requireLinkedPr: false,
+      reviewerRoleRequired: false,
+    });
 
     const read = (await executeSystem({ action: "policy" } as never)) as typeof outcome.data;
     expect(read.stale.insightsAndBriefs.defaultMinutes).toBe(90);
     expect(read.team.workLoop.requireLinkedPr).toBe(false);
   });
 
-  it("update_policy refuses an empty or invalid patch, naming the field, and changes nothing", async () => {
-    await expect(executeSystem({ action: "update_policy" } as never)).rejects.toThrow(
-      /changes nothing/
-    );
-    await expect(
-      executeSystem({ action: "update_policy", stale: { defaultMinutes: -1 } } as never)
-    ).rejects.toThrow(/stale\.defaultMinutes/);
+  it("update_policy refuses an empty or invalid patch with POLICY_INVALID, naming the field, and changes nothing", async () => {
+    const empty = (await executeSystem({ action: "update_policy" } as never)) as {
+      ok: boolean;
+      code: string;
+      state: { message: string; hint: string };
+    };
+    expect(empty).toMatchObject({ ok: false, code: "POLICY_INVALID" });
+    expect(empty.state.message).toMatch(/changes nothing/);
+    expect(empty.state.hint).toBeTruthy();
+    const invalid = (await executeSystem({
+      action: "update_policy",
+      stale: { defaultMinutes: -1 },
+    } as never)) as typeof empty;
+    expect(invalid).toMatchObject({ ok: false, code: "POLICY_INVALID" });
+    expect(invalid.state.message).toMatch(/stale\.defaultMinutes/);
     const read = (await executeSystem({ action: "policy" } as never)) as {
       stale: { insightsAndBriefs: { defaultMinutes: number } };
     };
     expect(read.stale.insightsAndBriefs.defaultMinutes).toBe(30);
+  });
+
+  it("update_policy sets insight thresholds per key, the policy read reports them, and an unknown key is refused listing the valid ones", async () => {
+    type Report = {
+      team: { insightThresholds: { effective: Record<string, number>; overridden: string[] } };
+    };
+    const set = (await executeSystem({
+      action: "update_policy",
+      insights: { thresholds: { stalledItemDays: 0.5 } },
+    } as never)) as { ok: boolean; data: Report };
+    expect(set.ok).toBe(true);
+    expect(set.data.team.insightThresholds.overridden).toEqual(["stalledItemDays"]);
+
+    const read = (await executeSystem({ action: "policy" } as never)) as Report;
+    expect(read.team.insightThresholds.effective.stalledItemDays).toBe(0.5);
+
+    const refused = (await executeSystem({
+      action: "update_policy",
+      insights: { thresholds: { stalledItemHours: 1 } },
+    } as never)) as { ok: boolean; code: string; state: { message: string; hint: string } };
+    expect(refused).toMatchObject({ ok: false, code: "POLICY_INVALID" });
+    expect(refused.state.message).toMatch(/stalledItemHours/);
+    expect(refused.state.hint).toMatch(/stalledItemDays/);
   });
 });
 
@@ -177,6 +214,37 @@ describe("system doctor", () => {
   });
 });
 
+describe("system audit_summary", () => {
+  it("counts the recorded mutations by actor and ranks the refusals", async () => {
+    record(1, { actor: "agent-1" });
+    record(2, { actor: "agent-1" });
+    record(3, { actor: "agent-2", outcome: "error", error: "PolicyDenied: read-only" });
+    await audit.close();
+    audit = createMutationAuditLog({ enabled: true, path: join(dir, "audit.jsonl") });
+    runtime.audit = audit;
+
+    const summary = (await executeSystem({ action: "audit_summary" } as never)) as {
+      byActor: Array<{ key: string; count: number }>;
+      refusals: Array<{ key: string; count: number }>;
+    };
+
+    expect(summary.byActor).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: "agent-1", count: 2 }),
+        expect.objectContaining({ key: "agent-2", count: 1 }),
+      ])
+    );
+    expect(summary.refusals[0]).toMatchObject({ count: 1 });
+  });
+
+  it("is refused with a clear reason when the audit log is disabled", async () => {
+    runtime.audit = createMutationAuditLog({ enabled: false });
+    await expect(executeSystem({ action: "audit_summary" } as never)).rejects.toThrow(
+      /AUDIT_LOG_ENABLED/
+    );
+  });
+});
+
 describe("system input contract", () => {
   it("declares effects and no longer offers setup_project_fields (agent_manage.setup_fields is its one home)", () => {
     expect(
@@ -187,6 +255,8 @@ describe("system input contract", () => {
       health_check: "read",
       doctor: "read",
       audit_query: "read",
+      setup_readiness: "read",
+      audit_summary: "read",
       policy: "read",
       update_policy: "write",
     });

@@ -1,4 +1,4 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import type { AITask, FeatureRequirement, PRDDocument } from "../../domain/ai-types";
 import type {
   CodeExample,
@@ -10,9 +10,11 @@ import type {
 } from "../../domain/task-context-schemas";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { defaultPromptRegistry } from "../ai/prompts";
 import { CONTEXT_GENERATION_CONFIGS } from "../ai/prompts/ContextGenerationPrompts";
 import { InputSanitizer } from "../utils/InputSanitizer";
+import { type AICacheStats, BudgetedAI } from "./BudgetedAI";
 
 /**
  * Generates contextual references for tasks (FR-4: Contextual References System)
@@ -27,10 +29,12 @@ import { InputSanitizer } from "../utils/InputSanitizer";
 export class ContextualReferenceGenerator {
   private aiFactory: AIServiceFactory;
   private readonly logger: ILogger;
+  private readonly budgeted: BudgetedAI;
 
-  constructor(aiFactory?: AIServiceFactory, logger?: ILogger) {
+  constructor(aiFactory?: AIServiceFactory, logger?: ILogger, budgeted?: BudgetedAI) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
     this.logger = logger ?? getLogger("ContextualReferenceGenerator");
+    this.budgeted = budgeted ?? new BudgetedAI(this.logger);
   }
 
   /**
@@ -39,7 +43,8 @@ export class ContextualReferenceGenerator {
   async generateReferences(
     task: AITask,
     prd: PRDDocument | string,
-    features?: FeatureRequirement[]
+    features?: FeatureRequirement[],
+    stats?: AICacheStats
   ): Promise<ContextualReferences | null> {
     try {
       const model = this.aiFactory.getBestAvailableModel();
@@ -57,16 +62,32 @@ export class ContextualReferenceGenerator {
         taskDescription: InputSanitizer.sanitizeTaskContent(task.description),
       });
 
-      const result = await generateText({
+      const system = defaultPromptRegistry.render(config.systemPromptId);
+      const references = await this.budgeted.run<ContextualReferences>(
+        {
+          kind: "contextualReferences",
+          system,
+          prompt,
+          maxOutputTokens: config.maxTokens,
+          temperature: config.temperature,
+        },
         model,
-        instructions: defaultPromptRegistry.render(config.systemPromptId),
-        prompt,
-        output: Output.object({ schema: config.schema }),
-        maxOutputTokens: config.maxTokens,
-        temperature: config.temperature,
-      });
+        stats,
+        async () => {
+          const result = await trackedGenerateText({
+            model,
+            instructions: system,
+            prompt,
+            output: Output.object({ schema: config.schema }),
+            maxOutputTokens: config.maxTokens,
+            temperature: config.temperature,
+          });
+          return { value: result.output as ContextualReferences, usage: result.usage };
+        }
+      );
 
-      return result.output as ContextualReferences;
+      // Session budget exhausted: same fallback as an unavailable model.
+      return references ?? this.generateBasicReferences(task, prd, features);
     } catch (error) {
       this.logger.error("Error generating contextual references", error);
       // Fallback to basic references

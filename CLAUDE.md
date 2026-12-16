@@ -3,7 +3,7 @@
 
 An MCP stdio server that exposes GitHub Projects v2 (issues, PRs, milestones,
 sprints, agent orchestration, AI planning) as <!-- count:tools -->21<!-- /count --> compound tools with
-<!-- count:actions -->195<!-- /count --> actions. TypeScript, ESM, DDD layers.
+<!-- count:actions -->210<!-- /count --> actions. TypeScript, ESM, DDD layers.
 
 ## How these instructions are organized
 
@@ -50,7 +50,7 @@ area file before you change code there.
 
 | Layer | Version | Notes |
 |-------|---------|-------|
-| Node | **24** (`.node-version`) | floor is `>=22.12.0` (`engines`); CI tests 22.x + 24.x, Docker uses `node:24-slim` |
+| Node | **24** (`.node-version`) | floor is `>=22.15.0` (`engines`); CI tests 22.x + 24.x, Docker uses `node:24-slim` |
 | Package manager | **npm or pnpm** | both supported, both lockfiles committed and kept in sync; deliberately NOT pinned in `package.json`. CI runs the full build under **both** — that matrix catches a dep that resolves under only one (e.g. an undeclared import present only as an npm-hoisted transitive) |
 | TypeScript | **7.0.2** | `tsc -p tsconfig.build.json` emits; `postbuild` adds `.js` extensions |
 | Vite | **8.3.5** | dev-only, vitest's peer; pinned so the resolution is not a lottery |
@@ -72,9 +72,9 @@ Every script is package-manager agnostic (`npm run x` = `pnpm run x`).
 | Dev (watch) | `pnpm run dev` (tsx — `ts-node` cannot load under TS 7) |
 | Unit tests | `pnpm test` · core only `pnpm run test:core` · AI `pnpm run test:ai` · one file `pnpm vitest run <path-or-pattern>` |
 | E2E (mock) | `pnpm run test:e2e` · tools `pnpm run test:e2e:tools` |
-| E2E (live API) | `E2E_REAL_API=true pnpm run test:e2e:tools:real` · agent tiers `pnpm run test:e2e:smoke` (~242 GraphQL pts) · `pnpm run test:e2e:full` (~4,500 of 5,000/h) |
-| E2E runner | `pnpm run e2e` — `--suite <name>`, `--real-api`, `--json <path>` |
-| Action sweep | `pnpm run test:e2e:sweep` · gate `pnpm run test:e2e:coverage` — all <!-- count:actions -->195<!-- /count --> actions, no credentials |
+| Real-API regression (the seed) | `GITHUB_TOKEN=$(gh auth token) pnpm run seed:smoke` · `pnpm run seed` (full tier) · `SEED_TRANSPORT=http` (Streamable HTTP) · `docker compose --profile platform up --build --abort-on-container-exit --exit-code-from seed-remote seed-remote` (whole platform) · nightly `seed-nightly.yml`. No vitest suite uses the live API |
+| E2E runner | `pnpm run e2e` — `--suite <name>`, `--json <path>` (mock only) |
+| Action sweep | `pnpm run test:e2e:sweep` · gate `pnpm run test:e2e:coverage` — all <!-- count:actions -->210<!-- /count --> actions, no credentials |
 | Tool surface checks | `pnpm run check:docs` (doc counts) · `pnpm run schema:snapshot` (refresh schema fixture) |
 | Coverage | `pnpm run test:coverage` |
 | Lint / format | `pnpm run lint` (Biome) · `pnpm run format` |
@@ -87,7 +87,7 @@ src/index.ts      entry: McpServer (@modelcontextprotocol/server v2, serveStdio)
 src/bin.ts        CLI entry (build/bin.js): `auth …` → auth-cli.ts, else → index.ts
 src/container.ts  composition root (tsyringe): configureContainer(auth, owner, repo)
 src/env.ts, cli.ts config; CLI flags override env vars
-src/domain/       types, zod schemas, errors, rich entities — imports nothing outward
+src/domain/       types, zod schemas, errors, events, value objects — imports nothing outward
 src/services/     business logic; ProjectManagementService = facade of per-feature getters
 src/infrastructure/  github/ (Octokit), tools/ (MCP tool defs), mcp/ (dispatch),
                   http/ + events/ (webhooks, SSE), agent/ (registry), cache, persistence,
@@ -126,7 +126,7 @@ src/infrastructure/  github/ (Octokit), tools/ (MCP tool defs), mcp/ (dispatch),
   `ZodError.errors` → `.issues`; `.nonstrict()` is gone (objects strip by
   default). Never add `zod-to-json-schema` — it returns `{type:'object'}` with
   no properties for zod 4, silently.
-- **Pinned pair:** `@ai-sdk/provider` (exact `4.0.35`, a direct dependency for
+- **Pinned pair:** `@ai-sdk/provider` (exact `4.0.40`, a direct dependency for
   types only) and `@ai-sdk/google-vertex` (exact) move together. Exactly one
   copy of `@ai-sdk/provider` may exist (`pnpm why @ai-sdk/provider`). An
   undeclared import compiles under npm and fails under pnpm.

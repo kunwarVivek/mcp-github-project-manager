@@ -31,12 +31,27 @@ import {
 } from "./auth/InboundAuthenticator";
 import type { A2aConfig } from "./routes/a2a";
 import type { AguiConfig } from "./routes/agui-hub";
+import { DASHBOARD_UI_MOUNT as UI_PREFIX } from "./routes/dashboard-ui";
 import { buildRoutes } from "./routes/index";
 import { resolveRoute } from "./routes/router";
 import { SseHub } from "./routes/sse-hub";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./routes/types";
 
 export type { SSEConnection } from "./routes/sse-hub";
+
+/** CSP for the bundled UI: Vite emits external module scripts and CSS, so 'self' suffices. */
+const UI_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join("; ");
 
 export interface HttpServerOptions {
   port: number;
@@ -69,7 +84,17 @@ export interface HttpServerOptions {
   a2a?: A2aConfig;
   /** Feature routes appended after the built-in list in `routes/index.ts`. */
   extraRoutes: HttpRoute[];
+  /**
+   * How long `stop()` waits for open connections to finish after it stops listening and
+   * ends the streams it knows about; connections still open then are destroyed.
+   */
+  shutdownGraceMs: number;
 }
+
+const DEFAULT_SHUTDOWN_GRACE_MS = 2000;
+
+/** Responses of an exempt route that count against the caller's failure budget (415 wrong type, 400 malformed, 401 bad signature). */
+const FAILED_DELIVERY_STATUSES = new Set([400, 401, 415]);
 
 /** True when `origin` names the host the request was sent to (same scheme-less authority). */
 function isSameOrigin(origin: string | undefined, host: string | undefined): boolean {
@@ -130,6 +155,7 @@ export class HttpServer {
       allowUnauthenticatedEvents:
         options?.allowUnauthenticatedEvents ?? EVENTS_ALLOW_UNAUTHENTICATED,
       extraRoutes: options?.extraRoutes ?? [],
+      shutdownGraceMs: options?.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS,
       mcpServerFactory: options?.mcpServerFactory,
       dashboardApi: options?.dashboardApi,
       agui: options?.agui,
@@ -224,6 +250,12 @@ export class HttpServer {
 
     this.stopRateLimitSweep();
     this.rateLimitMap.clear();
+
+    // Stop listening first so nothing new arrives while open work is wound down.
+    const closed = new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    server.closeIdleConnections();
     this.sse.closeAll();
     for (const route of this.routes) {
       try {
@@ -233,13 +265,23 @@ export class HttpServer {
       }
     }
 
-    return new Promise((resolve) => {
-      server.close(() => {
-        this.isRunning = false;
-        this.logger.info("HTTP server stopped");
-        resolve();
-      });
+    // Requests still running (a slow /mcp call, a stream that ignored its stop) get the
+    // grace period, then their sockets are destroyed: shutdown must not hang on a client.
+    let graceTimer: NodeJS.Timeout | undefined;
+    const graceExpired = new Promise<"expired">((resolve) => {
+      graceTimer = setTimeout(() => resolve("expired"), this.options.shutdownGraceMs);
     });
+    // A response that just ended leaves its keep-alive socket idle: close those as they appear.
+    const idleSweep = setInterval(() => server.closeIdleConnections(), 25);
+    if ((await Promise.race([closed.then(() => "closed" as const), graceExpired])) === "expired") {
+      this.logger.warn("HTTP connections still open after the grace period; closing them");
+      server.closeAllConnections();
+      await closed;
+    }
+    clearInterval(idleSweep);
+    clearTimeout(graceTimer);
+    this.isRunning = false;
+    this.logger.info("HTTP server stopped");
   }
 
   getStatus(): { running: boolean; host: string; port: number; connections: number } {
@@ -256,7 +298,7 @@ export class HttpServer {
     const pathname = url.pathname;
     const method = req.method || "GET";
 
-    this.setSecurityHeaders(res);
+    this.setSecurityHeaders(res, pathname);
     this.setCORSHeaders(req, res);
 
     // Handle preflight requests
@@ -267,7 +309,11 @@ export class HttpServer {
     }
 
     const clientIp = this.resolveClientIp(req);
-    if (this.isRateLimited(clientIp)) {
+    const resolution = resolveRoute(this.routes, method, pathname);
+    const exempt = resolution.kind === "match" && resolution.route.rateLimit === "none";
+    // An exempt route authenticates every request itself, so only its failures are counted;
+    // an address over the failure budget is refused before any HMAC work is spent on it.
+    if (exempt ? this.overFailureBudget(clientIp) : this.isRateLimited(clientIp)) {
       this.securityLog.record({
         type: "rate_limit_exceeded",
         source: clientIp,
@@ -277,8 +323,6 @@ export class HttpServer {
       this.sendErrorResponse(res, 429, "Too Many Requests");
       return;
     }
-
-    const resolution = resolveRoute(this.routes, method, pathname);
 
     try {
       // 404/405 on a path that only authenticated routes serve is answered after
@@ -313,12 +357,14 @@ export class HttpServer {
         trace: parseTraceparent(req.headers.traceparent),
         auth: accepted,
         allowedOrigin: this.resolveAllowedOrigin(req),
-        readBody: () => this.readRequestBody(req),
+        readBody: async () => (await this.readRequestBody(req)).toString("utf8"),
+        readRawBody: () => this.readRequestBody(req),
         keepOpen: () => req.socket.setTimeout(0),
         json: (status, data) => this.sendJSONResponse(res, status, data),
         error: (status, message) => this.sendErrorResponse(res, status, message),
       };
       await resolution.route.handle(req, res, ctx);
+      if (exempt && FAILED_DELIVERY_STATUSES.has(res.statusCode)) this.recordFailure(clientIp);
     } catch (error: unknown) {
       const statusCode =
         error instanceof Error &&
@@ -326,6 +372,7 @@ export class HttpServer {
         typeof (error as Record<string, unknown>).statusCode === "number"
           ? ((error as Record<string, unknown>).statusCode as number)
           : 500;
+      if (exempt && statusCode >= 400 && statusCode < 500) this.recordFailure(clientIp);
       if (statusCode === 413) {
         this.securityLog.record({
           type: "payload_too_large",
@@ -339,6 +386,8 @@ export class HttpServer {
       if (res.headersSent) {
         res.end();
       } else {
+        // The rest of an oversized body is unread: answer, then drop the connection.
+        if (statusCode === 413) res.setHeader("Connection", "close");
         this.sendErrorResponse(res, statusCode, message);
       }
     }
@@ -396,20 +445,29 @@ export class HttpServer {
     this.sendErrorResponse(res, rejection.status, message[rejection.status]);
   }
 
-  private async readRequestBody(req: http.IncomingMessage): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
-      let body = "";
+  /** The request body as the exact bytes received; a multibyte character split across chunks stays intact. */
+  private async readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
+    return new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
       let size = 0;
+      const tooLarge = (): void => {
+        req.removeAllListeners("data");
+        req.pause();
+        reject(Object.assign(new Error("Payload Too Large"), { statusCode: 413 }));
+      };
+      if (Number(req.headers["content-length"]) > HttpServer.MAX_BODY_SIZE) {
+        tooLarge();
+        return;
+      }
       req.on("data", (chunk: Buffer) => {
         size += chunk.length;
         if (size > HttpServer.MAX_BODY_SIZE) {
-          req.destroy();
-          reject(Object.assign(new Error("Payload Too Large"), { statusCode: 413 }));
+          tooLarge();
           return;
         }
-        body += chunk.toString();
+        chunks.push(chunk);
       });
-      req.on("end", () => resolve(body));
+      req.on("end", () => resolve(Buffer.concat(chunks)));
       req.on("error", reject);
     });
   }
@@ -454,10 +512,22 @@ export class HttpServer {
     return undefined;
   }
 
-  private setSecurityHeaders(res: http.ServerResponse): void {
+  /**
+   * The one place response hardening headers are set. Every response is nosniff, unframed and
+   * referrer-less. The bundled UI (`/ui`) also gets a CSP and its own caching (static-files);
+   * everything else is API/JSON and defaults to `no-store` (a route may override, e.g. the
+   * public agent card).
+   */
+  private setSecurityHeaders(res: http.ServerResponse, pathname: string): void {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("X-XSS-Protection", "0");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    if (pathname === UI_PREFIX || pathname.startsWith(`${UI_PREFIX}/`)) {
+      res.setHeader("Content-Security-Policy", UI_CONTENT_SECURITY_POLICY);
+    } else {
+      res.setHeader("Cache-Control", "no-store");
+    }
   }
 
   /**
@@ -506,6 +576,24 @@ export class HttpServer {
     }
     entry.count++;
     return entry.count > limit;
+  }
+
+  private static failureKey(ip: string): string {
+    return `failed:${ip}`;
+  }
+
+  private recordFailure(ip: string): void {
+    this.isRateLimited(HttpServer.failureKey(ip));
+  }
+
+  /** True once `ip` has used up its failure budget (HTTP_RATE_LIMIT failures per window). */
+  private overFailureBudget(ip: string): boolean {
+    const entry = this.rateLimitMap.get(HttpServer.failureKey(ip));
+    return (
+      entry !== undefined &&
+      Date.now() - entry.windowStart < HTTP_RATE_WINDOW_MS &&
+      entry.count >= HTTP_RATE_LIMIT
+    );
   }
 
   /** Drop every rate-limit window that has already expired. */

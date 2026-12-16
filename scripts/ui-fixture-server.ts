@@ -27,6 +27,7 @@ import {
   type Insight,
   type InsightRole,
 } from "../src/domain/insights/types";
+import { defaultOpsPolicyDocument } from "../src/domain/policy";
 import { ResourceNotFoundError, ResourceStatus, ResourceType } from "../src/domain/resource-types";
 import type { Milestone, Sprint } from "../src/domain/types";
 import { DashboardApi } from "../src/infrastructure/dashboard/DashboardApi";
@@ -39,6 +40,7 @@ import type {
 } from "../src/infrastructure/http/auth/InboundAuthenticator";
 import { HttpServer } from "../src/infrastructure/http/HttpServer";
 import { pageOfArray } from "../src/services/agent/AgentQueryService";
+import { SetupReadinessService } from "../src/services/ops/SetupReadinessService";
 import { pluralize } from "../ui/src/lib/format";
 
 const PORT = Number(process.env.FIXTURE_PORT ?? 3901);
@@ -770,6 +772,19 @@ function brief(name: DashboardBriefName): unknown {
               body: `## Shipped\n- Budget gate for agent checkout\n- Attention digest API\n\n## In flight\n- Dashboard UI (#219)\n\n## Risks\n- OAuth callback blocks three items (#${BLOCKED_ON})\n\n## Asks\n- Decide: cut scope or move v2.1 to ${dayMonth(inDays(MILESTONE_DUE_DAYS + MILESTONE_SLIP_DAYS))}`,
               targetDate: inDays(MILESTONE_DUE_DAYS + MILESTONE_SLIP_DAYS).slice(0, 10),
             },
+        ...(EMPTY
+          ? {}
+          : {
+              delta: {
+                since: { postedAt: ago(60 * 24 * 6), status: "ON_TRACK" },
+                statusChange: { from: "ON_TRACK", to: "AT_RISK" },
+                shipped: [fixtureRef(214, "Budget gate for agent checkout", "builder-2")],
+                shippedTotal: 4,
+                newRisks: ["milestone Milestone v2.1: projected 4 days late."],
+                resolvedRisks: ["#198 CI is failure: flaky e2e"],
+                slipped: [],
+              },
+            }),
         components: EMPTY
           ? []
           : [
@@ -798,10 +813,336 @@ function brief(name: DashboardBriefName): unknown {
       };
     case "fleet_budget":
       return { ...envelope(), fleet: budgetSummary() };
+    case "exec_summary":
+      return {
+        ...envelope(),
+        verdict: EMPTY ? "unknown" : "off_track",
+        headline: EMPTY
+          ? "No open milestone to judge."
+          : `v2.1 Dashboard release will miss ${dayMonth(inDays(MILESTONE_DUE_DAYS))} by about ${pluralize(MILESTONE_SLIP_DAYS, "day")}`,
+        reasons: EMPTY
+          ? []
+          : [`${MILESTONE_OPEN} items still open`, "Lead 1 will exhaust its budget"],
+        ...(EMPTY
+          ? {}
+          : {
+              milestone: {
+                number: 4,
+                title: "v2.1 Dashboard release",
+                dueOn: inDays(MILESTONE_DUE_DAYS),
+                forecastAt: inDays(MILESTONE_DUE_DAYS + MILESTONE_SLIP_DAYS),
+                slipDays: MILESTONE_SLIP_DAYS,
+              },
+            }),
+        spend: { usedTokens: 44600, totalTokens: 80000, burnPerDay: 5200 },
+        decisions: [],
+      };
+    case "standup":
+      return {
+        ...envelope(),
+        since: ago(60 * 24),
+        shipped: EMPTY ? [] : [fixtureRef(238, "Heartbeat source field", "reviewer-1")],
+        newlyBlocked: EMPTY ? [] : [fixtureRef(219, "Dashboard role routing", "lead-1")],
+        newRisks: [],
+        resolvedRisks: [],
+        inReview: reviews().map((r) => fixtureRef(r.number, r.title, r.submittedBy)),
+        decisionsNeeded: [],
+      };
+    case "capacity":
+      return {
+        ...envelope(),
+        demand: EMPTY ? [] : [{ priority: "P1", readyCount: UNCLAIMED_READY, labels: ["ui"] }],
+        supply: EMPTY
+          ? []
+          : [
+              {
+                role: "reviewer",
+                idleAgents: 1,
+                agentIds: ["reviewer-1"],
+                capabilities: ["review"],
+              },
+            ],
+        gaps: EMPTY ? [] : ['Ready work labelled "ui" has no idle agent with that capability.'],
+        unassignable: [],
+      };
+    case "assignment_plan":
+      return { ...envelope(), proposals: [], rebalance: [] };
+    case "agent_scorecards":
+      return {
+        ...envelope(),
+        agents: registry().map((a) => ({
+          agentId: a.id,
+          name: a.name,
+          role: a.role,
+          health: activityEntry(a).health.state,
+          closed: a.completedToday,
+          mergedPrs: a.completedToday,
+          reworkCount: 0,
+          tokensUsed: a.budgetUsed,
+        })),
+        window: { from: ago(60 * 24 * 14), to: new Date().toISOString(), days: 14 },
+      };
+    case "trends":
+      return {
+        ...envelope(),
+        periodDays: 14,
+        series: EMPTY
+          ? []
+          : Array.from({ length: 7 }, (_, i) => ({
+              day: ago(60 * 24 * (6 - i)).slice(0, 10),
+              open: 20 - i,
+              closed: 10 + i,
+              throughput: 1 + (i % 3),
+            })),
+        deltas: EMPTY ? {} : { open: -6, throughput: 1 },
+      };
+    case "backlog_health":
+      return {
+        ...envelope(),
+        total: EMPTY ? 0 : 31,
+        counts: EMPTY
+          ? { unprioritized: 0, unestimated: 0, stale: 0, orphaned: 0 }
+          : { unprioritized: 9, unestimated: 14, stale: 4, orphaned: 3 },
+        top: { unprioritized: [], unestimated: [], stale: [], orphaned: [] },
+      };
+    case "prd_funnel":
+      return { ...envelope(), prds: [] };
+    case "critical_path":
+      return {
+        ...envelope(),
+        path: [],
+        totalEstimate: 0,
+        unit: "items",
+        cycles: [],
+        unestimated: [],
+      };
+    case "bottlenecks":
+      return { ...envelope(), stages: [] };
+    case "sprint_plan_preview": {
+      const proposed = EMPTY ? [] : ["#241", "#243", "#247"];
+      return {
+        ...envelope(EMPTY ? [] : ["3 items have no estimate and were sized 1."]),
+        sprint: { id: "it-15", title: "Sprint 15" },
+        plan: {
+          unit: "points",
+          velocity: {
+            average: EMPTY ? 0 : 21,
+            last: EMPTY ? undefined : 19,
+            sprintsSampled: EMPTY ? 0 : 3,
+          },
+          capacity: EMPTY ? 0 : 21,
+          carryOver: { refs: EMPTY ? [] : ["#219", "#231"], size: EMPTY ? 0 : 8 },
+          proposed,
+          deferred: EMPTY ? [] : ["#252", "#255"],
+          committed: EMPTY ? 0 : 20,
+          overcommit: { isOvercommitted: !EMPTY, by: EMPTY ? 0 : 6 },
+        },
+        exclusions: EMPTY
+          ? []
+          : [
+              {
+                ref: "#252",
+                reason: "size 8 points exceeds the 1 left after carry-over and higher-ranked work.",
+              },
+              {
+                ref: "#255",
+                reason: "size 5 points exceeds the 1 left after carry-over and higher-ranked work.",
+              },
+            ],
+        notReady: { blocked: EMPTY ? 0 : 4, claimed: EMPTY ? 0 : 2, inReview: EMPTY ? 0 : 1 },
+        unestimated: EMPTY ? [] : ["#243", "#247", "#252"],
+        nextActions: EMPTY
+          ? []
+          : [
+              {
+                tool: "manage_sprints",
+                args: {
+                  action: "add_issues",
+                  projectId: PROJECT,
+                  sprintId: "it-15",
+                  issueIds: ["241", "243", "247"],
+                },
+                effect: "write",
+                reason: 'Commit the 3 items that fit capacity 21 points to "Sprint 15".',
+              },
+            ],
+      };
+    }
+    case "inflight_etas": {
+      const items = EMPTY
+        ? []
+        : registry()
+            .filter((a) => a.task !== undefined)
+            .map((a) => {
+              const spent = (a.task?.claimedMinutesAgo ?? 0) / 60;
+              const p50 = 4;
+              const p85 = 9;
+              const pace =
+                spent <= p50 ? "on_pace" : spent <= p85 ? "past_typical" : "past_slow_tail";
+              const start = Date.now() - spent * 3_600_000;
+              return {
+                task: fixtureRef(a.task?.number ?? 0, a.task?.title ?? "", a.id),
+                pace,
+                startedAt: new Date(start).toISOString(),
+                spentHours: Math.round(spent * 10) / 10,
+                ...(pace === "past_slow_tail"
+                  ? {}
+                  : {
+                      expectedAt: new Date(
+                        start + (pace === "on_pace" ? p50 : p85) * 3_600_000
+                      ).toISOString(),
+                    }),
+                slowTailAt: new Date(start + p85 * 3_600_000).toISOString(),
+              };
+            });
+      return {
+        ...envelope(),
+        ...(EMPTY ? {} : { basis: { sampleSize: 14, windowDays: 30, p50Hours: 4, p85Hours: 9 } }),
+        items,
+        total: items.length,
+        agents: items.map((i) => ({
+          agentId: i.task.owner,
+          items: 1,
+          pastTypical: i.pace === "on_pace" ? 0 : 1,
+          ...(i.expectedAt === undefined
+            ? {}
+            : { firstDoneAt: i.expectedAt, allDoneAt: i.expectedAt }),
+        })),
+      };
+    }
+    case "policy_vs_actual":
+      return {
+        ...envelope(),
+        breached: EMPTY ? 0 : 2,
+        rows: EMPTY
+          ? []
+          : [
+              {
+                key: "wip_limit",
+                label: "Work in progress per owner",
+                unit: "items",
+                limit: 3,
+                actual: 4,
+                breaches: 1,
+                status: "breached",
+                overridden: true,
+                offenders: [{ subject: "builder-2", value: 4 }],
+              },
+              {
+                key: "review_sla",
+                label: "Wait for a review verdict",
+                unit: "hours",
+                limit: 12,
+                actual: 18.5,
+                breaches: 2,
+                status: "breached",
+                overridden: true,
+                offenders: [
+                  {
+                    subject: "#240",
+                    value: 18.5,
+                    ref: fixtureRef(240, "Retry policy for webhooks"),
+                  },
+                ],
+              },
+              {
+                key: "stale_agent",
+                label: "Agent silence while holding a claim",
+                unit: "minutes",
+                limit: 30,
+                actual: 12,
+                breaches: 0,
+                status: "within",
+                overridden: false,
+                offenders: [],
+              },
+              {
+                key: "rejection_loop",
+                label: "Rejections on one item",
+                unit: "rejections",
+                limit: 2,
+                breaches: 0,
+                status: "idle",
+                overridden: false,
+                offenders: [],
+              },
+            ],
+      };
+    case "velocity_chart":
+      return {
+        ...envelope(),
+        unit: "points",
+        sprints: EMPTY
+          ? []
+          : [
+              [34, 29],
+              [36, 36],
+              [32, 25],
+              [38, 31],
+              [30, 12],
+            ].map(([committed, completed], i, all) => ({
+              id: `it${i}`,
+              title: `Sprint ${10 + i}`,
+              startDate: new Date(Date.now() - (all.length - i) * 14 * 86_400_000)
+                .toISOString()
+                .slice(0, 10),
+              endDate: new Date(Date.now() - (all.length - i - 1) * 14 * 86_400_000 - 86_400_000)
+                .toISOString()
+                .slice(0, 10),
+              inProgress: i === all.length - 1,
+              committed,
+              completed,
+            })),
+        ...(EMPTY ? {} : { averageCompleted: 30.25 }),
+      };
+    case "burndown_chart": {
+      if (EMPTY) return { ...envelope(["No sprint is running now."]) };
+      const day = 86_400_000;
+      const start = Date.now() - 6 * day;
+      const remaining = [30, 28, 28, 25, 26, 21, 19];
+      return {
+        ...envelope(),
+        burndown: {
+          unit: "points",
+          sprint: {
+            id: "it4",
+            title: "Sprint 14",
+            startDate: new Date(start).toISOString().slice(0, 10),
+            endDate: new Date(start + 13 * day).toISOString().slice(0, 10),
+          },
+          startScope: 30,
+          days: Array.from({ length: 14 }, (_, i) => ({
+            date: new Date(start + i * day).toISOString().slice(0, 10),
+            ideal: Math.round(30 * (1 - (i + 1) / 14) * 100) / 100,
+            ...(i < remaining.length ? { remaining: remaining[i], scope: i >= 4 ? 34 : 30 } : {}),
+          })),
+          scopeChanges: [{ date: new Date(start + 4 * day).toISOString().slice(0, 10), added: 4 }],
+        },
+      };
+    }
+    case "cycle_time_chart": {
+      const hours = EMPTY ? [] : [3, 5, 6, 8, 9, 11, 12, 14, 15, 18, 22, 26, 31, 44, 70];
+      return {
+        ...envelope(),
+        basis: "claimed",
+        windowDays: 30,
+        count: hours.length,
+        skipped: EMPTY ? 0 : 2,
+        ...(EMPTY ? {} : { p50Hours: 14, p85Hours: 31 }),
+        hours,
+      };
+    }
     default:
       return envelope();
   }
 }
+
+const fixtureRef = (number: number, title: string, owner?: string) => ({
+  number,
+  title,
+  url: `https://github.com/acme/app/issues/${number}`,
+  ...(owner === undefined ? {} : { owner }),
+});
 
 const failing = (what: string): never => {
   throw new Error(`Fixture scenario "error": ${what} is unavailable`);
@@ -908,6 +1249,32 @@ const api = new DashboardApi({
     version: "0.0.0-fixture",
     features: { agui: true, dashboard: true },
   },
+  repoAllowList: () => ["acme/*"],
+  snapshots: () => ({
+    take: async () => {
+      if (FAILING) failing("the project snapshot");
+      const held = registry().flatMap((a) =>
+        a.task ? [{ number: a.task.number, statusEnteredAt: ago(a.task.claimedMinutesAgo) }] : []
+      );
+      const waiting = reviews().map((r) => ({
+        number: r.number,
+        statusEnteredAt: ago(r.waitingMinutes),
+      }));
+      return { items: [...held, ...waiting] } as never;
+    },
+  }),
+  auth: () => ({ authMode: "token", actor: "shared-token" }),
+  actionPolicy: () => ({ readOnly: false, deny: [] }),
+  reclaimEnabled: () => true,
+  opsPolicy: () => ({
+    get: async () => {
+      const document = defaultOpsPolicyDocument(new Date());
+      return {
+        ...document,
+        insights: { ...document.insights, thresholds: { wipLimit: 3, reviewQueueHours: 12 } },
+      };
+    },
+  }),
   briefs: () => {
     const run = async (name: DashboardBriefName) => {
       if (FAILING) failing(`the ${name} brief`);
@@ -920,6 +1287,101 @@ const api = new DashboardApi({
       sprintPlanPreview: () => run("sprint_plan_preview"),
       swarmAttention: () => run("swarm_attention"),
       fleetBudget: () => run("fleet_budget"),
+      execSummary: () => run("exec_summary"),
+      standup: () => run("standup"),
+      capacity: () => run("capacity"),
+      assignmentPlan: () => run("assignment_plan"),
+      agentScorecards: () => run("agent_scorecards"),
+      trends: () => run("trends"),
+      backlogHealth: () => run("backlog_health"),
+      prdFunnel: () => run("prd_funnel"),
+      criticalPath: () => run("critical_path"),
+      bottlenecks: () => run("bottlenecks"),
+      inflightEtas: () => run("inflight_etas"),
+      policyVsActual: () => run("policy_vs_actual"),
+      velocityChart: () => run("velocity_chart"),
+      burndownChart: () => run("burndown_chart"),
+      cycleTimeChart: () => run("cycle_time_chart"),
+      reviewQueue: async () => {
+        if (FAILING) failing("the review queue");
+        const items = reviews().map((r) => ({
+          task: fixtureRef(r.number, r.title, r.submittedBy),
+          submitter: r.submittedBy,
+          submittedAt: ago(r.waitingMinutes),
+          waitMinutes: r.waitingMinutes,
+          slaMinutes: 1440,
+          overSla: r.waitingMinutes > 1440,
+          reworkCount: r.number === 240 ? 2 : 0,
+          pr: {
+            number: r.number + 100,
+            url: `https://github.com/acme/app/pull/${r.number + 100}`,
+            mergeable: r.number !== 240,
+            blockers:
+              r.number === 240 ? [{ code: "ci_failing" as const, reason: "CI is failure." }] : [],
+          },
+        }));
+        return {
+          ...envelope(),
+          slaHours: 24,
+          slaMinutes: 1440,
+          total: items.length,
+          overSla: items.filter((i) => i.overSla).length,
+          items,
+        } as never;
+      },
+      milestoneItems: async (_projectId, number) => {
+        if (FAILING) failing("the milestone items");
+        const found = fixtureMilestones().find((m) => m.number === number);
+        if (!found) throw new ResourceNotFoundError(ResourceType.MILESTONE, String(number));
+        const open = found.progress ? found.progress.total - found.progress.complete : 0;
+        const closed = found.progress?.complete ?? 0;
+        const item = (
+          n: number,
+          title: string,
+          owner: string,
+          ageHours: number,
+          reason?: string
+        ) => ({
+          number: n,
+          title,
+          owner,
+          ageHours,
+          ...(reason === undefined ? {} : { reason }),
+        });
+        return {
+          ...envelope(),
+          milestone: { number: found.number, title: found.title, dueOn: found.dueDate },
+          counts: { open, closed, total: open + closed },
+          groups: {
+            blocked:
+              found.number === 4
+                ? [item(219, "Dashboard role routing", "lead-1", 30, `blocked by #${BLOCKED_ON}`)]
+                : [],
+            unclaimed: [],
+            inReview:
+              found.number === 4
+                ? reviews().map((r) =>
+                    item(r.number, r.title, r.submittedBy, Math.round(r.waitingMinutes / 60))
+                  )
+                : [],
+            idle: [],
+            inProgress:
+              found.number === 4 ? [item(231, "Budget meter component", "builder-2", 4)] : [],
+          },
+          closed: [item(238, "Heartbeat source field", "reviewer-1", 20)],
+          blockedByCause:
+            found.number === 4
+              ? [
+                  {
+                    cause: "dependency" as const,
+                    root: `#${BLOCKED_ON}`,
+                    blocked: [fixtureRef(219, "Dashboard role routing", "lead-1")],
+                  },
+                ]
+              : [],
+          truncated: false,
+        } as never;
+      },
       releaseReadiness: async (_projectId, ref) => {
         if (FAILING) failing("the release_readiness brief");
         const found = fixtureMilestones().find(
@@ -958,6 +1420,13 @@ const api = new DashboardApi({
         snapshot: { takenAt: ago(1), truncated: false, truncationNotes: [] },
       } as never;
     },
+    listAll: async () => {
+      if (FAILING) failing("the insights list");
+      return insights();
+    },
+    ack: async () => failing("insight writes"),
+    snooze: async () => failing("insight writes"),
+    unsnooze: async () => failing("insight writes"),
     listAllPage: async (_projectId, page) => {
       if (FAILING) failing("the insights list");
       return pageOfArray(
@@ -966,7 +1435,57 @@ const api = new DashboardApi({
       );
     },
   }),
+  issues: () => ({
+    getIssue: async (id) => {
+      if (FAILING) failing("the issue");
+      const number = Number(id);
+      const held = registry().find((a) => a.task?.number === number);
+      const title = held?.task?.title ?? reviews().find((r) => r.number === number)?.title;
+      if (title === undefined) return null;
+      return {
+        id: `I_${number}`,
+        number,
+        title,
+        description: "",
+        status: ResourceStatus.ACTIVE,
+        assignees: [],
+        labels: [],
+        createdAt: FIXTURE_ISO,
+        updatedAt: FIXTURE_ISO,
+        url: `https://github.com/acme/app/issues/${number}`,
+      } as never;
+    },
+    listIssueCommentsPage: async (options) =>
+      pageOfArray([], { limit: options.limit, cursor: options.cursor }),
+  }),
+  projects: () => ({
+    listProjectsPage: async (options) => {
+      if (FAILING) failing("the project list");
+      return pageOfArray([{ id: PROJECT, title: "Acme board" } as never], {
+        limit: options.limit,
+        cursor: options.cursor,
+      });
+    },
+  }),
   agents: () => ({
+    listAgentsPage: async ({ limit, cursor }) => {
+      if (FAILING) failing("the agent registry");
+      return pageOfArray(
+        registry().map(
+          (a) =>
+            ({
+              id: a.id,
+              name: a.name,
+              role: a.role,
+              runtime: a.runtime,
+              status: a.status,
+              ...(a.task ? { currentTaskId: String(a.task.number) } : {}),
+            }) as never
+        ),
+        { limit, cursor }
+      );
+    },
+    listWorkProductsPage: async ({ limit, cursor }) => pageOfArray([], { limit, cursor }),
     activityPage: async ({ includeOffline, limit, cursor }) => {
       if (FAILING) failing("the agent registry");
       const rows = registry().map(activityEntry);
@@ -1011,12 +1530,57 @@ const api = new DashboardApi({
       if (FAILING) failing("the milestone list");
       return pageOfArray(fixtureMilestones(), options);
     },
+    getMilestoneMetrics: async (id) => {
+      if (FAILING) failing("the milestone metrics");
+      const found = fixtureMilestones().find((m) => String(m.number) === id);
+      if (!found) throw new ResourceNotFoundError(ResourceType.MILESTONE, id);
+      const total = found.progress?.total ?? 0;
+      const closed = found.progress?.complete ?? 0;
+      const daysRemaining = Math.round(
+        ((Date.parse(found.dueDate ?? "") || Date.now()) - Date.now()) / 86_400_000
+      );
+      return {
+        id: found.id,
+        title: found.title,
+        dueDate: found.dueDate,
+        openIssues: total - closed,
+        closedIssues: closed,
+        totalIssues: total,
+        completionPercentage: found.progress?.percent ?? 0,
+        status: found.status,
+        isOverdue: daysRemaining < 0,
+        isAtRisk: found.number === 4,
+        daysRemaining,
+      };
+    },
   }),
   events: () => eventStore,
   audit: () => ({
     enabled: false,
     queryPage: async () => failing("the audit log"),
+    trackMutation: async () => failing("the audit log"),
   }),
+  auditSummary: () => ({ summarize: async () => failing("the audit log") }),
+  setup: () =>
+    new SetupReadinessService({
+      doctor: {
+        run: async () => ({
+          status: "ok" as const,
+          checkedAt: new Date().toISOString(),
+          checks: {} as never,
+          findings: [],
+        }),
+      },
+      context: () => ({
+        projectId: PROJECT,
+        eventsEnabled: false,
+        dashboardEnabled: true,
+        dashboardUiBuilt: true,
+        mcpHttpEnabled: false,
+        inboundAuth: "token",
+        allowUnauthenticated: false,
+      }),
+    }),
   doctor: () => ({
     run: async () => ({
       status: "ok" as const,

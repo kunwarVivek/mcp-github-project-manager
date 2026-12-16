@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { UnknownIssueTypeError } from "../../../../../domain/errors";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
 import type { OctokitInstance } from "../../../../../infrastructure/github/types";
 
 /**
  * The native issue capabilities — GitHub's own issue edges, issue types and
- * project membership — and the label emulation that stays available as a
- * fallback for deployments that do not know the native fields.
+ * project membership. There is no label emulation: a schema error surfaces.
  */
 
 /** The error GitHub returns when the schema does not know a field. */
@@ -31,16 +31,11 @@ function makeRepository(handler: GraphQLHandler) {
   const calls: GraphQLCall[] = [];
   const octokit = {
     graphql: vi.fn(async (query: string, variables: Record<string, unknown>) => {
+      // The allow-list lookup of node ids is covered by GitHubRepository.nodeAllowList.test.ts.
+      if (query.includes("NodeRepositories")) return { nodes: [] };
       calls.push({ query, variables });
       return handler(query, variables);
     }),
-    rest: {
-      issues: {
-        createLabel: vi.fn(async () => ({
-          data: { id: 1, node_id: "LA_new", name: "blocked-by:#3" },
-        })),
-      },
-    },
   } as unknown as OctokitInstance;
 
   const repository = new GitHubIssueRepository(
@@ -91,7 +86,6 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
           node: {
             id: "I_7",
             number: 7,
-            labels: { nodes: [] },
             blockedBy: {
               nodes: [{ id: "I_3", number: 3, title: "Blocker", state: "OPEN" }],
             },
@@ -111,59 +105,44 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
         blockingIssueNumber: 3,
         title: "Blocker",
         state: "OPEN",
-        source: "native",
       },
     ]);
   });
 
-  it("keeps the label emulation visible next to the native edges", async () => {
+  it("does not read blockers from blocked-by labels", async () => {
     const { repository } = makeRepository((query, variables) => {
       if (query.includes("query ListBlockers")) {
-        return {
-          node: {
-            id: "I_7",
-            number: 7,
-            labels: { nodes: [{ name: "blocked-by:#5" }] },
-            blockedBy: {
-              nodes: [{ id: "I_3", number: 3, title: "Blocker", state: "OPEN" }],
-            },
-          },
-        };
+        return { node: { id: "I_7", number: 7, blockedBy: { nodes: [] } } };
       }
       return issueRead(variables);
     });
 
-    const blockers = await repository.listBlockers("7");
-
-    expect(blockers.map((blocker) => [blocker.blockingIssueNumber, blocker.source])).toEqual([
-      [3, "native"],
-      [5, "label"],
-    ]);
+    await expect(repository.listBlockers("7")).resolves.toEqual([]);
   });
 
-  it("falls back to the label emulation when the native edge is missing", async () => {
+  it("surfaces a GraphQL schema error on blockedBy instead of falling back to labels", async () => {
     const { repository, calls } = makeRepository((query, variables) => {
       if (query.includes("query ListBlockers")) {
         throw missingFieldError("blockedBy", "Issue");
       }
-      if (query.includes("query GetIssueLabels")) {
-        return { node: { id: "I_7", labels: { nodes: [{ name: "blocked-by:#5" }] } } };
+      return issueRead(variables);
+    });
+
+    await expect(repository.listBlockers("7")).rejects.toThrow("doesn't exist on type 'Issue'");
+    expect(calls.some((call) => call.query.includes("UpdateIssueLabels"))).toBe(false);
+    expect(calls.some((call) => call.query.includes("GetIssueLabels"))).toBe(false);
+  });
+
+  it("surfaces a schema error on blocking without scanning every issue", async () => {
+    const { repository, calls } = makeRepository((query, variables) => {
+      if (query.includes("query ListBlocking")) {
+        throw missingFieldError("blocking", "Issue");
       }
       return issueRead(variables);
     });
 
-    const blockers = await repository.listBlockers("7");
-
-    expect(blockers).toEqual([
-      {
-        issueId: "I_7",
-        issueNumber: 7,
-        blockingIssueId: null,
-        blockingIssueNumber: 5,
-        source: "label",
-      },
-    ]);
-    expect(calls.some((call) => call.query.includes("query GetIssueLabels"))).toBe(true);
+    await expect(repository.listBlocking("7")).rejects.toThrow("doesn't exist on type");
+    expect(calls.some((call) => call.query.includes("issues(first"))).toBe(false);
   });
 
   it("reads the issues an issue blocks from the native blocking edges", async () => {
@@ -192,7 +171,6 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
         blockingIssueNumber: 7,
         title: "Downstream",
         state: "OPEN",
-        source: "native",
       },
     ]);
   });
@@ -219,7 +197,6 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
       blockingIssueNumber: 3,
       title: "Blocker",
       state: "OPEN",
-      source: "native",
     });
 
     const mutation = calls.find((call) => call.query.includes("mutation AddBlockedBy"));
@@ -251,35 +228,16 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
     });
   });
 
-  it("falls back to the blocked-by label when the native mutation is missing", async () => {
+  it("surfaces a schema error on addBlockedBy and writes no label", async () => {
     const { repository, calls } = makeRepository((query, variables) => {
       if (query.includes("mutation AddBlockedBy")) {
         throw missingFieldError("addBlockedBy", "Mutation");
       }
-      if (query.includes("query GetIssueLabels")) {
-        return { node: { id: "I_7", labels: { nodes: [] } } };
-      }
-      if (query.includes("query GetRepositoryLabels")) {
-        return { repository: { labels: { nodes: [] } } };
-      }
-      if (query.includes("mutation UpdateIssueLabels")) {
-        return { updateIssue: { issue: { id: "I_7", number: 7 } } };
-      }
       return issueRead(variables);
     });
 
-    const dependency = await repository.addBlocker("7", "3");
-
-    expect(dependency).toEqual({
-      issueId: "I_7",
-      issueNumber: 7,
-      blockingIssueId: "I_3",
-      blockingIssueNumber: 3,
-      source: "label",
-    });
-
-    const update = calls.find((call) => call.query.includes("mutation UpdateIssueLabels"));
-    expect(update?.variables.input).toEqual({ id: "I_7", labelIds: ["LA_new"] });
+    await expect(repository.addBlocker("7", "3")).rejects.toThrow("doesn't exist on type");
+    expect(calls.some((call) => call.query.includes("UpdateIssueLabels"))).toBe(false);
   });
 
   it("surfaces errors that are not about a missing native field", async () => {
@@ -302,7 +260,6 @@ describe("GitHubIssueRepository — native issue types", () => {
           node: {
             id: "I_7",
             number: 7,
-            labels: { nodes: [] },
             issueType: {
               id: "IT_1",
               name: "Bug",
@@ -324,44 +281,29 @@ describe("GitHubIssueRepository — native issue types", () => {
       color: "RED",
       description: "An unexpected problem",
       isEnabled: true,
-      source: "native",
     });
   });
 
-  it("falls back to the type label when the issue has no native type", async () => {
+  it("reports no type for an issue without a native type, ignoring type: labels", async () => {
     const { repository } = makeRepository((query, variables) => {
       if (query.includes("query GetIssueType")) {
-        return {
-          node: {
-            id: "I_7",
-            number: 7,
-            labels: { nodes: [{ name: "type:bug" }] },
-            issueType: null,
-          },
-        };
+        return { node: { id: "I_7", number: 7, issueType: null } };
       }
       return issueRead(variables);
     });
 
-    const issueType = await repository.getIssueType("7");
-
-    expect(issueType).toEqual({ name: "bug", source: "label" });
+    await expect(repository.getIssueType("7")).resolves.toBeNull();
   });
 
-  it("falls back to the type label when the native field is missing", async () => {
+  it("surfaces a schema error on issueType instead of falling back to labels", async () => {
     const { repository } = makeRepository((query, variables) => {
       if (query.includes("query GetIssueType")) {
         throw missingFieldError("issueType", "Issue");
       }
-      if (query.includes("query GetIssueLabels")) {
-        return { node: { id: "I_7", labels: { nodes: [{ name: "type:bug" }] } } };
-      }
       return issueRead(variables);
     });
 
-    const issueType = await repository.getIssueType("7");
-
-    expect(issueType).toEqual({ name: "bug", source: "label" });
+    await expect(repository.getIssueType("7")).rejects.toThrow("doesn't exist on type");
   });
 
   it("writes the native issue type with the native mutation", async () => {
@@ -369,19 +311,10 @@ describe("GitHubIssueRepository — native issue types", () => {
       if (query.includes("query ListIssueTypes")) {
         return {
           repository: {
-            owner: {
-              login: "test-owner",
-              issueTypes: {
-                nodes: [
-                  {
-                    id: "IT_1",
-                    name: "Bug",
-                    color: "RED",
-                    description: null,
-                    isEnabled: true,
-                  },
-                ],
-              },
+            issueTypes: {
+              nodes: [
+                { id: "IT_1", name: "Bug", color: "RED", description: null, isEnabled: true },
+              ],
             },
           },
         };
@@ -414,7 +347,6 @@ describe("GitHubIssueRepository — native issue types", () => {
       color: "RED",
       description: undefined,
       isEnabled: true,
-      source: "native",
     });
 
     const mutation = calls.find((call) => call.query.includes("mutation UpdateIssueIssueType"));
@@ -424,24 +356,15 @@ describe("GitHubIssueRepository — native issue types", () => {
     });
   });
 
-  it("falls back to the type label when the native mutation is missing", async () => {
+  it("surfaces a schema error on the native mutation and writes no label", async () => {
     const { repository, calls } = makeRepository((query, variables) => {
       if (query.includes("query ListIssueTypes")) {
         return {
           repository: {
-            owner: {
-              login: "test-owner",
-              issueTypes: {
-                nodes: [
-                  {
-                    id: "IT_1",
-                    name: "Bug",
-                    color: "RED",
-                    description: null,
-                    isEnabled: true,
-                  },
-                ],
-              },
+            issueTypes: {
+              nodes: [
+                { id: "IT_1", name: "Bug", color: "RED", description: null, isEnabled: true },
+              ],
             },
           },
         };
@@ -449,61 +372,93 @@ describe("GitHubIssueRepository — native issue types", () => {
       if (query.includes("mutation UpdateIssueIssueType")) {
         throw missingFieldError("updateIssueIssueType", "Mutation");
       }
-      if (query.includes("query GetIssueLabels")) {
-        return { node: { id: "I_7", labels: { nodes: [] } } };
-      }
-      if (query.includes("query GetRepositoryLabels")) {
-        return { repository: { labels: { nodes: [] } } };
-      }
-      if (query.includes("mutation UpdateIssueLabels")) {
-        return { updateIssue: { issue: { id: "I_7", number: 7 } } };
+      return issueRead(variables);
+    });
+
+    await expect(repository.setIssueType("7", "Bug")).rejects.toThrow("doesn't exist on type");
+    expect(calls.some((call) => call.query.includes("UpdateIssueLabels"))).toBe(false);
+  });
+
+  it("refuses an unknown type with the available types and writes nothing", async () => {
+    const { repository, calls } = makeRepository((query, variables) => {
+      if (query.includes("query ListIssueTypes")) {
+        return {
+          repository: {
+            issueTypes: {
+              nodes: [
+                { id: "IT_1", name: "Task", color: "YELLOW", description: null, isEnabled: true },
+                { id: "IT_2", name: "Bug", color: "RED", description: null, isEnabled: true },
+                { id: "IT_3", name: "Feature", color: "BLUE", description: null, isEnabled: true },
+              ],
+            },
+          },
+        };
       }
       return issueRead(variables);
     });
 
-    const issueType = await repository.setIssueType("7", "Bug");
+    const failure = await repository.setIssueType("7", "Chore").catch((error: unknown) => error);
 
-    expect(issueType).toEqual({ name: "Bug", source: "label" });
-
-    const update = calls.find((call) => call.query.includes("mutation UpdateIssueLabels"));
-    expect(update?.variables.input).toEqual({ id: "I_7", labelIds: ["LA_new"] });
+    expect(failure).toBeInstanceOf(UnknownIssueTypeError);
+    expect((failure as UnknownIssueTypeError).available).toEqual(["Task", "Bug", "Feature"]);
+    expect((failure as UnknownIssueTypeError).message).toContain(
+      "Available issue types: Task, Bug, Feature"
+    );
+    expect(calls.some((call) => call.query.includes("mutation"))).toBe(false);
   });
 
-  it("reports the label fallback when the type is not in the organization catalogue", async () => {
-    const { repository } = makeRepository((query, variables) => {
+  it("resolves a native type on a user-owned repository from the repository catalogue", async () => {
+    const { repository, calls } = makeRepository((query, variables) => {
       if (query.includes("query ListIssueTypes")) {
+        // repository(owner, name) { issueTypes } on a user-owned repository (verified live).
         return {
           repository: {
-            owner: {
-              login: "test-owner",
-              issueTypes: {
-                nodes: [
-                  { id: "IT_1", name: "Bug", color: "RED", description: null, isEnabled: true },
-                ],
+            issueTypes: {
+              nodes: [
+                {
+                  id: "IT_T",
+                  name: "Task",
+                  color: "YELLOW",
+                  description: "A task",
+                  isEnabled: true,
+                },
+                { id: "IT_B", name: "Bug", color: "RED", description: "A bug", isEnabled: true },
+              ],
+            },
+          },
+        };
+      }
+      if (query.includes("mutation UpdateIssueIssueType")) {
+        return {
+          updateIssueIssueType: {
+            issue: {
+              id: "I_7",
+              number: 7,
+              issueType: {
+                id: "IT_B",
+                name: "Bug",
+                color: "RED",
+                description: "A bug",
+                isEnabled: true,
               },
             },
           },
         };
       }
-      if (query.includes("query GetIssueLabels")) {
-        return { node: { id: "I_7", labels: { nodes: [] } } };
-      }
-      if (query.includes("query GetRepositoryLabels")) {
-        return { repository: { labels: { nodes: [] } } };
-      }
-      if (query.includes("mutation UpdateIssueLabels")) {
-        return { updateIssue: { issue: { id: "I_7", number: 7 } } };
-      }
       return issueRead(variables);
     });
 
-    await expect(repository.setIssueType("7", "Chore")).resolves.toEqual({
-      name: "Chore",
-      source: "label",
-    });
+    const applied = await repository.setIssueType("7", "bug");
+
+    expect(applied?.name).toBe("Bug");
+    const mutation = calls.find((call) => call.query.includes("mutation UpdateIssueIssueType"));
+    expect(mutation?.variables.input).toEqual({ issueId: "I_7", issueTypeId: "IT_B" });
+    const catalogue = calls.find((call) => call.query.includes("query ListIssueTypes"));
+    expect(catalogue?.query).toContain("issueTypes(first: $first)");
+    expect(catalogue?.query).not.toContain("... on Organization");
   });
 
-  it("does not mask a failed catalogue read as a label fallback", async () => {
+  it("does not mask a failed catalogue read", async () => {
     const { repository, calls } = makeRepository((query, variables) => {
       if (query.includes("query ListIssueTypes")) {
         throw new Error("Bad credentials");
@@ -515,18 +470,15 @@ describe("GitHubIssueRepository — native issue types", () => {
     expect(calls.some((call) => call.query.includes("mutation UpdateIssueLabels"))).toBe(false);
   });
 
-  it("lists the organization issue type catalogue", async () => {
+  it("lists the issue type catalogue of the repository owner", async () => {
     const { repository } = makeRepository((query, variables) => {
       if (query.includes("query ListIssueTypes")) {
         return {
           repository: {
-            owner: {
-              login: "test-owner",
-              issueTypes: {
-                nodes: [
-                  { id: "IT_1", name: "Bug", color: "RED", description: null, isEnabled: true },
-                ],
-              },
+            issueTypes: {
+              nodes: [
+                { id: "IT_1", name: "Bug", color: "RED", description: null, isEnabled: true },
+              ],
             },
           },
         };
@@ -543,7 +495,6 @@ describe("GitHubIssueRepository — native issue types", () => {
         color: "RED",
         description: undefined,
         isEnabled: true,
-        source: "native",
       },
     ]);
   });
@@ -669,99 +620,5 @@ describe("GitHubIssueRepository — connection pagination", () => {
     expect(
       calls.filter((call) => call.query.includes("query GetIssueProjectMembership"))
     ).toHaveLength(2);
-  });
-
-  it("finds an existing label on a later repository label page instead of recreating it", async () => {
-    const { repository, calls, octokit } = makeRepository((query, variables) => {
-      if (query.includes("mutation AddBlockedBy")) {
-        throw missingFieldError("addBlockedBy", "Mutation");
-      }
-      if (query.includes("query GetIssueLabels")) {
-        return { node: { id: "I_7", labels: { nodes: [] } } };
-      }
-      if (query.includes("query GetRepositoryLabels")) {
-        return variables.after === "CURSOR_1"
-          ? {
-              repository: {
-                labels: {
-                  nodes: [{ id: "LA_page2", name: "blocked-by:#3" }],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-              },
-            }
-          : {
-              repository: {
-                labels: {
-                  nodes: [{ id: "LA_page1", name: "bug" }],
-                  pageInfo: { hasNextPage: true, endCursor: "CURSOR_1" },
-                },
-              },
-            };
-      }
-      if (query.includes("mutation UpdateIssueLabels")) {
-        return { updateIssue: { issue: { id: "I_7", number: 7 } } };
-      }
-      return issueRead(variables);
-    });
-
-    await repository.addBlocker("7", "3");
-
-    const update = calls.find((call) => call.query.includes("mutation UpdateIssueLabels"));
-    expect(update?.variables.input).toEqual({ id: "I_7", labelIds: ["LA_page2"] });
-    expect(octokit.rest.issues.createLabel).not.toHaveBeenCalled();
-  });
-
-  it("keeps the existing labels of an issue that has more than one page of them", async () => {
-    const { repository, calls } = makeRepository((query, variables) => {
-      if (query.includes("mutation AddBlockedBy")) {
-        throw missingFieldError("addBlockedBy", "Mutation");
-      }
-      if (query.includes("query GetIssueLabels")) {
-        return variables.after === "CURSOR_1"
-          ? {
-              node: {
-                id: "I_7",
-                labels: {
-                  nodes: [{ name: "second-page" }],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-              },
-            }
-          : {
-              node: {
-                id: "I_7",
-                labels: {
-                  nodes: [{ name: "first-page" }],
-                  pageInfo: { hasNextPage: true, endCursor: "CURSOR_1" },
-                },
-              },
-            };
-      }
-      if (query.includes("query GetRepositoryLabels")) {
-        return {
-          repository: {
-            labels: {
-              nodes: [
-                { id: "LA_1", name: "first-page" },
-                { id: "LA_2", name: "second-page" },
-                { id: "LA_3", name: "blocked-by:#3" },
-              ],
-            },
-          },
-        };
-      }
-      if (query.includes("mutation UpdateIssueLabels")) {
-        return { updateIssue: { issue: { id: "I_7", number: 7 } } };
-      }
-      return issueRead(variables);
-    });
-
-    await repository.addBlocker("7", "3");
-
-    const update = calls.find((call) => call.query.includes("mutation UpdateIssueLabels"));
-    expect(update?.variables.input).toEqual({
-      id: "I_7",
-      labelIds: ["LA_1", "LA_2", "LA_3"],
-    });
   });
 });

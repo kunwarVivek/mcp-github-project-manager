@@ -1,10 +1,12 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import type { AITask, EnhancedTaskDependency, TaskDependency } from "../../domain/ai-types";
 import type { Dependency, DependencyContext } from "../../domain/task-context-schemas";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { InputSanitizer } from "../utils/InputSanitizer";
+import { type AICacheStats, BudgetedAI } from "./BudgetedAI";
 
 /**
  * Schema for AI-generated dependency context
@@ -45,10 +47,12 @@ const DependencyContextGenerationSchema = z.object({
 export class DependencyContextGenerator {
   private aiFactory: AIServiceFactory;
   private readonly logger: ILogger;
+  private readonly budgeted: BudgetedAI;
 
-  constructor(aiFactory?: AIServiceFactory, logger?: ILogger) {
+  constructor(aiFactory?: AIServiceFactory, logger?: ILogger, budgeted?: BudgetedAI) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
     this.logger = logger ?? getLogger("DependencyContextGenerator");
+    this.budgeted = budgeted ?? new BudgetedAI(this.logger);
   }
 
   /**
@@ -60,7 +64,8 @@ export class DependencyContextGenerator {
   async generateDependencyContext(
     task: AITask,
     allTasks: AITask[],
-    dependencies?: TaskDependency[] | EnhancedTaskDependency[]
+    dependencies?: TaskDependency[] | EnhancedTaskDependency[],
+    stats?: AICacheStats
   ): Promise<DependencyContext | null> {
     try {
       const model = this.aiFactory.getBestAvailableModel();
@@ -71,16 +76,26 @@ export class DependencyContextGenerator {
 
       const prompt = this.buildDependencyPrompt(task, allTasks, dependencies);
 
-      const result = await generateText({
+      const system = this.getSystemPrompt();
+      const context = await this.budgeted.run<DependencyContext>(
+        { kind: "dependencyContext", system, prompt, maxOutputTokens: 1500, temperature: 0.3 },
         model,
-        instructions: this.getSystemPrompt(),
-        prompt,
-        output: Output.object({ schema: DependencyContextGenerationSchema }),
-        maxOutputTokens: 1500,
-        temperature: 0.3,
-      });
+        stats,
+        async () => {
+          const result = await trackedGenerateText({
+            model,
+            instructions: system,
+            prompt,
+            output: Output.object({ schema: DependencyContextGenerationSchema }),
+            maxOutputTokens: 1500,
+            temperature: 0.3,
+          });
+          return { value: result.output as DependencyContext, usage: result.usage };
+        }
+      );
 
-      return result.output as DependencyContext;
+      // Session budget exhausted: same fallback as an unavailable model.
+      return context ?? this.generateBasicDependencyContext(task, allTasks, dependencies);
     } catch (error) {
       this.logger.error("Error generating dependency context", error);
       // Fallback to basic analysis

@@ -220,7 +220,7 @@ retryable failures (up to 3 attempts) using GitHub's rate-limit headers for the 
 2. **Concurrency**
    - Use `idempotencyKey` on create actions that may be retried
    - Use the registry's compare-and-swap; never read-modify-write from a stale copy
-   - Cache frequently accessed data (`ResourceCache`)
+   - Do not keep local copies of GitHub data: reads go to GitHub, and one request's detectors share a short-lived project snapshot
 
 3. **Error Handling**
    - Map API errors to MCP errors
@@ -280,7 +280,7 @@ Sending the same call again with the same key returns the first result flagged `
 
 ## References
 
-- [Tool Reference](../TOOLS.md) — the <!-- count:tools -->21<!-- /count --> compound tools and their <!-- count:actions -->191<!-- /count --> actions
+- [Tool Reference](../TOOLS.md) — the <!-- count:tools -->21<!-- /count --> compound tools and their <!-- count:actions -->210<!-- /count --> actions
 - [GitHub Projects API Documentation](https://docs.github.com/en/rest/projects)
 - [MCP Specification](https://modelcontextprotocol.io)
 - [Architecture Documentation](../architecture.md)

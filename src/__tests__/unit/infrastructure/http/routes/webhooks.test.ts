@@ -60,7 +60,7 @@ describe("POST /webhooks/github", () => {
     let reply: Reply | undefined;
     const ctx = {
       clientIp: "127.0.0.1",
-      readBody: async () => body,
+      readRawBody: async () => Buffer.from(body, "utf8"),
       json: (status: number, data: Record<string, unknown>) => {
         reply = { status, body: data };
       },

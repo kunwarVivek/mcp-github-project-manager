@@ -33,6 +33,17 @@ export interface PRDGenerationParams {
   complexity?: "low" | "medium" | "high";
   author: string;
   stakeholders?: string[];
+  /** Industry or domain the project belongs to; the PRD is written for it. */
+  industryContext?: string;
+  /** Ground the PRD on market and competitive research from the research model role. */
+  includeResearch?: boolean;
+}
+
+/** Whether requested research was done, and why not when it was not. */
+export interface PRDResearchOutcome {
+  included: boolean;
+  /** Present when research was requested but skipped. */
+  caveat?: string;
 }
 
 /** A drafted PRD: preview by default, persisted as a `prd` issue with `apply: true`. */
@@ -43,6 +54,8 @@ export interface PRDDraftResult {
   mode: "preview" | "applied";
   /** The stored PRD issue; present only after `apply: true` succeeded. */
   stored?: StoredPRD;
+  /** Present only when `includeResearch` was requested. */
+  research?: PRDResearchOutcome;
   changes: ChangeSet;
   meta: AIResponseMeta;
 }
@@ -106,7 +119,22 @@ export class PRDGenerationService {
         });
         existingWork = grounding.text;
       }
-      const prd = await this.buildPRD(params, existingWork);
+      let research: PRDResearchOutcome | undefined;
+      let researchNotes: string | undefined;
+      if (params.includeResearch) {
+        researchNotes = await this.aiProcessor.researchForPRD({
+          projectIdea: params.projectIdea,
+          industryContext: params.industryContext,
+        });
+        research = researchNotes
+          ? { included: true }
+          : {
+              included: false,
+              caveat:
+                "Research was skipped: no research or prd model is configured (AI_RESEARCH_MODEL / AI_PRD_MODEL) or the research call failed; the PRD was drafted without it.",
+            };
+      }
+      const prd = await this.buildPRD(params, existingWork, researchNotes);
       const markdown = prdToMarkdown(prd);
 
       const change: ProposedChange = {
@@ -128,6 +156,7 @@ export class PRDGenerationService {
         markdown,
         mode: changes.mode,
         ...(stored ? { stored } : {}),
+        ...(research ? { research } : {}),
         changes,
       };
     });
@@ -197,7 +226,11 @@ export class PRDGenerationService {
     return safeCall(() => this.buildPRD(params));
   }
 
-  private async buildPRD(params: PRDGenerationParams, existingWork?: string): Promise<PRDDocument> {
+  private async buildPRD(
+    params: PRDGenerationParams,
+    existingWork?: string,
+    researchNotes?: string
+  ): Promise<PRDDocument> {
     // Sanitize inputs
     const projectIdea = InputSanitizer.sanitizePRDContent(params.projectIdea);
     const projectName = InputSanitizer.sanitizeText(params.projectName);
@@ -212,9 +245,19 @@ export class PRDGenerationService {
 
     // Existing work is context for the model, never part of the user's idea text
     // that ends up in the PRD.
-    const ideaForModel = existingWork
-      ? `${projectIdea}\n\nEXISTING WORK IN THE REPOSITORY (do not duplicate it; build on it):\n${existingWork}`
-      : projectIdea;
+    const industry = params.industryContext
+      ? InputSanitizer.sanitizeText(params.industryContext)
+      : undefined;
+    const ideaForModel = [
+      projectIdea,
+      industry && `INDUSTRY CONTEXT (write the PRD for this domain):\n${industry}`,
+      researchNotes &&
+        `MARKET RESEARCH (use it; keep its stated assumptions as assumptions):\n${researchNotes}`,
+      existingWork &&
+        `EXISTING WORK IN THE REPOSITORY (do not duplicate it; build on it):\n${existingWork}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     // Generate PRD using AI
     const generatedPRD = await this.aiProcessor.generatePRDFromIdea({

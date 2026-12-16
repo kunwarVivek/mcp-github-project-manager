@@ -1,293 +1,104 @@
 import { vi } from "vitest";
-import { IssueCreatedEvent } from "../../../../domain/events/DomainEvent";
 import { DomainEventBus } from "../../../../domain/events/DomainEventBus";
+import { PoolWebhookSignalEvent } from "../../../../domain/events/PoolEvents";
+
+const signal = () =>
+  PoolWebhookSignalEvent.create({
+    signal: "pr_merged",
+    repository: "o/r",
+    prNumbers: [7],
+    issueNumbers: [3],
+  });
 
 describe("DomainEventBus", () => {
   let eventBus: DomainEventBus;
 
   beforeEach(() => {
-    // Create a fresh instance for each test
     DomainEventBus.resetInstance();
     eventBus = DomainEventBus.getInstance();
   });
 
-  afterEach(() => {
-    eventBus.clearHistory();
-    eventBus.unsubscribeAll();
-  });
-
-  describe("singleton", () => {
-    it("should return the same instance", () => {
-      const instance1 = DomainEventBus.getInstance();
-      const instance2 = DomainEventBus.getInstance();
-      expect(instance1).toBe(instance2);
-    });
-  });
-
-  describe("subscriptions", () => {
-    it("should subscribe to events by name", () => {
-      const handler = vi.fn();
-      eventBus.subscribeByName("IssueCreated", handler);
-
-      expect(eventBus.getSubscriptionCount("IssueCreated")).toBe(1);
-    });
-
-    it("should return unsubscribe function", () => {
-      const handler = vi.fn();
-      const unsubscribe = eventBus.subscribeByName("IssueCreated", handler);
-
-      expect(eventBus.getSubscriptionCount("IssueCreated")).toBe(1);
-
-      unsubscribe();
-
-      expect(eventBus.getSubscriptionCount("IssueCreated")).toBe(0);
-    });
-
-    it("should subscribe to all events", () => {
-      const handler = vi.fn();
-      eventBus.subscribeToAll(handler);
-
-      expect(eventBus.getSubscriptionCount("*")).toBe(1);
-    });
-
-    it("should unsubscribe all from a specific type", () => {
-      eventBus.subscribeByName("IssueCreated", vi.fn());
-      eventBus.subscribeByName("IssueCreated", vi.fn());
-
-      expect(eventBus.getSubscriptionCount("IssueCreated")).toBe(2);
-
-      eventBus.unsubscribeAll("IssueCreated");
-
-      expect(eventBus.getSubscriptionCount("IssueCreated")).toBe(0);
-    });
-
-    it("should unsubscribe all from all types", () => {
-      eventBus.subscribeByName("IssueCreated", vi.fn());
-      eventBus.subscribeByName("SprintCreated", vi.fn());
-
-      expect(eventBus.hasSubscriptions()).toBe(true);
-
-      eventBus.unsubscribeAll();
-
-      expect(eventBus.hasSubscriptions()).toBe(false);
-    });
+  it("returns the same instance", () => {
+    expect(DomainEventBus.getInstance()).toBe(eventBus);
   });
 
   describe("publishing", () => {
-    it("should publish events to subscribers", () => {
+    it("delivers an event to wildcard subscribers", () => {
       const handler = vi.fn();
-      eventBus.subscribeByName("IssueCreated", handler);
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test Issue",
-        description: "Description",
-      });
-
+      eventBus.subscribeToAll(handler);
+      const event = signal();
       eventBus.publish(event);
-
       expect(handler).toHaveBeenCalledTimes(1);
       expect(handler).toHaveBeenCalledWith(event);
     });
 
-    it("should publish to wildcard subscribers", () => {
+    it("stops delivering after unsubscribe", () => {
       const handler = vi.fn();
-      eventBus.subscribeToAll(handler);
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test Issue",
-        description: "Description",
-      });
-
-      eventBus.publish(event);
-
-      expect(handler).toHaveBeenCalledTimes(1);
-    });
-
-    it("should not publish to other event types", () => {
-      const handler = vi.fn();
-      eventBus.subscribeByName("SprintCreated", handler);
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test Issue",
-        description: "Description",
-      });
-
-      eventBus.publish(event);
-
+      const off = eventBus.subscribeToAll(handler);
+      off();
+      eventBus.publish(signal());
       expect(handler).not.toHaveBeenCalled();
     });
 
-    it("should execute handlers in priority order", () => {
+    it("runs handlers in priority order", () => {
       const callOrder: number[] = [];
-
-      eventBus.subscribeByName("IssueCreated", () => callOrder.push(2), { priority: 2 });
-      eventBus.subscribeByName("IssueCreated", () => callOrder.push(1), { priority: 1 });
-      eventBus.subscribeByName("IssueCreated", () => callOrder.push(3), { priority: 3 });
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test",
-        description: "Test",
-      });
-
-      eventBus.publish(event);
-
+      eventBus.subscribeToAll(() => callOrder.push(2), { priority: 2 });
+      eventBus.subscribeToAll(() => callOrder.push(1), { priority: 1 });
+      eventBus.subscribeToAll(() => callOrder.push(3), { priority: 3 });
+      eventBus.publish(signal());
       expect(callOrder).toEqual([1, 2, 3]);
     });
 
-    it("should catch errors when catchErrors is true", () => {
-      const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    it("isolates a failing handler from the others", () => {
+      const reporter = vi.fn();
+      eventBus.setErrorReporter(reporter);
+      const survivor = vi.fn();
+      eventBus.subscribeToAll(
+        () => {
+          throw new Error("Handler error");
+        },
+        { priority: 1 }
+      );
+      eventBus.subscribeToAll(survivor, { priority: 2 });
+      expect(() => eventBus.publish(signal())).not.toThrow();
+      expect(survivor).toHaveBeenCalledTimes(1);
+      expect(reporter).toHaveBeenCalledTimes(1);
+    });
 
-      eventBus.subscribeByName(
-        "IssueCreated",
+    it("stays silent for a failing handler with catchErrors", () => {
+      const reporter = vi.fn();
+      eventBus.setErrorReporter(reporter);
+      eventBus.subscribeToAll(
         () => {
           throw new Error("Handler error");
         },
         { catchErrors: true }
       );
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test",
-        description: "Test",
-      });
-
-      // Should not throw
-      expect(() => eventBus.publish(event)).not.toThrow();
-
-      consoleSpy.mockRestore();
+      expect(() => eventBus.publish(signal())).not.toThrow();
+      expect(reporter).not.toHaveBeenCalled();
     });
   });
 
-  describe("async publishing", () => {
-    it("should await async handlers", async () => {
-      const handler = vi.fn().mockResolvedValue(undefined);
-      eventBus.subscribeByNameAsync("IssueCreated", handler);
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test",
-        description: "Test",
-      });
-
-      await eventBus.publishAsync(event);
-
-      expect(handler).toHaveBeenCalledTimes(1);
+  describe("by-name async subscriptions", () => {
+    it("delivers only events of the named type", async () => {
+      const hit = vi.fn().mockResolvedValue(undefined);
+      const miss = vi.fn().mockResolvedValue(undefined);
+      eventBus.subscribeByNameAsync("PoolWebhookSignal", hit);
+      eventBus.subscribeByNameAsync("AgentRegistered", miss);
+      await eventBus.publishAsync(signal());
+      expect(hit).toHaveBeenCalledTimes(1);
+      expect(miss).not.toHaveBeenCalled();
     });
 
-    it("should catch errors in async handlers when catchErrors is true", async () => {
-      const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-
+    it("does not throw for an async handler failure when catchErrors is set", async () => {
       eventBus.subscribeByNameAsync(
-        "IssueCreated",
+        "PoolWebhookSignal",
         async () => {
           throw new Error("Async error");
         },
         { catchErrors: true }
       );
-
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test",
-        description: "Test",
-      });
-
-      // Should not throw when catchErrors is true
-      await expect(eventBus.publishAsync(event)).resolves.not.toThrow();
-
-      consoleSpy.mockRestore();
-    });
-  });
-
-  describe("history", () => {
-    it("should record events in history", () => {
-      const event = IssueCreatedEvent.create({
-        issueId: "issue-1",
-        title: "Test",
-        description: "Test",
-      });
-
-      eventBus.publish(event);
-
-      const history = eventBus.getHistory();
-      expect(history).toHaveLength(1);
-      expect(history[0]).toBe(event);
-    });
-
-    it("should limit history", () => {
-      // Publish 5 events
-      for (let i = 0; i < 5; i++) {
-        eventBus.publish(
-          IssueCreatedEvent.create({
-            issueId: `issue-${i}`,
-            title: `Test ${i}`,
-            description: "Test",
-          })
-        );
-      }
-
-      const history = eventBus.getHistory(3);
-      expect(history).toHaveLength(3);
-    });
-
-    it("should filter history by aggregate ID", () => {
-      eventBus.publish(
-        IssueCreatedEvent.create({
-          issueId: "issue-1",
-          title: "Test 1",
-          description: "Test",
-        })
-      );
-      eventBus.publish(
-        IssueCreatedEvent.create({
-          issueId: "issue-2",
-          title: "Test 2",
-          description: "Test",
-        })
-      );
-      eventBus.publish(
-        IssueCreatedEvent.create({
-          issueId: "issue-1",
-          title: "Test 3",
-          description: "Test",
-        })
-      );
-
-      const history = eventBus.getHistoryForAggregate("issue-1");
-      expect(history).toHaveLength(2);
-    });
-
-    it("should clear history", () => {
-      eventBus.publish(
-        IssueCreatedEvent.create({
-          issueId: "issue-1",
-          title: "Test",
-          description: "Test",
-        })
-      );
-
-      expect(eventBus.getHistory()).toHaveLength(1);
-
-      eventBus.clearHistory();
-
-      expect(eventBus.getHistory()).toHaveLength(0);
-    });
-
-    it("should allow disabling history", () => {
-      eventBus.setHistoryEnabled(false);
-
-      eventBus.publish(
-        IssueCreatedEvent.create({
-          issueId: "issue-1",
-          title: "Test",
-          description: "Test",
-        })
-      );
-
-      expect(eventBus.getHistory()).toHaveLength(0);
+      await expect(eventBus.publishAsync(signal())).resolves.toBeUndefined();
     });
   });
 });

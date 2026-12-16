@@ -6,13 +6,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![MseeP.ai Security Assessment Badge](https://mseep.net/pr/kunwarvivek-mcp-github-project-manager-badge.png)](https://mseep.ai/app/kunwarvivek-mcp-github-project-manager)
 
-**The task substrate for AI coding agents.** An [MCP](https://modelcontextprotocol.io) server that turns GitHub Projects v2 into an agentic project-management layer: agents register, self-assign work, heartbeat, submit work products for review, and spend against token budgets — through **<!-- count:tools -->21<!-- /count --> compound tools exposing <!-- count:actions -->195<!-- /count --> actions**, backed entirely by GitHub-native storage. No database, no Redis, no external infra.
+**The task substrate for AI coding agents.** An [MCP](https://modelcontextprotocol.io) server that turns GitHub Projects v2 into an agentic project-management layer: agents register, self-assign work, heartbeat, submit work products for review, and spend against token budgets — through **<!-- count:tools -->21<!-- /count --> compound tools exposing <!-- count:actions -->210<!-- /count --> actions**, backed entirely by GitHub-native storage. No database, no Redis, no external infra.
 
 You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any MCP client). This is the backbone that tells them what to work on and keeps them from colliding.
 
 | Surface | Detail |
 |---|---|
-| Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->195<!-- /count --> actions, `action`-routed |
+| Tools | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->210<!-- /count --> actions, `action`-routed |
 | Resources | 6 read-only GitHub-backed views plus `github://attention/{role}` |
 | Prompts | 12: 6 AI templates and 6 role rituals (`pm_standup`, `worker_loop`, …) |
 | Transport | MCP v2 over stdio; optional HTTP listener: remote MCP (`/mcp`), A2A, AG-UI, dashboard, webhooks, SSE |
@@ -38,7 +38,7 @@ Full list: [CHANGELOG](CHANGELOG.md#600---2026-12-08).
 - **Agents need a work queue, not a chat window.** `agent_work` / `agent_manage` give agents atomic task checkout, heartbeats, and a review loop instead of "go figure it out."
 - **Budgets must be enforced somewhere the agent cannot skip.** Each agent has a token budget with warning thresholds and a hard stop; the server debits itself, and `record_usage` covers the agent's own runtime spend.
 - **AI plans are worthless if they never become issues.** `ai_generate` runs idea → PRD → tasks → materialized GitHub issues, grouped into milestones and sprints.
-- **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->195<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
+- **Tool lists are a context tax.** <!-- count:tools -->21<!-- /count --> tools instead of <!-- count:actions -->210<!-- /count --> keeps the schema small; `discover_tools` expands any domain or action on demand.
 - **State should live where the work already is.** The agent registry is a file on a dedicated branch (compare-and-swap writes), task claims are arbitrated on the same branch (the project board shows them), work products are issue comments — no new infrastructure to operate.
 
 ## Quick start
@@ -105,7 +105,7 @@ Works with any stdio MCP client — Claude Desktop, Claude Code, Codex, Cursor, 
 
 ## The tool surface
 
-Every tool takes an `action` string that routes to the underlying operation, so clients see <!-- count:tools -->21<!-- /count --> schemas instead of <!-- count:actions -->195<!-- /count -->.
+Every tool takes an `action` string that routes to the underlying operation, so clients see <!-- count:tools -->21<!-- /count --> schemas instead of <!-- count:actions -->210<!-- /count -->.
 
 | Tool | Group | Actions | Covers |
 |---|---|---|---|
@@ -207,7 +207,7 @@ Where the state lives — no external database:
 | `MCP_READ_ONLY`, `MCP_DENY_ACTIONS`, `GITHUB_REPO_ALLOWLIST` | no | Refuse writes or named actions; allow extra repositories |
 | `REMOTE_ORCHESTRATOR_PRINCIPALS`, `PROJECT_ID`, `INSIGHT_PUSH_INTERVAL_MS` | no | Remote principals that may act as any agent; the default project (used when `projectId` is omitted); the insight push |
 | `HTTP_HOST`, `EVENTS_AUTH_TOKEN`, `HTTP_TRUSTED_PROXIES` | no | HTTP hardening: binds `127.0.0.1` by default; `/events/*` needs the bearer token (or OAuth 2.1 settings below); `X-Forwarded-For` trusted only from listed proxies |
-| `SYNC_ENABLED`, `CACHE_DIRECTORY`, `MAX_CACHE_ENTRIES` | no | Bidirectional sync and cache tuning |
+| `CACHE_DIRECTORY` | no | Event store directory (`<dir>/events`, default `.mcp-cache`) |
 | `RATE_LIMIT_FLOOR` | no | Remaining GraphQL points below which requests back off proactively (default 100) |
 | `AUDIT_LOG_ENABLED`, `AUDIT_LOG_PATH` | no | Append-only, redacted JSONL record of every state-changing tool call (`.mcp-audit/mutations.jsonl`). On by default; `AUDIT_LOG_ENABLED=false` turns it off |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` | no | Opt-in OpenTelemetry tracing (`tool.<name>` spans) |
@@ -244,7 +244,7 @@ Every script is package-manager agnostic — `npm run X` and `pnpm run X` are id
 | Dev (watch) | `npm run dev` |
 | Coverage | `npm run test:coverage` |
 | E2E, mocked GitHub/AI | `npm run test:e2e:tools` |
-| E2E, live API (uses rate limit) | `E2E_REAL_API=true npm run test:e2e:tools:real` |
+| Live-API regression (seed, uses rate limit) | `GITHUB_TOKEN=$(gh auth token) npm run seed:smoke` |
 | AI suites | `npm run test:ai` |
 | Inspect the server | `npm run inspect` |
 
@@ -258,7 +258,7 @@ Four layers, dependencies pointing inward:
 
 1. **Domain** (`src/domain/`) — types, Zod schemas, errors, and rich entities (`entities/`) that carry their own invariants and state-transition logic. Orchestration and I/O live in services.
 2. **Services** (`src/services/`) — business logic; `ProjectManagementService` orchestrates per-feature services, `src/services/ai/` holds the AI SDK providers.
-3. **Infrastructure** (`src/infrastructure/`) — `github/` (Octokit GraphQL/REST), `tools/` (tool definitions, registry, validators, `compound/`), plus cache, persistence, resilience, events, secrets, logger, MCP resources and prompts.
+3. **Infrastructure** (`src/infrastructure/`) — `github/` (Octokit GraphQL/REST), `tools/` (tool definitions, registry, validators, `compound/`), plus resilience, events, secrets, logger, MCP resources and prompts.
 4. **MCP** (`src/index.ts`) — boots `McpServer` (MCP v2) over stdio; every tool is registered with `registerTool` and shares one `dispatchTool` carrying the shutdown gate, in-flight tracking, and result formatting.
 
 `src/container.ts` wires the components `index.ts` owns with tsyringe DI; `src/env.ts` and `src/cli.ts` resolve configuration (CLI flags beat env vars). Tool executors self-construct through one shared factory (`createGitHubFactory()`), a documented exception to container resolution. Authentication is resolved once by `resolveGitHubAuth()` (GitHub App outranks the PAT) and all GitHub traffic goes through one `GitHubRequestExecutor` with retry and proactive rate-limit budgeting. AI providers plug in behind `AIServiceFactory`: it returns a model per role, wraps it in usage-reporting middleware, and the shared dispatcher debits the calling agent's budget once per tool call (a hard-stop budget gates AI tools with `BudgetExhausted`).
@@ -291,7 +291,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/contributing/index.md](d
 | Guide | What it covers |
 |---|---|
 | [Migrating to 6.0](docs/MIGRATION-6.0.md) | Breaking changes from 5.x with before/after examples |
-| [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->195<!-- /count --> actions, per-action parameters |
+| [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->210<!-- /count --> actions, per-action parameters |
 | [Configuration](docs/CONFIGURATION.md) | Every environment variable and per-role AI setup |
 | [Deployment](docs/deployment.md) | Install paths, Docker, MCP client configuration |
 | [Architecture](docs/architecture.md) | Layers, patterns, data flow, agent orchestration |

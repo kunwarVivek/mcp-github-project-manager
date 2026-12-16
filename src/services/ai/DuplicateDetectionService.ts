@@ -10,8 +10,7 @@
  * Falls back to keyword-based detection when embedding API unavailable.
  */
 
-import { cosineSimilarity, type EmbeddingModel, embed, embedMany } from "ai";
-import { EmbeddingCache } from "../../cache/EmbeddingCache";
+import { cosineSimilarity, type EmbeddingModel } from "ai";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
 import type {
   DuplicateCandidate,
@@ -23,12 +22,8 @@ import { type ILogger, Logger } from "../../infrastructure/logger";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
-import {
-  type AIResponseMeta,
-  currentRecorder,
-  markDegraded,
-  withAIMeta,
-} from "./context/response-meta";
+import { type AIResponseMeta, markDegraded, withAIMeta } from "./context/response-meta";
+import { embedText, embedTextsCached } from "./EmbeddingSupport";
 
 // ============================================================================
 // Constants
@@ -151,7 +146,6 @@ export type GroundedDuplicateDetectionResult = DuplicateDetectionResult & { meta
  * Jaccard similarity when embeddings are unavailable.
  */
 export class DuplicateDetectionService {
-  private embeddingCache: EmbeddingCache;
   private thresholds: DuplicateDetectionThresholds;
   private readonly logger: ILogger;
   private readonly aiFactory: AIServiceFactory;
@@ -167,7 +161,6 @@ export class DuplicateDetectionService {
     logger?: ILogger,
     aiFactory?: AIServiceFactory
   ) {
-    this.embeddingCache = new EmbeddingCache();
     this.thresholds = { ...DEFAULT_THRESHOLDS, ...thresholds };
     this.logger = logger ?? Logger.getInstance();
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
@@ -177,7 +170,6 @@ export class DuplicateDetectionService {
   private requireEmbeddingModel(): EmbeddingModel {
     const model = this.aiFactory.getEmbeddingModel();
     if (!model) throw new Error("No embedding API key configured");
-    currentRecorder()?.recordModel(model);
     return model;
   }
 
@@ -296,11 +288,7 @@ export class DuplicateDetectionService {
    * Get embedding for a single text using OpenAI.
    */
   private async getEmbedding(text: string): Promise<number[]> {
-    const { embedding } = await embed({
-      model: this.requireEmbeddingModel(),
-      value: text,
-    });
-    return embedding;
+    return embedText(this.requireEmbeddingModel(), text);
   }
 
   /**
@@ -312,42 +300,11 @@ export class DuplicateDetectionService {
    * @returns Map of issue ID to embedding vector
    */
   private async getOrComputeEmbeddings(issues: IssueInput[]): Promise<Map<string, number[]>> {
-    const result = new Map<string, number[]>();
-    const uncachedIssues: IssueInput[] = [];
-    const uncachedTexts: string[] = [];
-
-    // Check cache for each issue
-    for (const issue of issues) {
-      const contentHash = EmbeddingCache.computeContentHash(issue.title, issue.body);
-      const cached = this.embeddingCache.get(issue.id, contentHash);
-
-      if (cached) {
-        result.set(issue.id, cached);
-      } else {
-        uncachedIssues.push(issue);
-        uncachedTexts.push(`${issue.title}\n\n${issue.body || ""}`);
-      }
-    }
-
-    // Batch compute embeddings for uncached issues
-    if (uncachedTexts.length > 0) {
-      const { embeddings } = await embedMany({
-        model: this.requireEmbeddingModel(),
-        values: uncachedTexts,
-      });
-
-      // Store in cache and result map
-      for (let i = 0; i < uncachedIssues.length; i++) {
-        const issue = uncachedIssues[i];
-        const embedding = embeddings[i];
-        const contentHash = EmbeddingCache.computeContentHash(issue.title, issue.body);
-
-        this.embeddingCache.set(issue.id, contentHash, embedding);
-        result.set(issue.id, embedding);
-      }
-    }
-
-    return result;
+    const vectors = await embedTextsCached(
+      this.requireEmbeddingModel(),
+      issues.map((issue) => `${issue.title}\n\n${issue.body || ""}`)
+    );
+    return new Map(issues.map((issue, i) => [issue.id, vectors[i]]));
   }
 
   /**
@@ -547,13 +504,6 @@ export class DuplicateDetectionService {
         needsReview: false,
       },
     };
-  }
-
-  /**
-   * Get the embedding cache for external access (e.g., warming).
-   */
-  getCache(): EmbeddingCache {
-    return this.embeddingCache;
   }
 
   /**

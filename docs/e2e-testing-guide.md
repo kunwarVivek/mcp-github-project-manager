@@ -8,7 +8,7 @@ The test runner is **Vitest 5** — there is no Jest config in this project. See
 ## Overview
 
 The E2E test suite provides comprehensive testing for:
-- **The public compound tool surface** — all <!-- count:tools -->21<!-- /count --> tools / <!-- count:actions -->191<!-- /count --> actions (see [TOOLS.md](TOOLS.md))
+- **The public compound tool surface** — all <!-- count:tools -->21<!-- /count --> tools / <!-- count:actions -->210<!-- /count --> actions (see [TOOLS.md](TOOLS.md))
 - **Complex Workflow Integration** — Multi-tool workflows and real-world scenarios
 - **Platform Validation** — Full platform capability testing
 - **Real API Testing** - Optional testing with actual GitHub and AI APIs
@@ -27,7 +27,7 @@ npm run test:e2e:coverage  # the coverage matrix + the gate
 It drives the same registry and the same compound executors the server uses,
 with the GitHub API stubbed at the HTTP boundary, and asserts per action that
 it is routed and that it fails gracefully rather than crashing. The catalog
-is derived from the registry at runtime - <!-- count:tools -->21<!-- /count --> tools, <!-- count:actions -->191<!-- /count --> actions - so the
+is derived from the registry at runtime - <!-- count:tools -->21<!-- /count --> tools, <!-- count:actions -->210<!-- /count --> actions - so the
 numbers the README publishes are checked, not assumed.
 
 ## Test Structure
@@ -35,7 +35,6 @@ numbers the README publishes are checked, not assumed.
 ```
 src/__tests__/e2e/tools/
 ├── github-project-tools.e2e.ts      # GitHub project management tools
-├── ai-task-tools.e2e.ts             # AI-powered task management tools
 ├── tool-integration-workflows.e2e.ts # Complex multi-tool workflows
 ├── platform-validation.e2e.ts       # Full platform capability validation
 ├── agent-orchestration.e2e.ts       # Agent orchestration lifecycle
@@ -76,26 +75,6 @@ parameter, so a "create project" call is `manage_project` with
 
 **Label tools** (`manage_labels`):
 - `create`, `list`
-
-### 2. AI Task Management Tools (`ai-task-tools.e2e.ts`)
-
-Tests the AI compound tools.
-
-**PRD Generation** (`ai_generate`):
-- `generate_prd` - Generate Product Requirements Documents from ideas
-- `enhance_prd` - Enhance existing PRDs with additional details
-- `parse_prd` - Parse PRDs and generate tasks
-
-**Task Management** (`ai_generate`):
-- `get_next_task` - Get task recommendations for teams
-- `analyze_complexity` - Analyze and score task complexity
-- `expand_task` - Break down tasks into subtasks
-
-**Feature Management** (`ai_generate`):
-- `add_feature` - Add new features to existing projects
-
-**Requirements Traceability** (`ai_generate`):
-- `create_traceability_matrix` - Create comprehensive traceability matrices
 
 ### 3. Tool Integration Workflows (`tool-integration-workflows.e2e.ts`)
 
@@ -167,52 +146,20 @@ npm run test:e2e:tools
 
 # Run specific test categories
 npm run test:e2e:tools:github     # GitHub tools only
-npm run test:e2e:tools:ai         # AI tools only
 npm run test:e2e:tools:workflows  # Integration workflows only
 npm run test:e2e:tools:agent      # Agent orchestration only
 npm run test:e2e:tools:platform   # Platform validation only
 ```
 
 ### Real API Tests
-```bash
-# Run all E2E tool tests with real APIs
-npm run test:e2e:tools:real
 
-# Run specific categories with real APIs
-npm run test:e2e:tools:real:github
-npm run test:e2e:tools:real:ai
-npm run test:e2e:tools:real:workflows
-npm run test:e2e:tools:real:agent
-npm run test:e2e:tools:real:platform
+The vitest suites here never call the live GitHub API. The real-API regression is
+the seed (`scripts/seed/`): `GITHUB_TOKEN=$(gh auth token) pnpm run seed:smoke`
+(or `seed` for the full tier), `docker compose --profile platform` for the whole
+platform over Streamable HTTP, and `.github/workflows/seed-nightly.yml` nightly.
+See [TESTING.md](TESTING.md).
 
-# Run complete test suite (unit + integration + E2E)
-npm run test:all:real
-```
-
-Real-API runs consume your GitHub rate limit — use a dedicated test repository.
-
-### Live agent-orchestration tiers
-
-One full live agent-orchestration run costs about **~4,500 points (reported, not re-measured here)** of the 5,000
-GraphQL points/hour a token gets, so the suite is tiered by `E2E_TIER`
-(read in `agent-orchestration.e2e.ts`; unset means `full`):
-
-| Tier | Command | GraphQL cost (measured) | Covers |
-| --- | --- | --- | --- |
-| smoke | `pnpm run test:e2e:smoke` | **242 points** (measured: `rateLimit.used` 0 → 242 on a fresh hour, 80 s, 14 tests passed) | the product spine: tool surface/schema, `setup_fields`, register worker + reviewer, checkout, heartbeat, `submit_for_review`, reviewer checkout from the review queue, approve, issue closed + claim cleared, deregister |
-| full | `pnpm run test:e2e:full` | ~4,500 points (reported, not re-measured here) | smoke plus budgets, reclaim, rejection, PM flows, concurrency, convergence, blockers, views |
-
-Both need `GITHUB_TOKEN`, `GITHUB_OWNER` and `GITHUB_REPO` (a scratch repo).
-`pnpm run e2e -- --real-api --tier smoke` runs the same through the runner
-(`--tier` selects the agents suite when no `--suite` is given).
-
-Run **smoke** on every change to the agent tools, services or registry, and
-as often as you like. Run **full** before a release or after changing a
-lifecycle the smoke tier does not touch, at most about once per hour per
-token. Check the budget first:
-`gh api graphql -f query='{rateLimit{remaining used cost}}'`. The smoke tests
-are self-sufficient: every full-only test is skipped in smoke and no smoke
-test reads state a full-only test produces.
+The agent-orchestration suite (`agent-orchestration.e2e.ts`) runs against fakes: `npm run test:e2e:tools:agent`.
 
 ## Environment Setup
 
@@ -240,14 +187,10 @@ AI_FALLBACK_MODEL=your-fallback-model
 AI_PRD_MODEL=your-prd-model
 ```
 
-**For Real API Testing:**
-```bash
-E2E_REAL_API=true  # Enable real API calls
-```
 
 ### GitHub Token Permissions
 
-For real API testing, your GitHub token needs these permissions:
+For the seed (real API), your GitHub token needs these permissions:
 - `repo` (full repository access)
 - `project` (full project access)
 - `workflow` (workflow access)
@@ -260,7 +203,7 @@ For real API testing, your GitHub token needs these permissions:
 - ✅ **The <!-- count:tools -->21<!-- /count --> compound tools** - complete CRUD and workflow coverage
 - ✅ **Schema Validation** - Argument validation for all tools
 - ✅ **Error Handling** - Graceful error handling and recovery
-- ✅ **Real API Integration** - Optional real API testing
+- ✅ **Real API Integration** - Covered by the seed, not by these suites
 
 ### Advanced Testing Capabilities
 - ✅ **Tool Registration Validation** - Verify all tools are properly registered
@@ -398,4 +341,4 @@ When adding new tools or modifying existing ones:
 2. **Update Workflows:** Include new tools in integration workflows
 3. **Validate Schemas:** Ensure tool schemas are properly tested
 4. **Document Changes:** Update this guide with new testing procedures
-5. **Test Both Modes:** Verify tests work in both mock and real API modes
+5. **Real API:** add live-API coverage to the seed, not to these suites

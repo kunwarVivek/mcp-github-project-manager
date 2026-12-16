@@ -22,7 +22,7 @@ vi.mock("../../../../container", () => ({
 let keySeed = 0;
 const freshKey = () => `test-key-${process.pid}-${++keySeed}`;
 
-const createdIssue = { id: "I_1", number: 1, title: "T" };
+const createdIssue = { id: "I_1", number: 1, title: "T", labels: [] };
 
 describe("compound executors", () => {
   beforeEach(() => {

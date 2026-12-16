@@ -4,6 +4,18 @@ import { type RateLimitKind, RateLimitManager } from "./RateLimitManager";
 import type { GitHubError, OctokitInstance } from "./types";
 
 const MAX_ATTEMPTS = 3;
+/** A network failure gets one quick retry (it may be a blip), never the full backoff. */
+const UNREACHABLE_RETRY_DELAY_MS = 500;
+/** After a failed retry, calls fail at once for this long instead of each retrying again. */
+const UNREACHABLE_FAST_FAIL_MS = 30_000;
+
+/** How `run` may replay a failed operation. */
+export interface RunOptions {
+  /** Replaying the operation after an ambiguous failure (5xx, reset) is harmless. */
+  idempotent: boolean;
+  /** Rate-limit points the call costs; default 1. */
+  cost?: number;
+}
 
 /** The `rateLimit { remaining resetAt }` selection GraphQL queries may include. */
 const GraphQLResultRateLimit = z.object({
@@ -20,6 +32,7 @@ export class GitHubRequestExecutor {
   private static readonly byOctokit = new WeakMap<object, GitHubRequestExecutor>();
 
   private readonly errorHandler = new GitHubErrorHandler();
+  private unreachableUntil = 0;
 
   constructor(readonly rateLimiter: RateLimitManager = new RateLimitManager()) {}
 
@@ -39,27 +52,54 @@ export class GitHubRequestExecutor {
     return executor;
   }
 
-  /** Run `operation` against the `kind` budget, retrying retryable failures. */
+  /**
+   * Run `operation` against the `kind` budget, retrying retryable failures.
+   * `idempotent` is the caller's promise that replaying the operation is harmless
+   * (reads, PUT-style sets). A write that is not idempotent is retried only when
+   * it provably never reached GitHub, so a 5xx or reset after a server-side commit
+   * cannot create the same issue, comment or release twice.
+   */
   async run<T>(
     kind: RateLimitKind,
     operation: () => Promise<T>,
     context: string,
-    cost = 1
+    { idempotent, cost = 1 }: RunOptions
   ): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       // Outside the try: a budget exhaustion is final, never retried.
       await this.rateLimiter.acquire(kind, cost);
       try {
-        return await operation();
+        const result = await operation();
+        this.unreachableUntil = 0;
+        return result;
       } catch (error) {
-        const isLastAttempt = attempt >= MAX_ATTEMPTS - 1;
-        if (!this.errorHandler.isRetryableError(error) || isLastAttempt) {
-          throw this.errorHandler.handleError(
-            error,
-            isLastAttempt ? `${context} (max retries exceeded)` : context
-          );
+        // GitHub was never reached: total time spent must stay far below a client's
+        // request timeout, so retry once, and not at all while it is known down.
+        const unreachable = this.errorHandler.unreachableCodeOf(error) !== undefined;
+        const knownDown = unreachable && Date.now() < this.unreachableUntil;
+        const isLastAttempt = unreachable ? attempt >= 1 || knownDown : attempt >= MAX_ATTEMPTS - 1;
+        if (unreachable && isLastAttempt) {
+          this.unreachableUntil = Date.now() + UNREACHABLE_FAST_FAIL_MS;
         }
         const headers = (error as GitHubError).response?.headers ?? {};
+        // A rate-limit window longer than a retry is worth sleeping is reported, not retried.
+        const rateLimitedTooLong =
+          this.errorHandler.isRateLimited(error) &&
+          this.errorHandler.uncappedRetryDelay(headers) > this.errorHandler.maxRetryDelayMs;
+        if (
+          !this.errorHandler.isRetryableError(error, idempotent) ||
+          isLastAttempt ||
+          rateLimitedTooLong
+        ) {
+          throw this.errorHandler.handleError(
+            error,
+            isLastAttempt && attempt > 0 ? `${context} (max retries exceeded)` : context
+          );
+        }
+        if (unreachable) {
+          await new Promise((resolve) => setTimeout(resolve, UNREACHABLE_RETRY_DELAY_MS));
+          continue;
+        }
         await new Promise((resolve) =>
           setTimeout(resolve, this.errorHandler.calculateRetryDelay(headers))
         );
@@ -67,7 +107,10 @@ export class GitHubRequestExecutor {
     }
   }
 
-  /** Run a GraphQL query through `run`, folding any `rateLimit` field into the budget. */
+  /**
+   * Run a GraphQL document through `run`, folding any `rateLimit` field into the
+   * budget. A `mutation` document is never replayed after an ambiguous failure.
+   */
   graphql<T>(
     octokit: OctokitInstance,
     query: string,
@@ -82,7 +125,8 @@ export class GitHubRequestExecutor {
         if (rateLimit.success) this.rateLimiter.recordGraphQLRateLimit(rateLimit.data.rateLimit);
         return result;
       },
-      context
+      context,
+      { idempotent: !/^\s*(?:#[^\n]*\n\s*)*mutation\b/.test(query) }
     );
   }
 }

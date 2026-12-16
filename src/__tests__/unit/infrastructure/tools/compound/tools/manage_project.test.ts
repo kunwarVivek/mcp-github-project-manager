@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
 import { ResourceStatus, ResourceType } from "../../../../../../domain/resource-types";
 import type { CustomField, Project, ProjectItem } from "../../../../../../domain/types";
+import { clearBoardFieldMaps } from "../../../../../../infrastructure/agent/BoardGateway";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeManageProject } from "../../../../../../infrastructure/tools/compound/tools/manage_project/executor";
 import { manageProjectTool } from "../../../../../../infrastructure/tools/compound/tools/manage_project/schema";
@@ -95,9 +96,17 @@ describe("manage_project", () => {
   const linkingRepo = { listItemsPage: vi.fn(), linkRepository: vi.fn() };
   const templateRepo = { listOrganizationTemplates: vi.fn() };
   const fieldValueRepo = { setValue: vi.fn() };
+  const graphql = vi.fn();
 
   beforeEach(() => {
     vi.resetAllMocks();
+    clearBoardFieldMaps();
+    // The board's field list (read for the `Status Entered At` stamp) and every field write.
+    graphql.mockImplementation(async (query: string) =>
+      query.includes("updateProjectV2ItemFieldValue")
+        ? {}
+        : { node: { fields: { nodes: [{ id: "PVTF_entered", name: "Status Entered At" }] } } }
+    );
     projectRepo.findPage.mockImplementation(async (o: { limit: number; after?: string }) =>
       connection(projects, o.limit, o.after)
     );
@@ -138,6 +147,7 @@ describe("manage_project", () => {
       createProjectLinkingRepository: () => linkingRepo,
       createProjectTemplateRepository: () => templateRepo,
       createFieldValueRepository: () => fieldValueRepo,
+      graphql,
       getConfig: () => ({ owner: "acme", repo: "app" }),
     });
     pms.projects = new ProjectStatusService(factory);
@@ -373,6 +383,12 @@ describe("manage_project", () => {
       })) as { ok: boolean; nextActions: Array<{ args: unknown; effect: string }> };
 
       expect(outcome.ok).toBe(true);
+      // Moving a status by hand is a transition: it is stamped.
+      const stamped = graphql.mock.calls.some(
+        ([query, vars]) =>
+          String(query).includes("updateProjectV2ItemFieldValue") && vars.f0 === "PVTF_entered"
+      );
+      expect(stamped).toBe(true);
       expect(outcome.nextActions[0].effect).toBe("read");
       expect(manageProjectTool.schema.safeParse(outcome.nextActions[0].args).success).toBe(true);
     });

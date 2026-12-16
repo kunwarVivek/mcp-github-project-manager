@@ -140,7 +140,7 @@ export class GitHubWebhookHandler {
    * explicitly enabled for trusted local/dev use. This prevents forged,
    * unsigned webhooks from injecting resource events in production.
    */
-  async validateSignature(payload: string, signature: string): Promise<boolean> {
+  async validateSignature(payload: Buffer | string, signature: string): Promise<boolean> {
     if (!this.webhookSecret) {
       if (this.allowUnsigned) {
         this.logger.warn(
@@ -165,10 +165,11 @@ export class GitHubWebhookHandler {
       // GitHub sends signature as "sha256=<hash>"
       const expectedSignature = signature.startsWith("sha256=") ? signature : `sha256=${signature}`;
 
-      const computedSignature = `sha256=${crypto
-        .createHmac("sha256", this.webhookSecret)
-        .update(payload, "utf8")
-        .digest("hex")}`;
+      // GitHub signs the raw request bytes; hash a Buffer as-is, never a decoded string.
+      const hmac = crypto.createHmac("sha256", this.webhookSecret);
+      if (typeof payload === "string") hmac.update(payload, "utf8");
+      else hmac.update(payload);
+      const computedSignature = `sha256=${hmac.digest("hex")}`;
 
       // Use timingSafeEqual to prevent timing attacks
       const expectedBuffer = Buffer.from(expectedSignature, "utf8");

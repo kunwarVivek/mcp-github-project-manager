@@ -1,6 +1,11 @@
 import type { z } from "zod";
 import type { ActionEffect } from "../../domain/contract";
-import { GitHubApiError } from "../../domain/errors";
+import {
+  GitHubApiError,
+  ResourceNotFoundError,
+  UnauthorizedError,
+  ValidationError,
+} from "../../domain/errors";
 import {
   createErrorResponse,
   MCPErrorCode,
@@ -8,6 +13,7 @@ import {
   type MCPErrorResponse,
 } from "../../domain/mcp-types";
 import { getGhCliUser } from "../../env";
+import { ToolFailure } from "../../services/utils/ErrorMapper";
 import { type GhCredentialContext, ghScopeErrorHint } from "../github/auth/gh/ghErrorHint";
 import { resolveGitHubAuth } from "../github/auth/resolveGitHubAuth";
 import { getCorrelationId } from "../observability/CorrelationContext";
@@ -124,6 +130,31 @@ interface StatusError {
   };
 }
 
+/** What a caller can do about each stable error code; added to the error's `data.hint`. */
+const ERROR_HINTS: Partial<Record<MCPErrorCode, string>> = {
+  [MCPErrorCode.RESOURCE_NOT_FOUND]:
+    "Check the id (it may be misspelled, already deleted, or in another repository/project) and list the resource to find a valid one.",
+  [MCPErrorCode.GITHUB_NOT_FOUND]:
+    "Check the id (it may be misspelled, already deleted, or in another repository/project) and list the resource to find a valid one.",
+  [MCPErrorCode.ALREADY_EXISTS]:
+    "It already exists: list the resources and reuse the existing one, or pick a different name.",
+  [MCPErrorCode.GITHUB_UNREACHABLE]:
+    "GitHub was not reached (network or DNS failure). Transient: retry shortly once connectivity to api.github.com is back.",
+  [MCPErrorCode.GITHUB_SERVER_ERROR]: "GitHub-side failure. Transient: retry shortly.",
+  [MCPErrorCode.GITHUB_RATE_LIMITED]: "Wait for the rate limit to reset, then retry.",
+  [MCPErrorCode.GITHUB_VALIDATION_ERROR]:
+    "GitHub rejected the input: fix the fields named in the message and retry.",
+  [MCPErrorCode.VALIDATION_ERROR]: "Fix the arguments named in the message and retry.",
+};
+
+type ValidationEntry = NonNullable<
+  NonNullable<NonNullable<StatusError["response"]>["data"]>["errors"]
+>[number];
+
+function isValidationEntry(value: unknown): value is ValidationEntry {
+  return typeof value === "object" && value !== null;
+}
+
 function hasStatus(error: unknown): error is StatusError {
   return (
     typeof error === "object" &&
@@ -179,11 +210,13 @@ export const ToolValidator = {
     toolName: string,
     credential: () => GhCredentialContext = currentCredential
   ): MappedToolError {
-    const mapped = ToolValidator.classifyError(error, toolName);
+    const classified = ToolValidator.classifyError(error, toolName);
+    const hint = classified.data.hint ?? ERROR_HINTS[classified.code];
+    const mapped = hint ? { ...classified, data: { ...classified.data, hint } } : classified;
     // A missing OAuth scope on a GitHub CLI credential is fixable with one gh
     // command; no other credential source gets the hint.
-    const hint = ghScopeErrorHint(error, credential);
-    return hint ? { ...mapped, message: `${mapped.message} ${hint}` } : mapped;
+    const scopeHint = ghScopeErrorHint(error, credential);
+    return scopeHint ? { ...mapped, message: `${mapped.message} ${scopeHint}` } : mapped;
   },
 
   classifyError(error: unknown, toolName: string): MappedToolError {
@@ -192,6 +225,21 @@ export const ToolValidator = {
     if (error instanceof ToolArgumentError) {
       data.validation = error.issues;
       return { code: MCPErrorCode.VALIDATION_ERROR, message: error.message, data };
+    }
+
+    // Service calls wrap the real failure (see `mapErrorToMCPError`); classify that.
+    if (error instanceof ToolFailure && error.cause !== undefined) {
+      return ToolValidator.classifyError(error.cause, toolName);
+    }
+
+    if (error instanceof ResourceNotFoundError) {
+      return { code: MCPErrorCode.RESOURCE_NOT_FOUND, message: error.message, data };
+    }
+    if (error instanceof ValidationError) {
+      return { code: MCPErrorCode.VALIDATION_ERROR, message: error.message, data };
+    }
+    if (error instanceof UnauthorizedError) {
+      return { code: MCPErrorCode.UNAUTHORIZED, message: error.message, data };
     }
 
     if (hasStatus(error)) {
@@ -241,7 +289,11 @@ export const ToolValidator = {
       }
 
       if (status === 422) {
-        const errors = error.response?.data?.errors;
+        // A raw Octokit error carries GitHub's `errors`; a GitHubApiError keeps them in `details`.
+        const detailed = error.details?.validationErrors;
+        const errors =
+          error.response?.data?.errors ??
+          (Array.isArray(detailed) ? detailed.filter(isValidationEntry) : undefined);
         if (errors) {
           data.validation = errors.map((e) => ({
             path: e.field || e.resource || "unknown",
@@ -271,6 +323,13 @@ export const ToolValidator = {
             data,
           };
         case 422:
+          if (data.validation?.some((v) => v.code === "already_exists")) {
+            return {
+              code: MCPErrorCode.ALREADY_EXISTS,
+              message: `Already exists: ${message}`,
+              data,
+            };
+          }
           return {
             code: MCPErrorCode.GITHUB_VALIDATION_ERROR,
             message: `GitHub rejected the request as invalid: ${message}`,

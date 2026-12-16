@@ -1,10 +1,11 @@
-import { makeListResult, okOutcome } from "../../../../../domain/contract";
+import { failedOutcome, makeListResult, okOutcome } from "../../../../../domain/contract";
 import {
   type CloudEvent,
   type CloudEventData,
   toCloudEvent,
 } from "../../../../events/EventEnvelope";
 import type { EventPage } from "../../../../events/EventStore";
+import { SubscriptionLimitError } from "../../../../events/EventSubscriptionManager";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { getEventStore, getSubscriptionManager } from "../../shared/runtime";
@@ -31,12 +32,23 @@ function listOf(page: EventPage) {
 export async function executeManageEvents(args: ManageEventsArgs): Promise<unknown> {
   switch (args.action) {
     case "subscribe": {
-      const subscriptionId = getSubscriptionManager().subscribe({
-        clientId: args.clientId,
-        filters: args.filters,
-        transport: args.transport,
-        expiresAt: args.expiresAt,
-      });
+      let subscriptionId: string;
+      try {
+        subscriptionId = getSubscriptionManager().subscribe({
+          clientId: args.clientId,
+          filters: args.filters,
+          transport: args.transport,
+          expiresAt: args.expiresAt,
+        });
+      } catch (error) {
+        if (!(error instanceof SubscriptionLimitError)) throw error;
+        return failedOutcome(error.code, {
+          state: {
+            message: error.message,
+            hint: "Subscriptions are per clientId: reuse the clientId's existing subscription or wait for it to expire",
+          },
+        });
+      }
       return okOutcome(
         { subscriptionId, clientId: args.clientId, transport: args.transport },
         {

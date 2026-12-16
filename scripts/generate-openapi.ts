@@ -10,15 +10,20 @@
  * flat-properties + per-action `oneOf` shape.
  *
  * Usage: pnpm run docs:api
- * Needs no server configuration: it imports only the schema-producing module.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import {
-  compoundToolDefinitions,
-  toMcpTool,
-} from "../src/infrastructure/tools/compound/compound-tool-definitions.js";
+
+// Schemas do not depend on the target repo, but importing the tool definitions
+// validates the server config: give it placeholders when none are set. The
+// import is dynamic because a static one would be evaluated before these lines.
+process.env.GITHUB_OWNER ??= "openapi";
+process.env.GITHUB_REPO ??= "openapi";
+process.env.GITHUB_TOKEN ??= "openapi";
+const { compoundToolDefinitions, toMcpTool } = await import(
+  "../src/infrastructure/tools/compound/compound-tool-definitions"
+);
 
 const OUTPUT_PATH = "./docs/api-reference/openapi.json";
 

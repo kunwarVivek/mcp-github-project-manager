@@ -3,10 +3,8 @@ import { type TaskComplexity, TaskPriority, TaskStatus } from "../../../domain/a
 import type { MCPResponse } from "../../../domain/mcp-types.js";
 import { TaskGenerationService } from "../../../services/TaskGenerationService.js";
 import { logger, redactSecretPatterns } from "../../logger/index.js";
-import { ANNOTATION_PATTERNS } from "../annotations/tool-annotations.js";
-import { TaskComplexityOutputSchema } from "../schemas/ai-schemas.js";
 import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolDefinition, type ToolSchema, ToolValidator } from "../ToolValidator.js";
+import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
 
 // Schema for analyze_task_complexity tool
 const analyzeTaskComplexitySchema = z.object({
@@ -437,39 +435,4 @@ function formatComplexityAnalysis(
   return sections.join("\n");
 }
 
-// Tool definition
-export const analyzeTaskComplexityTool: ToolDefinition<
-  AnalyzeTaskComplexityArgs,
-  z.infer<typeof TaskComplexityOutputSchema>
-> = {
-  name: "analyze_task_complexity",
-  title: "Analyze Task Complexity",
-  description:
-    "Perform detailed AI-powered analysis of task complexity, effort estimation, risk assessment, and provide actionable recommendations",
-  schema: analyzeTaskComplexitySchema as unknown as ToolSchema<AnalyzeTaskComplexityArgs>,
-  outputSchema: TaskComplexityOutputSchema,
-  annotations: {
-    ...ANNOTATION_PATTERNS.aiOperation,
-    readOnlyHint: true, // Analysis doesn't modify data
-  },
-  examples: [
-    {
-      name: "Analyze complex feature task",
-      description: "Analyze the complexity of implementing a new feature",
-      args: {
-        taskTitle: "Implement real-time chat system",
-        taskDescription:
-          "Build a WebSocket-based real-time chat system with message history, file sharing, user presence indicators, and message encryption",
-        currentEstimate: 20,
-        teamExperience: "mixed",
-        projectContext: "Adding to existing React/Node.js application",
-        includeBreakdown: true,
-        includeRisks: true,
-        includeRecommendations: true,
-      },
-    },
-  ],
-};
-
-// Export the execution function
 export { executeAnalyzeTaskComplexity };

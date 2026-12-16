@@ -110,6 +110,31 @@ describe("static file serving (dashboard helper)", () => {
     expect(res.headers["cache-control"]).toContain("immutable");
   });
 
+  it("hardens the UI shell and its assets with a CSP, nosniff, no-referrer and no framing", async () => {
+    for (const res of [
+      await request(base, "/ui/", { accept: "text/html" }),
+      await request(base, "/ui/assets/app-3fa9c1d2.js"),
+    ]) {
+      expect(res.status).toBe(200);
+      const csp = String(res.headers["content-security-policy"]);
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain("object-src 'none'");
+      expect(res.headers["x-content-type-options"]).toBe("nosniff");
+      expect(res.headers["referrer-policy"]).toBe("no-referrer");
+      expect(res.headers["x-frame-options"]).toBe("DENY");
+    }
+  });
+
+  it("marks non-UI responses nosniff, no-referrer and no-store, without a CSP", async () => {
+    const res = await request(base, "/api/v1/anything", { accept: "application/json" });
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["referrer-policy"]).toBe("no-referrer");
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.headers["content-security-policy"]).toBeUndefined();
+  });
+
   it("answers 304 when the ETag still matches, and always revalidates index.html", async () => {
     const first = await request(base, "/ui/", { accept: "text/html" });
     expect(first.status).toBe(200);

@@ -1,6 +1,7 @@
 import type { AgentTaskContext } from "../../domain/agent-orchestration-types";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { safeCall } from "../utils/safeCall";
 
@@ -231,7 +232,7 @@ export class AgentContextService {
       const model = this.aiFactory.getBestAvailableModel();
       if (!model) return undefined;
 
-      const { generateText, Output } = await import("ai");
+      const { Output } = await import("ai");
       const { z } = await import("zod");
 
       const schema = z.object({
@@ -248,7 +249,7 @@ export class AgentContextService {
         confidence: z.number().min(0).max(1).describe("Confidence in these suggestions (0-1)"),
       });
 
-      const { output: object } = await generateText({
+      const { output: object } = await trackedGenerateText({
         model,
         output: Output.object({ schema }),
         instructions:

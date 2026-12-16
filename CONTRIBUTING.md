@@ -289,7 +289,7 @@ src/
     resource/      — Resource manager + optimistic locking
     secrets/       — Layered secret resolution
     tools/         — MCP tool definitions
-      compound/    — The 20 public compound tool schemas + executors
+      compound/    — The <!-- count:tools -->21<!-- /count --> public compound tool schemas + executors
       schemas/     — Domain-specific granular schemas
     validation/    — Validation rule engine
   container.ts     — DI configuration (tsyringe)
@@ -304,9 +304,9 @@ docs/              — Documentation
 ### Architecture Notes
 
 - **Dependency Injection**: Uses `tsyringe` for IoC. `container.ts` registers the repository factory, services, and infrastructure.
-- **Compound Tool API**: 20 compound tools (169 actions) are what MCP clients see. Each compound tool has a schema definition and a `CompoundExecutor` that routes `action` values to internal granular executors. See [docs/TOOLS.md](docs/TOOLS.md).
+- **Compound Tool API**: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) are what MCP clients see. Each compound tool has a schema definition and a `CompoundExecutor` that routes `action` values to internal granular executors. See [docs/TOOLS.md](docs/TOOLS.md).
 - **MCP v2**: the server runs on `@modelcontextprotocol/server` v2. Arguments are validated against the declared `inputSchema` before the handler runs, and a tool that runs and fails returns `{ content, isError: true }` — JSON-RPC errors are reserved for protocol faults. See [ADR-003](docs/adr/003-mcp-sdk-v2-migration.md).
-- **Test Structure**: Tests live in `src/__tests__/` (unit, integration, E2E) and in a legacy root `tests/` tree. `npm test` runs everything; `npm run test:e2e:tools` runs the tool-level E2E suites.
+- **Test Structure**: Tests live in `src/__tests__/` (unit, integration, E2E; see [ADR-012](docs/adr/012-test-tree-consolidation.md)). `npm test` runs everything; `npm run test:e2e:tools` runs the tool-level E2E suites.
 
 ## Testing
 

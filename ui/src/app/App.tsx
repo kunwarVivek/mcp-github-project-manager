@@ -3,11 +3,22 @@ import type { DashboardMeta } from "../../../src/domain/dashboard/api";
 import { Button, Skeleton } from "../atoms";
 import { createApiClient } from "../lib/api";
 import { createTokenStore } from "../lib/auth";
-import { correctedHash, ROLE_VIEWS, roleFromHash, visibleRoles } from "../lib/roles";
-import { TokenPrompt } from "../organisms";
-import { RolePage } from "../pages/RolePage";
+import { getMeta } from "../lib/endpoints";
+import {
+  addressFor,
+  projectFromHash,
+  projectOptions,
+  scopeApi,
+  selectedProject,
+  withProject,
+} from "../lib/project";
+import { isUiRole, visibleViews } from "../lib/roles";
+import { hrefFor, isViewRoute, resolveRoute, routeTitle } from "../lib/routes";
+import { ProjectSwitcher, TokenPrompt } from "../organisms";
+import { Page } from "../pages/Page";
 import { AppShell } from "../templates/AppShell";
-import { ApiContext, DashboardContext } from "./context";
+import { ApiContext, DashboardContext, useApiContext } from "./context";
+import { useProjects } from "./data";
 import { useLive } from "./useLive";
 import { useResource } from "./useResource";
 
@@ -71,9 +82,7 @@ function Connected({
   onUnauthorized(): void;
   authEpoch: number;
 }) {
-  const meta = useResource<DashboardMeta>("meta", (api, signal) =>
-    api.get<DashboardMeta>("/api/v1/meta", signal)
-  );
+  const meta = useResource<DashboardMeta>("meta", (api, signal) => getMeta(api, signal));
   if (meta.data === undefined) {
     return (
       <main className="gate" id="main">
@@ -112,54 +121,93 @@ function Dashboard({
   onUnauthorized(): void;
   authEpoch: number;
 }) {
-  const roles = useMemo(() => visibleRoles(meta.roles), [meta.roles]);
+  const views = useMemo(() => visibleViews(meta.roles), [meta.roles]);
   const hash = useHash();
-  const role = roleFromHash(hash, roles);
-  // An unknown hash shows the first role; make the address bar say so (no history entry, no reload).
+  const { api } = useApiContext();
+  // The project is part of the URL; a plain role link keeps the one picked earlier in the session.
+  const [sticky, setSticky] = useState<string | undefined>(() =>
+    projectFromHash(window.location.hash)
+  );
+  const urlProject = projectFromHash(hash);
   useEffect(() => {
-    const corrected = correctedHash(hash, roles);
+    if (urlProject !== undefined) setSticky(urlProject);
+  }, [urlProject]);
+  const projectId = selectedProject(hash, sticky, meta.projectId);
+  const scopedApi = useMemo(() => scopeApi(api, projectId), [api, projectId]);
+  const route = resolveRoute(hash, views);
+  // An unknown hash shows the first view and the address bar always names the project (no history
+  // entry, no reload).
+  useEffect(() => {
+    const corrected = addressFor(hash, views, projectId);
     if (corrected !== undefined) window.history.replaceState(null, "", corrected);
-  }, [hash, roles]);
+  }, [hash, views, projectId]);
+  const chooseProject = useCallback(
+    (next: string) => {
+      const explicit = next === meta.projectId ? undefined : next;
+      setSticky(explicit);
+      window.location.hash = withProject(window.location.hash, explicit);
+    },
+    [meta.projectId]
+  );
+  // The live stream is per role; the platform and detail routes keep the first offered role's.
+  const firstRole = views.find(isUiRole);
+  const role = route !== undefined && isUiRole(route.kind) ? route.kind : firstRole;
   const live = useLive({
     role,
-    projectId: meta.projectId,
+    projectId: projectId ?? meta.projectId,
     enabled: meta.features.agui !== false,
     authEpoch,
     getToken,
     onUnauthorized,
   });
 
-  // Move focus to the page when the role changes (not on first load), and name the tab.
+  // Move focus to the page when the route changes (not on first load), and name the tab.
   const mainRef = useRef<HTMLElement>(null);
-  const previous = useRef(role);
+  const href = route === undefined ? undefined : hrefFor(route);
+  const previous = useRef(href);
   useEffect(() => {
-    document.title =
-      role === undefined ? "Control room" : `${ROLE_VIEWS[role].label} | Control room`;
-    if (previous.current !== role) mainRef.current?.focus();
-    previous.current = role;
-  }, [role]);
+    document.title = route === undefined ? "Control room" : `${routeTitle(route)} | Control room`;
+    if (previous.current !== href) mainRef.current?.focus();
+    previous.current = href;
+  }, [route, href]);
+
+  const projects = useProjects();
+  const options = useMemo(
+    () => projectOptions(projects.data?.items, meta.projectId, projectId),
+    [projects.data, meta.projectId, projectId]
+  );
 
   return (
-    <DashboardContext.Provider value={{ meta, live }}>
-      <AppShell
-        project={`${meta.owner}/${meta.repo}`}
-        version={meta.version}
-        roles={roles}
-        current={role}
-        live={live.status}
-        mainRef={mainRef}
-      >
-        {role === undefined ? (
-          <div className="region region--empty">
-            <p className="region__title">No role views are available</p>
-            <p className="region__text">
-              The server did not list any role this dashboard has a view for.
-            </p>
-          </div>
-        ) : (
-          <RolePage key={role} role={role} />
-        )}
-      </AppShell>
-    </DashboardContext.Provider>
+    <ApiContext.Provider value={{ api: scopedApi, authEpoch, projectId }}>
+      <DashboardContext.Provider value={{ meta, live }}>
+        <AppShell
+          project={`${meta.owner}/${meta.repo}`}
+          version={meta.version}
+          views={views}
+          current={route !== undefined && isViewRoute(route) ? route.kind : undefined}
+          live={live.status}
+          switcher={
+            <ProjectSwitcher
+              options={options}
+              value={projectId}
+              onChange={chooseProject}
+              failed={projects.error !== undefined}
+            />
+          }
+          mainRef={mainRef}
+        >
+          {route === undefined ? (
+            <div className="region region--empty">
+              <p className="region__title">No role views are available</p>
+              <p className="region__text">
+                The server did not list any role this dashboard has a view for.
+              </p>
+            </div>
+          ) : (
+            <Page key={href} route={route} />
+          )}
+        </AppShell>
+      </DashboardContext.Provider>
+    </ApiContext.Provider>
   );
 }

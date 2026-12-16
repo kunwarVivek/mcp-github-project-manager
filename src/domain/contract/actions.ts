@@ -69,6 +69,21 @@ export function actionOutcomeSchema<T extends z.ZodType>(data: T) {
     });
 }
 
+/**
+ * The refusal half of the result envelope: `ok:false` with a stable `code`,
+ * optional `state`, per-target `failures` and the calls that recover. Every
+ * action can answer it, whatever its success shape is, so a tool's published
+ * output schema admits it next to each action's own output.
+ */
+export const ActionRefusalSchema = z.object({
+  ok: z.literal(false),
+  code: z.string().min(1),
+  state: z.record(z.string(), z.unknown()).optional(),
+  data: z.unknown().optional(),
+  failures: z.array(ActionFailureSchema).optional(),
+  nextActions: z.array(NextActionSchema),
+});
+
 export function okOutcome<T>(
   data?: T,
   options: { state?: Record<string, unknown>; nextActions?: NextAction[] } = {}

@@ -9,9 +9,8 @@
  * Falls back to keyword/label matching when AI unavailable.
  */
 
-import { cosineSimilarity, type EmbeddingModel, embed, embedMany, Output } from "ai";
+import { cosineSimilarity, type EmbeddingModel, Output } from "ai";
 import { z } from "zod";
-import { EmbeddingCache } from "../../cache/EmbeddingCache";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
 import type {
   DependencySubType,
@@ -26,11 +25,11 @@ import { AIServiceFactory } from "./AIServiceFactory";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
 import {
   type AIResponseMeta,
-  currentRecorder,
   markDegraded,
   trackedGenerateText,
   withAIMeta,
 } from "./context/response-meta";
+import { embedText, embedTextsCached } from "./EmbeddingSupport";
 import { defaultPromptRegistry } from "./prompts";
 import { ISSUE_PROMPT_IDS } from "./prompts/IssueIntelligencePrompts";
 
@@ -131,7 +130,6 @@ export type GroundedRelatedIssueResult = RelatedIssueResult & { meta: AIResponse
  */
 export class RelatedIssueLinkingService {
   private aiFactory: AIServiceFactory;
-  private embeddingCache: EmbeddingCache;
   private config: Required<
     Pick<
       RelatedIssueLinkingConfig,
@@ -151,7 +149,6 @@ export class RelatedIssueLinkingService {
     logger?: ILogger
   ) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
-    this.embeddingCache = new EmbeddingCache();
     this.config = { ...DEFAULT_CONFIG, ...config };
     this.logger = logger ?? Logger.getInstance();
   }
@@ -256,10 +253,7 @@ export class RelatedIssueLinkingService {
 
     // Get embedding for source issue
     const sourceText = `${InputSanitizer.sanitizeIssueContent(sourceTitle)}\n\n${InputSanitizer.sanitizeIssueContent(sourceDescription || "")}`;
-    const { embedding: sourceEmbedding } = await embed({
-      model: this.requireEmbeddingModel(),
-      value: sourceText,
-    });
+    const sourceEmbedding = await embedText(this.requireEmbeddingModel(), sourceText);
 
     // Get embeddings for candidates
     const candidateEmbeddings = await this.getOrComputeEmbeddings(candidateIssues);
@@ -292,7 +286,6 @@ export class RelatedIssueLinkingService {
   private requireEmbeddingModel(): EmbeddingModel {
     const model = this.aiFactory.getEmbeddingModel();
     if (!model) throw new Error("No embedding API key configured");
-    currentRecorder()?.recordModel(model);
     return model;
   }
 
@@ -300,43 +293,14 @@ export class RelatedIssueLinkingService {
    * Get or compute embeddings for candidate issues.
    */
   private async getOrComputeEmbeddings(issues: IssueInput[]): Promise<Map<string, number[]>> {
-    const result = new Map<string, number[]>();
-    const uncachedIssues: IssueInput[] = [];
-    const uncachedTexts: string[] = [];
-
-    // Check cache
-    for (const issue of issues) {
-      const contentHash = EmbeddingCache.computeContentHash(issue.title, issue.body);
-      const cached = this.embeddingCache.get(issue.id, contentHash);
-
-      if (cached) {
-        result.set(issue.id, cached);
-      } else {
-        uncachedIssues.push(issue);
-        uncachedTexts.push(
+    const vectors = await embedTextsCached(
+      this.requireEmbeddingModel(),
+      issues.map(
+        (issue) =>
           `${InputSanitizer.sanitizeIssueContent(issue.title)}\n\n${InputSanitizer.sanitizeIssueContent(issue.body || "")}`
-        );
-      }
-    }
-
-    // Batch compute uncached
-    if (uncachedTexts.length > 0) {
-      const { embeddings } = await embedMany({
-        model: this.requireEmbeddingModel(),
-        values: uncachedTexts,
-      });
-
-      for (let i = 0; i < uncachedIssues.length; i++) {
-        const issue = uncachedIssues[i];
-        const embedding = embeddings[i];
-        const contentHash = EmbeddingCache.computeContentHash(issue.title, issue.body);
-
-        this.embeddingCache.set(issue.id, contentHash, embedding);
-        result.set(issue.id, embedding);
-      }
-    }
-
-    return result;
+      )
+    );
+    return new Map(issues.map((issue, i) => [issue.id, vectors[i]]));
   }
 
   /**
@@ -781,13 +745,6 @@ Return an empty array if no relationships are detected.`;
         needsReview: false,
       },
     };
-  }
-
-  /**
-   * Get the embedding cache for external access.
-   */
-  getCache(): EmbeddingCache {
-    return this.embeddingCache;
   }
 
   /**

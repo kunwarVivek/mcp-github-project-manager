@@ -2,15 +2,24 @@ import {
   type Agent,
   type AgentRole,
   type AgentRuntime,
+  agentKey,
   MAX_AGENT_CHILDREN,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../domain/agent-orchestration-types";
 import { AgentDeregisteredEvent, AgentRegisteredEvent } from "../../domain/events/AgentEvents";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import {
+  defaultOpsPolicyDocument,
+  type OpsPolicyProvider,
+  staleMinutesFor,
+} from "../../domain/policy";
 import { countOf } from "../../domain/text";
+import { getAgentRegisterBudgetCapTokens, getRemoteOrchestratorPrincipals } from "../../env";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
 import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
-import { isBudgetExhausted } from "./AgentStaleness";
+import type { AgentHeartbeatResolver } from "./AgentHeartbeatResolver";
+import { isAgentStale, isBudgetExhausted, staleThresholdMs } from "./AgentStaleness";
+import { PROCESS_INSTANCE_ID } from "./ProcessInstance";
 
 /** Why a registration or deregistration was refused. */
 export type RegistrationRefusalCode =
@@ -19,7 +28,8 @@ export type RegistrationRefusalCode =
   | "TOO_MANY_SUBAGENTS"
   | "AGENT_NOT_FOUND"
   | "AGENT_HOLDS_CLAIM"
-  | "BUDGET_EXHAUSTED";
+  | "BUDGET_EXHAUSTED"
+  | "AGENT_KEY_IN_USE";
 
 export interface RegisterAgentInput {
   name: string;
@@ -29,10 +39,13 @@ export interface RegisterAgentInput {
   budgetTokens?: number;
   metadata?: Record<string, unknown>;
   parentAgentId?: string;
+  /** Login of the credential or actor registering; the third part of the agent key. Defaults to the remote principal, else `local`. */
+  ownerLogin?: string;
 }
 
 export type RegisterResult =
-  | { ok: true; agent: Agent }
+  /** `resumed`: the identity already had a record, returned with its budget, claims and task intact. */
+  | { ok: true; agent: Agent; resumed: boolean }
   | { ok: false; code: RegistrationRefusalCode; message: string };
 
 /** The records a deregistration removes (the agent and its subagents) or, when refused, why not. */
@@ -58,15 +71,116 @@ export type DeregisterResult =
  * and the budget.
  */
 export class AgentRegistrationService {
+  /**
+   * @param heartbeats - Resolves the freshest beat of an agent holding a task (it beats onto the
+   *     board item, not the registry). Without it the registry beat is the only liveness evidence.
+   * @param opsPolicy - Supplies the stale limit of the record's role. Defaults to the policy defaults.
+   * @param instanceId - This process's identity; tests pass their own.
+   */
   constructor(
     private readonly store: Pick<
       AgentStore,
-      "createAgent" | "getAgent" | "getChildren" | "listAgents" | "removeAgentCascade"
+      | "createAgent"
+      | "getAgent"
+      | "getChildren"
+      | "listAgents"
+      | "removeAgentCascade"
+      | "updateAgent"
     >,
-    private readonly now: () => Date = () => new Date()
+    private readonly now: () => Date = () => new Date(),
+    private readonly heartbeats?: Pick<AgentHeartbeatResolver, "resolve">,
+    private readonly opsPolicy: OpsPolicyProvider = {
+      get: async () => defaultOpsPolicyDocument(new Date()),
+    },
+    private readonly instanceId: string = PROCESS_INSTANCE_ID,
+    /** Cap on `budgetTokens` for a remote caller that is not an orchestrator. */
+    private readonly budgetCapTokens: () => number = getAgentRegisterBudgetCapTokens,
+    private readonly orchestrators: () => readonly string[] = getRemoteOrchestratorPrincipals
   ) {}
 
+  /**
+   * Register an agent, or resume it: an identity (name, runtime, owner login) that already has a
+   * record gets that record back, budget, claims and task intact. A second live process using the
+   * identity while its owner is heard from within the stale limit is refused `AGENT_KEY_IN_USE`;
+   * a record gone stale is taken over by the caller.
+   */
   async register(input: RegisterAgentInput): Promise<RegisterResult> {
+    const key = this.keyFor(input);
+    // Serialize registrations of one identity in this process: lookup and create must not interleave.
+    const previous = registrationLocks.get(key) ?? Promise.resolve();
+    const run = previous.then(
+      () => this.registerLocked(input, key),
+      () => this.registerLocked(input, key)
+    );
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    registrationLocks.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (registrationLocks.get(key) === tail) registrationLocks.delete(key);
+    }
+  }
+
+  private keyFor(input: RegisterAgentInput): string {
+    const owner = input.ownerLogin ?? currentPrincipal() ?? "local";
+    // A subagent's identity is scoped to its parent: siblings of one name under different parents are different agents.
+    return agentKey(
+      input.name,
+      input.runtime,
+      input.parentAgentId ? `${owner}@${input.parentAgentId}` : owner
+    );
+  }
+
+  private async resume(existing: Agent, input: RegisterAgentInput): Promise<RegisterResult> {
+    if (existing.parentAgentId === undefined && existing.instanceId !== this.instanceId) {
+      const lastSeen = await this.lastSeen(existing);
+      const limitMinutes = staleMinutesFor((await this.opsPolicy.get()).stale, existing.role);
+      const live = !isAgentStale(
+        existing,
+        this.now().getTime(),
+        staleThresholdMs(limitMinutes),
+        lastSeen
+      );
+      if (live && existing.instanceId !== undefined) {
+        return {
+          ok: false,
+          code: "AGENT_KEY_IN_USE",
+          message:
+            `Agent "${input.name}" (${input.runtime}) is in use by another live process: its heartbeat is ` +
+            `within the ${limitMinutes} min stale limit. Read its state with get_my_state by name, ` +
+            `register under a different name, or wait until it goes stale.`,
+        };
+      }
+      // Takeover: the caller owns the identity now. The registry beat is refreshed so reclaim
+      // does not judge the held task stale before the caller's first heartbeat.
+      const timestamp = this.now().toISOString();
+      const taken = await this.store.updateAgent(existing.id, (fresh) => ({
+        ...fresh,
+        agentKey: fresh.agentKey ?? this.keyFor(input),
+        instanceId: this.instanceId,
+        lastHeartbeat: timestamp,
+      }));
+      return { ok: true, agent: taken, resumed: true };
+    }
+    return { ok: true, agent: existing, resumed: true };
+  }
+
+  /** The freshest beat of `agent`: the board item's for a working agent, else the registry's. */
+  private async lastSeen(agent: Agent): Promise<string | undefined> {
+    if (!agent.currentTaskId || !this.heartbeats) return agent.lastHeartbeat;
+    const registry = await this.store.listAgents();
+    return (await this.heartbeats.resolve(registry, [agent])).get(agent.id)?.lastHeartbeat;
+  }
+
+  private async registerLocked(input: RegisterAgentInput, key: string): Promise<RegisterResult> {
+    const existing = (await this.store.listAgents()).find(
+      (a) => (a.agentKey ?? agentKey(a.name, a.runtime, a.ownerPrincipal ?? "local")) === key
+    );
+    if (existing) return this.resume(existing, input);
+
     let parent: Agent | undefined;
     if (input.parentAgentId) {
       parent = await this.store.getAgent(input.parentAgentId);
@@ -105,13 +219,18 @@ export class AgentRegistrationService {
       capabilities: input.capabilities,
       status: "idle",
       registeredAt: this.now().toISOString(),
+      agentKey: key,
+      instanceId: this.instanceId,
       metadata: input.metadata,
       parentAgentId: input.parentAgentId,
       // The remote principal that registered the agent owns it; stdio registrations have none.
       ...(currentPrincipal() !== undefined ? { ownerPrincipal: currentPrincipal() } : {}),
+      // Only a NEW identity gets a budget from here (`resume` never touches one). A remote caller
+      // that is not an orchestrator cannot grant itself more than the cap; the store hands a
+      // re-registered identity its remembered spend (see `AgentStore.createAgent`).
       budget: input.budgetTokens
         ? {
-            totalTokens: input.budgetTokens,
+            totalTokens: this.cappedBudget(input.budgetTokens),
             meteredTokens: 0,
             reportedTokens: 0,
             usedTokens: 0,
@@ -137,7 +256,13 @@ export class AgentRegistrationService {
         parentAgentId: agent.parentAgentId,
       })
     );
-    return { ok: true, agent };
+    return { ok: true, agent, resumed: false };
+  }
+
+  private cappedBudget(requested: number): number {
+    const principal = currentPrincipal();
+    if (principal === undefined || this.orchestrators().includes(principal)) return requested;
+    return Math.min(requested, this.budgetCapTokens());
   }
 
   /**
@@ -235,6 +360,9 @@ export class AgentRegistrationService {
     return depth;
   }
 }
+
+/** In-flight registrations by identity key (see {@link AgentRegistrationService.register}). */
+const registrationLocks = new Map<string, Promise<void>>();
 
 type DeregisterBlocker = { agentId: string; reason: "holds_claim" | "budget_exhausted" };
 

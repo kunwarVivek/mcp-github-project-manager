@@ -21,6 +21,12 @@ const projectContext = z
   .optional()
   .describe("Extra context about the project that the model should respect");
 
+/**
+ * Most candidate issues (or labels) one call may pass or load: each is embedded
+ * and sent to the model, so the cost is proportional to this cap.
+ */
+export const MAX_CANDIDATE_ISSUES = 200;
+
 const labelSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
@@ -59,8 +65,10 @@ const enrichIssueSections = defineAction({
     projectContext,
     repositoryLabels: z
       .array(z.string().min(1))
+      .max(MAX_CANDIDATE_ISSUES)
       .optional()
       .describe("Label names the suggestions may use"),
+    ...repoScopeInput,
     ...agentIdInput,
   }),
   output: analysisSchema,
@@ -132,9 +140,15 @@ const suggestLabels = defineAction({
   input: z.strictObject({
     issueTitle: z.string().min(1),
     issueDescription: z.string().optional(),
-    existingLabels: z.array(labelSchema).min(1).describe("The repository's labels to choose from"),
+    existingLabels: z
+      .array(labelSchema)
+      .min(1)
+      .max(MAX_CANDIDATE_ISSUES)
+      .optional()
+      .describe("The labels to choose from; the repository's own label list when omitted"),
     issueHistory: z
       .array(z.object({ labels: z.array(z.string()), title: z.string() }))
+      .max(50)
       .optional()
       .describe("Previously labelled issues, as examples"),
     config: z
@@ -144,6 +158,7 @@ const suggestLabels = defineAction({
         includeNewProposals: z.boolean().optional(),
       })
       .optional(),
+    ...repoScopeInput,
     ...agentIdInput,
   }),
   output: analysisSchema,
@@ -153,7 +168,7 @@ const detectDuplicates = defineAction({
   name: "detect_duplicates",
   effect: "read",
   summary:
-    "Find likely duplicates of an issue among the issues you pass, in confidence tiers (nothing is written)",
+    "Find likely duplicates of an issue in confidence tiers (nothing is written): among the issues you pass, or among the repository's most recent issues when you pass none",
   input: z.strictObject({
     issueTitle: z.string().min(1),
     issueDescription: z.string().optional(),
@@ -165,9 +180,15 @@ const detectDuplicates = defineAction({
           title: z.string(),
           body: z.string(),
           state: z.enum(["open", "closed"]),
+          labels: z.array(z.string()).optional(),
+          createdAt: z.string().optional(),
         })
       )
-      .describe("Candidate issues to compare against"),
+      .max(MAX_CANDIDATE_ISSUES)
+      .optional()
+      .describe(
+        `Candidate issues to compare against (at most ${MAX_CANDIDATE_ISSUES}); the repository's ${MAX_CANDIDATE_ISSUES} most recent issues when omitted`
+      ),
     thresholds: z
       .object({
         high: z.number().min(0).max(1).optional(),
@@ -175,6 +196,7 @@ const detectDuplicates = defineAction({
       })
       .optional(),
     maxResults: z.number().int().positive().optional(),
+    ...repoScopeInput,
     ...agentIdInput,
   }),
   output: analysisSchema,
@@ -184,7 +206,7 @@ const findRelated = defineAction({
   name: "find_related",
   effect: "read",
   summary:
-    "Find issues related to one issue by similarity, dependency and shared labels among the issues you pass",
+    "Find issues related to one issue by similarity, dependency and shared labels among the issues you pass, or among the repository's most recent issues when you pass none",
   input: z.strictObject({
     issueId: z.string().min(1),
     issueTitle: z.string().min(1),
@@ -199,9 +221,14 @@ const findRelated = defineAction({
           body: z.string(),
           labels: z.array(z.string()),
           state: z.enum(["open", "closed"]),
+          createdAt: z.string().optional(),
         })
       )
-      .describe("Candidate issues to compare against"),
+      .max(MAX_CANDIDATE_ISSUES)
+      .optional()
+      .describe(
+        `Candidate issues to compare against (at most ${MAX_CANDIDATE_ISSUES}); the repository's ${MAX_CANDIDATE_ISSUES} most recent issues when omitted`
+      ),
     relationConfig: z
       .object({
         includeSemanticSimilarity: z.boolean().optional(),
@@ -209,6 +236,7 @@ const findRelated = defineAction({
         includeComponentGrouping: z.boolean().optional(),
       })
       .optional(),
+    ...repoScopeInput,
     ...agentIdInput,
   }),
   output: analysisSchema,

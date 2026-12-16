@@ -65,6 +65,8 @@ const CONFIGURE_PROVIDER_HINT =
  */
 export class SamplingUnavailableError extends Error {
   readonly code = "SAMPLING_UNAVAILABLE";
+  /** The client cannot sample; repeating the call changes nothing. */
+  readonly retryable = false;
 
   constructor(readonly reason: SamplingUnavailableReason) {
     super(

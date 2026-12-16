@@ -41,6 +41,7 @@ export const issueSchema = issueSummarySchema.extend({
   issueTypeId: z.string().optional(),
   blockedBy: z.array(z.number().int()).optional(),
   blocking: z.array(z.number().int()).optional(),
+  projectIds: z.array(z.string()).optional(),
 });
 
 const searchResultSummarySchema = z.object({
@@ -113,8 +114,7 @@ const dependencySummarySchema = z.object({
 const dependencySchema = dependencySummarySchema.extend({
   issueId: z.string(),
   issueNumber: z.number().int(),
-  blockingIssueId: z.string().nullable(),
-  source: z.string(),
+  blockingIssueId: z.string(),
 });
 
 const issueTypeSummarySchema = z.object({ name: z.string(), description: z.string().optional() });
@@ -122,7 +122,6 @@ const issueTypeSchema = issueTypeSummarySchema.extend({
   id: z.string().optional(),
   color: z.string().optional(),
   isEnabled: z.boolean().optional(),
-  source: z.string().optional(),
 });
 
 const removedSchema = z.object({ success: z.boolean(), message: z.string() });
@@ -138,7 +137,7 @@ const create = defineAction({
   name: "create",
   effect: "write",
   summary:
-    "Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create)",
+    "Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label (create it with manage_labels.create)",
   input: z.strictObject({
     title: z.string().min(1),
     description: z.string().optional().describe("Issue body (markdown)"),
@@ -157,7 +156,7 @@ const create = defineAction({
       .min(1)
       .optional()
       .describe(
-        "Issue type: a native organization issue type (name or IT_… id; see list_issue_types) or bug/feature/enhancement/documentation for the label fallback"
+        "Issue type: a native GitHub issue type of the repository's owner (name or IT_… id; see list_issue_types). An unknown type is refused (UNKNOWN_ISSUE_TYPE) with the available types; no label is written"
       ),
     ...repoScopeInput,
     idempotencyKey: idempotencyKeySchema,
@@ -203,7 +202,7 @@ const update = defineAction({
   name: "update",
   effect: "write",
   summary:
-    "Change an issue and return it; only the fields given change (labels and assignees REPLACE the current set, status closed closes it, milestoneId null removes the milestone); no field given is ok:false NOTHING_TO_UPDATE",
+    "Change an issue and return it; only the fields given change (labels and assignees REPLACE the current set, status closed closes it, milestoneId null removes the milestone); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label; an unknown `type` is refused before anything is written as ok:false UNKNOWN_ISSUE_TYPE with the available types (nextAction list_issue_types); no field given is ok:false NOTHING_TO_UPDATE",
   input: z.strictObject({
     issueId: issueRef,
     title: z.string().min(1).optional(),
@@ -218,7 +217,11 @@ const update = defineAction({
       .array(z.string().min(1))
       .optional()
       .describe("Label names that REPLACE the current labels"),
-    type: z.string().min(1).optional().describe("Issue type name or IT_… id"),
+    type: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Native issue type name or IT_… id (see list_issue_types)"),
     ...repoScopeInput,
   }),
   output: actionOutcomeSchema(issueSchema),
@@ -427,7 +430,7 @@ const listDependencies = defineAction({
   name: "list_dependencies",
   effect: "read",
   summary:
-    "List every blocking edge of an issue: blocked_by = the issues that block it, blocking = the issues it blocks (complete list, native edges plus blocked-by:#N labels)",
+    "List every blocking edge of an issue: blocked_by = the issues that block it, blocking = the issues it blocks (complete list of GitHub's native dependency edges)",
   input: z.strictObject({
     issueId: issueRef,
     dependencyDirection: z.enum(["blocked_by", "blocking"]).default("blocked_by"),
@@ -466,7 +469,7 @@ const listIssueTypes = defineAction({
   name: "list_issue_types",
   effect: "read",
   summary:
-    "List the issue types the organization defines (use a name as `type` in create / update)",
+    "List the native issue types of the repository's owner, user or organization (use a name as `type` in create / update)",
   input: z.strictObject({ ...repoScopeInput, view: viewOnly }),
   output: listResultSchema(z.union([issueTypeSummarySchema, issueTypeSchema])),
 });

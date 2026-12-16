@@ -8,5 +8,3 @@
 # Keys are package names, values are booleans. Prefix a name with "!" to deny.
 allowBuilds:
   esbuild: true
-minimumReleaseAgeExclude:
-  - nock@15.0.4 || 15.0.5

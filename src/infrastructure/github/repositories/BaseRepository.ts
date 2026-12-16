@@ -1,9 +1,10 @@
+import { isRepoAllowed, parseRepoRef, sameRepo } from "../../../domain/repo-ref";
 import { ResourceStatus } from "../../../domain/resource-types";
 import { plural } from "../../../domain/text";
 import { getLogger, type ILogger } from "../../logger";
 import type { GitHubConfig } from "../GitHubConfig"; // Fixed import path
-import { GitHubErrorHandler } from "../GitHubErrorHandler";
 import { GitHubRequestExecutor } from "../GitHubRequestExecutor";
+import { RepoNotAllowedError } from "../RepoNotAllowedError";
 import type { OctokitInstance } from "../types";
 import { type ConnectionPage, collectConnection } from "../util/paginate";
 
@@ -16,7 +17,6 @@ export interface IGitHubRepository {
 }
 
 export abstract class BaseGitHubRepository implements IGitHubRepository {
-  private readonly errorHandler: GitHubErrorHandler;
   /** Shared with every other repository (and the factory) built on the same Octokit. */
   protected readonly executor: GitHubRequestExecutor;
   protected readonly logger: ILogger;
@@ -25,9 +25,53 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
     public readonly octokit: OctokitInstance,
     public readonly config: GitHubConfig
   ) {
-    this.errorHandler = new GitHubErrorHandler();
     this.executor = GitHubRequestExecutor.for(octokit);
     this.logger = getLogger(this.constructor.name);
+  }
+
+  /** `nameWithOwner` of the repository each node id belongs to; a node never changes repository. */
+  private readonly nodeRepositories = new Map<string, string>();
+
+  /**
+   * Refuse node ids that belong to a repository outside the allow-list, before any
+   * mutation uses them. Node ids bypass `forRepo()` (they name their repository
+   * implicitly), so the policy is enforced here: one `nodes(ids:)` query for the
+   * ids not seen before. Nodes without a repository (users, projects) are not repo-scoped.
+   *
+   * @throws RepoNotAllowedError for the first node outside the allow-list
+   */
+  protected async assertNodesInAllowedRepos(nodeIds: readonly string[]): Promise<void> {
+    const unknown = [...new Set(nodeIds)].filter((id) => !this.nodeRepositories.has(id));
+    if (unknown.length > 0) {
+      const response = await this.graphql<{
+        nodes: ({ id?: string; repository?: { nameWithOwner: string } } | null)[];
+      }>(
+        `query NodeRepositories($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on Issue { id repository { nameWithOwner } }
+            ... on Milestone { id repository { nameWithOwner } }
+            ... on PullRequest { id repository { nameWithOwner } }
+          }
+        }`,
+        { ids: unknown }
+      );
+      if (this.nodeRepositories.size > 1000) this.nodeRepositories.clear();
+      for (const node of response.nodes) {
+        if (node?.id && node.repository) {
+          this.nodeRepositories.set(node.id, node.repository.nameWithOwner);
+        }
+      }
+    }
+    const allowList = this.config.repoAllowList ?? [];
+    for (const id of nodeIds) {
+      const nameWithOwner = this.nodeRepositories.get(id);
+      if (nameWithOwner === undefined) continue;
+      const ref = parseRepoRef(nameWithOwner);
+      if (!ref) throw new RepoNotAllowedError({ owner: nameWithOwner, repo: "" });
+      if (!sameRepo(ref, this.config) && !isRepoAllowed(allowList, ref)) {
+        throw new RepoNotAllowedError(ref);
+      }
+    }
   }
 
   protected get owner(): string {
@@ -288,25 +332,21 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
   }
 
   /**
-   * Handle GraphQL errors consistently
-   */
-  protected handleGraphQLError(error: unknown): Error {
-    this.logger.error("GraphQL operation failed", error);
-    return this.errorHandler.handleError(error, "GraphQL operation");
-  }
-
-  /**
-   * Execute REST API call with rate limiting support
+   * Execute REST API call with rate limiting support. Pass `{ idempotent: true }`
+   * for reads and PUT-style sets; every other call is never replayed after an
+   * ambiguous failure (5xx, reset), so a committed write cannot be repeated.
    */
   protected async rest<T, P extends RepoScopedParams>(
     operation: (params: P) => Promise<{ data: T }>,
-    params?: Omit<P, keyof RepoScopedParams>
+    params?: Omit<P, keyof RepoScopedParams>,
+    options: { idempotent: boolean } = { idempotent: false }
   ): Promise<T> {
     const scoped = { owner: this.owner, repo: this.repo, ...params } as P;
     const result = await this.executor.run(
       "rest",
       () => operation(scoped),
-      "executing REST API call"
+      "executing REST API call",
+      options
     );
     return result.data;
   }

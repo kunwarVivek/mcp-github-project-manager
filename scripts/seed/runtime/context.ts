@@ -20,6 +20,8 @@ export interface CleanupSpec {
 export interface RestCleanupSpec {
   method: "DELETE";
   path: string;
+  /** JSON body the endpoint needs (e.g. `DELETE /contents/{path}` takes the file's `sha` and a message). */
+  body?: Record<string, unknown>;
 }
 
 export interface ManifestEntity {
@@ -31,11 +33,31 @@ export interface ManifestEntity {
   url?: string;
   cleanup?: CleanupSpec;
   restCleanup?: RestCleanupSpec;
+  /**
+   * Removed together with its parent entity, so it needs no spec of its own:
+   * `project` = dies when the run's project is deleted (items, status updates).
+   * Cleanup marks it done once every `project` entity is cleaned.
+   */
+  cascade?: "project";
+  /** Completes the write-ahead intent with the same domain, kind and tag. */
+  tag?: string;
   createdAt?: string;
   /** Set by `cleanup` once the entity is gone (or was already gone). */
   cleanedAt?: string;
   /** Set by `cleanup` when the cleanup call failed for a real reason. */
   cleanupError?: string;
+}
+
+/**
+ * Written before a create call, removed by the `record` that carries the same
+ * tag. One that is still here after a crash is an entity that may exist with no
+ * id on file: `sweep` finds it by its run tag.
+ */
+export interface ManifestIntent {
+  domain: string;
+  kind: string;
+  tag: string;
+  at: string;
 }
 
 interface ManifestFile {
@@ -45,8 +67,12 @@ interface ManifestFile {
   repo: string;
   startedAt: string;
   entities: ManifestEntity[];
+  intents?: ManifestIntent[];
   shared: Record<string, unknown>;
 }
+
+/** Entity kinds the product deletes with their project and that have no delete action of their own. */
+const CASCADE_KINDS: Record<string, true> = { "project-item": true, "status-update": true };
 
 /** ctx.shared: a Map whose every write is persisted so `journey` can run later. */
 export class SharedState extends Map<string, unknown> {
@@ -80,6 +106,7 @@ export class Manifest {
   readonly repo: string;
   readonly startedAt: string;
   readonly entities: ManifestEntity[];
+  readonly intents: ManifestIntent[];
   readonly shared: SharedState;
   private readonly path: string;
 
@@ -91,6 +118,7 @@ export class Manifest {
     this.repo = file.repo;
     this.startedAt = file.startedAt;
     this.entities = file.entities;
+    this.intents = file.intents ?? [];
     this.shared = new SharedState(() => this.save(), file.shared);
   }
 
@@ -116,9 +144,47 @@ export class Manifest {
     return new Manifest(path, file);
   }
 
-  record(entity: ManifestEntity): void {
-    this.entities.push({ ...entity, createdAt: entity.createdAt ?? new Date().toISOString() });
+  /**
+   * Write-ahead: call BEFORE the create call, with the tag the entity will carry
+   * (its title or label). The matching `record({ ..., tag })` completes it.
+   */
+  intend(intent: { domain: string; kind: string; tag: string }): void {
+    this.intents.push({ ...intent, at: new Date().toISOString() });
     this.save();
+  }
+
+  /** The create call failed and nothing was made: drop its intent. */
+  abandon(intent: { domain: string; kind: string; tag: string }): void {
+    this.dropIntent(intent.domain, intent.kind, intent.tag);
+    this.save();
+  }
+
+  record(entity: ManifestEntity): void {
+    const full: ManifestEntity = {
+      ...entity,
+      createdAt: entity.createdAt ?? new Date().toISOString(),
+    };
+    if (!full.cleanup && !full.restCleanup && !full.cascade) {
+      if (full.kind === "label") {
+        // manage_labels has no delete action: the repository's REST API removes it.
+        full.restCleanup = {
+          method: "DELETE",
+          path: `/repos/${this.owner}/${this.repo}/labels/${encodeURIComponent(full.id)}`,
+        };
+      } else if (CASCADE_KINDS[full.kind]) {
+        full.cascade = "project";
+      }
+    }
+    if (full.tag !== undefined) this.dropIntent(full.domain, full.kind, full.tag);
+    this.entities.push(full);
+    this.save();
+  }
+
+  private dropIntent(domain: string, kind: string, tag: string): void {
+    const at = this.intents.findIndex(
+      (i) => i.domain === domain && i.kind === kind && i.tag === tag
+    );
+    if (at >= 0) this.intents.splice(at, 1);
   }
 
   save(): void {
@@ -129,6 +195,7 @@ export class Manifest {
       repo: this.repo,
       startedAt: this.startedAt,
       entities: this.entities,
+      intents: this.intents,
       shared: Object.fromEntries(this.shared),
     };
     const tmp = `${this.path}.tmp`;

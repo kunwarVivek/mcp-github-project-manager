@@ -11,6 +11,7 @@
  *
  *   <!-- count:tools -->21<!-- /count -->
  *   <!-- count:actions -->175<!-- /count -->
+ *   <!-- count:actions:ai_plan -->7<!-- /count -->   (one tool's action count)
  *
  * TOOLS.md additionally lists `[name](#name) (N actions)` per tool; those are
  * checked against the registry too. package.json cannot hold comments, so its
@@ -19,7 +20,8 @@
  * Usage: npm run check:docs
  */
 
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -50,21 +52,43 @@ const MARKED_DOCS = [
   { file: "README.md", kinds: ["tools", "actions"] },
   { file: "docs/TOOLS.md", kinds: ["tools", "actions"] },
   { file: "docs/architecture.md", kinds: ["tools", "actions"] },
+  { file: "CONTRIBUTING.md", kinds: ["tools", "actions"] },
+  {
+    file: "docs/ai-features.md",
+    kinds: ["actions:ai_generate", "actions:ai_analyze", "actions:ai_plan"],
+  },
   { file: "AGENTS.md", kinds: ["tools", "actions"] },
   { file: "CLAUDE.md", kinds: ["tools", "actions"] },
 ];
 
 const errors = [];
-const MARKER = /<!-- count:(tools|actions) -->(\d+)<!-- \/count -->/g;
+const MARKER = /<!-- count:(tools|actions)(?::(\w+))? -->(\d+)<!-- \/count -->/g;
+const toolActions = new Map(tools.map((tool) => [tool.name, tool.actions]));
 
-for (const { file, kinds } of MARKED_DOCS) {
+// Markers are checked wherever they appear, not only in the files that must carry them.
+// docs/remediation/ is a dated history and keeps the counts of its time.
+const required = new Map(MARKED_DOCS.map(({ file, kinds }) => [file, kinds]));
+const trackedDocs = execFileSync("git", ["ls-files", "*.md"], { cwd: root, encoding: "utf8" })
+  .split("\n")
+  .filter((file) => file && !file.startsWith("docs/remediation/") && file !== "CHANGELOG.md")
+  .filter((file) => existsSync(path.join(root, file)));
+const docsToCheck = [...new Set([...required.keys(), ...trackedDocs])].map((file) => ({
+  file,
+  kinds: required.get(file) ?? [],
+}));
+
+for (const { file, kinds } of docsToCheck) {
   const text = readFileSync(path.join(root, file), "utf8");
   const found = new Set();
   for (const match of text.matchAll(MARKER)) {
-    const [, kind, value] = match;
+    const [, base, tool, value] = match;
+    const kind = tool ? `${base}:${tool}` : base;
+    const truth = tool ? toolActions.get(tool) : expected[base];
     found.add(kind);
-    if (Number(value) !== expected[kind]) {
-      errors.push(`${file}: count:${kind} says ${value}, registry has ${expected[kind]}`);
+    if (truth === undefined) {
+      errors.push(`${file}: count:${kind} names a tool the registry does not have`);
+    } else if (Number(value) !== truth) {
+      errors.push(`${file}: count:${kind} says ${value}, registry has ${truth}`);
     }
   }
   for (const kind of kinds) {
@@ -74,7 +98,7 @@ for (const { file, kinds } of MARKED_DOCS) {
 
 // docs/TOOLS.md per-tool action counts.
 const toolsDoc = readFileSync(path.join(root, "docs/TOOLS.md"), "utf8");
-const byName = new Map(tools.map((tool) => [tool.name, tool.actions]));
+const byName = toolActions;
 for (const match of toolsDoc.matchAll(/^\d+\. \[(\w+)\]\(#\w+\) \((\d+) actions\)/gm)) {
   const [, name, value] = match;
   if (!byName.has(name)) {

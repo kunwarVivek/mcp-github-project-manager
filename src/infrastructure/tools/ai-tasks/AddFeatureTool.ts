@@ -9,10 +9,8 @@ import type {
 import type { MCPResponse } from "../../../domain/mcp-types.js";
 import { FeatureManagementService } from "../../../services/FeatureManagementService.js";
 import { logger, redactSecretPatterns } from "../../logger/index.js";
-import { ANNOTATION_PATTERNS } from "../annotations/tool-annotations.js";
-import { AddFeatureOutputSchema } from "../schemas/ai-schemas.js";
 import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolDefinition, type ToolSchema, ToolValidator } from "../ToolValidator.js";
+import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
 
 // Schema for add_feature tool
 const addFeatureSchema = z.object({
@@ -248,36 +246,4 @@ function formatFeatureAdditionSummary(result: FeatureAdditionSummaryInput): stri
   return sections.join("\n");
 }
 
-// Tool definition
-export const addFeatureTool: ToolDefinition<
-  AddFeatureArgs,
-  z.infer<typeof AddFeatureOutputSchema>
-> = {
-  name: "add_feature",
-  title: "Add Feature",
-  description:
-    "Add a new feature to an existing PRD or project, analyze its impact, and expand it into actionable tasks with complete lifecycle management",
-  schema: addFeatureSchema as unknown as ToolSchema<AddFeatureArgs>,
-  outputSchema: AddFeatureOutputSchema,
-  annotations: ANNOTATION_PATTERNS.aiOperation,
-  examples: [
-    {
-      name: "Add user authentication feature",
-      description: "Add a new user authentication feature to an existing project",
-      args: {
-        featureIdea: "User Authentication System",
-        description:
-          "Implement a comprehensive user authentication system with login, registration, password reset, and multi-factor authentication",
-        requestedBy: "product-manager",
-        businessJustification: "Required for user security and personalization features",
-        targetUsers: ["end-users", "administrators"],
-        autoApprove: true,
-        expandToTasks: true,
-        createLifecycle: true,
-      },
-    },
-  ],
-};
-
-// Export the execution function for the tool registry
 export { executeAddFeature };

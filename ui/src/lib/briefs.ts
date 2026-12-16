@@ -16,6 +16,7 @@ import {
   formatTokens,
   pluralize,
 } from "./format";
+import { milestoneHref } from "./routes";
 
 export type Tone = "good" | "warn" | "bad" | "neutral";
 
@@ -34,6 +35,8 @@ export function verdictBadge(verdict: HealthVerdict): { label: string; tone: Ton
 export interface MilestoneRowModel {
   key: string;
   title: string;
+  /** The milestone's detail route; absent when the brief carries no milestone number. */
+  href?: string;
   due: string;
   percent: number;
   progress: string;
@@ -49,6 +52,7 @@ export function milestoneRows(
   return milestones.map((m) => ({
     key: String(m.milestone.number ?? m.milestone.title),
     title: m.milestone.title,
+    href: m.milestone.number === undefined ? undefined : milestoneHref(m.milestone.number),
     due:
       m.daysOverdue !== undefined
         ? `${formatDate(m.milestone.dueOn ?? "")}, ${pluralize(m.daysOverdue, "day")} overdue`

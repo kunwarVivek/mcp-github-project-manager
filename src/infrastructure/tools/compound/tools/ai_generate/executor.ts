@@ -1,10 +1,12 @@
 import {
   type ActionFailure,
   type ActionOutcome,
+  failedOutcome,
   makeListResult,
   okOutcome,
 } from "../../../../../domain/contract";
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
+import { lazyCalibration } from "../../../../../services/ai/CalibrationLedger";
 import { PRDStore, type StoredPRD } from "../../../../../services/ai/context/PRDStore";
 import { StoredPRDTaskService } from "../../../../../services/ai/context/StoredPRDTaskService";
 import {
@@ -15,10 +17,12 @@ import {
 import { PRDGenerationService } from "../../../../../services/PRDGenerationService";
 import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
 import { TaskMaterializationService } from "../../../../../services/TaskMaterializationService";
+import { calibrationLedgerFor } from "../../../../history/calibrationLedgers";
 import { executeAddFeature } from "../../../ai-tasks/AddFeatureTool";
 import { executeAnalyzeTaskComplexity } from "../../../ai-tasks/AnalyzeTaskComplexityTool";
 import { executeCreateTraceabilityMatrix } from "../../../ai-tasks/CreateTraceabilityMatrixTool";
 import { executeExpandTask } from "../../../ai-tasks/ExpandTaskTool";
+import { getSharedAgentStore } from "../../../shared-services";
 import { createGitHubFactory } from "../../../tool-factory";
 import { guarded, requireAIModel, runGranular, writeOutcome } from "../../shared/ai";
 import { nextAction, projectList } from "../../shared/contract";
@@ -37,7 +41,14 @@ const getStoredPRDTasks = memoOnPMS(
   (pms) =>
     new StoredPRDTaskService(
       new PRDStore(pms),
-      new TaskGenerationService(AIServiceFactory.getInstance())
+      new TaskGenerationService(
+        AIServiceFactory.getInstance(),
+        undefined,
+        undefined,
+        lazyCalibration(() =>
+          calibrationLedgerFor(createGitHubFactory(), () => getSharedAgentStore().listAgents())
+        )
+      )
     )
 );
 
@@ -52,7 +63,17 @@ const taskSummary = ({
   estimatedHours,
   status,
   reason,
-}: TaskRecommendation) => ({ id, title, priority, complexity, estimatedHours, status, reason });
+  sprintFit,
+}: TaskRecommendation) => ({
+  id,
+  title,
+  priority,
+  complexity,
+  estimatedHours,
+  status,
+  reason,
+  ...(sprintFit === undefined ? {} : { sprintFit }),
+});
 
 /** Eligible candidates the ranking could choose from (those an open issue blocks are never offered). */
 const eligibleCount = (result: NextTaskResult, excludeBlocked: boolean): number =>
@@ -75,6 +96,8 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
           timeline: args.timeline,
           complexity: args.complexity,
           stakeholders: args.stakeholders,
+          industryContext: args.industryContext,
+          includeResearch: args.includeResearch,
           apply: args.apply,
         });
         const { stored } = draft;
@@ -169,18 +192,45 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
         });
       });
 
-    case "generate_tasks":
-      return guarded(`prd:${args.prd}`, async () => {
+    case "generate_tasks": {
+      const { prd, prdContent } = args;
+      if ((prd === undefined) === (prdContent === undefined)) {
+        return failedOutcome("INVALID_PRD_SOURCE", {
+          failures: [
+            {
+              target: "generate_tasks",
+              reason:
+                prd === undefined
+                  ? "give the PRD to plan from: prd (a stored PRD's issue number) or prdContent (PRD text)"
+                  : "give prd or prdContent, not both",
+            },
+          ],
+        });
+      }
+      return guarded(prd === undefined ? "prdContent" : `prd:${prd}`, async () => {
         requireAIModel();
-        const { source, tasks, meta } = await getStoredPRDTasks().generateTasks({
-          prd: args.prd,
+        const plan = {
           maxTasks: args.maxTasks,
           includeSubtasks: args.includeSubtasks,
-        });
+          teamSkills: args.teamSkills,
+          targetComplexity: args.targetComplexity,
+        };
+        const stored =
+          prd === undefined ? undefined : await getStoredPRDTasks().generateTasks({ prd, ...plan });
+        const generated =
+          stored ??
+          (await getStoredPRDTasks().generateTasksFromContent({
+            prdContent: prdContent as string,
+            ...plan,
+          }));
+        const { tasks, meta } = generated;
         // The plan is not stored anywhere: the next step is materializing exactly these tasks.
         const projectId = args.projectId;
+        const origin = stored
+          ? `PRD #${stored.source.issueNumber}'s plan`
+          : "the plan generated from the supplied PRD text";
         return {
-          source: prdHeader(source),
+          ...(stored ? { source: prdHeader(stored.source) } : {}),
           tasks,
           meta,
           nextActions: [
@@ -189,17 +239,18 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
               {
                 action: "materialize_tasks",
                 projectId: projectId ?? "<PROJECT_NODE_ID>",
-                prd: source.issueNumber,
+                ...(stored ? { prd: stored.source.issueNumber } : { prdContent }),
                 tasks: tasks as never,
                 dryRun: true,
               },
               projectId
-                ? `Preview the issues, milestones and sprints for PRD #${source.issueNumber}'s plan, then repeat with dryRun: false to create them`
-                : `Preview the issues for PRD #${source.issueNumber}'s plan: replace <PROJECT_NODE_ID> with the project's node id (manage_project list), then repeat with dryRun: false to create them`
+                ? `Preview the issues, milestones and sprints for ${origin}, then repeat with dryRun: false to create them`
+                : `Preview the issues for ${origin}: replace <PROJECT_NODE_ID> with the project's node id (manage_project list), then repeat with dryRun: false to create them`
             ),
           ],
         };
       });
+    }
 
     case "add_feature": {
       const { action, agentId, ...params } = args;
@@ -220,6 +271,7 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
           excludeBlocked: args.excludeBlocked,
           maxComplexity: args.maxComplexity,
           limit: args.limit,
+          capacity: args.capacity,
         });
         const list = makeListResult(result.recommendations, {
           total: eligibleCount(result, args.excludeBlocked),
@@ -229,6 +281,7 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
           candidateCount: result.candidateCount,
           blockedCount: result.blockedCount,
           source: result.source,
+          ...(result.packing ? { capacity: result.packing } : {}),
         };
       });
 

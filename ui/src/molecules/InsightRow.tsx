@@ -1,5 +1,7 @@
+import type { ReactNode } from "react";
 import { Badge, type BadgeTone } from "../atoms";
 import type { InsightCardModel } from "../lib/digest";
+import { insightHref } from "../lib/routes";
 import { EvidenceList } from "./EvidenceList";
 import { ToolCallBlock } from "./ToolCallBlock";
 
@@ -11,7 +13,19 @@ const SEVERITY_LABEL: Record<InsightCardModel["severity"], string> = {
 };
 
 /** One ranked insight: outcome first, then the measurements behind it and what to do next. */
-export function InsightRow({ card, rank }: { card: InsightCardModel; rank: number }) {
+export function InsightRow({
+  card,
+  rank,
+  controls,
+  hideFamily = false,
+}: {
+  card: InsightCardModel;
+  /** Leave out the detector family (an operator concept) for readers who decide, not tune. */
+  hideFamily?: boolean;
+  rank: number;
+  /** Acknowledge / snooze, tucked under its own summary. */
+  controls?: ReactNode;
+}) {
   const tone: BadgeTone = card.severity;
   return (
     <li className={`insight insight--${card.severity}`}>
@@ -20,7 +34,9 @@ export function InsightRow({ card, rank }: { card: InsightCardModel; rank: numbe
       </div>
       <div className="insight__body">
         <div className="insight__head">
-          <h3 className="insight__headline">{card.headline}</h3>
+          <h3 className="insight__headline">
+            <a href={insightHref(card.id)}>{card.headline}</a>
+          </h3>
           <Badge tone={tone}>{SEVERITY_LABEL[card.severity]}</Badge>
         </div>
         <p className="insight__meta">
@@ -31,7 +47,7 @@ export function InsightRow({ card, rank }: { card: InsightCardModel; rank: numbe
           ) : (
             card.subject.label
           )}
-          <span>{card.family}</span>
+          {hideFamily ? null : <span>{card.family}</span>}
           <span>First seen {card.firstSeen}</span>
           {card.relatedCount > 0 ? <span>{card.relatedCount} related</span> : null}
         </p>
@@ -46,6 +62,12 @@ export function InsightRow({ card, rank }: { card: InsightCardModel; rank: numbe
             <ToolCallBlock key={call.text} call={call} />
           ))}
         </details>
+        {controls !== undefined ? (
+          <details className="insight__next">
+            <summary>Acknowledge or snooze</summary>
+            {controls}
+          </details>
+        ) : null}
       </div>
     </li>
   );

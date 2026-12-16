@@ -20,7 +20,6 @@ import { ProjectManagementService } from "../../services/ProjectManagementServic
 import { ProjectStatusService } from "../../services/ProjectStatusService";
 import { ProjectTemplateService } from "../../services/ProjectTemplateService";
 import { PullRequestService } from "../../services/PullRequestService";
-import { RoadmapService } from "../../services/RoadmapService";
 import { SprintPlanningService } from "../../services/SprintPlanningService";
 import { SubIssueService } from "../../services/SubIssueService";
 import { tokenAuth } from "../helpers/githubAuth";
@@ -80,8 +79,6 @@ describe("Facade Wiring Integration", () => {
     it("resolves the entry-point singletons", () => {
       configureContainer(pat, "test-owner", "test-repo");
       const names = [
-        "ResourceCache",
-        "FilePersistenceAdapter",
         "GitHubWebhookHandler",
         "EventStore",
         "EventSubscriptionManager",
@@ -113,7 +110,6 @@ describe("Facade Wiring Integration", () => {
       expect(service.projects).toBeInstanceOf(ProjectStatusService);
       expect(service.templates).toBeInstanceOf(ProjectTemplateService);
       expect(service.linking).toBeInstanceOf(ProjectLinkingService);
-      expect(service.roadmap).toBeInstanceOf(RoadmapService);
       expect(service.automation).toBeInstanceOf(ProjectAutomationService);
       expect(service.pullRequests).toBeInstanceOf(PullRequestService);
       expect(service.fieldValues).toBeInstanceOf(FieldValueService);

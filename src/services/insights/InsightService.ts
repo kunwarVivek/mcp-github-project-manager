@@ -7,12 +7,18 @@ import {
 import type { ListResult } from "../../domain/contract/list-result";
 import { listFromRestPage, restPageFromCursor } from "../../domain/contract/paging";
 import { buildAttentionDigest } from "../../domain/insights/digest";
-import { collapseByRootCause, collapseSimilar, foldSimilar } from "../../domain/insights/grouping";
+import {
+  collapseByCause,
+  collapseByRootCause,
+  collapseSimilar,
+  foldSimilar,
+} from "../../domain/insights/grouping";
 import type { ProjectSnapshot } from "../../domain/insights/snapshot";
 import {
   applyAck,
   applySnooze,
   emptyInsightState,
+  isAckActive,
   isInsightSuppressed,
   pruneInsightState,
   recordFirstSeen,
@@ -91,9 +97,11 @@ export interface AckInput {
   role: InsightRole;
   by: string;
   note?: string;
+  /** Hours the ack hides the insight; default: the team policy's `insights.ackTtlHours`. */
+  ttlHours?: number;
 }
 
-export interface SnoozeInput extends AckInput {
+export interface SnoozeInput extends Omit<AckInput, "ttlHours"> {
   /** ISO-8601 instant in the future. */
   until: string;
 }
@@ -108,7 +116,7 @@ function hasPrunable(state: InsightStateDocument, active: ReadonlySet<string>, n
   const stale = (id: string): boolean => !active.has(id);
   return (
     Object.keys(state.firstSeen).some(stale) ||
-    Object.values(state.acks).some((a) => stale(a.insightId)) ||
+    Object.values(state.acks).some((a) => stale(a.insightId) || !isAckActive(a, now)) ||
     Object.values(state.snoozes).some(
       (s) => stale(s.insightId) || Date.parse(s.until) <= now.getTime()
     )
@@ -139,7 +147,7 @@ export class InsightService {
   private async detect(
     projectId: string,
     options: { fresh?: boolean; types?: readonly InsightType[] } = {}
-  ): Promise<Current & { now: Date }> {
+  ): Promise<Current & { now: Date; policy: InsightPolicy }> {
     const [snapshot, policy] = await Promise.all([
       this.snapshots.take(projectId, options.fresh ? { fresh: true } : undefined),
       this.getPolicy(),
@@ -154,9 +162,10 @@ export class InsightService {
       const suffix = ` (+${added} related)`;
       return { ...insight, headline: `${clip(insight.headline, 100 - suffix.length)}${suffix}` };
     });
+    // One cause shows once: symptoms fold into their cause with the ids listed in `foldedIds`.
     // Look-alikes are folded later, after ack/snooze removed the hidden ones.
-    const insights = rooted;
-    return { snapshot, insights, failures: run.failures, now };
+    const insights = collapseByCause(rooted);
+    return { snapshot, insights, failures: run.failures, now, policy };
   }
 
   async list(query: InsightListQuery): Promise<InsightListResult> {
@@ -280,8 +289,11 @@ export class InsightService {
    */
   private async locate(
     input: AckInput
-  ): Promise<{ targets: Insight[]; groupId?: string; now: Date } | ActionOutcome<never>> {
-    const { insights, now } = await this.detect(input.projectId);
+  ): Promise<
+    | { targets: Insight[]; groupId?: string; now: Date; policy: InsightPolicy }
+    | ActionOutcome<never>
+  > {
+    const { insights, now, policy } = await this.detect(input.projectId);
     let state: InsightStateDocument;
     try {
       state = await this.store.read();
@@ -340,7 +352,7 @@ export class InsightService {
         ],
       });
     }
-    return { targets: forRole, ...(groupId === undefined ? {} : { groupId }), now };
+    return { targets: forRole, ...(groupId === undefined ? {} : { groupId }), now, policy };
   }
 
   /**
@@ -350,7 +362,8 @@ export class InsightService {
   async ack(input: AckInput): Promise<ActionOutcome<{ ack: InsightAck }>> {
     const found = await this.locate(input);
     if ("ok" in found) return found;
-    const { targets, groupId, now } = found;
+    const { targets, groupId, now, policy } = found;
+    const ttlHours = input.ttlHours ?? policy.ackTtlHours;
     const written: InsightAck[] = [];
     await this.store.update((fresh) => {
       written.length = 0;
@@ -367,6 +380,7 @@ export class InsightService {
             by: input.by,
             role: input.role,
             scoreAtAck: insight.score,
+            ttlHours,
             ...(input.note === undefined ? {} : { note: input.note }),
           },
           now

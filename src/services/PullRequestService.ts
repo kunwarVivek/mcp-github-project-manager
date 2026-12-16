@@ -1,4 +1,5 @@
 import { type ListResult, listFromRestPage, restPageFromCursor } from "../domain/contract";
+import { assessMergeability } from "../domain/pull-requests/mergeability";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type {
   GitHubPullRequestRepository,
@@ -99,15 +100,12 @@ export class PullRequestService {
     if (data.dryRun) {
       return attempt(async () => {
         const m = await this.pullRequestRepo.getMergeability(data.pullNumber);
-        const reasons: string[] = [];
-        if (m.merged) reasons.push("Already merged.");
-        else if (m.state !== "open") reasons.push(`Pull request is ${m.state}.`);
-        if (m.draft) reasons.push("Pull request is a draft.");
-        if (m.mergeable === false) reasons.push(`Not mergeable (${m.mergeableState}).`);
-        else if (m.mergeable === null) reasons.push("GitHub is still computing mergeability.");
-        else if (m.mergeableState === "blocked") {
-          reasons.push("Blocked by required reviews or status checks.");
-        }
+        const reasons = assessMergeability({
+          state: m.merged ? "merged" : m.state === "open" ? "open" : "closed",
+          draft: m.draft,
+          mergeable: m.mergeable,
+          mergeableState: m.mergeableState,
+        }).blockers.map((b) => b.reason);
         if (data.sha !== undefined && data.sha !== m.headSha) {
           reasons.push(`Head moved: expected ${data.sha}, found ${m.headSha}.`);
         }

@@ -1,10 +1,27 @@
 import type { NextAction } from "../contract/actions";
 import type { SnapshotTruncation } from "../insights/snapshot";
+import type { MergeBlocker } from "../pull-requests/mergeability";
+import type { Bottlenecks, CriticalPath } from "./aggregations";
+import type { BacklogHealth, PrdFunnel } from "./backlog";
+import type { AssignmentPlan, Capacity } from "./capacity";
+import type { BurndownChart, CycleTimeChart, VelocityChart } from "./charts";
+import type { IssueRef } from "./common";
+import type { ExecSummary } from "./exec-summary";
 import type { FleetBudget, SwarmAttention } from "./fleet";
-import type { MilestoneHealth, SprintHealth } from "./health";
+import type {
+  BlockedByCause,
+  MilestoneHealth,
+  SprintBriefItem,
+  SprintGroups,
+  SprintHealth,
+} from "./health";
+import type { AuditSummary, SetupReadiness } from "./ops";
 import type { ReleaseReadiness } from "./release-readiness";
+import type { AgentScorecards } from "./scorecards";
 import type { SprintPlanPreview } from "./sprint-plan";
+import type { Standup } from "./standup";
 import type { StatusUpdateDraft } from "./status-draft";
+import type { Trends } from "./trends";
 
 /**
  * What every brief carries: when it was made, how complete the underlying read
@@ -24,6 +41,46 @@ export interface BriefEnvelope {
   nextActions: NextAction[];
 }
 
+/** One task waiting for a verdict. */
+export interface ReviewQueueItem {
+  task: IssueRef;
+  submitter?: string;
+  submittedAt: string;
+  waitMinutes: number;
+  slaMinutes: number;
+  overSla: boolean;
+  /** Rejections recorded for this task so far. */
+  reworkCount: number;
+  /** True when `reworkCount` only covers the 10 most recent comments (a lower bound); false = the whole thread was counted. */
+  approximate?: boolean;
+  /** The open PR that carries the task, with what stands between it and a merge; absent when none links it. */
+  pr?: { number: number; url: string; mergeable: boolean; blockers: MergeBlocker[] };
+}
+
+/** The review queue, longest wait first, bounded; `total` and `overSla` count the whole queue. */
+export interface ReviewQueueBrief extends BriefEnvelope {
+  slaHours: number;
+  slaMinutes: number;
+  total: number;
+  overSla: number;
+  items: ReviewQueueItem[];
+}
+
+/** One milestone's items by state and its blocked chains; lists are capped, counts are exact. */
+export interface MilestoneItemsBrief extends BriefEnvelope {
+  milestone: { number: number; title: string; dueOn?: string };
+  counts: { open: number; closed: number; total: number };
+  /** Open items, each in exactly one group. */
+  groups: SprintGroups;
+  /** The newest closed items. */
+  closed: SprintBriefItem[];
+  blockedByCause: BlockedByCause[];
+  /** Size now against the earliest recorded day in the last 30; absent when history does not cover it. */
+  scopeChange?: { sinceDay: string; was: number; now: number; added: number };
+  /** A list was cut at its cap or the snapshot itself was capped. */
+  truncated: boolean;
+}
+
 export interface MilestoneHealthBrief extends BriefEnvelope {
   /** One entry per judged milestone, worst first. */
   milestones: Array<MilestoneHealth & { nextActions: NextAction[] }>;
@@ -32,17 +89,35 @@ export interface MilestoneHealthBrief extends BriefEnvelope {
 }
 
 export interface SprintHealthBrief extends BriefEnvelope {
+  /** `health.goal` is the sprint's goal, read back from its project status update. */
   health: SprintHealth;
-  /** The sprint's goal, read back from its project status update; absent when none was set. */
-  goal?: string;
 }
 
 export interface ReleaseReadinessBrief extends BriefEnvelope {
   readiness: ReleaseReadiness;
 }
 
+/** What changed since the last posted project status update. */
+export interface StatusDelta {
+  /** The last posted update the comparison is against. */
+  since: { postedAt: string; status: string };
+  /** Present when the suggested status differs from the posted one. */
+  statusChange?: { from: string; to: string };
+  /** Issues closed after the last update was posted, newest first (capped; `shippedTotal` counts all). */
+  shipped: IssueRef[];
+  shippedTotal: number;
+  /** Risks in this draft whose subject the last update did not name. */
+  newRisks: string[];
+  /** Risks the last update named that no longer hold. */
+  resolvedRisks: string[];
+  /** Open milestones whose due date passed after the last update was posted. */
+  slipped: Array<{ title: string; dueOn: string; daysOverdue: number }>;
+}
+
 export interface StatusUpdateDraftBrief extends BriefEnvelope {
   draft: StatusUpdateDraft;
+  /** Absent when no earlier status update was posted (the draft is then the first one). */
+  delta?: StatusDelta;
   /** The component verdicts the suggested status was derived from. */
   components: Array<{ subject: string; verdict: string; rationale: string }>;
   /** Present when open past-due milestones hold no issues: they were left out of the verdict and need closing. */
@@ -74,3 +149,39 @@ export interface SwarmAttentionBrief extends BriefEnvelope {
 export interface FleetBudgetBrief extends BriefEnvelope {
   fleet: FleetBudget;
 }
+
+export interface ExecSummaryBrief extends BriefEnvelope, ExecSummary {}
+
+export interface StandupBrief extends BriefEnvelope, Standup {}
+
+export interface CapacityBrief extends BriefEnvelope, Capacity {}
+
+export interface AssignmentPlanBrief extends BriefEnvelope, AssignmentPlan {}
+
+export interface AgentScorecardsBrief extends BriefEnvelope, AgentScorecards {}
+
+export interface TrendsBrief extends BriefEnvelope, Trends {}
+
+/** Committed against completed work per recent sprint (`GET /api/v1/charts/velocity`). */
+export interface VelocityChartBrief extends BriefEnvelope, VelocityChart {}
+
+/** Remaining work per day against the ideal line, scope changes marked (`GET /api/v1/charts/burndown`). */
+export interface BurndownChartBrief extends BriefEnvelope {
+  /** Absent when no sprint is running and none was asked for. */
+  burndown?: BurndownChart;
+}
+
+/** Claimed-to-closed durations for the team or one agent (`GET /api/v1/charts/cycle-time`). */
+export interface CycleTimeChartBrief extends BriefEnvelope, CycleTimeChart {}
+
+export interface BacklogHealthBrief extends BriefEnvelope, BacklogHealth {}
+
+export interface PrdFunnelBrief extends BriefEnvelope, PrdFunnel {}
+
+export interface CriticalPathBrief extends BriefEnvelope, CriticalPath {}
+
+export interface BottlenecksBrief extends BriefEnvelope, Bottlenecks {}
+
+export interface SetupReadinessBrief extends BriefEnvelope, SetupReadiness {}
+
+export interface AuditSummaryBrief extends BriefEnvelope, AuditSummary {}

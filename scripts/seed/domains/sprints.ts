@@ -1,8 +1,9 @@
-import { act, arr, dataOf, entity, listAll, str } from "../journeys/support";
+import { act, arr, dataOf, entity, expectCode, int, listAll, send, str } from "../journeys/support";
 import { isRecord, type Json } from "../runtime/client";
 import { defineDomain } from "../runtime/dag";
 import { pollUntil, stepKey, tagged } from "../runtime/util";
 import { need, put } from "../state";
+import { Checks, expectNotFound } from "./project";
 
 const DAY_MS = 86_400_000;
 const SPRINT_DAYS = 14;
@@ -22,7 +23,7 @@ export const domain = defineDomain({
   name: "sprints",
   dependsOn: ["work-breakdown"],
   tiers: ["smoke", "full"],
-  estimatePoints: { smoke: 45, full: 80 },
+  estimatePoints: { smoke: 25, full: 25 },
   async run(ctx) {
     const projectId = need(ctx.shared, "project.id");
     const tasks = need(ctx.shared, "work.tasks");
@@ -146,5 +147,210 @@ export const domain = defineDomain({
     ctx.log(
       `sprints: ${current.id} holds ${count - 1} of ${count} after removing #${removed.number}`
     );
+
+    // ── plan: a goal-bearing planned sprint with its issue, in one step ─────
+    // The task just removed from Sprint 1 is free (an issue sits in one iteration).
+    const goals = ["Ship refund initiation", "Keep ledger reversals idempotent"];
+    const planTitle = tagged(ctx, "Sprint 3");
+    const planned = dataOf(
+      await act(ctx, "manage_sprints", {
+        action: "plan",
+        projectId,
+        sprint: {
+          title: planTitle,
+          startDate: isoDay(2 * SPRINT_DAYS),
+          endDate: isoDay(3 * SPRINT_DAYS - 1),
+          goals,
+        },
+        issueIds: [String(removed.number)],
+      }),
+      "manage_sprints/plan"
+    );
+    const plannedId = str(planned.id, "manage_sprints/plan id");
+    ctx.manifest.record({
+      domain: "sprints",
+      kind: "sprint",
+      id: plannedId,
+      cleanup: {
+        tool: "manage_sprints",
+        args: { action: "delete", projectId, sprintId: plannedId, confirm: true },
+      },
+    });
+    const plannedList = await pollUntil(
+      "planned sprint listed by status planned",
+      async () =>
+        (
+          await listAll(ctx, "manage_sprints", {
+            action: "list",
+            projectId,
+            status: "planned",
+            view: "detail",
+          })
+        ).items,
+      (items) => items.some((s) => s.id === plannedId)
+    );
+    const plannedSprint = plannedList.find((s) => s.id === plannedId);
+    const goalText = String(plannedSprint?.description ?? "");
+    for (const goal of goals) {
+      if (!goalText.includes(goal)) {
+        throw new Error(
+          `manage_sprints/plan lost the goal "${goal}": description is ${JSON.stringify(goalText)}`
+        );
+      }
+    }
+    const itemsOf = async (sprintId: string): Promise<number[]> =>
+      (
+        await listAll(ctx, "manage_sprints", { action: "list_items", projectId, sprintId })
+      ).items.map((i) => int(i.issueNumber, "sprint item issueNumber"));
+    const inPlanned = await pollUntil(
+      "planned sprint lists its issue",
+      () => itemsOf(plannedId),
+      (nums) => nums.includes(removed.number)
+    );
+    if (inPlanned.length !== 1) {
+      throw new Error(
+        `manage_sprints/plan assigned 1 issue, list_items shows ${JSON.stringify(inPlanned)}`
+      );
+    }
+
+    // ── find_by_date: the iteration that contains a date ───────────────────
+    const byDate = async (offsetDays: number) =>
+      dataOf(
+        await act(ctx, "manage_sprints", {
+          action: "find_by_date",
+          projectId,
+          date: isoDay(offsetDays),
+        }),
+        "manage_sprints/find_by_date"
+      );
+    for (const [label, offset, expected] of [
+      ["today", 0, current.id],
+      ["inside Sprint 2", SPRINT_DAYS + 3, next.id],
+      ["inside Sprint 3", 2 * SPRINT_DAYS + 3, plannedId],
+    ] as const) {
+      const found = await byDate(offset);
+      if (found.id !== expected) {
+        throw new Error(
+          `find_by_date ${label} expected iteration ${expected}, observed ${JSON.stringify(found).slice(0, 300)}`
+        );
+      }
+    }
+
+    // ── get_config: the iteration field lists every sprint the seed made ────
+    const config = await entity(ctx, "manage_sprints", { action: "get_config", projectId });
+    const configured = arr(config.iterations, "get_config.iterations").map((i) =>
+      isRecord(i) ? i.id : undefined
+    );
+    for (const sprint of [current, next, { id: plannedId }]) {
+      if (!configured.includes(sprint.id)) {
+        throw new Error(
+          `get_config iterations lack ${sprint.id}; observed ${JSON.stringify(configured)}`
+        );
+      }
+    }
+    if (typeof config.fieldId !== "string" || typeof config.duration !== "number") {
+      throw new Error(
+        `get_config should name the field and default duration: ${JSON.stringify(config).slice(0, 300)}`
+      );
+    }
+
+    // ── assign_items: move the issue by project item id, Sprint 3 -> Sprint 2 ─
+    if (!removed.itemId) throw new Error(`task #${removed.number} has no project item id`);
+    const assigned = dataOf(
+      await act(ctx, "manage_sprints", {
+        action: "assign_items",
+        projectId,
+        sprintId: next.id,
+        itemIds: [removed.itemId],
+      }),
+      "manage_sprints/assign_items"
+    );
+    if (arr(assigned.succeeded, "assign_items.succeeded").length !== 1) {
+      throw new Error(
+        `assign_items expected 1 succeeded item, observed ${JSON.stringify(assigned)}`
+      );
+    }
+    await pollUntil(
+      "assign_items puts the issue in Sprint 2",
+      () => itemsOf(next.id),
+      (nums) => nums.includes(removed.number)
+    );
+    const leftPlanned = await itemsOf(plannedId);
+    if (leftPlanned.includes(removed.number)) {
+      throw new Error(
+        `an issue sits in one iteration: #${removed.number} is still in the planned sprint ${JSON.stringify(leftPlanned)}`
+      );
+    }
+    // Sprint 1 is untouched by all of the above.
+    const stillOne = await metricsOf(false);
+    if (stillOne.totalIssues !== count - 1) {
+      throw new Error(
+        `Sprint 1 changed: totalIssues ${String(stillOne.totalIssues)}, expected ${count - 1}`
+      );
+    }
+  },
+});
+
+/**
+ * Typed refusals of manage_sprints. Leaf domain: bug 2pt.7 (untyped errors) turns it
+ * red without blocking the insight domain that builds on the sprints.
+ */
+export const coverage = defineDomain({
+  name: "sprints-coverage",
+  dependsOn: ["sprints"],
+  tiers: ["smoke", "full"],
+  estimatePoints: { smoke: 10, full: 10 },
+  async run(ctx) {
+    const projectId = need(ctx.shared, "project.id");
+    const current = need(ctx.shared, "sprints.current");
+    const checks = new Checks(ctx);
+
+    await checks.run("find_by_date outside every sprint is NO_ITERATION_FOR_DATE", async () => {
+      expectCode(
+        await send(ctx, "manage_sprints", {
+          action: "find_by_date",
+          projectId,
+          date: "2001-01-01",
+        }),
+        "NO_ITERATION_FOR_DATE"
+      );
+    });
+    await checks.run(
+      "delete without dryRun or confirm is CONFIRMATION_REQUIRED and deletes nothing",
+      async () => {
+        expectCode(
+          await send(ctx, "manage_sprints", { action: "delete", projectId, sprintId: current.id }),
+          "CONFIRMATION_REQUIRED"
+        );
+        const { items } = await listAll(ctx, "manage_sprints", { action: "list", projectId });
+        if (!items.some((s) => s.id === current.id)) {
+          throw new Error("a refused delete removed the sprint anyway");
+        }
+      }
+    );
+    const unknownSprint = "0a1b2c3d";
+    for (const [name, args] of [
+      ["get_metrics", { action: "get_metrics", projectId, sprintId: unknownSprint }],
+      ["list_items", { action: "list_items", projectId, sprintId: unknownSprint }],
+      ["update", { action: "update", projectId, sprintId: unknownSprint, title: "x" }],
+      ["delete (dryRun)", { action: "delete", projectId, sprintId: unknownSprint, dryRun: true }],
+      [
+        "assign_items",
+        {
+          action: "assign_items",
+          projectId,
+          sprintId: unknownSprint,
+          itemIds: ["PVTI_lADOAAAAAAAAAAAAzgAAAAA"],
+        },
+      ],
+    ] as Array<[string, Record<string, unknown>]>) {
+      await checks.run(
+        `[bug 2pt.7] manage_sprints/${name} on an unknown sprint is NOT_FOUND`,
+        async () => {
+          expectNotFound(await send(ctx, "manage_sprints", args));
+        }
+      );
+    }
+    checks.finish();
   },
 });

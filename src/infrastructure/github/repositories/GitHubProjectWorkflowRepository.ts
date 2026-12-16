@@ -42,15 +42,10 @@ export class GitHubProjectWorkflowRepository
       }
     `;
 
-    try {
-      const response = await this.graphql<GetProjectWorkflowResponse>(query, { id });
-      if (!response.node) return null;
+    const response = await this.graphql<GetProjectWorkflowResponse>(query, { id });
+    if (!response.node) return null;
 
-      return mapWorkflowNodeToProjectWorkflow(response.node);
-    } catch (error) {
-      this.logger.error(`Failed to fetch project workflow ${id}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    return mapWorkflowNodeToProjectWorkflow(response.node);
   }
 
   async findPageByProject(
@@ -85,25 +80,20 @@ export class GitHubProjectWorkflowRepository
       }
     `;
 
-    try {
-      const response = await this.graphql<ListProjectWorkflowsResponse>(query, {
-        projectId,
-        first: options.limit,
-        after: options.after ?? null,
-      });
-      const workflows = response.node?.workflows;
+    const response = await this.graphql<ListProjectWorkflowsResponse>(query, {
+      projectId,
+      first: options.limit,
+      after: options.after ?? null,
+    });
+    const workflows = response.node?.workflows;
 
-      return {
-        nodes: (workflows?.nodes ?? []).map((node) =>
-          mapWorkflowNodeToProjectWorkflow(node, projectId)
-        ),
-        pageInfo: workflows?.pageInfo ?? { hasNextPage: false, endCursor: null },
-        totalCount: workflows?.totalCount,
-      };
-    } catch (error) {
-      this.logger.error(`Failed to fetch project workflows for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    return {
+      nodes: (workflows?.nodes ?? []).map((node) =>
+        mapWorkflowNodeToProjectWorkflow(node, projectId)
+      ),
+      pageInfo: workflows?.pageInfo ?? { hasNextPage: false, endCursor: null },
+      totalCount: workflows?.totalCount,
+    };
   }
 
   async delete(id: string): Promise<void> {
@@ -118,17 +108,12 @@ export class GitHubProjectWorkflowRepository
       }
     `;
 
-    try {
-      const response = await this.graphql<DeleteProjectWorkflowResponse>(mutation, {
-        input: { workflowId: id },
-      });
+    const response = await this.graphql<DeleteProjectWorkflowResponse>(mutation, {
+      input: { workflowId: id },
+    });
 
-      if (!response.deleteProjectV2Workflow?.deletedWorkflowId) {
-        throw new Error(`Project workflow ${id} was not deleted`);
-      }
-    } catch (error) {
-      this.logger.error(`Failed to delete project workflow ${id}`, error);
-      throw this.handleGraphQLError(error);
+    if (!response.deleteProjectV2Workflow?.deletedWorkflowId) {
+      throw new Error(`Project workflow ${id} was not deleted`);
     }
   }
 }

@@ -49,7 +49,6 @@ function printHeader() {
  */
 const SUITES = {
   github: "github-project-tools",
-  ai: "ai-task-tools",
   workflows: "tool-integration-workflows",
   agents: "agent-orchestration",
   platform: "platform-validation",
@@ -57,8 +56,6 @@ const SUITES = {
   basic: "basic-validation",
   protocol: "mcp-protocol-compliance",
   stdio: "stdio-transport",
-  resources: "resource-system",
-  metrics: "metrics-reporting",
   server: "mcp-server-integration",
 };
 
@@ -68,7 +65,6 @@ function printUsage() {
 
   console.log(colorize("\nScope (mutually exclusive):", "bright"));
   console.log("  --github-only             GitHub project tools");
-  console.log("  --ai-only                 AI tool suites");
   console.log("  --workflows-only         Tool integration workflows");
   console.log("  --agent-only              Agent orchestration");
   console.log("  --platform-only          Platform validation");
@@ -78,26 +74,18 @@ function printUsage() {
 
   console.log(colorize("\nOptions:", "bright"));
   console.log("  --help, -h                Show this help message");
-  console.log("  --real-api                Use real APIs instead of mocks");
   console.log("  --build                   Build the project before running tests");
   console.log("  --verbose                 Enable verbose output");
   console.log("  --timeout <seconds>       Per-test timeout (default: 120 - the live API is slow)");
   console.log("  --json <path>             Also write a machine-readable summary");
-  console.log(
-    "  --tier <smoke|full>       Agent-orchestration live tier (E2E_TIER). smoke = product"
-  );
-  console.log(
-    "                             spine, ~600 GraphQL points; full (default) ~4,500. Without"
-  );
-  console.log("                             --suite/scope it selects the agents suite");
+  console.log("\nThe real GitHub API is covered by the seed (pnpm run seed:smoke), not here.");
 
   console.log(colorize("\nExamples:", "bright"));
   console.log("  node scripts/run-e2e-tests.js");
-  console.log("  node scripts/run-e2e-tests.js --real-api --github-only");
+  console.log("  node scripts/run-e2e-tests.js --github-only");
   console.log("  node scripts/run-e2e-tests.js --build --verbose");
   console.log("  node scripts/run-e2e-tests.js --suite agents --suite workflows");
   console.log("  node scripts/run-e2e-tests.js --json /tmp/e2e-summary.json");
-  console.log("  node scripts/run-e2e-tests.js --real-api --tier smoke");
 }
 
 function checkEnvironment() {
@@ -175,19 +163,16 @@ function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
     help: false,
-    realApi: false,
     scope: null,
     suites: [],
     build: false,
     verbose: false,
     timeout: 120,
     json: null,
-    tier: null,
   };
 
   const scopeFlags = {
     "--github-only": "github",
-    "--ai-only": "ai",
     "--workflows-only": "workflows",
     "--agent-only": "agents",
     "--platform-only": "platform",
@@ -205,9 +190,6 @@ function parseArgs() {
       case "--help":
       case "-h":
         options.help = true;
-        break;
-      case "--real-api":
-        options.realApi = true;
         break;
       case "--all":
         options.scope = null;
@@ -241,17 +223,6 @@ function parseArgs() {
           i++; // Skip next argument
         }
         break;
-      case "--tier":
-        if (i + 1 < args.length) {
-          const tier = args[i + 1];
-          if (tier !== "smoke" && tier !== "full") {
-            console.log(colorize(`⚠️  Unknown tier "${tier}". Known: smoke, full`, "yellow"));
-          } else {
-            options.tier = tier;
-          }
-          i++; // Skip next argument
-        }
-        break;
       case "--json":
         if (i + 1 < args.length) {
           options.json = args[i + 1];
@@ -281,9 +252,6 @@ function buildTestCommand(options) {
     }
   } else if (options.scope) {
     filters.push(SUITES[options.scope]);
-  } else if (options.tier) {
-    // The tier only exists in the agent-orchestration suite.
-    filters.push(SUITES.agents);
   } else {
     filters.push("src/__tests__/e2e");
   }
@@ -299,12 +267,6 @@ function buildTestCommand(options) {
   const commandArgs = PM === "pnpm" ? args : ["exec", "--", ...args];
 
   const env = { ...process.env };
-  if (options.realApi) {
-    env.E2E_REAL_API = "true";
-  }
-  if (options.tier) {
-    env.E2E_TIER = options.tier;
-  }
 
   return { command, args: commandArgs, env, filters };
 }
@@ -351,11 +313,10 @@ async function runTests(options) {
   const { command, args, env, filters } = buildTestCommand(options);
 
   console.log(colorize("\n📋 Test Configuration:", "cyan"));
-  console.log(`  Mode: ${options.realApi ? "Real API" : "Mock API"}`);
+  console.log("  Mode: Mock API");
   console.log(`  Package manager: ${PM}`);
   console.log(`  Filters: ${filters.join(", ")}`);
   console.log(`  Timeout: ${options.timeout}s`);
-  console.log(`  Tier: ${options.tier ?? "full"}`);
   console.log(`  Verbose: ${options.verbose ? "Yes" : "No"}`);
 
   // Capture the output so the summary can be parsed, and still stream it.
@@ -388,10 +349,9 @@ async function runTests(options) {
 
   if (options.json) {
     const payload = {
-      mode: options.realApi ? "real-api" : "mock",
+      mode: "mock",
       packageManager: PM,
       filters,
-      tier: options.tier ?? "full",
       timeoutSeconds: options.timeout,
       exitCode: code,
       ...summary,

@@ -1,100 +1,61 @@
 /**
  * Basic Example: Create a Simple Project
  *
- * This example demonstrates how to create a basic project with a single milestone
- * and a few issues using the GitHub Project Manager MCP Server.
+ * Creates a project, a milestone and two issues through the public tools
+ * (`manage_project`, `manage_milestones`, `manage_issues`) of this server.
  *
  * Prerequisites:
- * 1. GitHub Project Manager MCP Server running
- * 2. Valid GitHub token with appropriate permissions
+ * 1. `pnpm run build`
+ * 2. GITHUB_OWNER / GITHUB_REPO set, and a GitHub credential the server can resolve
  *
- * Usage:
- * 1. Set environment variables (see .env.example)
- * 2. Run: pnpm exec tsx examples/basic/create-simple-project.ts
+ * Usage: pnpm exec tsx examples/basic/create-simple-project.ts
  */
 
 import dotenv from "dotenv";
-import { createProjectManagementService } from "../../src/container.js";
-import { resolveGitHubAuth } from "../../src/infrastructure/github/auth/resolveGitHubAuth.js";
+import { type Json, requireEnv, runExample } from "./mcp-session.js";
 
-// Load environment variables
 dotenv.config();
+requireEnv("GITHUB_OWNER", "GITHUB_REPO");
 
-// Validate environment variables
-const requiredEnvVars = ["GITHUB_OWNER", "GITHUB_REPO"];
-for (const envVar of requiredEnvVars) {
-  if (!process.env[envVar]) {
-    process.stderr.write(`Error: ${envVar} environment variable is required`);
-    process.exit(1);
-  }
-}
+await runExample("create-simple-project-example", async (session) => {
+  console.log("Creating a simple project...");
 
-async function createSimpleProject() {
-  try {
-    // Initialize the service
-    const service = createProjectManagementService(
-      process.env.GITHUB_OWNER ?? "",
-      process.env.GITHUB_REPO ?? "",
-      resolveGitHubAuth()
-    );
+  const project = (
+    await session.call("manage_project", {
+      action: "create",
+      title: "Sample Project",
+      visibility: "private",
+    })
+  ).data as Json;
 
-    console.log("Creating a simple project...");
+  const milestone = (
+    await session.call("manage_milestones", {
+      action: "create",
+      title: "Initial Release",
+      description: "First version of the product",
+      dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    })
+  ).data as Json;
 
-    // Create a project with one milestone and two issues
-    const result = await service.roadmap.createRoadmap({
-      project: {
-        title: "Sample Project",
-        shortDescription: "A sample project created via the MCP API",
-        owner: process.env.GITHUB_OWNER ?? "",
-        visibility: "private",
-      },
-      milestones: [
-        {
-          milestone: {
-            title: "Initial Release",
-            description: "First version of the product",
-            dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(), // 30 days from now
-          },
-          issues: [
-            {
-              title: "Setup project structure",
-              description: "Create initial project structure and configuration",
-              assignees: [],
-              labels: ["setup"],
-            },
-            {
-              title: "Implement core functionality",
-              description: "Develop the core features of the application",
-              assignees: [],
-              labels: ["core"],
-            },
-          ],
-        },
-      ],
+  const issues: Json[] = [];
+  for (const [title, description] of [
+    ["Setup project structure", "Create initial project structure and configuration"],
+    ["Implement core functionality", "Develop the core features of the application"],
+  ]) {
+    const issue = await session.call("manage_issues", {
+      action: "create",
+      title,
+      description,
+      milestoneId: milestone.id,
     });
-
-    console.log("Project created successfully!");
-    console.log("Project ID:", result.project.id);
-    console.log("Project Title:", result.project.title);
-    console.log("Milestone Count:", result.milestones.length);
-    console.log("Issue Count:", result.milestones[0].issues.length);
-
-    // Print detailed information
-    console.log("\nDetailed Information:");
-    console.log(JSON.stringify(result, null, 2));
-
-    return result;
-  } catch (error) {
-    process.stderr.write("Error creating project:");
-    if (error instanceof Error) {
-      process.stderr.write(`${error.name}: ${error.message}`);
-      process.stderr.write(error.stack ?? "");
-    } else {
-      process.stderr.write(String(error));
-    }
-    process.exit(1);
+    issues.push(issue.data as Json);
   }
-}
 
-// Run the example
-createSimpleProject();
+  console.log("Project created successfully!");
+  console.log("Project ID:", project.id);
+  console.log("Project Title:", project.title);
+  console.log("Milestone:", milestone.title);
+  console.log("Issue Count:", issues.length);
+  console.log("\nDetailed Information:");
+  console.log(JSON.stringify({ project, milestone, issues }, null, 2));
+});

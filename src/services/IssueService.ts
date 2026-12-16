@@ -93,7 +93,7 @@ export class IssueService {
 
   /**
    * Creates an issue and reports a partial failure instead of throwing: the
-   * issue exists even when its organization issue type could not be set, and
+   * issue exists even when its native issue type could not be set, and
    * `typeFailure` then carries GitHub's reason (the caller must not retry the
    * create: that would make a duplicate).
    */
@@ -136,9 +136,8 @@ export class IssueService {
       const issue = await this.issueRepo.create(issueData);
       if (!data.type) return { issue };
 
-      // Native-first: the organization issue type is a separate write. Only when
-      // GitHub has no such native type does the repository fall back to a
-      // `type:<name>` label, and that fallback is visible on the returned issue.
+      // The native issue type is a separate write; an unknown type is refused
+      // (no label is written) and reported as `typeFailure`.
       let applied: IssueTypeDefinition | null;
       try {
         applied = await this.issueRepo.setIssueType(String(issue.number), data.type);
@@ -146,12 +145,7 @@ export class IssueService {
         return { issue, typeFailure: error instanceof Error ? error.message : String(error) };
       }
       if (!applied) return { issue };
-      return {
-        issue:
-          applied.source === "label"
-            ? { ...issue, labels: [...issue.labels, `type:${applied.name.toLowerCase()}`] }
-            : { ...issue, issueTypeName: applied.name, issueTypeId: applied.id },
-      };
+      return { issue: { ...issue, issueTypeName: applied.name, issueTypeId: applied.id } };
     });
   }
 
@@ -309,14 +303,14 @@ export class IssueService {
         data.milestoneId = updates.milestoneId;
       }
 
-      const issue = await this.issueRepo.update(issueId, data);
-      // The issue type is a separate write: the native organization issue
-      // type is not part of the issue update input.
+      // The issue type is a separate write (it is not part of the issue update
+      // input). It goes first: an unknown type is refused before any field of
+      // the issue has changed.
       if (updates.type) {
         await this.issueRepo.setIssueType(issueId, updates.type);
       }
-      // Return plain object for MCP compatibility
-      return issue;
+      // The updated issue is read back after the type write, so it carries the new type.
+      return await this.issueRepo.update(issueId, data);
     });
   }
 
@@ -325,9 +319,6 @@ export class IssueService {
    *
    * `direction` selects which side of the edge is read: `blocked_by` are the
    * issues that block this one, `blocking` are the issues this one blocks.
-   * The edges that predate the native API (`blocked-by:#123` labels) are
-   * merged into the answer, so a board wired up before the native edge
-   * exists keeps working.
    */
   async listIssueBlockers(
     issueId: string,
@@ -350,7 +341,7 @@ export class IssueService {
     return safeCall(async () => this.issueRepo.removeBlocker(issueId, blockingIssueId));
   }
 
-  /** The issue types the organization defines. */
+  /** The native issue types of the repository's owner (organization or user). */
   async listIssueTypes(): Promise<IssueTypeDefinition[]> {
     return safeCall(async () => this.issueRepo.listIssueTypes());
   }
@@ -358,8 +349,8 @@ export class IssueService {
   /**
    * Sets the issue type.
    *
-   * The native organization issue type is written when the deployment knows
-   * it; otherwise the `type:<name>` label emulation is used.
+   * Native-only: an unknown type throws `UnknownIssueTypeError` (with the
+   * available types) and nothing is written.
    */
   async setIssueType(issueId: string, issueType: string): Promise<IssueTypeDefinition | null> {
     return safeCall(async () => this.issueRepo.setIssueType(issueId, issueType));
@@ -427,7 +418,7 @@ export class IssueService {
     return makeListResult(edges, { total: edges.length, view: "detail" });
   }
 
-  /** The organization's issue types as a complete `ListResult`. */
+  /** The native issue types as a complete `ListResult`. */
   async listIssueTypesPage(): Promise<ListResult<IssueTypeDefinition>> {
     const types = await this.listIssueTypes();
     return makeListResult(types, { total: types.length, view: "detail" });

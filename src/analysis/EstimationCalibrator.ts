@@ -1,4 +1,7 @@
 import type { TaskComplexity } from "../domain/ai-types";
+import type { CalibrationReport } from "../domain/sprint-planning-types";
+
+export type { CalibrationReport };
 
 /**
  * Estimation record for tracking accuracy
@@ -18,6 +21,13 @@ export interface EstimationRecord {
  * An estimation record whose actual outcome has been recorded
  */
 type CompletedRecord = EstimationRecord & { actualPoints: number };
+
+/** Completed tasks a calibration needs before its factor is applied. */
+export const MIN_CALIBRATION_SAMPLES = 3;
+
+/** A factor outside this range is a data accident (a typo in `actualPoints`), not a trend. */
+const MIN_FACTOR = 0.25;
+const MAX_FACTOR = 4;
 
 /**
  * Effort estimate with confidence
@@ -40,6 +50,16 @@ export interface EffortEstimate {
 export function getComplexityBand(complexity: TaskComplexity): "low" | "medium" | "high" {
   if (complexity <= 3) return "low";
   if (complexity <= 6) return "medium";
+  return "high";
+}
+
+/**
+ * Band of a point estimate, aligned with {@link complexityToPoints}: complexity 1-3 map to 1-2
+ * points (low), 4-6 to 3-5 (medium), 7-10 to 8-13 (high).
+ */
+export function getPointsBand(points: number): "low" | "medium" | "high" {
+  if (points <= 2) return "low";
+  if (points <= 5) return "medium";
   return "high";
 }
 
@@ -77,6 +97,16 @@ export function calculateRange(
     low: Math.max(1, Math.round(basePoints / varianceFactor)),
     high: Math.round(basePoints * varianceFactor),
   };
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function clampFactor(factor: number): number {
+  return Math.min(MAX_FACTOR, Math.max(MIN_FACTOR, factor));
 }
 
 /**
@@ -132,6 +162,62 @@ export class EstimationCalibrator {
   }
 
   /**
+   * Record a finished task whose estimate was made elsewhere (the project's Estimate field).
+   * Banded by its points; a task recorded before is replaced, never counted twice.
+   */
+  recordCompletion(params: {
+    taskId: string;
+    title?: string;
+    estimatedPoints: number;
+    actualPoints: number;
+    completedAt?: string;
+  }): EstimationRecord {
+    const completedAt = params.completedAt ?? new Date().toISOString();
+    const record: EstimationRecord = {
+      taskId: params.taskId,
+      title: params.title ?? `#${params.taskId}`,
+      estimatedPoints: params.estimatedPoints,
+      actualPoints: params.actualPoints,
+      complexityBand: getPointsBand(params.estimatedPoints),
+      estimatedAt: completedAt,
+      completedAt,
+    };
+    this.records = [...this.records.filter((r) => r.taskId !== record.taskId), record];
+    this.recalculateFactors();
+    return record;
+  }
+
+  /**
+   * The median actual / estimated ratio over every completed task, bands pooled; `null` below
+   * {@link MIN_CALIBRATION_SAMPLES} samples.
+   */
+  getOverallCalibration(): { factor: number; samples: number } | null {
+    const completed = this.records.filter(
+      (r): r is CompletedRecord => r.actualPoints !== undefined
+    );
+    if (completed.length < MIN_CALIBRATION_SAMPLES) return null;
+    return {
+      factor: clampFactor(median(completed.map((r) => r.actualPoints / r.estimatedPoints))),
+      samples: completed.length,
+    };
+  }
+
+  /** {@link getOverallCalibration} as an output block: the factor applied, or why none was. */
+  getCalibrationReport(): CalibrationReport {
+    const overall = this.getOverallCalibration();
+    if (overall) return { calibrated: true, ...overall };
+    const samples = this.records.filter((r) => r.actualPoints !== undefined).length;
+    return {
+      calibrated: false,
+      factor: 1,
+      samples,
+      caveat:
+        `Uncalibrated: ${samples} completed task${samples === 1 ? "" : "s"} with actualPoints, ` +
+        `${MIN_CALIBRATION_SAMPLES} needed. Pass actualPoints to agent_work complete_task to calibrate.`,
+    };
+  }
+
+  /**
    * Records in a complexity band that have an actual outcome recorded
    */
   private completedRecordsFor(band: EstimationRecord["complexityBand"]): CompletedRecord[] {
@@ -149,19 +235,14 @@ export class EstimationCalibrator {
     for (const band of bands) {
       const completed = this.completedRecordsFor(band);
 
-      if (completed.length >= 3) {
-        // Need at least 3 data points for meaningful calibration
-        const ratios = completed.map((r) => r.actualPoints / r.estimatedPoints);
-
-        // Use median ratio to avoid outlier influence
-        ratios.sort((a, b) => a - b);
-        const medianIndex = Math.floor(ratios.length / 2);
-        const medianRatio =
-          ratios.length % 2 === 0
-            ? (ratios[medianIndex - 1] + ratios[medianIndex]) / 2
-            : ratios[medianIndex];
-
-        this.calibrationFactors.set(band, medianRatio);
+      if (completed.length >= MIN_CALIBRATION_SAMPLES) {
+        // The median ratio keeps one outlier from steering the factor
+        this.calibrationFactors.set(
+          band,
+          clampFactor(median(completed.map((r) => r.actualPoints / r.estimatedPoints)))
+        );
+      } else {
+        this.calibrationFactors.delete(band);
       }
     }
   }

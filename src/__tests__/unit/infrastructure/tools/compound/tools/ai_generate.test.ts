@@ -36,7 +36,11 @@ vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () =>
   };
 });
 
-const processor = vi.hoisted(() => ({ generatePRDFromIdea: vi.fn(), enhancePRD: vi.fn() }));
+const processor = vi.hoisted(() => ({
+  generatePRDFromIdea: vi.fn(),
+  enhancePRD: vi.fn(),
+  researchForPRD: vi.fn(),
+}));
 vi.mock("../../../../../../services/ai/AITaskProcessor", () => ({
   AITaskProcessor: vi.fn().mockImplementation(function () {
     return processor;
@@ -109,6 +113,7 @@ describe("ai_generate", () => {
   beforeEach(() => {
     processor.generatePRDFromIdea.mockReset();
     processor.enhancePRD.mockReset();
+    processor.researchForPRD.mockReset();
     processor.generatePRDFromIdea.mockImplementation(async () => {
       currentRecorder()?.recordCall(fakeModel, {
         inputTokens: { total: 400 },
@@ -323,6 +328,57 @@ describe("ai_generate", () => {
       ).toBe(true);
     });
 
+    describe("generate_tasks from PRD text", () => {
+      const prdContent = `# Checkout PRD\n${"Customers pay by card and keep their cart. ".repeat(4)}`;
+
+      it("plans from prdContent without reading GitHub, and teamSkills and targetComplexity reach generation", async () => {
+        const generate = vi
+          .spyOn(TaskGenerationService.prototype, "generateTasksFromPRD")
+          .mockResolvedValue([task] as never);
+
+        const result = (await executeAiGenerate(
+          aiGenerateTool.schema.parse({
+            action: "generate_tasks",
+            prdContent,
+            teamSkills: ["react", "postgres"],
+            targetComplexity: 5,
+            projectId: "PVT_1",
+          })
+        )) as {
+          source?: unknown;
+          tasks: unknown[];
+          nextActions: { args: Record<string, unknown> }[];
+        };
+
+        expect(generate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            prd: prdContent,
+            teamSkills: ["react", "postgres"],
+            targetComplexity: 5,
+          })
+        );
+        expect(fake.issues.getIssue).not.toHaveBeenCalled();
+        expect(result.source).toBeUndefined();
+        expect(result.tasks).toHaveLength(1);
+        const materialize = result.nextActions[0];
+        expect(materialize.args).toMatchObject({ action: "materialize_tasks", prdContent });
+        expect(aiGenerateTool.schema.safeParse(materialize.args).success).toBe(true);
+      });
+
+      it.each([
+        ["neither", {}],
+        ["both", { prd: "42", prdContent }],
+      ])("refuses %s of prd and prdContent without calling the model", async (_label, extra) => {
+        const generate = vi.spyOn(TaskGenerationService.prototype, "generateTasksFromPRD");
+        generate.mockClear();
+
+        const outcome = await call({ action: "generate_tasks", ...extra });
+
+        expect(outcome).toMatchObject({ ok: false, code: "INVALID_PRD_SOURCE" });
+        expect(generate).not.toHaveBeenCalled();
+      });
+    });
+
     describe("PRD linkage", () => {
       const listSubIssues = vi.fn();
       beforeEach(() => {
@@ -412,6 +468,54 @@ describe("ai_generate", () => {
     });
   });
 
+  describe("draft_prd inputs", () => {
+    it("gives the model the industry context", async () => {
+      useProvider(true);
+
+      await call({ ...draftArgs, industryContext: "regulated healthcare payments" });
+
+      expect(processor.generatePRDFromIdea.mock.calls[0][0].projectIdea).toMatch(
+        /INDUSTRY CONTEXT[\s\S]*regulated healthcare payments/
+      );
+    });
+
+    it("grounds the PRD on research from the research model and says it did", async () => {
+      useProvider(true);
+      processor.researchForPRD.mockResolvedValue("Competitors: A, B. Table stakes: 3DS.");
+
+      const outcome = await call({ ...draftArgs, includeResearch: true });
+
+      expect(processor.generatePRDFromIdea.mock.calls[0][0].projectIdea).toContain(
+        "Competitors: A, B"
+      );
+      expect(outcome.data).toMatchObject({ research: { included: true } });
+    });
+
+    it("drafts without research and carries a caveat when no research or prd model answers", async () => {
+      useProvider(true);
+      processor.researchForPRD.mockResolvedValue(undefined);
+
+      const outcome = await call({ ...draftArgs, includeResearch: true });
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.data).toMatchObject({
+        research: { included: false, caveat: expect.stringContaining("skipped") },
+      });
+      expect(processor.generatePRDFromIdea.mock.calls[0][0].projectIdea).not.toMatch(
+        /MARKET RESEARCH/
+      );
+    });
+
+    it("does not research unless asked", async () => {
+      useProvider(true);
+
+      const outcome = await call(draftArgs);
+
+      expect(processor.researchForPRD).not.toHaveBeenCalled();
+      expect(outcome.data).not.toHaveProperty("research");
+    });
+  });
+
   describe("get_next_task", () => {
     const recommendation = (n: number) => ({
       id: `issue_${n}`,
@@ -448,6 +552,34 @@ describe("ai_generate", () => {
       expect(list.items[0]).toMatchObject({ id: "issue_1", reason: "highest priority" });
     });
 
+    it("passes the capacity in hours down and reports sprintFit and the packed total", async () => {
+      nextTask.recommend.mockResolvedValue({
+        ...ranked,
+        recommendations: [
+          { ...recommendation(1), estimatedHours: 6, sprintFit: true },
+          { ...recommendation(2), estimatedHours: 8, sprintFit: false },
+        ],
+        packing: { hours: 8, packedHours: 6, remainingHours: 2 },
+      });
+
+      const list = (await executeAiGenerate(
+        aiGenerateTool.schema.parse({ action: "get_next_task", capacity: 8 })
+      )) as ListResult<Record<string, unknown>> & { capacity?: unknown };
+
+      expect(nextTask.recommend).toHaveBeenCalledWith(expect.objectContaining({ capacity: 8 }));
+      expect(list.items.map((i) => i.sprintFit)).toEqual([true, false]);
+      expect(list.capacity).toEqual({ hours: 8, packedHours: 6, remainingHours: 2 });
+    });
+
+    it("omits sprintFit and the packed total when no capacity is given", async () => {
+      const list = (await executeAiGenerate(
+        aiGenerateTool.schema.parse({ action: "get_next_task" })
+      )) as ListResult<Record<string, unknown>> & { capacity?: unknown };
+
+      expect(list.items[0]).not.toHaveProperty("sprintFit");
+      expect(list).not.toHaveProperty("capacity");
+    });
+
     it("returns every field in the detail view", async () => {
       const list = (await executeAiGenerate(
         aiGenerateTool.schema.parse({ action: "get_next_task", view: "detail" })
@@ -462,12 +594,8 @@ describe("ai_generate", () => {
       /Missing required parameter 'projectName'/
     );
     expect(
-      explainInvalidCall(aiGenerateTool, {
-        action: "generate_tasks",
-        prd: "42",
-        prdContent: "pasted again",
-      })
-    ).toMatch(/Unknown parameter 'prdContent'/);
+      explainInvalidCall(aiGenerateTool, { action: "generate_tasks", prd: "42", prdText: "x" })
+    ).toMatch(/Unknown parameter 'prdText'/);
     expect(aiGenerateTool.schema.safeParse({ action: "parse_prd", prdContent: "x" }).success).toBe(
       false
     );

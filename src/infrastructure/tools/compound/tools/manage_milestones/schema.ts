@@ -59,6 +59,16 @@ const deletionSchema = z.object({
   unassignedIssues: z.number().int().nonnegative().optional(),
 });
 
+/** What `update` with `dryRun` answers: nothing was written. */
+export const closePreviewSchema = z.object({
+  dryRun: z.literal(true),
+  wouldClose: z.boolean(),
+  openCount: z.number().int().nonnegative(),
+  openIssues: z.array(z.object({ number: z.number().int(), title: z.string(), url: z.string() })),
+  truncated: z.boolean(),
+  message: z.string(),
+});
+
 // ---------------------------------------------------------------- actions
 
 const list = defineAction({
@@ -162,16 +172,21 @@ const update = defineAction({
   name: "update",
   effect: "write",
   summary:
-    "Change a milestone's title, description, due date or state (open/closed) and return it; no field given is ok:false NOTHING_TO_UPDATE; fields not given are left as they are",
+    "Change a milestone's title, description, due date or state (open/closed) and return it; no field given is ok:false NOTHING_TO_UPDATE; fields not given are left as they are. Closing a milestone that still has open issues is ok:false MILESTONE_HAS_OPEN_ITEMS unless confirm: true; dryRun: true writes nothing and previews the open issues that closing would leave behind",
   input: z.strictObject({
     milestoneId,
     title: z.string().min(1).optional(),
     description: z.string().optional(),
     dueDate: dueDate.optional(),
     state: z.enum(["open", "closed"]).optional().describe("closed finishes the milestone"),
+    dryRun: z
+      .boolean()
+      .default(false)
+      .describe("Preview only: write nothing; with state closed, list the open issues left behind"),
+    confirm: z.boolean().default(false).describe("Close the milestone although open issues remain"),
     ...repoScopeInput,
   }),
-  output: actionOutcomeSchema(milestoneSchema),
+  output: actionOutcomeSchema(z.union([milestoneSchema, closePreviewSchema])),
 });
 
 const remove = defineAction({

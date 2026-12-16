@@ -5,14 +5,27 @@ import { partialFake } from "../../helpers/aiFakes";
 
 /** In-memory GitHub boundary: issues, milestones and sprints persist across runs. */
 function fakeGitHub() {
-  const issues: Array<{ id: string; number: number; title: string; description: string }> = [];
+  const issues: Array<{
+    id: string;
+    number: number;
+    title: string;
+    description: string;
+    labels: string[];
+  }> = [];
   const milestones: Array<{ id: string; number: number; title: string }> = [];
   const sprints: Array<{ id: string; title: string }> = [];
-  const createIssue = vi.fn(async (d: { title: string; description: string }) => {
-    const issue = { id: `I_${issues.length + 1}`, number: issues.length + 1, ...d };
-    issues.push(issue);
-    return issue;
-  });
+  const createIssue = vi.fn(
+    async (d: { title: string; description: string; labels?: string[] }) => {
+      const issue = {
+        id: `I_${issues.length + 1}`,
+        number: issues.length + 1,
+        ...d,
+        labels: d.labels ?? [],
+      };
+      issues.push(issue);
+      return issue;
+    }
+  );
   const createMilestone = vi.fn(async (d: { title: string }) => {
     const m = { id: `M_${milestones.length + 1}`, number: milestones.length + 1, title: d.title };
     milestones.push(m);
@@ -32,7 +45,32 @@ function fakeGitHub() {
     sprints.push(s);
     return s;
   });
-  const addProjectItem = vi.fn(async () => ({}));
+  // Project membership, keyed by issue node id.
+  const projectItems = new Map<string, string[]>();
+  const addProjectItem = vi.fn(async (d: { projectId: string; contentId: string }) => {
+    projectItems.set(d.contentId, [...(projectItems.get(d.contentId) ?? []), d.projectId]);
+    return {};
+  });
+  const getIssueProjectMembership = vi.fn(async (issueId: string) => ({
+    projectIds: projectItems.get(issueId) ?? [],
+  }));
+  // Like GitHub: newest-first or oldest-first connection pages, `limit` per page.
+  const listIssuesPaged = vi.fn(
+    async (o: { labels?: string[]; limit: number; cursor?: string; direction?: string }) => {
+      const matching = issues.filter((i) => (o.labels ?? []).every((l) => i.labels.includes(l)));
+      const ordered = o.direction === "asc" ? matching : [...matching].reverse();
+      const start = o.cursor ? Number(o.cursor) : 0;
+      const items = ordered.slice(start, start + o.limit);
+      const end = start + items.length;
+      const hasMore = end < ordered.length;
+      return {
+        items,
+        pageInfo: { hasMore, ...(hasMore ? { nextCursor: String(end) } : {}) },
+        truncated: false,
+        view: "summary",
+      };
+    }
+  );
   // Native blocked-by edges, keyed by the blocked issue's node id.
   const edges = new Map<string, number[]>();
   const addIssueBlocker = vi.fn(async (issueId: string, blockingId: string) => {
@@ -48,6 +86,10 @@ function fakeGitHub() {
     subIssueLinks.push({ parent, child });
     return {};
   });
+  const getParentIssue = vi.fn(async (child: number) => {
+    const link = subIssueLinks.find((l) => l.child === child);
+    return link ? { number: link.parent } : null;
+  });
   const labelNames: string[] = ["ai-generated"];
   const createLabel = vi.fn(async (d: { name: string }) => {
     labelNames.push(d.name);
@@ -55,7 +97,8 @@ function fakeGitHub() {
   });
   const pms = partialFake<ProjectManagementService>({
     issues: {
-      listIssues: async () => issues,
+      listIssuesPaged,
+      getIssueProjectMembership,
       createIssue,
       addIssueBlocker,
       listIssueBlockers,
@@ -71,7 +114,7 @@ function fakeGitHub() {
       addIssuesToSprint,
     } as never,
     linking: { addProjectItem } as never,
-    subIssues: { addSubIssue } as never,
+    subIssues: { addSubIssue, getParentIssue } as never,
   });
   return {
     pms,
@@ -87,6 +130,7 @@ function fakeGitHub() {
     addSubIssue,
     subIssueLinks,
     issues,
+    listIssuesPaged,
   };
 }
 
@@ -276,6 +320,79 @@ describe("TaskMaterializationService", () => {
 
       expect(gh.addSubIssue).not.toHaveBeenCalled();
       expect(gh.issues[0]?.description).not.toContain("Part of PRD");
+    });
+  });
+
+  describe("idempotency lookup", () => {
+    it("finds earlier tasks past the old 1000-issue cap by paging, so a re-run creates nothing", async () => {
+      const gh = fakeGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      await svc.materialize({ tasks, projectId: "P1" });
+      const created = gh.issues.length;
+      // 1,200 newer issues carrying the same label push the earlier tasks past any single capped list.
+      for (let n = 0; n < 1200; n++) {
+        gh.issues.push({
+          id: `X_${n}`,
+          number: 1000 + n,
+          title: `noise ${n}`,
+          description: "no marker",
+          labels: ["ai-generated"],
+        });
+      }
+
+      const again = await svc.materialize({ tasks, projectId: "P1" });
+
+      expect(again.issues).toHaveLength(0);
+      expect(again.skipped).toHaveLength(2);
+      expect(gh.issues).toHaveLength(created + 1200);
+      // 1,202 labelled issues need 13 pages of 100: it paged instead of taking one capped list.
+      expect(gh.listIssuesPaged.mock.calls.length).toBeGreaterThan(12);
+      expect(gh.listIssuesPaged.mock.calls.every(([o]) => o.labels?.includes("ai-generated"))).toBe(
+        true
+      );
+    });
+  });
+
+  describe("re-running a half-created plan", () => {
+    it("adds an issue whose project-add failed to the project and reports it repaired, not skipped", async () => {
+      const gh = fakeGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      gh.addProjectItem.mockRejectedValue(new Error("GitHub 502"));
+      const first = await svc.materialize({ tasks, projectId: "P1" });
+      expect(first.issues).toHaveLength(2);
+      expect(first.errors?.map((e) => e.error).join(" ")).toContain("project-add failed");
+
+      gh.addProjectItem.mockReset();
+      gh.addProjectItem.mockImplementation(async () => ({}) as never);
+      const second = await svc.materialize({ tasks, projectId: "P1" });
+
+      expect(second.issues).toHaveLength(0);
+      expect(second.skipped).toHaveLength(0);
+      expect(second.repaired.map((r) => [r.title, r.repairs])).toEqual([
+        ["Set up schema", ["project item"]],
+        ["Build API", ["project item"]],
+      ]);
+      expect(gh.addProjectItem).toHaveBeenCalledTimes(2);
+      expect(gh.issues).toHaveLength(2);
+    });
+
+    it("links an issue whose PRD link failed, and a third run finds nothing left to do", async () => {
+      const gh = fakeGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      const one = [{ id: "t", title: "Set up CI", description: "Pipeline" }];
+      gh.addSubIssue.mockRejectedValueOnce(new Error("sub-issues disabled"));
+      await svc.materialize({ tasks: one, projectId: "P1", prd: "10" });
+      expect(gh.subIssueLinks).toEqual([]);
+
+      const second = await svc.materialize({ tasks: one, projectId: "P1", prd: "10" });
+      expect(second.repaired).toEqual([
+        { title: "Set up CI", issueNumber: 1, repairs: ["PRD sub-issue link"] },
+      ]);
+      expect(gh.subIssueLinks).toEqual([{ parent: 10, child: 1 }]);
+
+      const third = await svc.materialize({ tasks: one, projectId: "P1", prd: "10" });
+      expect(third.repaired).toEqual([]);
+      expect(third.skipped).toHaveLength(1);
     });
   });
 });

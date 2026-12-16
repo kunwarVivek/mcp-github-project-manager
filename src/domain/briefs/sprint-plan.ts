@@ -36,6 +36,51 @@ export interface SprintPlanInput {
   window?: number;
 }
 
+/** Mean of the last `window` sprints' completed amounts; 0 without history. */
+export function averageVelocity(history: readonly number[], window = 3): number {
+  const sample = history.slice(-window);
+  return sample.length === 0 ? 0 : sample.reduce((a, b) => a + b, 0) / sample.length;
+}
+
+/** How far `requested` exceeds `capacity` (0 when it fits): the one overcommit rule. */
+export function overcommitBy(requested: number, capacity: number): number {
+  return Math.max(0, requested - capacity);
+}
+
+export interface SprintLoad {
+  unit: "items" | "points";
+  /** Null when there is neither an explicit capacity nor finished sprints to derive one from. */
+  capacity: number | null;
+  committed: number;
+  isOvercommitted: boolean;
+  by: number;
+}
+
+/**
+ * Committed load against capacity (explicit, else average velocity) by the same rule as the
+ * plan preview. Without any capacity basis nothing can be judged overcommitted.
+ */
+export function assessSprintLoad(input: {
+  unit: "items" | "points";
+  velocityHistory: readonly number[];
+  capacity?: number;
+  committed: number;
+  window?: number;
+}): SprintLoad {
+  const window = input.window ?? 3;
+  const capacity =
+    input.capacity ??
+    (input.velocityHistory.length === 0 ? null : averageVelocity(input.velocityHistory, window));
+  const by = capacity === null ? 0 : overcommitBy(input.committed, capacity);
+  return {
+    unit: input.unit,
+    capacity,
+    committed: input.committed,
+    isOvercommitted: by > 0,
+    by,
+  };
+}
+
 /**
  * Read-only plan preview. Carry-over is committed first; candidates are taken in
  * priority order while they fit the remaining capacity (a too-big item is
@@ -45,7 +90,7 @@ export interface SprintPlanInput {
 export function previewSprintPlan(input: SprintPlanInput): SprintPlanPreview {
   const window = input.window ?? 3;
   const sample = input.velocityHistory.slice(-window);
-  const average = sample.length === 0 ? 0 : sample.reduce((a, b) => a + b, 0) / sample.length;
+  const average = averageVelocity(input.velocityHistory, window);
   const capacity = input.capacity ?? average;
   const carrySize = input.carryOver.reduce((a, b) => a + b.size, 0);
 
@@ -63,7 +108,7 @@ export function previewSprintPlan(input: SprintPlanInput): SprintPlanPreview {
     }
   }
   const requested = carrySize + input.candidates.reduce((a, b) => a + b.size, 0);
-  const by = Math.max(0, requested - capacity);
+  const by = overcommitBy(requested, capacity);
   const last = input.velocityHistory[input.velocityHistory.length - 1];
 
   return {

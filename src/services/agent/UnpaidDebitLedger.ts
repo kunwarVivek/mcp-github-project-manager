@@ -139,29 +139,46 @@ export class UnpaidDebitLedger {
   }
 
   /**
-   * Drop entries older than the TTL, then the oldest beyond the size cap.
-   * One error log per drop batch: a dropped debit is spend the budget never sees.
+   * Fold entries older than the TTL, then the oldest beyond the size cap, into one standing
+   * debit per budget owner. Evicting a debit outright would hand the spend back to the budget
+   * (an unpaid debit is what keeps checkout closed); the folded debit is never evicted and is
+   * paid like any other. One error log per batch.
    */
   private evict(now: number): void {
-    const dropped: UnpaidDebit[] = [];
-    for (const entry of this.entries.values()) {
-      if (now - Date.parse(entry.recordedAt) >= this.ttlMs) dropped.push(entry);
-    }
-    for (const entry of dropped) this.entries.delete(entry.id);
-
+    const evictable = [...this.entries.values()].filter((e) => !isConsolidated(e));
+    const folded = evictable.filter((e) => now - Date.parse(e.recordedAt) >= this.ttlMs);
+    const rest = evictable.filter((e) => !folded.includes(e));
     // Map iteration is insertion order, so the oldest entries come first.
-    for (const entry of this.entries.values()) {
-      if (this.entries.size <= this.maxEntries) break;
-      this.entries.delete(entry.id);
-      dropped.push(entry);
-    }
+    folded.push(...rest.slice(0, Math.max(0, rest.length - this.maxEntries)));
+    if (folded.length === 0) return;
 
-    if (dropped.length === 0) return;
-    const tokens = dropped.reduce((sum, entry) => sum + entry.tokens, 0);
+    for (const entry of folded) {
+      this.entries.delete(entry.id);
+      this.settled.add(entry.id);
+      const owner = entry.budgetOwnerId ?? entry.agentId;
+      const id = `${CONSOLIDATED_PREFIX}${owner}`;
+      const standing = this.entries.get(id);
+      if (standing) {
+        standing.tokens += entry.tokens;
+        standing.error = entry.error;
+      } else {
+        this.entries.set(id, {
+          id,
+          agentId: entry.agentId,
+          budgetOwnerId: entry.budgetOwnerId,
+          tokens: entry.tokens,
+          error: entry.error,
+          recordedAt: new Date(now).toISOString(),
+          attempts: entry.attempts,
+        });
+      }
+    }
+    const tokens = folded.reduce((sum, entry) => sum + entry.tokens, 0);
     this.logger.error(
-      `[UnpaidDebitLedger] dropped ${countOf(dropped.length, "unpaid budget debit")} (${tokens} tokens) ` +
-        `over the ${this.maxEntries}-entry cap or ${this.ttlMs}ms TTL; this spend is no longer tracked`,
-      dropped.map((e) => ({
+      `[UnpaidDebitLedger] folded ${countOf(folded.length, "unpaid budget debit")} (${tokens} tokens) ` +
+        `over the ${this.maxEntries}-entry cap or ${this.ttlMs}ms TTL into one standing debit per budget owner; ` +
+        `the spend stays owed and checkout stays refused until it is paid`,
+      folded.map((e) => ({
         agentId: e.agentId,
         budgetOwnerId: e.budgetOwnerId,
         tokens: e.tokens,
@@ -170,3 +187,6 @@ export class UnpaidDebitLedger {
     );
   }
 }
+
+const CONSOLIDATED_PREFIX = "consolidated:";
+const isConsolidated = (debit: UnpaidDebit): boolean => debit.id.startsWith(CONSOLIDATED_PREFIX);

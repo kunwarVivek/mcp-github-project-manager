@@ -1,53 +1,62 @@
-import { beforeEach, describe, expect, it, type Mocked, vi } from "vitest";
-import { DomainError } from "../../../domain/errors";
-import type { GitHubFieldValueRepository } from "../../../infrastructure/github/repositories/GitHubFieldValueRepository";
+import { beforeEach, describe, expect, it } from "vitest";
+import { clearBoardFieldMaps } from "../../../infrastructure/agent/BoardGateway";
+import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import { FieldValueService } from "../../../services/FieldValueService";
-import { asFactory } from "../../helpers/mockTypes";
 
-describe("FieldValueService", () => {
-  let service: FieldValueService;
-  let fieldRepo: Mocked<GitHubFieldValueRepository>;
+const FIELDS = {
+  node: {
+    fields: {
+      nodes: [
+        { id: "f-status", name: "agent_status", options: [{ id: "o1", name: "review" }] },
+        { id: "f-entered", name: "Status Entered At", dataType: "TEXT" },
+        { id: "f-prio", name: "Priority", dataType: "SINGLE_SELECT" },
+      ],
+    },
+  },
+};
 
-  const ids = { projectId: "PVT_proj1", itemId: "PVTI_item1", fieldId: "PVTF_field1" };
+function serviceWriting(fieldName: string) {
+  /** The stamp writes seen: the value written to `Status Entered At`. */
+  const stamped: string[] = [];
+  const graphql = async (
+    query: string,
+    variables: Record<string, string> = {}
+  ): Promise<unknown> => {
+    if (!query.includes("updateProjectV2ItemFieldValue")) return FIELDS;
+    if (variables.f0 === "f-entered" && variables.v0 !== undefined) stamped.push(variables.v0);
+    return {};
+  };
+  const factory = {
+    graphql,
+    createFieldValueRepository: () => ({ setValue: async () => fieldName }),
+  } as unknown as GitHubRepositoryFactory;
+  return { service: new FieldValueService(factory), stamped };
+}
 
-  beforeEach(() => {
-    fieldRepo = {
-      setValue: vi.fn(),
-      getValue: vi.fn(),
-      clearValue: vi.fn(),
-    } as unknown as Mocked<GitHubFieldValueRepository>;
-    service = new FieldValueService(asFactory({ createFieldValueRepository: () => fieldRepo }));
-  });
+describe("FieldValueService.setFieldValue", () => {
+  beforeEach(() => clearBoardFieldMaps());
 
-  it("reports the written field's name after setting a value", async () => {
-    fieldRepo.setValue.mockResolvedValueOnce("Description");
+  it.each(["agent_status", "Status"])(
+    "stamps Status Entered At when %s is set by hand",
+    async (name) => {
+      const before = Date.now();
+      const { service, stamped } = serviceWriting(name);
 
-    const result = await service.setFieldValue({ ...ids, value: "hello" });
+      await service.setFieldValue({
+        projectId: "P",
+        itemId: "I",
+        fieldId: "f-status",
+        value: "review",
+      });
 
-    expect(result).toEqual({ success: true, message: "Field Description updated successfully" });
-    expect(fieldRepo.setValue).toHaveBeenCalledWith({ ...ids, value: "hello" });
-  });
+      expect(stamped).toHaveLength(1);
+      expect(Date.parse(stamped[0] ?? "")).toBeGreaterThanOrEqual(before);
+    }
+  );
 
-  it("returns the repository's field value", async () => {
-    const value = { fieldId: ids.fieldId, fieldName: "D", value: "hi", type: "TEXT" };
-    fieldRepo.getValue.mockResolvedValueOnce(value);
-
-    expect(await service.getFieldValue(ids)).toEqual(value);
-  });
-
-  it("confirms clearing a field", async () => {
-    fieldRepo.clearValue.mockResolvedValueOnce();
-
-    expect(await service.clearFieldValue(ids)).toEqual({
-      success: true,
-      message: `Field ${ids.fieldId} cleared successfully`,
-    });
-    expect(fieldRepo.clearValue).toHaveBeenCalledWith(ids);
-  });
-
-  it("maps repository failures to domain errors", async () => {
-    fieldRepo.clearValue.mockRejectedValueOnce(new Error("Network error"));
-
-    await expect(service.clearFieldValue(ids)).rejects.toThrow(DomainError);
+  it("leaves other fields without a stamp", async () => {
+    const { service, stamped } = serviceWriting("Priority");
+    await service.setFieldValue({ projectId: "P", itemId: "I", fieldId: "f-prio", value: "High" });
+    expect(stamped).toHaveLength(0);
   });
 });

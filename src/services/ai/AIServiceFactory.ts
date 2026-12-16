@@ -6,9 +6,10 @@ import { createPerplexity } from "@ai-sdk/perplexity";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import {
   type EmbeddingModel,
-  generateText,
+  type EmbeddingModelMiddleware,
   type LanguageModel,
   type LanguageModelMiddleware,
+  wrapEmbeddingModel,
   wrapLanguageModel,
 } from "ai";
 import { getGoogleVertexLocation, getGoogleVertexProject, getOptionalConfigValue } from "../../env";
@@ -27,6 +28,7 @@ import {
   isCliProvider,
 } from "./CliLanguageModel";
 import { probeCli } from "./CliProbe";
+import { trackedGenerateText } from "./context/response-meta";
 import type { SamplingRequestFn } from "./SamplingLanguageModel";
 import { SamplingLanguageModel } from "./SamplingLanguageModel";
 
@@ -41,6 +43,15 @@ function totalTokens(
   return (usage?.inputTokens?.total ?? 0) + (usage?.outputTokens?.total ?? 0);
 }
 
+/** The attempt's timeout signal combined with the caller's own abort signal. */
+function withAttemptSignal(callerSignal: AbortSignal | undefined, attempt: AbortSignal) {
+  return callerSignal ? AbortSignal.any([callerSignal, attempt]) : attempt;
+}
+
+/** Breaker key of the MCP sampling model and of the embedding endpoint. */
+const SAMPLING_BREAKER = "sampling";
+const EMBEDDING_BREAKER = "embedding";
+
 /**
  * Middleware that meters token spend and applies resilience protection.
  *
@@ -53,59 +64,103 @@ function totalTokens(
  * budget debit happens once per tool call in the dispatcher.
  *
  * Resilience (when enabled via `enableResilience()`): wraps each call with
- * retry + circuit breaker + timeout via cockatiel. Failures throw — each
- * service's existing try/catch provides the domain-specific fallback.
+ * retry + circuit breaker + timeout via cockatiel. The breaker is per provider
+ * (`breakerKey`), and the attempt's timeout signal is passed into the provider
+ * call so a timed-out attempt is aborted instead of running on. Failures throw
+ * — each service's existing try/catch provides the domain-specific fallback.
  *
  * SCOPE: this meters tokens *this server* spends. Agent-side spend reaches
  * this process only via `record_usage`.
  */
-export const usageMeteringMiddleware: LanguageModelMiddleware = {
-  wrapGenerate: async ({ doGenerate }) => {
-    const doGenerateWithMetering = async () => {
-      const result = await doGenerate();
+export function createUsageMeteringMiddleware(breakerKey: string): LanguageModelMiddleware {
+  return {
+    wrapGenerate: async ({ doGenerate, model, params }) => {
+      const meter = (result: Awaited<ReturnType<typeof doGenerate>>) => {
+        const sink = getTraceContext()?.usage;
+        if (sink) sink.tokens += totalTokens(result.usage);
+        return result;
+      };
+
+      // Failures throw (no fallback here) — each service's existing try/catch
+      // provides the fallback. All generateObject/generateText call sites get
+      // resilience without code changes.
+      const policy = AIServiceFactory.getInstance().getResiliencePolicy();
+      if (policy) {
+        return policy.executeRaw(
+          async (signal) =>
+            meter(
+              await model.doGenerate({
+                ...params,
+                abortSignal: withAttemptSignal(params.abortSignal, signal),
+              })
+            ),
+          breakerKey
+        );
+      }
+
+      return meter(await doGenerate());
+    },
+
+    wrapStream: async ({ doStream }) => {
+      const doStreamWithMetering = async () => {
+        const result = await doStream();
+        // Capture the sink now: the transform callback runs wherever the
+        // consumer pulls the stream, which need not be inside this trace's
+        // AsyncLocalStorage scope.
+        const sink = getTraceContext()?.usage;
+        if (!sink) return result;
+        // Usage is only reported on the terminal `finish` part.
+        const metered = result.stream.pipeThrough(
+          new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
+            transform(chunk, controller) {
+              if (chunk.type === "finish") sink.tokens += totalTokens(chunk.usage);
+              controller.enqueue(chunk);
+            },
+          })
+        );
+        return { ...result, stream: metered };
+      };
+
+      // The policy's timeout signal is not threaded here: the policy aborts it
+      // as soon as the stream is handed back, which would kill the stream.
+      const policy = AIServiceFactory.getInstance().getResiliencePolicy();
+      if (policy) {
+        return policy.executeRaw(doStreamWithMetering, breakerKey);
+      }
+
+      return doStreamWithMetering();
+    },
+  };
+}
+
+/**
+ * Embedding counterpart of {@link createUsageMeteringMiddleware}: the embedding
+ * endpoint is paid per input token, so its `usage.tokens` goes into the same
+ * trace sink the budget debit reads, and the call runs behind the same
+ * retry + breaker + timeout.
+ */
+const embeddingMeteringMiddleware: EmbeddingModelMiddleware = {
+  specificationVersion: "v4",
+  wrapEmbed: async ({ doEmbed, model, params }) => {
+    const meter = (result: Awaited<ReturnType<typeof doEmbed>>) => {
       const sink = getTraceContext()?.usage;
-      if (sink) sink.tokens += totalTokens(result.usage);
+      if (sink) sink.tokens += result.usage?.tokens ?? 0;
       return result;
     };
-
-    // If resilience is enabled, wrap with retry + circuit breaker + timeout.
-    // Failures throw (no fallback here) — each service's existing try/catch
-    // provides the fallback. This is transparent: all 31 generateObject/
-    // generateText call sites get resilience without code changes.
     const policy = AIServiceFactory.getInstance().getResiliencePolicy();
     if (policy) {
-      return policy.executeRaw(doGenerateWithMetering);
-    }
-
-    return doGenerateWithMetering();
-  },
-
-  wrapStream: async ({ doStream }) => {
-    const doStreamWithMetering = async () => {
-      const result = await doStream();
-      // Capture the sink now: the transform callback runs wherever the
-      // consumer pulls the stream, which need not be inside this trace's
-      // AsyncLocalStorage scope.
-      const sink = getTraceContext()?.usage;
-      if (!sink) return result;
-      // Usage is only reported on the terminal `finish` part.
-      const metered = result.stream.pipeThrough(
-        new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
-          transform(chunk, controller) {
-            if (chunk.type === "finish") sink.tokens += totalTokens(chunk.usage);
-            controller.enqueue(chunk);
-          },
-        })
+      return policy.executeRaw(
+        async (signal) =>
+          meter(
+            await model.doEmbed({
+              ...params,
+              abortSignal: withAttemptSignal(params.abortSignal, signal),
+            })
+          ),
+        EMBEDDING_BREAKER
       );
-      return { ...result, stream: metered };
-    };
-
-    const policy = AIServiceFactory.getInstance().getResiliencePolicy();
-    if (policy) {
-      return policy.executeRaw(doStreamWithMetering);
     }
-
-    return doStreamWithMetering();
+    return meter(await doEmbed());
   },
 };
 
@@ -298,7 +353,10 @@ export class AIServiceFactory {
   /** Whether the current MCP connection can sample; evaluated on every availability check. */
   private samplingUsable: () => boolean = () => false;
   /** Built models keyed by role; rebuilt when the resolved config changes. */
-  private readonly modelCache = new Map<AIModelRole, { signature: string; model: LanguageModel }>();
+  private readonly modelCache = new Map<
+    AIModelRole,
+    { signature: string; model: LanguageModel; breakerKey: string }
+  >();
   private readonly logger: ILogger;
 
   private constructor(logger?: ILogger) {
@@ -434,9 +492,19 @@ export class AIServiceFactory {
    * Get AI model instance for specific use case.
    *
    * Config is resolved on every call; the built model is cached per role and
-   * rebuilt when the resolved provider/model/key/base URL changes.
+   * rebuilt when the resolved provider/model/key/base URL changes. When the
+   * role's provider circuit is open, the next configured provider that is
+   * healthy serves instead (see {@link pickModel}).
    */
   public getModel(type: AIModelRole): LanguageModel | null {
+    const own = this.roleModel(type);
+    if (!own) return null;
+    if (!this.isBreakerOpen(own.breakerKey)) return own.model;
+    return this.pickModel() ?? own.model;
+  }
+
+  /** The role's own model and the breaker its provider is tracked under. */
+  private roleModel(type: AIModelRole): { model: LanguageModel; breakerKey: string } | null {
     const resolved = this.resolveRole(type);
 
     if (!("config" in resolved)) {
@@ -459,14 +527,43 @@ export class AIServiceFactory {
         : null,
     ]);
     const cached = this.modelCache.get(type);
-    if (cached && cached.signature === signature) return cached.model;
+    if (cached && cached.signature === signature) return cached;
 
-    const model = wrapLanguageModel({
-      model: this.createProviderModel(config),
-      middleware: usageMeteringMiddleware,
-    });
-    this.modelCache.set(type, { signature, model });
-    return model;
+    const entry = {
+      signature,
+      breakerKey: config.provider,
+      model: wrapLanguageModel({
+        model: this.createProviderModel(config),
+        middleware: createUsageMeteringMiddleware(config.provider),
+      }),
+    };
+    this.modelCache.set(type, entry);
+    return entry;
+  }
+
+  private isBreakerOpen(breakerKey: string): boolean {
+    return this.resiliencePolicy?.isCircuitOpen(breakerKey) ?? false;
+  }
+
+  /**
+   * First usable model in preference order main -> fallback -> prd -> research
+   * -> MCP sampling, skipping providers whose circuit is open. When every
+   * provider is open the first configured one is returned anyway so the caller
+   * sees the real breaker error rather than "unavailable".
+   */
+  private pickModel(): LanguageModel | null {
+    let firstConfigured: LanguageModel | null = null;
+    for (const role of ["main", "fallback", "prd", "research"] as const) {
+      const candidate = this.roleModel(role);
+      if (!candidate) continue;
+      if (!this.isBreakerOpen(candidate.breakerKey)) return candidate.model;
+      firstConfigured ??= candidate.model;
+    }
+    if (this.samplingModel && this.samplingUsable()) {
+      if (!this.isBreakerOpen(SAMPLING_BREAKER)) return this.samplingModel;
+      firstConfigured ??= this.samplingModel;
+    }
+    return firstConfigured;
   }
 
   /**
@@ -482,7 +579,12 @@ export class AIServiceFactory {
     if (!apiKey) return null;
     const baseURL = getOptionalConfigValue("AI_EMBEDDING_BASE_URL", "");
     const modelId = getOptionalConfigValue("AI_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL);
-    return createOpenAI({ apiKey, ...(baseURL && { baseURL }) }).embedding(modelId);
+    // Metered like every language model: usage reaches the trace sink (agent
+    // budget) and the call runs behind retry + breaker + timeout.
+    return wrapEmbeddingModel({
+      model: createOpenAI({ apiKey, ...(baseURL && { baseURL }) }).embedding(modelId),
+      middleware: embeddingMeteringMiddleware,
+    });
   }
 
   /**
@@ -515,25 +617,11 @@ export class AIServiceFactory {
 
   /**
    * Get the best available model with fallback logic
-   * Tries models in order of preference: main -> fallback -> any available
+   * Tries models in order of preference: main -> fallback -> any available,
+   * skipping providers whose circuit breaker is open.
    */
   public getBestAvailableModel(): LanguageModel | null {
-    const mainModel = this.getMainModel();
-    if (mainModel) return mainModel;
-
-    const fallbackModel = this.getFallbackModel();
-    if (fallbackModel) return fallbackModel;
-
-    const prdModel = this.getPRDModel();
-    if (prdModel) return prdModel;
-
-    const researchModel = this.getResearchModel();
-    if (researchModel) return researchModel;
-
-    // Last resort: MCP sampling (the calling agent does the completion)
-    if (this.samplingModel && this.samplingUsable()) return this.samplingModel;
-
-    return null;
+    return this.pickModel();
   }
 
   /**
@@ -549,7 +637,7 @@ export class AIServiceFactory {
     // Metered like every other model so sampling spend reaches the agent budget.
     this.samplingModel = wrapLanguageModel({
       model: new SamplingLanguageModel(samplingFn),
-      middleware: usageMeteringMiddleware,
+      middleware: createUsageMeteringMiddleware(SAMPLING_BREAKER),
     });
     this.logger.info(
       "🔗 MCP sampling registered as zero-config AI fallback (used only when the client declares sampling)"
@@ -675,15 +763,16 @@ export class AIServiceFactory {
   }
 
   /**
-   * Get the current circuit breaker state.
+   * Get the current circuit breaker state: one provider's, or the worst across
+   * providers when none is named.
    *
    * @returns Circuit state: 'closed', 'open', 'half-open', or 'disabled' if resilience not enabled
    */
-  public getCircuitState(): "closed" | "open" | "half-open" | "disabled" {
+  public getCircuitState(provider?: string): "closed" | "open" | "half-open" | "disabled" {
     if (!this.resiliencePolicy) {
       return "disabled";
     }
-    return this.resiliencePolicy.getCircuitState();
+    return this.resiliencePolicy.getCircuitState(provider);
   }
 
   /**
@@ -694,14 +783,11 @@ export class AIServiceFactory {
     available: boolean;
     providers: Array<{ name: string; configured: boolean; healthy: boolean }>;
   } {
-    const circuitState = this.getCircuitState();
-    const circuitHealthy = circuitState === "closed" || circuitState === "disabled";
-
     const configuredSet = this.configuredProviders(this.resolveAllRoles());
     const providers: Array<{ name: string; configured: boolean; healthy: boolean }> =
       SUPPORTED_PROVIDERS.map((name) => {
         const configured = configuredSet.has(name);
-        return { name, configured, healthy: configured && circuitHealthy };
+        return { name, configured, healthy: configured && !this.isBreakerOpen(name) };
       });
 
     return {
@@ -777,7 +863,7 @@ export class AIServiceFactory {
             results[provider] = status.installed && status.loggedIn !== false;
             return;
           }
-          await generateText({
+          await trackedGenerateText({
             model: this.createProviderModel(config),
             prompt: "Reply with OK.",
             maxOutputTokens: 16,

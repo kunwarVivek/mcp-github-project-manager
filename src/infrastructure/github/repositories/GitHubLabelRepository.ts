@@ -40,7 +40,8 @@ export class GitHubLabelRepository extends BaseGitHubRepository {
   async list(limit = 100): Promise<RepositoryLabel[]> {
     const labels = await this.rest(
       (params: ListLabelsParams) => this.octokit.rest.issues.listLabelsForRepo(params),
-      { per_page: limit }
+      { per_page: limit },
+      { idempotent: true }
     );
 
     return labels.map((label) => ({
@@ -68,7 +69,8 @@ export class GitHubLabelRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      "listing labels"
+      "listing labels",
+      { idempotent: true }
     );
     return {
       items: response.data.map((label) => ({

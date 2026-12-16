@@ -12,6 +12,7 @@ import { vi } from "vitest";
  */
 
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
+import { BaseGitHubRepository } from "../../../../../infrastructure/github/repositories/BaseRepository";
 import { GitHubSubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubSubIssueRepository";
 import { octokitWithGraphql } from "../../../../helpers/aiFakes";
 
@@ -28,6 +29,13 @@ describe("GitHubSubIssueRepository", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    // The allow-list lookup of node ids is covered by GitHubRepository.nodeAllowList.test.ts.
+    vi.spyOn(
+      BaseGitHubRepository.prototype as unknown as {
+        assertNodesInAllowedRepos: () => Promise<void>;
+      },
+      "assertNodesInAllowedRepos"
+    ).mockResolvedValue(undefined);
     repository = new GitHubSubIssueRepository(mockOctokit, mockConfig);
   });
 

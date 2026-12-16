@@ -29,23 +29,6 @@ const layout = z
 
 // ---------------------------------------------------------------- outputs
 
-/** A project as `list` shows it by default (`view: "summary"`). */
-export const projectSummarySchema = z.object({
-  id: z.string(),
-  number: z.number().int(),
-  title: z.string(),
-  status: z.string().optional(),
-  url: z.string(),
-});
-export const projectSchema = projectSummarySchema.extend({
-  description: z.string(),
-  owner: z.string(),
-  closed: z.boolean(),
-  visibility: z.string().optional(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
 const fieldSummarySchema = z.object({ id: z.string(), name: z.string(), type: z.string() });
 const fieldSchema = fieldSummarySchema.extend({
   options: z
@@ -58,12 +41,45 @@ const fieldSchema = fieldSummarySchema.extend({
       })
     )
     .optional(),
+  description: z.string().optional(),
+  required: z.boolean().optional(),
+  defaultValue: z.unknown().optional(),
+  validation: z.record(z.string(), z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 
 const viewSummarySchema = z.object({ id: z.string(), name: z.string(), layout: z.string() });
 const viewSchema = viewSummarySchema.extend({
+  fields: z.array(fieldSchema).optional(),
+  sortBy: z.array(z.object({ field: z.string(), direction: z.enum(["ASC", "DESC"]) })).optional(),
   filter: z.string().nullable().optional(),
   groupByFields: z.array(z.string()).optional(),
+  visibleFields: z.array(z.string()).optional(),
+  filters: z
+    .array(z.object({ field: z.string(), operator: z.string(), value: z.unknown() }))
+    .optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
+});
+
+/** A project as `list` shows it by default (`view: "summary"`). */
+export const projectSummarySchema = z.object({
+  id: z.string(),
+  number: z.number().int(),
+  title: z.string(),
+  status: z.string().optional(),
+  url: z.string(),
+});
+export const projectSchema = projectSummarySchema.extend({
+  type: z.string().optional(),
+  description: z.string(),
+  owner: z.string(),
+  closed: z.boolean(),
+  visibility: z.string().optional(),
+  fields: z.array(fieldSchema).optional(),
+  views: z.array(viewSchema).optional(),
+  version: z.number().int().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 
 const itemSummarySchema = z.object({

@@ -21,7 +21,6 @@ This directory contains example code demonstrating how to use the MCP GitHub Pro
     - [Using Docker](#using-docker)
     - [Troubleshooting](#troubleshooting)
 - [Basic Examples](#basic-examples)
-- [Advanced Examples](#advanced-examples)
 - [Integration Examples](#integration-examples)
 - [Best Practices](#best-practices)
 - [Contributing](#contributing)
@@ -30,14 +29,13 @@ This directory contains example code demonstrating how to use the MCP GitHub Pro
 ## Directory Structure
 
 - `basic/` - Basic examples for common operations
-- `advanced/` - Advanced examples for complex scenarios
 - `integration/` - Examples showing integration with other systems and frameworks
 
 ## Running the Examples
 
 ### Prerequisites
 
-1. Node.js 22.12+ (24 recommended)
+1. Node.js 22.15+ (24 recommended)
 2. TypeScript installed (`pnpm install` (provides tsx))
 3. MCP GitHub Project Manager installed (`npm install mcp-github-project-manager`)
 4. Valid GitHub token with appropriate permissions
@@ -232,7 +230,7 @@ If you encounter issues with the MCP server:
 1. Try using `bunx` instead of `npx` if you have module resolution issues
 2. On Windows, use `cmd /c pnpm dlx mcp-github-project-manager` as the command
 3. Check that your GitHub token has the required permissions
-4. Ensure you're using Node.js v18 or higher
+4. Ensure you're using Node.js 22.15 or higher
 
 See the [main README](../README.md#troubleshooting) for more troubleshooting tips.
 
@@ -242,7 +240,7 @@ See the [main README](../README.md#troubleshooting) for more troubleshooting tip
 
 [`basic/create-simple-project.ts`](basic/create-simple-project.ts)
 
-Creates a basic project with a single milestone and two issues.
+Creates a basic project with a single milestone and two issues, through the `manage_project`, `manage_milestones` and `manage_issues` tools.
 
 ```bash
 pnpm exec tsx examples/basic/create-simple-project.ts
@@ -252,20 +250,20 @@ pnpm exec tsx examples/basic/create-simple-project.ts
 
 [`basic/plan-sprint.ts`](basic/plan-sprint.ts)
 
-Plans a sprint with existing issues.
+Plans a sprint with existing issues (`manage_sprints` `plan`). Needs `PROJECT_ID` (and optionally `ISSUE_NUMBERS=1,2,3`).
 
 ```bash
-pnpm exec tsx examples/basic/plan-sprint.ts
+PROJECT_ID=PVT_… pnpm exec tsx examples/basic/plan-sprint.ts
 ```
 
 ### Track Progress
 
 [`basic/track-progress.ts`](basic/track-progress.ts)
 
-Tracks the progress of a sprint.
+Tracks the progress of a sprint (`manage_sprints` `get_metrics`). Needs `PROJECT_ID` and `SPRINT_ID`.
 
 ```bash
-pnpm exec tsx examples/basic/track-progress.ts
+PROJECT_ID=PVT_… SPRINT_ID=… pnpm exec tsx examples/basic/track-progress.ts
 ```
 
 ### Agent Loop
@@ -281,15 +279,6 @@ pnpm exec tsx examples/basic/agent-loop.ts --project <projectId> --create-demo-t
 # print the call sequence with symbolic references ($workerRegister.id, ...) instead of running it
 pnpm exec tsx examples/basic/agent-loop.ts --plan
 ```
-
-## Advanced Examples
-
-Coming soon:
-
-- Creating complex roadmaps with multiple milestones
-- Working with custom fields
-- Performing batch operations
-- Implementing automation workflows
 
 ## Integration Examples
 

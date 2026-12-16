@@ -1,7 +1,18 @@
 import { useBrief, useLiveRefreshToken } from "../app/data";
 import { Badge } from "../atoms";
 import { groupBlockers } from "../lib/briefs";
-import { Caveats, Notice, PanelHeader, RegionState, ToolCallBlock } from "../molecules";
+import { readinessVerdict } from "../lib/exec";
+import { gateModels } from "../lib/pm";
+import {
+  Caveats,
+  GroupedList,
+  NextCalls,
+  Notice,
+  PanelHeader,
+  RegionState,
+  TaskLink,
+  ToolCallBlock,
+} from "../molecules";
 
 export function ReleasePanel() {
   const resource = useBrief("release_readiness", useLiveRefreshToken());
@@ -16,19 +27,13 @@ export function ReleasePanel() {
         {(brief) => {
           const { readiness } = brief;
           const groups = groupBlockers(readiness.blocking);
+          const gates = readiness.gates === undefined ? [] : gateModels(readiness.gates);
+          const verdict = readinessVerdict(readiness, brief.snapshot.complete);
           return (
             <>
               <p className="release__verdict">
-                {readiness.ready ? (
-                  <Badge tone="good">Ready to release</Badge>
-                ) : (
-                  <Badge tone="bad">Not ready</Badge>
-                )}{" "}
-                <span className="num">
-                  {readiness.ready
-                    ? "Nothing is blocking."
-                    : `${readiness.blocking.length} ${readiness.blocking.length === 1 ? "blocker" : "blockers"}.`}
-                </span>
+                <Badge tone={verdict.tone}>{verdict.label}</Badge>{" "}
+                <span className="num">{verdict.text}</span>
                 {readiness.milestone ? (
                   <span className="release__milestone"> Milestone {readiness.milestone}.</span>
                 ) : null}
@@ -40,26 +45,66 @@ export function ReleasePanel() {
                 </Notice>
               ) : null}
               <Caveats items={brief.caveats} />
-              {groups.map((group) => (
-                <div key={group.kind} className="blockers">
-                  <h3 className="blockers__title">
-                    {group.label} <span className="num">({group.items.length})</span>
-                  </h3>
-                  <ul className="blockers__list">
-                    {group.items.map((item) => (
-                      <li key={`${item.ref}:${item.reason}`}>
-                        <span className="blockers__ref">{item.ref}</span> {item.reason}
-                        {item.action ? (
-                          <details className="table__details">
-                            <summary>Suggested call</summary>
-                            <ToolCallBlock call={item.action} />
-                          </details>
-                        ) : null}
+              {gates.length > 0 ? (
+                <>
+                  <ul className="gates" aria-label="Release gates">
+                    {gates.map((gate) => (
+                      <li className="gates__item" key={gate.gate}>
+                        <Badge tone={gate.tone}>{gate.status}</Badge> {gate.label}
                       </li>
                     ))}
                   </ul>
-                </div>
-              ))}
+                  <GroupedList
+                    groups={gates.map((gate) => ({
+                      key: gate.gate,
+                      title: `${gate.label} gate`,
+                      total: gate.blockers.length + gate.more,
+                      items: gate.blockers,
+                    }))}
+                    itemKey={(b) => `${b.ref}:${b.reason}`}
+                    limit={5}
+                    empty="Every gate passes."
+                    renderItem={(b) => (
+                      <>
+                        {b.number !== undefined ? (
+                          <TaskLink number={b.number} />
+                        ) : (
+                          <span className="item-ref">{b.ref}</span>
+                        )}{" "}
+                        {b.reason}
+                        <span className="item-meta">
+                          {b.priority !== undefined ? ` ${b.priority}` : ""}
+                          {b.age !== undefined ? `, open ${b.age}` : ""}
+                        </span>
+                        {b.action !== undefined ? (
+                          <NextCalls calls={[b.action]} label="Call that clears it" />
+                        ) : null}
+                      </>
+                    )}
+                  />
+                </>
+              ) : (
+                groups.map((group) => (
+                  <div key={group.kind} className="blockers">
+                    <h3 className="blockers__title">
+                      {group.label} <span className="num">({group.items.length})</span>
+                    </h3>
+                    <ul className="blockers__list">
+                      {group.items.map((item) => (
+                        <li key={`${item.ref}:${item.reason}`}>
+                          <span className="blockers__ref">{item.ref}</span> {item.reason}
+                          {item.action ? (
+                            <details className="table__details">
+                              <summary>Suggested call</summary>
+                              <ToolCallBlock call={item.action} />
+                            </details>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))
+              )}
             </>
           );
         }}

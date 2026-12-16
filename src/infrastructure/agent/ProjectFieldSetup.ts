@@ -1,28 +1,8 @@
 import { AGENT_FIELDS, AGENT_STATUS_OPTIONS } from "../../domain/agent-orchestration-types.js";
 import type { CustomField, FieldType } from "../../domain/types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
-import { projectFieldUnionSelection } from "../github/project-field-fragments";
 import { toGraphQLOptionColor } from "../github/util/graphql-helpers";
-
-/** GraphQL response shape for listing project fields. */
-interface ListFieldsResponse {
-  node: {
-    fields: {
-      nodes: Array<{
-        __typename?: string;
-        id?: string;
-        name?: string;
-        dataType?: string;
-        options?: Array<{
-          id?: string;
-          name?: string | null;
-          description?: string | null;
-          color?: string | null;
-        } | null> | null;
-      }>;
-    };
-  } | null;
-}
+import { BoardGateway, type DetailedFieldOption } from "./BoardGateway";
 
 /** A single-select option as the inspection reports it. */
 interface ListedProjectOption {
@@ -54,9 +34,11 @@ interface FieldSpec {
  */
 export class ProjectFieldSetup {
   private readonly factory: GitHubRepositoryFactory;
+  private readonly board: BoardGateway;
 
   constructor(factory: GitHubRepositoryFactory) {
     this.factory = factory;
+    this.board = new BoardGateway(factory);
   }
 
   /**
@@ -88,6 +70,7 @@ export class ProjectFieldSetup {
       { name: AGENT_FIELDS.PR_NUMBER, type: "number", dataType: "NUMBER" },
       { name: AGENT_FIELDS.HEARTBEAT_AT, type: "text", dataType: "TEXT" },
       { name: AGENT_FIELDS.PROGRESS, type: "number", dataType: "NUMBER" },
+      { name: AGENT_FIELDS.STATUS_ENTERED_AT, type: "text", dataType: "TEXT" },
     ];
 
     const existingFields = await this.listProjectFields(projectId);
@@ -209,43 +192,15 @@ export class ProjectFieldSetup {
   /**
    * List all custom fields on a project via GraphQL.
    *
-   * The repository's `findById` currently returns `fields: []`,
-   * so we query the fields connection directly.
+   * The repository's `findById` currently returns `fields: []`, so the fields connection
+   * is queried directly (through the board gateway, which owns the field listing).
    *
-   * Filters out corrupt or deleted fields that have no valid id/name (e.g.
-   * stale union members from deleted fields), but lets GraphQL inspection
-   * failures propagate to callers instead of pretending no fields exist.
+   * Filters out corrupt or deleted fields that have no valid id/name (e.g. stale union
+   * members from deleted fields), but lets GraphQL inspection failures propagate to
+   * callers instead of pretending no fields exist.
    */
   private async listProjectFields(projectId: string): Promise<ListedProjectField[]> {
-    // ProjectV2.fields is a union (ProjectV2FieldConfiguration) — select
-    // __typename plus the fields shared by every member, then map dataType
-    // from the concrete types below.
-    const query = `
-      query($projectId: ID!) {
-        node(id: $projectId) {
-          ... on ProjectV2 {
-            fields(first: 100) {
-              nodes {
-                __typename
-                ${projectFieldUnionSelection({
-                  singleSelect: "options { id name description color }",
-                })}
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    const response = await this.factory.graphql<ListFieldsResponse>(query, {
-      projectId,
-    });
-
-    const fields = response.node?.fields.nodes;
-    if (!fields) {
-      throw new Error(`Unable to inspect project fields for project ${projectId}.`);
-    }
-
+    const fields = await this.board.listFieldsDetailed(projectId);
     return fields
       .filter((node) => node.id && node.name) // Skip corrupt fields with no id/name
       .map((node) => ({
@@ -255,15 +210,8 @@ export class ProjectFieldSetup {
         // The option id is what keeps an option's identity when the option
         // set is written back, so it has to be read as well as the name.
         options: node.options
-          ?.filter(
-            (
-              option
-            ): option is {
-              id: string;
-              name: string;
-              description?: string | null;
-              color?: string | null;
-            } => Boolean(option?.id && option?.name)
+          ?.filter((option): option is DetailedFieldOption & { id: string; name: string } =>
+            Boolean(option?.id && option?.name)
           )
           .map((option) => ({
             id: option.id,

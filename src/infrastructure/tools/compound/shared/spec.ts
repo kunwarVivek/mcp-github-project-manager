@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ActionEffect } from "../../../../domain/contract";
+import { type ActionEffect, ActionRefusalSchema } from "../../../../domain/contract";
 import type { CompoundToolDef, CompoundToolGroup } from "../compound-tool-definitions";
 
 /**
@@ -28,7 +28,13 @@ export interface ActionSpec<
   readonly summary: string;
   /** Parameters of this action, WITHOUT `action` (added by `defineSpecTool`). Must be `z.strictObject`. */
   readonly input: I;
-  /** Shape of a successful result; documentation and test contract, not published. */
+  /**
+   * Shape of a successful result (the bare value, or the `{ok, data, nextActions}` outcome the
+   * executor returns). The tool's full output contract is the union of its actions' outputs and the
+   * refusal envelope (`ActionRefusalSchema`): every result is validated against it before it is
+   * returned, and `discover_tools` returns each action's own schema. `tools/list` lists only the
+   * result envelope.
+   */
   readonly output?: z.ZodType;
   /**
    * `false` keeps a required `projectId` required even when the server has a default project
@@ -131,6 +137,22 @@ export function defineSpecTool<const S extends readonly AnyActionSpec[]>(
   };
 }
 
+/**
+ * The tool's published output schema: what any of its actions may return, or a refusal.
+ * A result carries no action name, so the variants are a plain union (JSON Schema `anyOf`);
+ * actions that share an output schema contribute it once. An action without `output` is a
+ * defect, not a gap to paper over with a loose object.
+ */
+export function outputSchemaOf(tool: SpecTool): z.ZodType {
+  const variants = new Set<z.ZodType>();
+  for (const spec of tool.specs) {
+    if (!spec.output) throw new Error(`${tool.name}.${spec.name} declares no output schema.`);
+    variants.add(spec.output);
+  }
+  variants.add(ActionRefusalSchema);
+  return z.union([...variants] as [z.ZodType, z.ZodType, ...z.ZodType[]]);
+}
+
 export function actionsOf(tool: SpecTool): string[] {
   return tool.specs.map((s) => s.name);
 }
@@ -200,6 +222,7 @@ export function specToolDefinition(
     title: meta.title,
     description: meta.description,
     schema: tool.schema,
+    outputSchema: outputSchemaOf(tool),
     actionEffects: effectsOf(tool),
     projectDefaulted: tool.projectDefaulted,
     annotations: {

@@ -53,6 +53,7 @@ describe("effects come from the action specs", () => {
         effect: "write",
         summary: "Return the thing, creating it when missing",
         input: z.strictObject({}),
+        output: z.object({}),
       }),
     ] as const);
     const definition = specToolDefinition(tool, { title: "T", description: "d", group: "core" });

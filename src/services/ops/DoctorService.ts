@@ -39,6 +39,22 @@ export interface DoctorFix {
   command?: string;
 }
 
+/** A project the owner has: what an operator needs to pick the `PROJECT_ID` to set. */
+export interface ProjectCandidate {
+  number: number;
+  title: string;
+  /** The project node id, the value of `PROJECT_ID`. */
+  id: string;
+  url: string;
+  closed: boolean;
+}
+
+/** The owner's projects (bounded, newest first) and how many the owner has in all. */
+export interface ProjectCandidates {
+  projects: ProjectCandidate[];
+  totalCount: number;
+}
+
 export interface DoctorFinding {
   /** Stable machine id, e.g. `project-fields.missing`. */
   id: string;
@@ -46,6 +62,8 @@ export interface DoctorFinding {
   area: DoctorArea;
   message: string;
   fix?: DoctorFix;
+  /** The owner's projects, when the finding is about a missing or unusable `PROJECT_ID`. */
+  candidates?: ProjectCandidate[];
 }
 
 export type DoctorAreaState = "pass" | "warn" | "fail" | "skipped";
@@ -119,7 +137,7 @@ export interface DoctorAiSampling {
 
 /** One directory the server must write to, probed by creating it when absent. */
 export interface DoctorStorageProbe {
-  /** What lives there, e.g. "cache" or "audit log". */
+  /** What lives there, e.g. "event store" or "audit log". */
   label: string;
   /** Env variable that relocates it. */
   envVar: string;
@@ -156,6 +174,8 @@ export interface DoctorDeps {
   scopes?(): Promise<DoctorScopeInspection>;
   /** Names of the project's custom fields; absent when no project can be inspected. */
   projectFieldNames?(projectId: string): Promise<string[]>;
+  /** The configured owner's open projects (bounded); absent when no project can be listed. */
+  ownerProjects?(): Promise<ProjectCandidates>;
   /** Whether the `agent-registry` branch (or a legacy registry) exists; rejects when unreachable. */
   registryExists?(): Promise<boolean>;
   now?: () => Date;
@@ -305,21 +325,27 @@ export class DoctorService {
     findings: DoctorFinding[],
     probed: Set<DoctorArea>
   ): Promise<void> {
-    if (!this.deps.projectFieldNames || projectId === undefined) return;
+    if (!this.deps.projectFieldNames) return;
+    if (projectId === undefined) {
+      await this.checkProjectIdMissing(findings, probed);
+      return;
+    }
     probed.add("project-fields");
     let names: string[];
     try {
       names = await this.deps.projectFieldNames(projectId);
     } catch (error) {
+      const owned = await this.ownerCandidates();
       findings.push({
         id: "project-fields.unreadable",
         severity: "warning",
         area: "project-fields",
-        message: `Could not read the fields of project ${projectId}: ${errorText(error)}`,
+        message: `Could not read the fields of project ${projectId}: ${errorText(error)}${describeCandidates(owned)}`,
         fix: {
           reason: "Verify the project id and that the token has the project scope.",
           nextAction: projectCall("manage_project", { action: "get", projectId }, "read"),
         },
+        ...(owned && owned.projects.length > 0 ? { candidates: owned.projects } : {}),
       });
       return;
     }
@@ -336,6 +362,40 @@ export class DoctorService {
           "Create the missing agent_* fields (additive, existing fields are untouched; needs project admin).",
         nextAction: projectCall("agent_manage", { action: "setup_fields", projectId }, "write"),
       },
+    });
+  }
+
+  /** The owner's projects, or undefined when they cannot be listed (never fails the doctor). */
+  private async ownerCandidates(): Promise<ProjectCandidates | undefined> {
+    if (!this.deps.ownerProjects) return undefined;
+    try {
+      return await this.deps.ownerProjects();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** `PROJECT_ID` is unset: say so, and list the projects it could point at. */
+  private async checkProjectIdMissing(
+    findings: DoctorFinding[],
+    probed: Set<DoctorArea>
+  ): Promise<void> {
+    if (!this.deps.ownerProjects) return;
+    probed.add("project-fields");
+    const owned = await this.ownerCandidates();
+    const first = owned?.projects[0];
+    findings.push({
+      id: "project-fields.id-missing",
+      severity: "warning",
+      area: "project-fields",
+      message: `PROJECT_ID is not set, so agent fields cannot be verified and tasks cannot be read.${describeCandidates(owned) || " The projects of the owner could not be listed."}`,
+      fix: {
+        reason: first
+          ? "Set PROJECT_ID to the project the agents work on (the most recently updated is suggested), then restart."
+          : "Set PROJECT_ID to the node id of the project the agents work on, then restart.",
+        env: first ? { name: "PROJECT_ID", value: first.id } : { name: "PROJECT_ID" },
+      },
+      ...(owned && owned.projects.length > 0 ? { candidates: owned.projects } : {}),
     });
   }
 
@@ -679,6 +739,18 @@ function aiProviderAdvice(inContainer: boolean): string {
   return inContainer
     ? "Set a provider key (e.g. ANTHROPIC_API_KEY), or use your subscription: run the ai-cli image target (docker compose --profile ai up mcp-remote-ai), set AI_MAIN_PROVIDER=claude-cli and put the token from `claude setup-token` in SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN."
     : "Set a provider key (e.g. ANTHROPIC_API_KEY), or use your subscription with AI_MAIN_PROVIDER=claude-cli or codex-cli (the CLI must be installed and signed in).";
+}
+
+/** The sentence that says what the `candidates` of a finding are; empty when the projects are unknown. */
+function describeCandidates(owned: ProjectCandidates | undefined): string {
+  if (!owned) return "";
+  if (owned.projects.length === 0) return " The owner has no open projects.";
+  return ` Open projects of the owner (${owned.projects.length} of ${owned.totalCount}, most recently updated first) are in the finding's candidates.`;
+}
+
+/** One line per candidate: number, title, the `PROJECT_ID` to set, url. */
+export function candidateLine(project: ProjectCandidate): string {
+  return `#${project.number} ${project.title}  PROJECT_ID=${project.id}  ${project.url}${project.closed ? "  (closed)" : ""}`;
 }
 
 function projectCall(

@@ -15,6 +15,8 @@ import type {
   ThroughputPoint,
   ThroughputResult,
 } from "../domain/analytics-types";
+import { burndownChart, type ChartItem, cycleTimeChart, velocityChart } from "../domain/briefs";
+import type { SnapshotIteration } from "../domain/insights/snapshot";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubProjectAnalyticsRepository } from "../infrastructure/github/repositories/GitHubProjectAnalyticsRepository";
 
@@ -65,10 +67,6 @@ export function chooseUnit(items: AnalyticsItem[]): AnalyticsUnit {
   return items.some((item) => item.points !== null) ? "points" : "items";
 }
 
-function weight(item: AnalyticsItem, unit: AnalyticsUnit): number {
-  return unit === "points" ? (item.points ?? 0) : 1;
-}
-
 function iterationStart(iteration: { startDate: string }): Date {
   return parseDate(iteration.startDate);
 }
@@ -82,59 +80,71 @@ function lastDay(iteration: { startDate: string; duration: number }): string {
   return isoDate(new Date(iterationEnd(iteration).getTime() - DAY_MS));
 }
 
-/** Velocity (committed vs completed work) of the last `lastN` iterations that have started. */
+/** The project item as the shared chart functions read it: done = closed, at its completion time. */
+function chartItem(item: AnalyticsItem): ChartItem {
+  const done = completionDate(item);
+  return {
+    state: done ? "closed" : "open",
+    createdAt: item.createdAt,
+    ...(done ? { closedAt: done.toISOString() } : {}),
+    ...(item.points === null ? {} : { points: item.points }),
+    ...(item.iteration
+      ? {
+          sprint: {
+            iterationId: item.iteration.id,
+            title: item.iteration.title,
+            startDate: item.iteration.startDate,
+            durationDays: item.iteration.duration,
+          },
+        }
+      : {}),
+  };
+}
+
+function chartIteration(iteration: NonNullable<AnalyticsItem["iteration"]>): SnapshotIteration {
+  return {
+    id: iteration.id,
+    title: iteration.title,
+    startDate: iteration.startDate,
+    durationDays: iteration.duration,
+    done: false,
+  };
+}
+
+/**
+ * Velocity (committed vs completed work) of the last `lastN` iterations that have started. The
+ * series is the shared `velocityChart`, drawn once per unit so both item and point totals are
+ * reported.
+ */
 export function computeVelocity(
   items: AnalyticsItem[],
   lastN: number,
   now: Date
 ): { unit: AnalyticsUnit; iterations: IterationVelocity[]; averageCompleted: number | null } {
   const unit = chooseUnit(items);
-  const byIteration = new Map<string, IterationVelocity & { start: number }>();
-
+  const chartItems = items.map(chartItem);
+  const iterations = new Map<string, SnapshotIteration>();
   for (const item of items) {
-    const it = item.iteration;
-    if (!it) continue;
-    const start = iterationStart(it).getTime();
-    if (start > now.getTime()) continue;
-
-    let entry = byIteration.get(it.id);
-    if (!entry) {
-      entry = {
-        iterationId: it.id,
-        title: it.title,
-        startDate: it.startDate,
-        endDate: lastDay(it),
-        inProgress: iterationEnd(it).getTime() > now.getTime(),
-        committedItems: 0,
-        completedItems: 0,
-        committedPoints: 0,
-        completedPoints: 0,
-        start,
-      };
-      byIteration.set(it.id, entry);
-    }
-    entry.committedItems++;
-    entry.committedPoints += item.points ?? 0;
-    if (isItemDone(item)) {
-      entry.completedItems++;
-      entry.completedPoints += item.points ?? 0;
-    }
+    if (item.iteration) iterations.set(item.iteration.id, chartIteration(item.iteration));
   }
-
-  const iterations = [...byIteration.values()]
-    .sort((a, b) => a.start - b.start)
-    .slice(-lastN)
-    .map(({ start: _start, ...rest }) => rest);
-
-  const finished = iterations.filter((i) => !i.inProgress);
-  const completed = (i: IterationVelocity) =>
-    unit === "points" ? i.completedPoints : i.completedItems;
-  const averageCompleted =
-    finished.length === 0
-      ? null
-      : round2(finished.reduce((sum, i) => sum + completed(i), 0) / finished.length);
-
-  return { unit, iterations, averageCompleted };
+  const byItems = velocityChart(chartItems, [...iterations.values()], lastN, now, "items");
+  const byPoints = velocityChart(chartItems, [...iterations.values()], lastN, now, "points");
+  const averaged = unit === "points" ? byPoints : byItems;
+  return {
+    unit,
+    iterations: byItems.sprints.map((sprint, index) => ({
+      iterationId: sprint.id,
+      title: sprint.title,
+      startDate: sprint.startDate,
+      endDate: sprint.endDate,
+      inProgress: sprint.inProgress,
+      committedItems: sprint.committed,
+      completedItems: sprint.completed,
+      committedPoints: byPoints.sprints[index].committed,
+      completedPoints: byPoints.sprints[index].completed,
+    })),
+    averageCompleted: averaged.averageCompleted ?? null,
+  };
 }
 
 /** The iteration a burndown is drawn for: the named one, else the current, else the latest started. */
@@ -166,36 +176,22 @@ export function selectIteration(
   return started[0] ?? null;
 }
 
-/** Remaining work at the end of each day of the iteration; future days are `null`. */
+/**
+ * Remaining work at the end of each day of the iteration; future days are `null`. Drawn by the
+ * shared `burndownChart`: `totalScope` is the scope when the sprint started.
+ */
 export function computeBurndown(
   items: AnalyticsItem[],
   iteration: NonNullable<AnalyticsItem["iteration"]>,
   now: Date
 ): { unit: AnalyticsUnit; totalScope: number; days: BurndownDay[] } {
-  const scoped = items.filter((item) => item.iteration?.id === iteration.id);
-  const unit = chooseUnit(scoped);
-  const totalScope = scoped.reduce((sum, item) => sum + weight(item, unit), 0);
-  const start = iterationStart(iteration).getTime();
-
-  const days: BurndownDay[] = [];
-  for (let i = 0; i < iteration.duration; i++) {
-    const dayStart = start + i * DAY_MS;
-    const dayEnd = dayStart + DAY_MS;
-    let remaining: number | null = null;
-    if (dayStart <= now.getTime()) {
-      remaining = 0;
-      for (const item of scoped) {
-        const done = completionDate(item);
-        if (!done || done.getTime() >= dayEnd) remaining += weight(item, unit);
-      }
-    }
-    days.push({
-      date: isoDate(new Date(dayStart)),
-      remaining: remaining === null ? null : round2(remaining),
-      ideal: round2(totalScope * (1 - (i + 1) / iteration.duration)),
-    });
-  }
-  return { unit, totalScope, days };
+  const unit = chooseUnit(items.filter((item) => item.iteration?.id === iteration.id));
+  const chart = burndownChart(items.map(chartItem), chartIteration(iteration), now, unit);
+  return {
+    unit,
+    totalScope: chart.startScope,
+    days: chart.days.map((d) => ({ date: d.date, remaining: d.remaining ?? null, ideal: d.ideal })),
+  };
 }
 
 /** Linear-interpolated percentile (p in 0..100) of an ascending-sorted list. */
@@ -207,33 +203,29 @@ export function percentile(sorted: number[], p: number): number | null {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
 }
 
-/** Created-to-done durations (days) of items finished within the last `sinceDays` days. */
+/**
+ * Created-to-done durations (days) of items finished within the last `sinceDays` days, taken from
+ * the shared `cycleTimeChart` on the created basis.
+ */
 export function computeCycleTime(
   items: AnalyticsItem[],
   sinceDays: number,
   now: Date
 ): DurationStats {
-  const since = now.getTime() - sinceDays * DAY_MS;
-  const durations: number[] = [];
-
-  for (const item of items) {
-    const done = completionDate(item);
-    const created = new Date(item.createdAt).getTime();
-    if (!done || Number.isNaN(created) || done.getTime() < since) continue;
-    durations.push(Math.max(0, done.getTime() - created) / DAY_MS);
-  }
-
-  durations.sort((a, b) => a - b);
+  const chart = cycleTimeChart(items.map(chartItem), {
+    windowDays: sinceDays,
+    now,
+    basis: "created",
+  });
+  const days = chart.hours.map((h) => h / 24);
   const stat = (value: number | null) => (value === null ? null : round2(value));
   return {
-    count: durations.length,
-    meanDays: stat(
-      durations.length === 0 ? null : durations.reduce((s, d) => s + d, 0) / durations.length
-    ),
-    medianDays: stat(percentile(durations, 50)),
-    p90Days: stat(percentile(durations, 90)),
-    minDays: stat(durations.length === 0 ? null : durations[0]),
-    maxDays: stat(durations.length === 0 ? null : durations[durations.length - 1]),
+    count: days.length,
+    meanDays: stat(days.length === 0 ? null : days.reduce((s, d) => s + d, 0) / days.length),
+    medianDays: stat(percentile(days, 50)),
+    p90Days: stat(percentile(days, 90)),
+    minDays: stat(days.length === 0 ? null : days[0]),
+    maxDays: stat(days.length === 0 ? null : days[days.length - 1]),
   };
 }
 

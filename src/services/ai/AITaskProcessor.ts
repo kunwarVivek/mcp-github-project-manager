@@ -23,7 +23,7 @@ import { ConfidenceScorer } from "./ConfidenceScorer";
 import { AIServiceError, currentRecorder, trackedGenerateText } from "./context/response-meta";
 import { defaultPromptRegistry } from "./prompts";
 import { CONFIDENCE_PROMPT_IDS, withConfidenceAssessment } from "./prompts/ConfidencePrompts";
-import { PRD_PROMPT_CONFIGS } from "./prompts/PRDGenerationPrompts";
+import { PRD_PROMPT_CONFIGS, PRD_PROMPT_IDS } from "./prompts/PRDGenerationPrompts";
 import { TASK_PROMPT_CONFIGS } from "./prompts/TaskGenerationPrompts";
 
 /** `LanguageModel` is either a gateway model id string or a model object. */
@@ -38,6 +38,23 @@ export interface GeneratedSubtask {
   description: string;
   complexity: number;
   estimatedHours: number;
+}
+
+/** Prompt lines for the optional team constraints of task generation (empty when there are none). */
+function taskConstraints(params: { teamSkills?: string[]; targetComplexity?: number }): string {
+  const lines: string[] = [];
+  if (params.teamSkills?.length) {
+    const skills = params.teamSkills.map((skill) => InputSanitizer.sanitizeText(skill)).join(", ");
+    lines.push(
+      `Team Skills: ${skills} (plan tasks this team can staff; tag each task with the skill it needs)`
+    );
+  }
+  if (params.targetComplexity !== undefined) {
+    lines.push(
+      `Target Complexity: no single task may exceed complexity ${params.targetComplexity}/10; split larger work into smaller tasks`
+    );
+  }
+  return lines.length > 0 ? `\n\nTEAM CONSTRAINTS:\n${lines.join("\n")}\n` : "";
 }
 
 /**
@@ -146,6 +163,37 @@ export class AITaskProcessor {
         `Failed to generate PRD: ${error instanceof Error ? error.message : "Unknown error"}`,
         { cause: error }
       );
+    }
+  }
+
+  /**
+   * Market and competitive research notes for a PRD, from the research model role
+   * (else the prd role). Returns `undefined` when neither role is configured (the
+   * main/best-available model is deliberately not used: research is its own spend)
+   * or the research call fails (the operation is then marked degraded).
+   */
+  async researchForPRD(params: {
+    projectIdea: string;
+    industryContext?: string;
+  }): Promise<string | undefined> {
+    const model = this.aiFactory.getModel("research") ?? this.aiFactory.getModel("prd");
+    if (!model) return undefined;
+    const prompt = defaultPromptRegistry.render(PRD_PROMPT_IDS.research, {
+      projectIdea: InputSanitizer.sanitizePRDContent(params.projectIdea),
+      industryContext: InputSanitizer.sanitizeText(params.industryContext || "not specified"),
+    });
+    try {
+      const result = await trackedGenerateText({
+        model,
+        instructions: defaultPromptRegistry.render(PRD_PROMPT_IDS.system),
+        prompt,
+        maxOutputTokens: 1500,
+        temperature: 0.4,
+      });
+      return result.text.trim() || undefined;
+    } catch (error) {
+      this.logger.error("Error researching PRD market context", error);
+      return undefined;
     }
   }
 
@@ -360,16 +408,21 @@ export class AITaskProcessor {
     maxTasks?: number;
     includeSubtasks?: boolean;
     autoEstimate?: boolean;
+    /** Skills the team has; the model plans tasks it can staff. */
+    teamSkills?: string[];
+    /** Maximum complexity (1-10) of any single task; larger work is split. */
+    targetComplexity?: number;
   }): Promise<AITask[]> {
     const config = TASK_PROMPT_CONFIGS.generateFromPRD;
     const model = this.getModelWithFallback("main");
 
-    const prompt = defaultPromptRegistry.render(config.userPromptId, {
-      prdContent: InputSanitizer.sanitizePRDContent(params.prdContent),
-      maxTasks: String(params.maxTasks || 30),
-      includeSubtasks: String(params.includeSubtasks || true),
-      autoEstimate: String(params.autoEstimate || true),
-    });
+    const prompt =
+      defaultPromptRegistry.render(config.userPromptId, {
+        prdContent: InputSanitizer.sanitizePRDContent(params.prdContent),
+        maxTasks: String(params.maxTasks || 30),
+        includeSubtasks: String(params.includeSubtasks || true),
+        autoEstimate: String(params.autoEstimate || true),
+      }) + taskConstraints(params);
     try {
       const result = await trackedGenerateText({
         model,

@@ -1,5 +1,6 @@
-import { reviewWaitingSince } from "../../../domain/insights/snapshot";
+import { reviewWaitingSince, type SnapshotPullRequest } from "../../../domain/insights/snapshot";
 import type { Insight } from "../../../domain/insights/types";
+import { assessMergeability, hasMergeBlocker } from "../../../domain/pull-requests/mergeability";
 import type { Detector } from "./policy";
 import {
   buildInsight,
@@ -19,7 +20,12 @@ import {
   topBy,
 } from "./support";
 
-const CI_RED = new Set(["failure", "error"]);
+/** Does this PR's CI rollup block a merge? The same predicate as the merge preview and the release brief. */
+const ciRed = (pr: SnapshotPullRequest): boolean =>
+  hasMergeBlocker(
+    assessMergeability({ state: pr.state, draft: pr.isDraft, ciState: pr.ciState }),
+    "ci_failing"
+  );
 
 /** The agents holding the issues a PR links: the workers this PR is about. */
 function prAgents(
@@ -40,8 +46,7 @@ function failingWorkItemNumbers(snapshot: Parameters<Detector>[0]): Set<number> 
   for (const item of snapshot.items) {
     if (!isAwaitingReview(item)) continue;
     const red = snapshot.pullRequests.some(
-      (pr) =>
-        pr.state === "open" && CI_RED.has(pr.ciState) && pr.linkedIssueNumbers.includes(item.number)
+      (pr) => pr.state === "open" && ciRed(pr) && pr.linkedIssueNumbers.includes(item.number)
     );
     if (red) out.add(item.number);
   }
@@ -175,12 +180,6 @@ export const detectReviewQueueAging: Detector = (snapshot, policy, now) => {
                 `Have ${reviewer} take the oldest submitted task from the review queue`
               ),
           toolCall(
-            "agent_manage",
-            { action: "list", role: "reviewer", status: "idle" },
-            "read",
-            "Find reviewer agents that can take the queue"
-          ),
-          toolCall(
             "manage_prs",
             { action: "list", state: "open" },
             "read",
@@ -203,7 +202,7 @@ export const detectPrCiRed: Detector = (snapshot, policy, now) => {
       (pr) =>
         pr.state === "open" &&
         !pr.isDraft &&
-        CI_RED.has(pr.ciState) &&
+        ciRed(pr) &&
         !pr.linkedIssueNumbers.some((n) => failingWork.has(n))
     )
     .map((pr) => ({ pr, ageHours: (now.getTime() - Date.parse(pr.updatedAt)) / MS_PER_HOUR }));
@@ -283,8 +282,7 @@ export const detectWorkProductFailing: Detector = (snapshot, policy, now) => {
   const items = snapshot.items.filter((i) => failing.has(i.number));
   return topBy(items, (i) => daysSince(i.updatedAt, now), t.maxInsightsPerType).map((item) => {
     const pr = snapshot.pullRequests.find(
-      (p) =>
-        p.state === "open" && CI_RED.has(p.ciState) && p.linkedIssueNumbers.includes(item.number)
+      (p) => p.state === "open" && ciRed(p) && p.linkedIssueNumbers.includes(item.number)
     );
     const agentId =
       item.claimedBy ?? snapshot.agents.find((a) => a.currentTaskId === String(item.number))?.id;
@@ -345,24 +343,18 @@ export const detectRejectionLoop: Detector = (snapshot, policy, now) => {
         subject: issueSubject(item),
         impact: 0.5 + 0.5 * ratio(item.rejectionCount - t.rejectionLoopCount, 3),
         urgency: 0.6,
-        confidence: 0.9,
-        headline: `#${item.number} rejected ${item.rejectionCount} times in review`,
+        confidence: item.rejectionsPartial === true ? 0.7 : 0.9,
+        headline: `#${item.number} rejected ${item.rejectionsPartial === true ? "at least " : ""}${item.rejectionCount} times in review`,
         evidence: [
           { metric: "rejections", value: item.rejectionCount, threshold: t.rejectionLoopCount },
         ],
         roles: ["pm", "em", "orchestrator"],
         next: [
           toolCall(
-            "agent_work",
-            { action: "get_handoff_context", taskId: String(item.number) },
-            "read",
-            "Read the rejection feedback and history"
-          ),
-          toolCall(
             "manage_issues",
             { action: "list_comments", issueNumber: item.number },
             "read",
-            "Read the review comments to see what keeps failing"
+            "Read the rejection feedback and review comments to see what keeps failing"
           ),
           toolCall(
             "agent_manage",

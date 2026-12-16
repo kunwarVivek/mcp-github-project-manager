@@ -39,7 +39,9 @@ export function MilestonePanel() {
                   {milestoneRows(brief.milestones).map((row) => (
                     <tr key={row.key}>
                       <th scope="row">
-                        <span className="table__title">{row.title}</span>
+                        <span className="table__title">
+                          {row.href !== undefined ? <a href={row.href}>{row.title}</a> : row.title}
+                        </span>
                         <span className="table__sub">{row.rationale}</span>
                         {row.actions.length > 0 ? (
                           <details className="table__details">

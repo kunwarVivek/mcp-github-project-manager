@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { RepoNotAllowedError } from "../../../../infrastructure/github/GitHubRepositoryFactory";
+import { RepoNotAllowedError } from "../../../../infrastructure/github/RepoNotAllowedError";
 import type { ILogger } from "../../../../infrastructure/logger/index";
 import { ToolDispatcher } from "../../../../infrastructure/mcp/ToolDispatcher";
 import { createMutationAuditLog } from "../../../../infrastructure/observability/MutationAuditLog";

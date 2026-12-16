@@ -124,7 +124,7 @@ export function buildPlan(config: AgentLoopConfig): PlanStep[] {
     },
     {
       description: "Worker: record the work product (branch, files, test results)",
-      tool: "agent_manage",
+      tool: "agent_work",
       arguments: {
         action: "submit_work_product",
         agentId: "$workerRegister.id",
@@ -385,7 +385,7 @@ export async function runAgentLoop(client: Client, config: AgentLoopConfig): Pro
 
     // A real harness would do the work here (edit code, run tests) and report
     // the true commit SHAs, files and test counts.
-    const workProduct = await call(client, "agent_manage", {
+    const workProduct = await call(client, "agent_work", {
       action: "submit_work_product",
       agentId: workerId,
       taskId,

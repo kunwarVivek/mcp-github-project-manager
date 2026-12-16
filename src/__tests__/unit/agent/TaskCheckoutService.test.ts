@@ -4,6 +4,7 @@ import {
   WORK_PRODUCT_MARKER,
   type WorkProduct,
 } from "../../../domain/agent-orchestration-types";
+import type { CalibrationRecord, CalibrationStore } from "../../../domain/calibration";
 import {
   defaultOpsPolicyDocument,
   type OpsPolicyProvider,
@@ -15,7 +16,9 @@ import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHea
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import { clearProvisionedAgentProjects } from "../../../services/agent/AgentFieldProvisioner";
+import { PROCESS_INSTANCE_ID } from "../../../services/agent/ProcessInstance";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
+import { CalibrationLedger } from "../../../services/ai/CalibrationLedger";
 import { InMemoryAgentStore } from "../../helpers/InMemoryAgentStore";
 import { asFactory } from "../../helpers/mockTypes";
 
@@ -176,6 +179,7 @@ const LIST_FIELDS_RESPONSE = {
         { id: "f-progress", name: "agent_progress", dataType: "NUMBER" },
         { id: "f-work-branch", name: "agent_work_branch", dataType: "TEXT" },
         { id: "f-pr-number", name: "agent_pr_number", dataType: "NUMBER" },
+        { id: "f-status-entered-at", name: "Status Entered At", dataType: "TEXT" },
       ],
     },
   },
@@ -184,7 +188,7 @@ const LIST_FIELDS_RESPONSE = {
 const gatesOff: OpsPolicyProvider = {
   get: async () => ({
     ...defaultOpsPolicyDocument(new Date()),
-    workLoop: { requireReview: false, requireLinkedPr: false },
+    workLoop: { requireReview: false, requireLinkedPr: false, reviewerRoleRequired: false },
   }),
 };
 
@@ -987,6 +991,107 @@ describe("TaskCheckoutService", () => {
       expect(result.nextTaskUnavailable).toContain("No unclaimed tasks");
     });
 
+    describe("complete with actualPoints", () => {
+      const memoryStore = (): CalibrationStore & { rows: CalibrationRecord[] } => {
+        const rows: CalibrationRecord[] = [];
+        return {
+          rows,
+          read: async () => [...rows],
+          append: async (record) => {
+            rows.push(record);
+            return [...rows];
+          },
+        };
+      };
+      const withCalibration = (store: CalibrationStore) =>
+        new TaskCheckoutService(
+          asFactory(mockFactory),
+          mockAgentStore as unknown as AgentStore,
+          mockContextService as unknown as AgentContextService,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          gatesOff,
+          new CalibrationLedger(store)
+        );
+      const claimed = (estimate?: number): void => {
+        mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { currentTaskId: "42" }));
+        const issue = makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" });
+        if (estimate !== undefined) {
+          issue.projectItems.nodes[0]?.fieldValues.nodes.push({
+            field: { name: "Estimate" },
+            number: estimate,
+          });
+        }
+        issuesFixture = [issue];
+      };
+
+      it("records the actual against the task's Estimate", async () => {
+        const store = memoryStore();
+        claimed(5);
+
+        const result = await withCalibration(store).completeTask("agent-1", "42", "done", {
+          actualPoints: 8,
+          autoCheckoutNext: false,
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.warnings).toBeUndefined();
+        expect(store.rows).toEqual([
+          expect.objectContaining({
+            projectId: "project-1",
+            taskId: "42",
+            estimatedPoints: 5,
+            actualPoints: 8,
+          }),
+        ]);
+      });
+
+      it("completes with a warning, recording nothing, when the task has no Estimate", async () => {
+        const store = memoryStore();
+        claimed();
+
+        const result = await withCalibration(store).completeTask("agent-1", "42", "done", {
+          actualPoints: 8,
+          autoCheckoutNext: false,
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.warnings?.join(" ")).toContain("no Estimate");
+        expect(store.rows).toEqual([]);
+      });
+
+      it("a store failure does not undo the completion", async () => {
+        claimed(5);
+        const failing: CalibrationStore = {
+          read: async () => [],
+          append: async () => {
+            throw new Error("409 contended");
+          },
+        };
+
+        const result = await withCalibration(failing).completeTask("agent-1", "42", "done", {
+          actualPoints: 3,
+          autoCheckoutNext: false,
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.warnings?.join(" ")).toContain("409 contended");
+      });
+
+      it("records nothing when actualPoints is not given", async () => {
+        const store = memoryStore();
+        claimed(5);
+
+        await withCalibration(store).completeTask("agent-1", "42", "done", {
+          autoCheckoutNext: false,
+        });
+
+        expect(store.rows).toEqual([]);
+      });
+    });
+
     it("approve refuses a task that is not awaiting review and closes nothing", async () => {
       mockAgentStore.agents.set(
         "agent-1",
@@ -1271,6 +1376,207 @@ describe("TaskCheckoutService", () => {
       });
     });
 
+    describe("Status Entered At", () => {
+      /** Every field write of the run as `fieldId -> value`, one map per mutation document. */
+      const fieldWrites = (): Array<Record<string, string>> =>
+        graphqlMock.mock.calls.flatMap(([query, vars]) => {
+          if (!String(query).includes("updateProjectV2ItemFieldValue")) return [];
+          const v = vars as Record<string, string>;
+          return [
+            Object.fromEntries(
+              Object.keys(v)
+                .filter((k) => /^f\d+$/.test(k))
+                .map((k) => [v[k], v[`v${k.slice(1)}`]])
+            ),
+          ];
+        });
+
+      it("a hand-over for review writes the stamp in the same call as the status", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        const before = Date.now();
+
+        expect((await serviceWith({}).submitForReview("agent-1", "42", "ready")).success).toBe(
+          true
+        );
+
+        const write = fieldWrites().find((w) => "f-status" in w);
+        expect(write?.["f-status"]).toBe("opt-review");
+        expect(Date.parse(write?.["f-status-entered-at"] as string)).toBeGreaterThanOrEqual(before);
+      });
+
+      it("a checkout writes the stamp together with in_progress", async () => {
+        issuesFixture = [...issuesFixture, makeIssue({ number: 50 })];
+        mockAgentStore.agents.set("agent-2", makeAgent("agent-2"));
+        const before = Date.now();
+
+        const result = await serviceWith({}).checkoutTask("agent-2", { projectId: "project-1" });
+
+        expect(result.issueNumber).toBe(50);
+        const write = fieldWrites().find((w) => w["f-status"] === "opt-in-progress");
+        expect(Date.parse(write?.["f-status-entered-at"] as string)).toBeGreaterThanOrEqual(before);
+      });
+
+      it("a blocked heartbeat stamps the transition with the beat's own time", async () => {
+        const timestamp = new Date().toISOString();
+
+        await serviceWith({}).processHeartbeat({
+          agentId: "agent-1",
+          status: "blocked",
+          taskId: "42",
+          timestamp,
+        });
+
+        const write = fieldWrites().find((w) => w["f-status"] === "opt-blocked");
+        expect(write?.["f-status-entered-at"]).toBe(timestamp);
+      });
+
+      it("a project without the field still transitions", async () => {
+        removeFields("Status Entered At");
+        issueComments = [workProductComment({ prNumber: 9 })];
+
+        expect((await serviceWith({}).submitForReview("agent-1", "42", "ready")).success).toBe(
+          true
+        );
+
+        expect(fieldWrites().find((w) => "f-status" in w)?.["f-status"]).toBe("opt-review");
+      });
+    });
+
+    describe("agent instance on heartbeat", () => {
+      const beat = () =>
+        serviceWith({}).processHeartbeat({
+          agentId: "agent-1",
+          status: "working",
+          taskId: "42",
+          timestamp: new Date().toISOString(),
+        });
+
+      it("a record registered by another process is this process's once it beats for it", async () => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "working",
+            instanceId: "old-process",
+          })
+        );
+
+        await beat();
+
+        expect(mockAgentStore.agents.get("agent-1")?.instanceId).toBe(PROCESS_INSTANCE_ID);
+      });
+
+      it("a record without an instance costs no registry write", async () => {
+        const writesBefore = mockAgentStore.writes.length;
+
+        await beat();
+
+        expect(mockAgentStore.writes.length).toBe(writesBefore);
+      });
+    });
+
+    describe("withdraw_submission", () => {
+      const submit = async (): Promise<void> => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        expect((await serviceWith({}).submitForReview("agent-1", "42", "ready")).success).toBe(
+          true
+        );
+      };
+
+      it("returns the task to its submitter in progress, claim restored on the registry and the board", async () => {
+        await submit();
+        expect(mockAgentStore.agents.get("agent-1")?.reviewSubmittedAt).toBeDefined();
+        expect(persistedClaims.has("item-42")).toBe(false);
+
+        const result = await serviceWith({}).withdrawSubmission("42", "agent-1");
+
+        expect(result.success).toBe(true);
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({
+          status: "working",
+          currentTaskId: "42",
+        });
+        expect(mockAgentStore.agents.get("agent-1")?.reviewSubmittedAt).toBeUndefined();
+        expect(mockAgentStore.claims.get(42)).toMatchObject({ agentId: "agent-1", kind: "work" });
+        expect(persistedClaims.get("item-42")).toBe("agent-1");
+        const write = graphqlMock.mock.calls
+          .map(([, vars]) => vars as Record<string, string>)
+          .filter((v) => Object.values(v).includes("opt-in-progress"))
+          .at(-1);
+        expect(write && Object.values(write)).toContain("f-status-entered-at");
+      });
+
+      it("is refused for any agent but the one that submitted, and leaves the submission as it was", async () => {
+        await submit();
+
+        const result = await serviceWith({}).withdrawSubmission("42", "reviewer-1");
+
+        expect(result).toMatchObject({ success: false, code: "NOT_TASK_OWNER" });
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("needs_review");
+      });
+
+      it("has nothing to withdraw when the task was never submitted", async () => {
+        const result = await serviceWith({}).withdrawSubmission("42", "agent-1");
+
+        expect(result).toMatchObject({ success: false, code: "NOT_IN_REVIEW" });
+      });
+
+      it("is refused once a reviewer holds the task", async () => {
+        await submit();
+        const checkedOut = await serviceWith({}).checkoutTask("reviewer-1", {
+          projectId: "project-1",
+          reviewQueue: true,
+        });
+        expect(checkedOut.success).toBe(true);
+
+        const result = await serviceWith({}).withdrawSubmission("42", "agent-1");
+
+        expect(result).toMatchObject({ success: false, code: "CLAIM_HELD" });
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("needs_review");
+        expect(persistedClaims.get("item-42")).toBe("reviewer-1");
+      });
+    });
+
+    describe("reviewer role gate", () => {
+      beforeEach(() => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
+        );
+        mockAgentStore.agents.set("peer-1", makeAgent("peer-1"));
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+      });
+
+      it("with reviewerRoleRequired on, approve and reject by a non-reviewer are refused and change nothing", async () => {
+        const gated = serviceWith({ workLoop: { reviewerRoleRequired: true } });
+
+        const approved = await gated.approveTask("peer-1", "42", "LGTM");
+        const rejected = await gated.rejectTask("peer-1", "42", "no");
+
+        expect(approved).toMatchObject({ success: false, code: "NOT_A_REVIEWER" });
+        expect(rejected).toMatchObject({ success: false, code: "NOT_A_REVIEWER" });
+        expect(octokit.rest.issues.update).not.toHaveBeenCalled();
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("needs_review");
+      });
+
+      it("with reviewerRoleRequired on, an agent with the reviewer role still approves", async () => {
+        const result = await serviceWith({
+          workLoop: { reviewerRoleRequired: true, requireLinkedPr: false },
+        }).approveTask("reviewer-1", "42", "LGTM");
+
+        expect(result.success).toBe(true);
+      });
+
+      it("by default any agent other than the submitter reviews", async () => {
+        const result = await serviceWith({ workLoop: { requireLinkedPr: false } }).approveTask(
+          "peer-1",
+          "42",
+          "LGTM"
+        );
+
+        expect(result).toMatchObject({ success: true });
+      });
+    });
+
     describe("complete_task needs an approved review", () => {
       it("refuses REVIEW_REQUIRED by default, closes nothing, and the agent keeps the task", async () => {
         const result = await serviceWith({}).completeTask("agent-1", "42", "done");
@@ -1506,42 +1812,40 @@ describe("TaskCheckoutService", () => {
     });
 
     describe("an exhausted budget survives the verdict and the reclaim", () => {
+      /** A submitter that ran out of budget while its work waited for review (counters, not status). */
       const exhaustedSubmitter = (): void => {
         mockAgentStore.agents.set(
           "agent-1",
-          makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" })
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "needs_review",
+            budget: {
+              totalTokens: 100,
+              meteredTokens: 100,
+              reportedTokens: 0,
+              usedTokens: 100,
+              warningFraction: 0.8,
+              hardStop: true,
+            },
+          })
         );
         issuesFixture = [makeIssue({ number: 42, status: "review" })];
       };
-      const exhausted = (): void => {
-        const agent = mockAgentStore.agents.get("agent-1") as Agent;
-        // The submitter ran out while its work waited for review.
-        mockAgentStore.agents.set("agent-1", { ...agent, status: "budget_exhausted" });
-      };
+      const noPrGate = (): TaskCheckoutService =>
+        serviceWith({ workLoop: { requireLinkedPr: false } });
 
       it("approve", async () => {
         exhaustedSubmitter();
-        // needs_review is what makes the task reviewable; the exhaustion lands before the verdict writes.
-        const original = mockAgentStore.updateAgent.getMockImplementation();
-        mockAgentStore.updateAgent.mockImplementation(async (id, mutator) => {
-          if (id === "agent-1") exhausted();
-          return (original as typeof mockAgentStore.updateAgent)(id, mutator);
-        });
 
-        await serviceWith({}).approveTask("reviewer-1", "42", "LGTM");
+        await noPrGate().approveTask("reviewer-1", "42", "LGTM");
 
         expect(mockAgentStore.agents.get("agent-1")?.status).toBe("budget_exhausted");
       });
 
       it("reject", async () => {
         exhaustedSubmitter();
-        const original = mockAgentStore.updateAgent.getMockImplementation();
-        mockAgentStore.updateAgent.mockImplementation(async (id, mutator) => {
-          if (id === "agent-1") exhausted();
-          return (original as typeof mockAgentStore.updateAgent)(id, mutator);
-        });
 
-        await serviceWith({}).rejectTask("reviewer-1", "42", "Add tests");
+        await noPrGate().rejectTask("reviewer-1", "42", "Add tests");
 
         expect(mockAgentStore.agents.get("agent-1")?.status).toBe("budget_exhausted");
       });
@@ -1612,10 +1916,36 @@ describe("TaskCheckoutService", () => {
       it("agentIds reclaims only those agents, however stale the others are", async () => {
         silentFor60();
 
-        const result = await serviceWith(policy).reclaimStaleTasks(45, { agentIds: ["orch"] });
+        const result = await serviceWith(policy).reclaimStaleTasks(45, {
+          scope: { agentIds: ["orch"] },
+        });
 
         expect(result.details.map((d) => d.agentId)).toEqual(["orch"]);
         expect(mockAgentStore.agents.get("eng")?.currentTaskId).toBe("43");
+      });
+
+      it("namePattern reclaims only agents whose name contains it; both members narrow together", async () => {
+        silentFor60();
+        mockAgentStore.agents.set("eng", {
+          ...(mockAgentStore.agents.get("eng") as Agent),
+          name: "seed-engineer",
+        });
+        mockAgentStore.agents.set("orch", {
+          ...(mockAgentStore.agents.get("orch") as Agent),
+          name: "prod-orchestrator",
+        });
+
+        const bySeed = await serviceWith(policy).reclaimStaleTasks(45, {
+          dryRun: true,
+          scope: { namePattern: "SEED-" },
+        });
+        const both = await serviceWith(policy).reclaimStaleTasks(45, {
+          dryRun: true,
+          scope: { namePattern: "seed-", agentIds: ["orch"] },
+        });
+
+        expect(bySeed.details.map((d) => d.agentId)).toEqual(["eng"]);
+        expect(both.details).toEqual([]);
       });
     });
 
@@ -1711,7 +2041,8 @@ describe("TaskCheckoutService", () => {
     });
 
     it("approves a task and closes the issue", async () => {
-      seedAgent(makeAgent("reviewer-1", { currentTaskId: "42" }));
+      seedAgent(makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" }));
+      seedAgent(makeAgent("reviewer-1"));
       issuesFixture = [makeIssue({ number: 42, status: "review" })];
 
       const result = await service.approveTask("reviewer-1", "42", "LGTM");
@@ -1721,12 +2052,13 @@ describe("TaskCheckoutService", () => {
         expect.objectContaining({ state: "closed" })
       );
       expect(mockAgentStore.writes).toContainEqual(
-        expect.objectContaining({ status: "idle", currentTaskId: undefined })
+        expect.objectContaining({ id: "agent-1", status: "idle", currentTaskId: undefined })
       );
     });
 
     it("rejects a task and returns it to the pool", async () => {
-      seedAgent(makeAgent("reviewer-1", { currentTaskId: "42" }));
+      seedAgent(makeAgent("agent-1", { currentTaskId: "42", status: "needs_review" }));
+      seedAgent(makeAgent("reviewer-1"));
       issuesFixture = [makeIssue({ number: 42, status: "review" })];
 
       const result = await service.rejectTask("reviewer-1", "42", "Add tests");

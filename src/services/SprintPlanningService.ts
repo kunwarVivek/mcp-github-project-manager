@@ -435,7 +435,7 @@ export class SprintPlanningService {
 
       // Totals come from the real project items of the iteration (GitHub issue
       // state), not from issue lookups that can fail or lag.
-      const items = await this.sprintRepo.getSprintItems(id, projectId);
+      const { items } = await this.sprintRepo.getSprintItems(id, projectId);
       const totalIssues = items.length;
       const completedIssues = items.filter((item) => item.state === "CLOSED").length;
 
@@ -545,7 +545,7 @@ export class SprintPlanningService {
       if (!sprint) {
         throw new ResourceNotFoundError(ResourceType.SPRINT, data.sprintId);
       }
-      const items = await this.sprintRepo.getSprintItems(data.sprintId, data.projectId);
+      const { items } = await this.sprintRepo.getSprintItems(data.sprintId, data.projectId);
       const base = {
         sprintId: data.sprintId,
         title: sprint.title,
@@ -629,13 +629,17 @@ export class SprintPlanningService {
   }): Promise<ListResult<SprintItem>> {
     return safeCall(async () => {
       const page = restPageFromCursor(data.cursor);
-      const items = await this.sprintRepo.getSprintItems(data.sprintId, data.projectId);
+      const { items, truncated } = await this.sprintRepo.getSprintItems(
+        data.sprintId,
+        data.projectId
+      );
       const start = (page - 1) * data.limit;
       return listFromRestPage(items.slice(start, start + data.limit), {
         page,
         perPage: data.limit,
         hasNext: start + data.limit < items.length,
         total: items.length,
+        capped: truncated,
         view: data.view,
       });
     });

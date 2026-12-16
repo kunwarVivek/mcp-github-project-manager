@@ -11,6 +11,7 @@ import {
 } from "vitest";
 import { ResourceStatus } from "../../../../../domain/resource-types";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
+import { BaseGitHubRepository } from "../../../../../infrastructure/github/repositories/BaseRepository";
 import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
 
 // Mock Octokit
@@ -24,6 +25,13 @@ describe("GitHubIssueRepository", () => {
   beforeEach(() => {
     // Clear all mocks
     vi.clearAllMocks();
+    // The allow-list lookup of node ids is covered by GitHubRepository.nodeAllowList.test.ts.
+    vi.spyOn(
+      BaseGitHubRepository.prototype as unknown as {
+        assertNodesInAllowedRepos: () => Promise<void>;
+      },
+      "assertNodesInAllowedRepos"
+    ).mockResolvedValue(undefined);
 
     // Create mock Octokit instance with GraphQL method
     mockOctokit = {

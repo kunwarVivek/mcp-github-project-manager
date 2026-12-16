@@ -20,7 +20,7 @@ src/__tests__/
 ├── unit/infrastructure/tools/     # AI and issue-intelligence tool tests (ai-tasks/, *-ai-tools.test.ts)
 ├── unit/services/                 # Context generation (cache, budget, code examples), feature services
 ├── services/                      # Task context generation
-└── e2e/tools/ai-task-tools.e2e.ts # Tool-level E2E
+└── e2e/tools/                     # Tool-level E2E (mocked)
 ```
 
 ## Running Tests

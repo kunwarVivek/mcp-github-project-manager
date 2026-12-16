@@ -8,23 +8,37 @@ import {
 } from "../../domain/errors";
 import { MCPErrorCode } from "../../domain/mcp-types";
 
-export function mapErrorToMCPError(error: unknown): Error {
+/**
+ * The error every service call surfaces (via `safeCall`): the legacy
+ * `<code>: <message>` text for log and test compatibility, plus the original
+ * failure in `cause` so the dispatcher classifies it by type, not by text.
+ */
+export class ToolFailure extends DomainError {
+  constructor(message: string, cause: unknown) {
+    super(message);
+    this.cause = cause;
+  }
+}
+
+function legacyMessage(error: unknown): string {
   if (error instanceof ValidationError) {
-    return new DomainError(`${MCPErrorCode.VALIDATION_ERROR}: ${error.message}`);
+    return `${MCPErrorCode.VALIDATION_ERROR}: ${error.message}`;
   }
   if (error instanceof ResourceNotFoundError) {
-    return new DomainError(`${MCPErrorCode.RESOURCE_NOT_FOUND}: ${error.message}`);
+    return `${MCPErrorCode.RESOURCE_NOT_FOUND}: ${error.message}`;
   }
   if (error instanceof RateLimitError) {
-    return new DomainError(`${MCPErrorCode.RATE_LIMITED}: ${error.message}`);
+    return `${MCPErrorCode.RATE_LIMITED}: ${error.message}`;
   }
   if (error instanceof UnauthorizedError) {
-    return new DomainError(`${MCPErrorCode.UNAUTHORIZED}: ${error.message}`);
+    return `${MCPErrorCode.UNAUTHORIZED}: ${error.message}`;
   }
   if (error instanceof GitHubApiError) {
-    return new DomainError(`${MCPErrorCode.INTERNAL_ERROR}: GitHub API Error - ${error.message}`);
+    return `${MCPErrorCode.INTERNAL_ERROR}: GitHub API Error - ${error.message}`;
   }
-  return new DomainError(
-    `${MCPErrorCode.INTERNAL_ERROR}: ${error instanceof Error ? error.message : String(error)}`
-  );
+  return `${MCPErrorCode.INTERNAL_ERROR}: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+export function mapErrorToMCPError(error: unknown): Error {
+  return new ToolFailure(legacyMessage(error), error);
 }

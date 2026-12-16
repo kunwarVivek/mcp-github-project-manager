@@ -56,7 +56,8 @@ export function webhookRoutes(
       return;
     }
 
-    const body = await ctx.readBody();
+    // GitHub signs the bytes it sent: verify over the raw Buffer, decode only afterwards.
+    const rawBody = await ctx.readRawBody();
     const signature = req.headers["x-hub-signature-256"] as string;
     const eventType = req.headers["x-github-event"] as string;
     const delivery = req.headers["x-github-delivery"] as string;
@@ -71,7 +72,7 @@ export function webhookRoutes(
       return;
     }
 
-    const isValidSignature = await webhookHandler.validateSignature(body, signature);
+    const isValidSignature = await webhookHandler.validateSignature(rawBody, signature);
     if (!isValidSignature) {
       securityLog.record({
         type: signature ? "webhook_signature_invalid" : "webhook_signature_missing",
@@ -85,7 +86,7 @@ export function webhookRoutes(
 
     let payload: unknown;
     try {
-      payload = JSON.parse(body);
+      payload = JSON.parse(rawBody.toString("utf8"));
     } catch {
       ctx.error(400, "Invalid JSON payload");
       return;
@@ -120,9 +121,10 @@ export function webhookRoutes(
       return;
     }
 
+    let storedCount: number | undefined;
     try {
       if (result.events.length > 0) {
-        await eventStore.storeEvents(result.events);
+        storedCount = await eventStore.storeEvents(result.events);
       }
     } catch (error) {
       logger.error(`Webhook ${eventType} (${delivery}) could not be stored:`, error);
@@ -130,6 +132,13 @@ export function webhookRoutes(
       return;
     }
     if (delivery) trackDelivery(delivery);
+
+    // Every event was already on disk: a redelivery (possibly after a restart). Subscribers
+    // and bus listeners saw it the first time.
+    if (storedCount === 0) {
+      ctx.json(200, { success: true, deduplicated: true });
+      return;
+    }
 
     // Stored: a failing subscriber must not turn a recorded delivery into a failed one.
     for (const event of result.events) {
@@ -157,5 +166,7 @@ export function webhookRoutes(
     });
   };
 
-  return [{ method: "POST", path: "/webhooks/github", auth: "public", handle }];
+  // Exempt from the per-IP limiter: GitHub delivers bursts from a few addresses and never
+  // retries a 429; the HMAC signature is what authenticates each delivery.
+  return [{ method: "POST", path: "/webhooks/github", auth: "public", rateLimit: "none", handle }];
 }

@@ -203,7 +203,10 @@ describe("SprintPlanningService", () => {
 
     it("derives totals from the real sprint items", async () => {
       mockSprintRepo.findById.mockResolvedValue(mockSprint);
-      mockSprintRepo.getSprintItems.mockResolvedValue(items(["OPEN", "CLOSED", "CLOSED", "OPEN"]));
+      mockSprintRepo.getSprintItems.mockResolvedValue({
+        items: items(["OPEN", "CLOSED", "CLOSED", "OPEN"]),
+        truncated: false,
+      });
 
       const result = await service.getSprintMetrics("sprint-1", false, "PVT_1");
 
@@ -228,7 +231,10 @@ describe("SprintPlanningService", () => {
 
     it("should include issue details when requested", async () => {
       mockSprintRepo.findById.mockResolvedValue(mockSprint);
-      mockSprintRepo.getSprintItems.mockResolvedValue(items(["OPEN", "CLOSED"]));
+      mockSprintRepo.getSprintItems.mockResolvedValue({
+        items: items(["OPEN", "CLOSED"]),
+        truncated: false,
+      });
       mockIssueRepo.findById
         .mockResolvedValueOnce(mockIssue)
         .mockResolvedValueOnce(mockClosedIssue);
@@ -241,7 +247,7 @@ describe("SprintPlanningService", () => {
 
     it("should handle empty sprints correctly", async () => {
       mockSprintRepo.findById.mockResolvedValue({ ...mockSprint, issues: [] });
-      mockSprintRepo.getSprintItems.mockResolvedValue([]);
+      mockSprintRepo.getSprintItems.mockResolvedValue({ items: [], truncated: false });
 
       const result = await service.getSprintMetrics("sprint-1", false, "PVT_1");
 

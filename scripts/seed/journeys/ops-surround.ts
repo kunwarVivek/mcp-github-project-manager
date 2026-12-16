@@ -26,6 +26,8 @@ const isoDay = (offsetDays: number) =>
 /** `goal` of a sprint_health answer, whichever level the executor nests it at. */
 function goalOf(body: Json): unknown {
   if (body.goal !== undefined) return body.goal;
+  // sprint_health carries the goal on its health body
+  if (isRecord(body.health) && body.health.goal !== undefined) return body.health.goal;
   return isRecord(body.data) ? body.data.goal : undefined;
 }
 

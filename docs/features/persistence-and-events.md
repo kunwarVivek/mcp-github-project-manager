@@ -1,129 +1,90 @@
-# Persistence and Real-time Events
+# State, Persistence and Real-time Events
 
-The MCP GitHub Project Manager includes comprehensive persistence and real-time event processing capabilities to address critical production requirements.
+GitHub is the data layer. This page says where every piece of state lives, and
+how the one local store, the event history, behaves.
 
-## Overview
+## Where state lives
 
-This implementation provides:
+| State | Lives in | Notes |
+|-------|----------|-------|
+| Issues, PRs, milestones, projects, fields, items, sprints | GitHub (issues, Projects v2) | Every read goes to GitHub |
+| Work products | Issue comments (marker comment per submission) | `WorkProductStore` |
+| Agent registry, issue claims, budgets, ops policy, insight state, history digests, calibration | Files on the `agent-registry` branch | See below |
+| Event history | Local files under `CACHE_DIRECTORY/events` | See [Event store](#event-store) |
+| Mutation audit log | Local JSONL at `AUDIT_LOG_PATH` | Per instance, not GitHub state |
 
-1. **Persistent State Management**: Eliminates cold start delays by maintaining synchronized state across server restarts
-2. **Real-time Event Processing**: Delivers GitHub changes to clients within seconds via webhooks and Server-Sent Events
-3. **Event Replay**: Ensures no missed events with comprehensive event storage and replay capabilities
-4. **Intelligent Caching**: Minimizes API calls through timestamp-based change detection and smart invalidation
+There is **no local resource cache and no background sync**. Release 7.0.0
+removed the resource cache, the GitHub state-sync service, the file persistence
+adapter and their sync and cache-size settings (the removed names are listed in
+[CONFIGURATION.md](../CONFIGURATION.md)). The server starts without a sync
+phase and holds no copy of GitHub data between calls. The one read optimisation
+is `ProjectSnapshotService`: the insight detectors and role briefs of one request
+share a single bounded read of the board, PRs, milestones, registry and budgets,
+memoized per project for a short TTL (30 s by default). A failed read is never
+memoized.
 
-## Architecture
+### Files on the `agent-registry` branch
 
-### Core Components
+The branch is bootstrapped on first write. Each file is JSON (or JSONL) written
+through the Contents API with a sha compare-and-swap: a writer that loses the
+race to a concurrent writer retries, and fails with an explicit error after its
+attempts run out. Files that must change together (for example the registry and
+the claims) are committed atomically.
 
-```
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│   MCP Client    │    │  Webhook Server  │    │  GitHub API     │
-│                 │    │  (Port 3001)     │    │                 │
-└─────────┬───────┘    └─────────┬────────┘    └─────────┬───────┘
-          │                      │                       │
-          │ MCP Tools            │ Webhooks              │ GraphQL/REST
-          │                      │                       │
-          ▼                      ▼                       ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    MCP Server Core                              │
-├─────────────────┬───────────────────┬───────────────────────────┤
-│ Sync Service    │ Event System      │ Cache & Persistence       │
-│                 │                   │                           │
-│ • Initial Sync  │ • Webhook Handler │ • Resource Cache          │
-│ • Change Detect │ • Subscription Mgr│ • File Persistence        │
-│ • API Throttle  │ • Event Store     │ • Metadata Storage        │
-└─────────────────┴───────────────────┴───────────────────────────┘
-```
+| File | Holds |
+|------|-------|
+| `registry.json` | The agent registry (identities, roles, heartbeats) |
+| `claims.json` | Issue-level claims: who holds an issue, worker or reviewer claim |
+| `agent-budgets.json` | Budget spend of deregistered identities |
+| `ops/policy.json` | The operations policy |
+| `insights/state.json` | Acknowledged and snoozed insights, per role |
+| `insights/push-baseline.json` | Baseline for the insight push |
+| `history/<projectKey>/<YYYY-MM>.jsonl` | Append-only project history: one digest per project per day, one file per month |
+| `calibration/estimates.json` | Estimate calibration ledger |
 
-## Persistence System
+Because this state is on GitHub, several server instances can share it safely.
 
-### GitHubStateSyncService
+## Event store
 
-Maintains local state synchronization with GitHub resources:
+`EventStore` persists the events the server produces (webhook deliveries,
+server mutations, insights, `pool.*` announcements) so a client can read or
+replay what it missed.
 
-```typescript
-// Perform initial sync on startup
-const syncResult = await syncService.performInitialSync(30000); // 30s timeout
+- **Where**: `<CACHE_DIRECTORY>/events` (default `.mcp-cache/events`).
+- **Format**: events are appended, one JSON document per line, to one rolling
+  file per day (`events-<date>.jsonl`) by a single serialized writer, so
+  concurrent stores never lose or interleave an event. Files from the earlier
+  layout (`events-<date>-<n>.json`) stay readable.
+- **Retention**: events older than `EVENT_RETENTION_DAYS` (default `7`) are
+  deleted. Retention runs when the store starts serving and then hourly.
+- **In-memory buffer**: the newest `MAX_EVENTS_IN_MEMORY` events (default
+  `1000`) are kept in memory for fast reads; older ones are read from disk.
+- **Dedupe across restarts**: the ids of every stored event inside the
+  retention window are loaded from disk on the first write after a start. Event
+  ids derive from the webhook delivery id, so a redelivery after a restart, or
+  after the buffer rolled over, is still a duplicate and stores nothing.
+- **Queries**: filter by resource type, resource id, event type, kind, source
+  and time range; results page newest-first with an opaque cursor (page size up
+  to 1000).
+- **Replay**: `getEventsFromTimestamp` returns events from a timestamp;
+  `getEventsSince(lastEventId)` returns the events strictly newer than an id,
+  oldest first, which is how SSE `Last-Event-ID` resumes. An id the store no
+  longer holds resumes from nothing rather than guessing a time.
 
-// Sync specific resource types
-await syncService.syncResourceType(ResourceType.PROJECT);
+**Single-writer deployment.** The event history (and the mutation audit log)
+are per-instance files, not GitHub state: they are the one place this server
+keeps data off GitHub on purpose, because events are a high-volume stream. Run
+one server process per event directory; two processes appending to the same
+day's file would interleave history, and a second instance sees only its own
+webhooks. Mount `CACHE_DIRECTORY` on a persistent volume if events must survive
+a container restart.
 
-// Check which resources need syncing
-const changedResources = await syncService.checkResourceChanges(metadata);
-```
+## Webhooks
 
-**Features:**
-- **Non-blocking startup**: 30-second timeout with graceful degradation
-- **Intelligent sync**: Only syncs resources that have changed based on timestamps
-- **Selective sync**: Configure which resource types to sync via `SYNC_RESOURCES`
-- **Error resilience**: Continues operation even if sync fails
+`POST /webhooks/github` converts GitHub deliveries into standardized resource
+events.
 
-### FilePersistenceAdapter
-
-Lightweight file-based persistence for resource metadata:
-
-```typescript
-// Save resource metadata
-await persistence.saveMetadata({
-  resourceId: 'project-1',
-  resourceType: ResourceType.PROJECT,
-  lastModified: '2025-01-15T10:30:00Z',
-  version: 1,
-  syncedAt: new Date().toISOString()
-});
-
-// Load all metadata
-const metadata = await persistence.loadMetadata();
-
-// Get persistence statistics
-const stats = await persistence.getStats();
-```
-
-**Features:**
-- **Atomic writes**: Uses temporary files to prevent corruption
-- **File locking**: Prevents concurrent access issues
-- **Compression**: Optional gzip compression for large metadata files
-- **Backup & recovery**: Automatic backups with configurable retention
-- **Error recovery**: Recovers from corrupted files using backups
-
-### Enhanced ResourceCache
-
-Extended caching with persistence integration:
-
-```typescript
-// Cache with type information
-await cache.set(ResourceType.PROJECT, 'project-1', projectData);
-
-// Retrieve with type safety
-const project = await cache.get(ResourceType.PROJECT, 'project-1');
-
-// Check sync requirements
-const needsSync = cache.needsSync(ResourceType.PROJECT, 'project-1');
-
-// Get all metadata for persistence
-const allMetadata = cache.getAllMetadata();
-```
-
-## Real-time Event System
-
-### GitHub Webhook Handler
-
-Processes GitHub webhooks and converts them to standardized resource events:
-
-```typescript
-// Validate webhook signature
-const isValid = await webhookHandler.validateSignature(payload, signature);
-
-// Process webhook event
-const result = await webhookHandler.processWebhookEvent(webhookEvent);
-
-// Generated resource events
-result.events.forEach(event => {
-  console.log(`${event.type} ${event.resourceType} ${event.resourceId}`);
-});
-```
-
-**Supported Events:**
+**Supported events:**
 - `projects_v2`: Project creation, updates, deletion
 - `projects_v2_item`: Project item changes; an edit names the issue (`owner/repo#N`) and the field that moved (`metadata.field`, `from`, `to`)
 - `milestone`: Milestone lifecycle events
@@ -133,83 +94,39 @@ result.events.forEach(event => {
 
 Every other type (including GitHub's `ping`) is acknowledged with `200 {skipped: true}` and stores nothing.
 
-**Delivery rules (`POST /webhooks/github`):**
+**Delivery rules:**
 - A delivery is remembered (deduplicated by `X-GitHub-Delivery`) only after its events are stored. A failing store answers `500`, so the same delivery id is processed when it is retried; event ids derive from the delivery id, so a redelivery never stores a second copy.
 - Malformed JSON is `400`, a bad signature `401`.
 - A signed delivery for a repository outside the configured repository plus `GITHUB_REPO_ALLOWLIST` is acknowledged (`200`, `skipped`, `repository_not_allowed`) and dropped: nothing is stored or streamed. Organization-level project events are matched on their owner login.
 - After a delivery is stored, merged / closed / reviewed pull requests and finished check runs refresh the live project snapshot and are announced as `pool.pr_merged`, `pool.pr_closed`, `pool.pr_reviewed`, `pool.checks_completed`. A task whose PR merged but whose claim is still held surfaces as the `pr_merged_unsettled` insight, naming the exact `approve_task` (or `submit_for_review`) call. Nothing settles a claim on its own: a reviewer's verdict does.
 
-### Event Subscription Manager
+## Subscriptions
 
-Manages client subscriptions to resource events:
+`EventSubscriptionManager` holds client subscriptions: a `clientId`, a list of
+filters (resource type, event type, kind, resource id, source, tags; none =
+every event) and a transport.
 
-```typescript
-// Subscribe to events
-const subscriptionId = subscriptionManager.subscribe({
-  clientId: 'my-client',
-  filters: [
-    { resourceType: ResourceType.PROJECT, eventType: 'created' },
-    { resourceType: ResourceType.ISSUE, resourceId: 'specific-issue' }
-  ],
-  transport: 'sse'
-});
+**Transports:**
+- `sse` (default): events are pushed to the connection the same `clientId` opened on `GET /events/stream`
+- `internal`: in-process delivery only
 
-// Get matching subscriptions for an event
-const subscriptions = subscriptionManager.getSubscriptionsForEvent(event);
+There is no outbound webhook transport: a consumer that needs push delivery
+holds an SSE stream open, or polls `manage_events get_recent` with a cursor.
 
-// Unsubscribe
-subscriptionManager.unsubscribe(subscriptionId);
+**Lifetime and limits:**
+- `expiresAt` (ISO-8601, any offset) ends a subscription at that time; expired subscriptions are swept every minute.
+- A client may hold at most **50** subscriptions. At the cap, its own expired ones are dropped first; if it is still at 50 the subscribe is refused with `SUBSCRIPTION_LIMIT`. Unsubscribe one or let it expire.
+
+## HTTP endpoints
+
 ```
-
-**Transport Types:**
-- `sse` (default): Server-Sent Events. Events are pushed to the connection the same `clientId` opened on `GET /events/stream`
-- `internal`: In-process event handling for cache invalidation
-
-There is no outbound webhook transport: a consumer that needs push delivery holds an SSE stream open, or polls `manage_events get_recent` with a cursor.
-
-### Event Store
-
-Persistent event storage with query capabilities:
-
-```typescript
-// Store events
-await eventStore.storeEvent(resourceEvent);
-await eventStore.storeEvents([event1, event2, event3]);
-
-// Query events
-const recentEvents = await eventStore.getEvents({
-  resourceType: 'PROJECT',
-  eventType: 'updated',
-  limit: 100
-});
-
-// Replay events from timestamp
-const missedEvents = await eventStore.getEventsFromTimestamp('2025-01-15T10:00:00Z');
-```
-
-**Features:**
-- **File-based storage**: Events are appended, one JSON document per line, to one rolling file per day (`events-<date>.jsonl`) by a single serialized writer, so concurrent stores never lose an event. Files from the earlier layout (`events-<date>-<n>.json`) stay readable.
-- **Memory buffer**: Fast access to recent events (configurable size)
-- **Query support**: Filter by resource type, event type, timestamp, etc.
-- **Retention policies**: Automatic cleanup of old events (default: 7 days)
-- **Event replay**: Retrieve missed events for disconnected clients
-
-**Single-writer deployment.** The event history (and the mutation audit log) are per-instance files, not GitHub state: they are the one place this server keeps data off GitHub on purpose, because events are a high-volume stream. Run one server process per event directory; two processes appending to the same day's file would interleave history, and a second instance sees only its own webhooks. Decision state (claims, budgets, the agent registry) lives on GitHub and is safe to share.
-
-### Webhook Server
-
-HTTP server for receiving GitHub webhooks and serving SSE connections:
-
-```typescript
-// Start HTTP server
-await webhookServer.start(); // Listens on port 3001
-
-// Endpoints:
-// POST /webhooks/github - GitHub webhook endpoint
-// GET /events/stream - SSE endpoint for real-time events
-// POST /events/subscribe - Create event subscription
-// DELETE /events/subscribe/:id - Remove subscription
-// GET /events/replay/:timestamp - Replay events from timestamp
+POST   /webhooks/github            GitHub webhook endpoint
+GET    /events/stream              SSE stream (?clientId=...)
+POST   /events/subscribe           Create a subscription
+DELETE /events/subscribe/:id       Remove a subscription
+GET    /events/replay/:timestamp   Replay events from a timestamp
+GET    /events/recent              Recent events
+GET    /health                     Status; with valid credentials also event store and subscription statistics
 ```
 
 All `/events/*` routes require `Authorization: Bearer $EVENTS_AUTH_TOKEN`; with no
@@ -219,235 +136,60 @@ authenticated by its HMAC signature and `/health` is open. The listener binds
 `127.0.0.1` unless `HTTP_HOST` is set, and honors `X-Forwarded-For` only from
 `HTTP_TRUSTED_PROXIES`.
 
+## MCP tool: `manage_events`
+
+| Action | Effect | Purpose |
+|--------|--------|---------|
+| `subscribe` | write | Register a subscription (`clientId`, `filters`, `transport`, `expiresAt`) and return its id |
+| `get_recent` | read | Recent events, newest first, paged with `limit` / `cursor` |
+| `replay` | read | Events from `fromTimestamp` (optionally to `toTimestamp`), paged |
+
+```json
+{
+  "name": "manage_events",
+  "arguments": {
+    "action": "subscribe",
+    "clientId": "my-client",
+    "filters": [{ "resourceType": "project", "eventType": "created" }],
+    "transport": "sse",
+    "expiresAt": "2026-12-31T00:00:00Z"
+  }
+}
+```
+
+See [TOOLS.md](../TOOLS.md) for the full parameters.
+
 ## Configuration
 
-### Environment Variables
-
 ```bash
-# Sync Configuration
-SYNC_ENABLED=true                    # Enable/disable sync (default: true)
-SYNC_TIMEOUT_MS=30000               # Initial sync timeout (default: 30s)
-SYNC_INTERVAL_MS=0                  # Periodic sync interval (0 = disabled)
-CACHE_DIRECTORY=.mcp-cache          # Cache storage directory
-SYNC_RESOURCES=PROJECT,MILESTONE,ISSUE,SPRINT  # Resource types to sync
-
-# Event System Configuration
-WEBHOOK_SECRET=your-webhook-secret   # GitHub webhook secret for validation
-HTTP_PORT=3001                   # HTTP server port
-SSE_ENABLED=true                    # Enable Server-Sent Events
-EVENT_RETENTION_DAYS=7              # Event storage retention period
-MAX_EVENTS_IN_MEMORY=1000          # Maximum events in memory buffer
-HTTP_TIMEOUT_MS=5000             # HTTP socket timeout (all routes; streams lift it)
+CACHE_DIRECTORY=.mcp-cache           # event store lives in <dir>/events
+EVENT_RETENTION_DAYS=7               # event retention period
+MAX_EVENTS_IN_MEMORY=1000            # in-memory event buffer
+WEBHOOK_SECRET=your-webhook-secret   # GitHub webhook HMAC secret
+HTTP_PORT=3001                       # HTTP listener
+SSE_ENABLED=true                     # enable Server-Sent Events
+EVENTS_AUTH_TOKEN=...                # bearer token for /events/*
 ```
 
-### CLI Options
-
-```bash
-# Skip sync on startup (useful for development)
-mcp-github-project-manager --skip-sync
-
-# Custom cache directory
-mcp-github-project-manager --cache-dir=/custom/path
-
-# Verbose logging
-mcp-github-project-manager --verbose
-```
-
-## MCP Tools
-
-### Event Management Tools
-
-#### subscribe_to_events
-
-Subscribe to real-time events for GitHub resources:
-
-```json
-{
-  "name": "subscribe_to_events",
-  "arguments": {
-    "clientId": "my-client",
-    "filters": [
-      {
-        "resourceType": "PROJECT",
-        "eventType": "created"
-      }
-    ],
-    "transport": "sse"
-  }
-}
-```
-
-#### get_recent_events
-
-Retrieve recent events with optional filtering:
-
-```json
-{
-  "name": "get_recent_events",
-  "arguments": {
-    "resourceType": "ISSUE",
-    "resourceId": "123",
-    "limit": 50
-  }
-}
-```
-
-#### replay_events
-
-Replay events from a specific timestamp:
-
-```json
-{
-  "name": "replay_events",
-  "arguments": {
-    "fromTimestamp": "2025-01-15T10:00:00Z",
-    "resourceType": "PROJECT",
-    "limit": 100
-  }
-}
-```
-
-## Performance Characteristics
-
-### Startup Performance
-- **Cold start**: 30-second maximum for initial sync
-- **Warm start**: <2 seconds with existing cache
-- **Graceful degradation**: Continues without sync if timeout exceeded
-
-### Storage Efficiency
-- **Metadata**: ~1KB per resource (compressed)
-- **Events**: ~2KB per event (compressed)
-- **Typical usage**: <100MB for large projects
-
-### Memory Usage
-- **Cache**: Configurable, typically 10-50MB
-- **Event buffer**: 1000 events max (~2MB)
-- **Total overhead**: <100MB additional memory
-
-### API Efficiency
-- **Sync optimization**: Only fetches changed resources
-- **Cache hit ratio**: >90% for repeated requests
-- **Rate limiting**: Respects GitHub API limits
-
-## Error Handling
-
-### Sync Failures
-- **Timeout**: Logs warning, continues with empty cache
-- **API errors**: Retries with exponential backoff
-- **Partial failures**: Continues with successfully synced resources
-
-### Event Processing
-- **Webhook validation**: Rejects invalid signatures
-- **Malformed events**: Logs error, continues processing
-- **Storage failures**: Events remain in memory buffer
-
-### Persistence Failures
-- **File corruption**: Automatic recovery from backups
-- **Disk full**: Graceful degradation to memory-only mode
-- **Permission errors**: Clear error messages with suggestions
-
-## Monitoring and Observability
-
-### Health Endpoints
-
-```bash
-# Server health with statistics
-curl http://localhost:3001/health
-
-# Response includes:
-# - Server status and uptime
-# - Event store statistics
-# - Subscription counts
-# - Cache statistics
-```
-
-### Logging
-
-The system provides comprehensive logging at different levels:
-
-- **INFO**: Startup, sync completion, major events
-- **DEBUG**: Detailed operation traces, cache hits/misses
-- **WARN**: Recoverable errors, degraded performance
-- **ERROR**: Critical failures requiring attention
-
-### Metrics
-
-Key metrics tracked:
-- Sync duration and success rate
-- Cache hit/miss ratios
-- Event processing latency
-- Subscription counts by type
-- Storage usage and growth
-
-## Best Practices
-
-### Production Deployment
-
-1. **Configure webhook secret**: Always set `WEBHOOK_SECRET` for security
-2. **Monitor disk usage**: Events and cache grow over time
-3. **Set appropriate retention**: Balance storage vs. replay requirements
-4. **Use compression**: Enable for production to save storage
-5. **Monitor logs**: Watch for sync failures and API rate limits
-
-### Development Setup
-
-1. **Disable sync**: Use `--skip-sync` for faster development cycles
-2. **Use verbose logging**: Enable `--verbose` for debugging
-3. **Local webhook testing**: Use ngrok or similar for webhook development
-4. **Clean cache**: Regularly clean `.mcp-cache` during development
-
-### Client Integration
-
-1. **Handle reconnections**: Implement SSE reconnection logic
-2. **Use event replay**: Catch up on missed events after disconnections
-3. **Filter subscriptions**: Only subscribe to needed events to reduce noise
-4. **Implement timeouts**: Don't wait indefinitely for events
+The full list is in [CONFIGURATION.md](../CONFIGURATION.md).
 
 ## Troubleshooting
 
-### Common Issues
-
-**Sync timeout on startup:**
-```bash
-# Increase timeout or disable sync
-SYNC_TIMEOUT_MS=60000 mcp-github-project-manager
-# or
-mcp-github-project-manager --skip-sync
-```
-
-**Webhook signature validation fails:**
-```bash
-# Verify webhook secret matches GitHub configuration
-WEBHOOK_SECRET=your-actual-secret mcp-github-project-manager
-```
+**Webhook signature validation fails:** verify `WEBHOOK_SECRET` matches the secret configured on the GitHub webhook.
 
 **Events not being received:**
 ```bash
-# Check HTTP server is running and accessible
 curl http://localhost:3001/health
-
-# Verify GitHub webhook configuration points to correct URL
-# Check firewall and network connectivity
+# Verify the GitHub webhook points at this server's /webhooks/github and
+# that firewall and network allow it.
 ```
 
-**High memory usage:**
+**High memory usage:** lower `MAX_EVENTS_IN_MEMORY`; events beyond the buffer are read from disk.
+
+**Disk growth:** lower `EVENT_RETENTION_DAYS`, or delete old `events-*.jsonl` files while the server is stopped.
+
+**Inspect events:**
 ```bash
-# Reduce event buffer size
-MAX_EVENTS_IN_MEMORY=500 mcp-github-project-manager
-
-# Enable compression
-# Clean old cache files
-```
-
-### Debug Commands
-
-```bash
-# Check cache contents
-ls -la .mcp-cache/
-
-# View recent events
-curl -H "Authorization: Bearer $EVENTS_AUTH_TOKEN" http://localhost:3001/events/recent?limit=10
-
-# Check subscription status
-curl http://localhost:3001/health | jq '.subscriptions'
+ls -la .mcp-cache/events/
+curl -H "Authorization: Bearer $EVENTS_AUTH_TOKEN" "http://localhost:3001/events/recent?limit=10"
 ```

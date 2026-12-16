@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { InsightRole, InsightSeverity } from "../../domain/insights/types";
 import { InputSanitizer } from "../../services/utils/InputSanitizer";
+import type { ToolPreset } from "../tools/compound/tool-presets";
 import { agentWorkTool } from "../tools/compound/tools/agent_work/schema";
 import { insightsTool } from "../tools/compound/tools/insights/schema";
 
@@ -402,17 +403,20 @@ function projectNote(projectId: string | undefined): string {
   return projectId ? ` with projectId \`${projectId}\`` : "";
 }
 
-interface RolePrompt {
+export interface RolePrompt {
   name: string;
+  /** The role preset whose tools the steps may name: a connection with that preset lists nothing else. */
+  preset: Exclude<ToolPreset, "all">;
   title: string;
   description: string;
   /** The numbered steps; each names the exact tool call. */
   steps: (projectId: string | undefined, agentId: string | undefined) => string[];
 }
 
-const ROLE_PROMPTS: readonly RolePrompt[] = [
+export const ROLE_PROMPTS: readonly RolePrompt[] = [
   {
     name: "pm_standup",
+    preset: "pm",
     title: "PM standup",
     description:
       "Prepare a standup: what needs the PM's attention, sprint state, and what shipped.",
@@ -425,6 +429,7 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
   },
   {
     name: "sprint_planning",
+    preset: "pm",
     title: "Sprint planning",
     description: "Plan the next sprint from capacity, backlog priority and current delivery risk.",
     steps: (projectId) => [
@@ -436,6 +441,7 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
   },
   {
     name: "exec_status",
+    preset: "exec",
     title: "Executive status",
     description: "A short executive status: delivery risk, milestones and fleet health.",
     steps: (projectId) => [
@@ -446,6 +452,7 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
   },
   {
     name: "fleet_triage",
+    preset: "orchestrator",
     title: "Fleet triage",
     description:
       "Triage the agent fleet: stale agents, stuck claims, exhausted budgets, unowned work.",
@@ -458,12 +465,12 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
   },
   {
     name: "review_queue",
+    preset: "reviewer",
     title: "Review queue",
     description:
       "Work through the review queue: validate each submitted work product, then approve or reject.",
     steps: (projectId, agentId) => [
       `Call ${insightsListCall("reviewer", projectId)} to see work waiting for review (review_pending), reviews past the SLA (review_queue_aging), stale pull requests (pr_stale), failing CI (pr_ci_red) and failing work products (work_product_failing).`,
-      `Call \`agent_manage.attention\`${projectNote(projectId)} and read \`swarm.reviewQueue.items\`: every task awaiting review, longest wait first, each with the exact reviewer calls.`,
       `Take the next task with ${agentWorkCall({ action: "checkout_task", agentId: agentId ?? AGENT_ID_PLACEHOLDER, ...(projectId ? { projectId } : {}), reviewQueue: true })} and read its pull request with \`manage_prs.get\` and its reviews with \`manage_prs.list_reviews\`.`,
       `Call ${agentWorkCall({ action: "validate_work_product", taskId: "42" })}, then ${agentWorkCall({ action: "approve_task", reviewerId: agentId ?? AGENT_ID_PLACEHOLDER, taskId: "42" })} or reject_task with feedback the author can act on (replace 42 with the task number). You cannot approve work you submitted yourself.`,
       "Finish with the list of tasks you approved, rejected, and left waiting on something.",
@@ -471,8 +478,9 @@ const ROLE_PROMPTS: readonly RolePrompt[] = [
   },
 ];
 
-const WORKER_LOOP_PROMPT: RolePrompt = {
+export const WORKER_LOOP_PROMPT: RolePrompt = {
   name: "worker_loop",
+  preset: "worker",
   title: "Worker loop",
   description:
     "Run one pass of the worker loop: see your state, take or continue a task, heartbeat, submit for review.",

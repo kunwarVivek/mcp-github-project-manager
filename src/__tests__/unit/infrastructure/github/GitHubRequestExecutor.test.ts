@@ -26,7 +26,7 @@ describe("GitHubRequestExecutor", () => {
       .mockRejectedValueOnce(Object.assign(new Error("bad gateway"), { status: 502 }))
       .mockResolvedValueOnce("ok");
 
-    const result = executor.run("rest", operation, "testing");
+    const result = executor.run("rest", operation, "testing", { idempotent: true });
     await vi.runAllTimersAsync();
 
     await expect(result).resolves.toBe("ok");
@@ -39,7 +39,9 @@ describe("GitHubRequestExecutor", () => {
       .fn()
       .mockRejectedValue(Object.assign(new Error("not found"), { status: 404 }));
 
-    await expect(executor.run("rest", operation, "testing")).rejects.toThrow();
+    await expect(
+      executor.run("rest", operation, "testing", { idempotent: true })
+    ).rejects.toThrow();
     expect(operation).toHaveBeenCalledTimes(1);
   });
 
@@ -91,5 +93,106 @@ describe("GitHubRequestExecutor", () => {
 
     expect(executor.rateLimiter.getBudget("rest")?.remaining).toBe(17);
     expect(GitHubRequestExecutor.for(octokit)).toBe(executor);
+  });
+
+  describe("idempotency", () => {
+    const badGateway = () => Object.assign(new Error("bad gateway"), { status: 502 });
+
+    it("retries a GraphQL query on 502", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const graphql = vi.fn().mockRejectedValueOnce(badGateway()).mockResolvedValueOnce({ ok: 1 });
+
+      const result = executor.graphql(octokitWith(graphql), "query Q { viewer { id } }", {}, "t");
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toEqual({ ok: 1 });
+      expect(graphql).toHaveBeenCalledTimes(2);
+    });
+
+    it("never replays a GraphQL mutation after a 502 (the write may have committed)", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const graphql = vi.fn().mockRejectedValue(badGateway());
+
+      const result = executor.graphql(
+        octokitWith(graphql),
+        "# create\n  mutation($input: CreateIssueInput!) { createIssue(input: $input) { issue { id } } }",
+        {},
+        "t"
+      );
+      const assertion = expect(result).rejects.toThrow();
+      await vi.runAllTimersAsync();
+
+      await assertion;
+      expect(graphql).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not replay a non-idempotent REST write on 502 or ECONNRESET, but does a read", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const reset = Object.assign(new Error("reset"), { code: "ECONNRESET" });
+      for (const failure of [badGateway(), reset]) {
+        const write = vi.fn().mockRejectedValue(failure);
+        const attempt = expect(
+          executor.run("rest", write, "creating", { idempotent: false })
+        ).rejects.toThrow();
+        await vi.runAllTimersAsync();
+        await attempt;
+        expect(write).toHaveBeenCalledTimes(1);
+      }
+      const read = vi.fn().mockRejectedValueOnce(badGateway()).mockResolvedValueOnce("ok");
+      const result = executor.run("rest", read, "reading", { idempotent: true });
+      await vi.runAllTimersAsync();
+      await expect(result).resolves.toBe("ok");
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("replays a write that provably never left the machine (DNS failure)", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const write = vi
+        .fn()
+        .mockRejectedValueOnce(Object.assign(new Error("dns"), { code: "ENOTFOUND" }))
+        .mockResolvedValueOnce("created");
+
+      const result = executor.run("rest", write, "creating", { idempotent: false });
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toBe("created");
+      expect(write).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("rate-limit retries", () => {
+    const limited = (retryAfter: string) =>
+      Object.assign(new Error("You have exceeded a secondary rate limit"), {
+        status: 403,
+        response: {
+          headers: {
+            "retry-after": retryAfter,
+            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3000),
+          },
+        },
+      });
+
+    it("waits retry-after, not the far-away reset, and then retries", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const operation = vi.fn().mockRejectedValueOnce(limited("2")).mockResolvedValueOnce("ok");
+
+      const result = executor.run("rest", operation, "t", { idempotent: false });
+      await vi.advanceTimersByTimeAsync(3000);
+
+      await expect(result).resolves.toBe("ok");
+      expect(operation).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports a rate-limit window longer than a retry is worth instead of retrying", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const operation = vi.fn().mockRejectedValue(limited("120"));
+
+      const error = await executor
+        .run("rest", operation, "t", { idempotent: true })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(RateLimitError);
+      expect(operation).toHaveBeenCalledTimes(1);
+    });
   });
 });

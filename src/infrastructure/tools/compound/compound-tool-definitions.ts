@@ -1,6 +1,7 @@
 import { type ZodTypeAny, z } from "zod";
 import type { ToolAnnotations, ToolDefinition } from "../ToolValidator";
 import { schemaVersionOf } from "./schema-version";
+import { LISTED_OUTPUT_SCHEMA, toOutputJsonSchema } from "./shared/output-schema";
 import { specToolDefinition } from "./shared/spec";
 import {
   agentManageTool,
@@ -9,6 +10,7 @@ import {
   aiGenerateTool,
   aiPlanTool,
   analyticsTool,
+  discoverToolsOutputSchema,
   discoverToolsSchema,
   insightsTool,
   manageAutomationTool,
@@ -247,7 +249,7 @@ export const compoundToolDefinitions: CompoundToolDef[] = [
   specToolDefinition(agentWorkTool, {
     title: "Agent Work",
     description:
-      "Agent work operations: register agents, see an agent's own state with its next step (get_my_state), checkout/release/complete tasks, heartbeat, submit and review (approve/reject) work, check PR status, validate work products, and get handoff context. Every result carries nextActions. Use the `action` field to select the operation.",
+      "Agent work operations: register agents, see an agent's own state with its next step (get_my_state), checkout/release/complete tasks, heartbeat, record work products, submit, withdraw and review (approve/reject) work, check PR status, validate work products, and get handoff context. Every result carries nextActions. Use the `action` field to select the operation.",
     group: "agents",
   }),
   specToolDefinition(agentManageTool, {
@@ -259,7 +261,7 @@ export const compoundToolDefinitions: CompoundToolDef[] = [
   specToolDefinition(systemTool, {
     title: "System",
     description:
-      "System operations: health check, doctor (diagnose and fix setup), audit query, active policy, project field setup. Use the `action` field to select the operation.",
+      "System operations: health check, doctor (diagnose and fix setup), setup readiness per capability, audit query and summary, active policy. Use the `action` field to select the operation.",
     group: "system",
     idempotent: true,
   }),
@@ -267,8 +269,9 @@ export const compoundToolDefinitions: CompoundToolDef[] = [
     name: "discover_tools",
     title: "Discover Tools",
     description:
-      "Discover tools and their actions. No arguments: every domain with its tool, a one-line summary and action names. `domain`, `tool` or `action` return full detail (effects, parameters); `query` searches. Available in every role preset and group, and describes tools outside yours.",
+      "Discover tools and their actions. No arguments: every domain with its tool, a one-line summary and action names. `domain`, `tool` or `action` return full detail (effects, parameters); `tool` and `action` also return each action's full output JSON Schema (tools/list lists only the result envelope); `query` searches. Available in every role preset and group, and describes tools outside yours.",
     schema: discoverToolsSchema,
+    outputSchema: discoverToolsOutputSchema,
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -368,10 +371,26 @@ export function toMcpTool(tool: CompoundToolDef): McpToolListing {
     title: tool.title,
     description: tool.description,
     inputSchema: toListingSchema(toJsonSchema(tool.schema)),
-    // The output view is the one the server's result must satisfy: the
-    // value it returns carries the defaults, so they are required there.
-    outputSchema: tool.outputSchema ? toJsonSchema(tool.outputSchema, "output") : undefined,
+    // Only the result envelope is listed; the full per-action schema is `fullOutputSchemaOf`.
+    outputSchema: tool.outputSchema ? LISTED_OUTPUT_SCHEMA : undefined,
     annotations: tool.annotations,
     _meta: { schemaVersion: schemaVersionOf(tool.name) },
   };
+}
+
+const fullOutputSchemas = new Map<string, JsonSchema>();
+
+/**
+ * The full output contract of a tool: the union of its actions' output schemas and the refusal
+ * envelope. The server validates every result against it; `tools/list` shows only the envelope.
+ */
+export function fullOutputSchemaOf(toolName: string): JsonSchema | undefined {
+  let schema = fullOutputSchemas.get(toolName);
+  if (schema === undefined) {
+    const output = compoundToolDefinitions.find((t) => t.name === toolName)?.outputSchema;
+    if (!output) return undefined;
+    schema = toOutputJsonSchema(output);
+    fullOutputSchemas.set(toolName, schema);
+  }
+  return schema;
 }

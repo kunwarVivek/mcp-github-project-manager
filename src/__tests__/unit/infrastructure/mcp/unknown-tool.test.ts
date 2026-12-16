@@ -54,6 +54,16 @@ describe("unknownToolError", () => {
     });
   });
 
+  it("says that create_roadmap's replacement plans but creates nothing", () => {
+    const error = unknownToolError("create_roadmap", publicNames);
+
+    expect(error.data).toMatchObject({
+      replacementTool: "ai_plan",
+      replacementAction: "plan_project_roadmap",
+    });
+    expect(error.message).toContain("creates no milestones");
+  });
+
   it("suggests close tool names and points to discover_tools for a name it does not know", () => {
     const error = unknownToolError("manage_projects", publicNames);
 
@@ -75,15 +85,6 @@ describe("unknownToolError", () => {
 });
 
 describe("legacy tool replacement table", () => {
-  it("covers every granular tool the registry still holds", () => {
-    const granular = ToolRegistry.getInstance()
-      .getAllTools()
-      .map((t) => t.name);
-    const missing = granular.filter((name) => !findToolReplacement(name));
-
-    expect(missing, `granular tools with no replacement: ${missing.join(", ")}`).toEqual([]);
-  });
-
   it("only points at compound tools and actions that exist", () => {
     for (const legacy of listLegacyToolNames()) {
       const replacement = findToolReplacement(legacy);

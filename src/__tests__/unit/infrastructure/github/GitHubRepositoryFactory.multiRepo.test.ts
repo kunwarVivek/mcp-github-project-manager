@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  GitHubRepositoryFactory,
-  RepoNotAllowedError,
-} from "../../../../infrastructure/github/GitHubRepositoryFactory";
+import { GitHubRepositoryFactory } from "../../../../infrastructure/github/GitHubRepositoryFactory";
+import { RepoNotAllowedError } from "../../../../infrastructure/github/RepoNotAllowedError";
 import { createRepoScopedMemo } from "../../../../infrastructure/github/RepoScopedMemo";
 import { tokenAuth } from "../../../helpers/githubAuth";
 

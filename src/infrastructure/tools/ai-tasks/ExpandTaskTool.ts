@@ -10,10 +10,8 @@ import {
 import type { MCPResponse } from "../../../domain/mcp-types.js";
 import { TaskGenerationService } from "../../../services/TaskGenerationService.js";
 import { Logger, redactSecretPatterns } from "../../logger/index.js";
-import { ANNOTATION_PATTERNS } from "../annotations/tool-annotations.js";
-import { TaskExpandOutputSchema } from "../schemas/ai-schemas.js";
 import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolDefinition, type ToolSchema, ToolValidator } from "../ToolValidator.js";
+import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
 
 const logger = Logger.getInstance();
 
@@ -532,39 +530,4 @@ function formatTaskExpansion(
   return sections.join("\n");
 }
 
-// Tool definition
-export const expandTaskTool: ToolDefinition<
-  ExpandTaskArgs,
-  z.infer<typeof TaskExpandOutputSchema>
-> = {
-  name: "expand_task",
-  title: "Expand Task",
-  description:
-    "Break down a complex task into smaller, manageable subtasks with AI-powered analysis, dependency detection, and implementation recommendations",
-  schema: expandTaskSchema as unknown as ToolSchema<ExpandTaskArgs>,
-  outputSchema: TaskExpandOutputSchema,
-  annotations: ANNOTATION_PATTERNS.aiOperation,
-  examples: [
-    {
-      name: "Expand complex feature task",
-      description: "Break down a complex feature into manageable subtasks",
-      args: {
-        taskTitle: "Implement user dashboard",
-        taskDescription:
-          "Create a comprehensive user dashboard with analytics, settings, notifications, and profile management",
-        currentComplexity: 8,
-        maxSubtasks: 6,
-        maxDepth: 2,
-        targetComplexity: 3,
-        includeEstimates: true,
-        includeDependencies: true,
-        includeAcceptanceCriteria: true,
-        projectType: "web-app",
-        teamSkills: ["react", "typescript", "node.js"],
-      },
-    },
-  ],
-};
-
-// Export the execution function
 export { executeExpandTask };

@@ -4,13 +4,11 @@
  * Provides comprehensive health checks for all system components:
  * - GitHub connection status
  * - AI service availability and circuit breaker state
- * - Cache status and persistence
  *
  * @example
  * ```typescript
  * const healthService = new HealthService({
- *   aiFactory: AIServiceFactory.getInstance(),
- *   cache: ResourceCache.getInstance()
+ *   aiFactory: AIServiceFactory.getInstance()
  * });
  *
  * const status = await healthService.check();
@@ -21,7 +19,6 @@
  */
 
 import type { AIServiceFactory } from "../../services/ai/AIServiceFactory.js";
-import type { CacheStats, ResourceCache } from "../cache/ResourceCache.js";
 import type { GitHubAuthMode, GitHubAuthSource } from "../github/auth/GitHubAuth.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import type { CircuitBreakerState } from "../resilience/CircuitBreakerService.js";
@@ -79,11 +76,6 @@ export interface ServiceHealthStatus {
       unavailable: string[];
     };
   };
-  cache: {
-    entries: number;
-    persistenceEnabled: boolean;
-    lastPersist?: string;
-  };
 }
 
 /**
@@ -119,7 +111,6 @@ export interface HealthStatus {
  */
 export interface HealthServiceDependencies {
   aiFactory?: AIServiceFactory;
-  cache?: ResourceCache;
   githubFactory?: GitHubRepositoryFactory;
 }
 
@@ -131,7 +122,6 @@ export interface HealthServiceDependencies {
  */
 export class HealthService {
   private readonly aiFactory?: AIServiceFactory;
-  private readonly cache?: ResourceCache;
   private readonly githubFactory?: GitHubRepositoryFactory;
 
   /**
@@ -141,7 +131,6 @@ export class HealthService {
    */
   constructor(deps?: HealthServiceDependencies) {
     this.aiFactory = deps?.aiFactory;
-    this.cache = deps?.cache;
     this.githubFactory = deps?.githubFactory;
   }
 
@@ -160,11 +149,7 @@ export class HealthService {
     const uptime = process.uptime();
 
     // Check all services
-    const [github, ai, cache] = await Promise.all([
-      this.checkGitHub(),
-      this.checkAI(),
-      this.checkCache(),
-    ]);
+    const [github, ai] = await Promise.all([this.checkGitHub(), this.checkAI()]);
 
     // Compute overall status
     let status: HealthStatus["status"] = "healthy";
@@ -185,7 +170,6 @@ export class HealthService {
       services: {
         github,
         ai,
-        cache,
       },
     };
   }
@@ -286,28 +270,6 @@ export class HealthService {
         available: config.availableModels,
         unavailable: config.unavailableModels,
       },
-    };
-  }
-
-  /**
-   * Check cache status.
-   *
-   * @returns Cache health status
-   */
-  private async checkCache(): Promise<ServiceHealthStatus["cache"]> {
-    if (!this.cache) {
-      return {
-        entries: 0,
-        persistenceEnabled: false,
-      };
-    }
-
-    const stats: CacheStats = this.cache.getStats();
-
-    return {
-      entries: stats.size,
-      persistenceEnabled: stats.persistenceEnabled,
-      lastPersist: stats.lastPersist,
     };
   }
 }

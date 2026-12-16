@@ -1,3 +1,5 @@
+import type * as http from "node:http";
+import { z } from "zod";
 import {
   DASHBOARD_API_PREFIX,
   DASHBOARD_BRIEF_NAMES,
@@ -10,14 +12,24 @@ import {
   ResourceNotFoundError,
   ValidationError,
 } from "../../../domain/errors";
-import { type InsightRole, InsightRoleSchema } from "../../../domain/insights/types";
 import {
+  INSIGHT_TYPES,
+  type InsightRole,
+  InsightRoleSchema,
+  InsightSeveritySchema,
+  type InsightType,
+} from "../../../domain/insights/types";
+import {
+  type BriefOptions,
   type DashboardApi,
   DashboardNotFoundError,
+  DashboardPolicyDeniedError,
+  DashboardRefusedError,
   DashboardUnavailableError,
 } from "../../dashboard/DashboardApi";
 import { InvalidEventCursorError } from "../../events/EventStore";
 import { redactSecretPatterns } from "../../logger/redaction";
+import { SHARED_TOKEN_PRINCIPAL } from "../auth/SharedBearerAuthenticator";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
 
 const DEFAULT_LIMIT = 30;
@@ -37,7 +49,7 @@ function decodePathSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);
   } catch {
-    throw new BadRequest("The agent id in the path is not valid percent-encoding");
+    throw new BadRequest("A path segment is not valid percent-encoding");
   }
 }
 
@@ -84,9 +96,65 @@ function capacityParam(query: URLSearchParams): number | undefined {
   return capacity;
 }
 
-/** The HTTP status and public message for an error a read can raise; undefined for a genuine bug (500). */
-function describeError(error: unknown): { status: number; message: string } | undefined {
+const MAX_DAYS = 365;
+
+function daysParam(query: URLSearchParams): number | undefined {
+  const raw = optional(query, "days");
+  if (raw === undefined) return undefined;
+  const days = Number(raw);
+  if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
+    throw new BadRequest(`days must be an integer from 1 to ${MAX_DAYS}`);
+  }
+  return days;
+}
+
+const MAX_LAST_N = 24;
+
+function lastNParam(query: URLSearchParams): number | undefined {
+  const raw = optional(query, "lastN");
+  if (raw === undefined) return undefined;
+  const lastN = Number(raw);
+  if (!Number.isInteger(lastN) || lastN < 1 || lastN > MAX_LAST_N) {
+    throw new BadRequest(`lastN must be an integer from 1 to ${MAX_LAST_N}`);
+  }
+  return lastN;
+}
+
+function listParam(query: URLSearchParams, name: string): string[] | undefined {
+  const items = (query.get(name) ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+  return items.length === 0 ? undefined : items;
+}
+
+/** A task or milestone is addressed by its positive issue / milestone number. */
+function numberSegment(segment: string, what: string): number {
+  const n = Number(segment);
+  if (!/^\d+$/.test(segment) || !Number.isSafeInteger(n) || n < 1) {
+    throw new BadRequest(`${what} must be a positive number, got "${segment}"`);
+  }
+  return n;
+}
+
+function isoParam(query: URLSearchParams, name: string): string | undefined {
+  const raw = optional(query, name);
+  if (raw === undefined) return undefined;
+  if (Number.isNaN(Date.parse(raw))) throw new BadRequest(`${name} must be an ISO-8601 instant`);
+  return raw;
+}
+
+/** The HTTP status, public message and refusal code for an error a request can raise; undefined for a genuine bug (500). */
+function describeError(
+  error: unknown
+): { status: number; message: string; code?: string } | undefined {
   if (error instanceof BadRequest) return { status: error.status, message: error.message };
+  if (error instanceof DashboardPolicyDeniedError) {
+    return { status: 403, message: error.message, code: error.code };
+  }
+  if (error instanceof DashboardRefusedError) {
+    return { status: error.status, message: error.message, code: error.code };
+  }
   if (
     error instanceof ValidationError ||
     error instanceof InvalidEventCursorError ||
@@ -109,11 +177,94 @@ function describeError(error: unknown): { status: number; message: string } | un
   return undefined;
 }
 
+/** Who a dashboard write is attributed to: the JWT subject, else the shared-token principal. */
+function viewerOf(ctx: HttpRouteContext): string {
+  if (ctx.auth?.subject) return ctx.auth.subject;
+  return ctx.auth?.method === "unauthenticated" ? "anonymous" : SHARED_TOKEN_PRINCIPAL;
+}
+
+const AckBody = z
+  .object({
+    role: InsightRoleSchema,
+    ttlHours: z
+      .number()
+      .positive()
+      .max(24 * 365)
+      .optional(),
+  })
+  .strict();
+
+const SnoozeBody = z
+  .object({
+    role: InsightRoleSchema,
+    until: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "must be an ISO-8601 instant"),
+  })
+  .strict();
+
+async function readJsonBody<S extends z.ZodType>(
+  req: http.IncomingMessage,
+  ctx: HttpRouteContext,
+  schema: S
+): Promise<z.infer<S>> {
+  const type = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase();
+  if (type !== "application/json") {
+    throw new BadRequest("Content-Type must be application/json", 415);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await ctx.readBody());
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error) throw error;
+    throw new BadRequest("The request body is not valid JSON");
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new BadRequest(
+      parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ")
+    );
+  }
+  return parsed.data;
+}
+
+/** Heads served by GET; any other method on them is a 405, on anything else a 404. */
+const READ_HEADS = new Set([
+  "meta",
+  "attention",
+  "insights",
+  "briefs",
+  "agents",
+  "tasks",
+  "sprints",
+  "milestones",
+  "projects",
+  "review-queue",
+  "events",
+  "audit",
+  "doctor",
+  "policy",
+  "setup",
+]);
+
+function sendError(ctx: HttpRouteContext, error: unknown): void {
+  const described = describeError(error);
+  if (!described) throw error;
+  if (described.code === undefined) ctx.error(described.status, described.message);
+  else ctx.json(described.status, { error: described.message, code: described.code });
+}
+
+function segmentsOf(ctx: HttpRouteContext): string[] {
+  return ctx.pathname
+    .slice(DASHBOARD_API_PREFIX.length)
+    .split("/")
+    .filter((s) => s !== "");
+}
+
 /**
- * Read-only dashboard JSON API under `/api/v1` (ADR-016). GET only (any other
- * method is answered 405 by the router after authentication), every response is
- * `Cache-Control: no-store`, lists are contract-v2 `ListResult`s. The routes only
- * parse the query and delegate to {@link DashboardApi}; no business rule lives here.
+ * Dashboard JSON API under `/api/v1` (ADR-019). Reads are GET and delegate to
+ * {@link DashboardApi}. The only writes are the insight ack, snooze and unsnooze
+ * (`/attention/{id}/ack|snooze`): they take the same inbound authentication, obey the read-only
+ * and deny-list policy, and are audited under the viewer. Every response is
+ * `Cache-Control: no-store`; lists are contract-v2 `ListResult`s. No business rule lives here.
  */
 export function dashboardApiRoutes(deps: HttpRouteDeps): HttpRoute[] {
   const api = deps.dashboardApi;
@@ -123,8 +274,7 @@ export function dashboardApiRoutes(deps: HttpRouteDeps): HttpRoute[] {
       method: "GET",
       path: { prefix: DASHBOARD_API_PREFIX },
       auth: "inbound",
-      async handle(_req, res, ctx) {
-        res.setHeader("Cache-Control", "no-store");
+      async handle(_req, _res, ctx) {
         try {
           const body = await dispatch(api, ctx);
           if (body === undefined) {
@@ -133,58 +283,145 @@ export function dashboardApiRoutes(deps: HttpRouteDeps): HttpRoute[] {
           }
           ctx.json(200, body);
         } catch (error) {
-          const described = describeError(error);
-          if (!described) throw error;
-          ctx.error(described.status, described.message);
+          sendError(ctx, error);
+        }
+      },
+    },
+    {
+      method: ["POST", "DELETE"],
+      path: { prefix: DASHBOARD_API_PREFIX },
+      auth: "inbound",
+      async handle(req, res, ctx) {
+        try {
+          const body = await dispatchWrite(api, req, ctx);
+          if (body === undefined) {
+            const [head, id, verb] = segmentsOf(ctx);
+            const allow =
+              head === "attention" && id !== undefined && verb === "ack"
+                ? "POST"
+                : head === "attention" && id !== undefined && verb === "snooze"
+                  ? "POST, DELETE"
+                  : head !== undefined && READ_HEADS.has(head)
+                    ? "GET, HEAD"
+                    : undefined;
+            if (allow === undefined) ctx.error(404, "Not found");
+            else {
+              res.setHeader("Allow", allow);
+              ctx.error(405, "Method Not Allowed");
+            }
+            return;
+          }
+          ctx.json(200, body);
+        } catch (error) {
+          sendError(ctx, error);
         }
       },
     },
   ];
 }
 
+/** Resolves one write to its response body; undefined when the method and path are not a write. */
+async function dispatchWrite(
+  api: DashboardApi,
+  req: http.IncomingMessage,
+  ctx: HttpRouteContext
+): Promise<unknown> {
+  const [head, id, verb, ...rest] = segmentsOf(ctx);
+  if (head !== "attention" || id === undefined || rest.length > 0) return undefined;
+  const insightId = decodePathSegment(id);
+  const viewer = viewerOf(ctx);
+  const projectId = () => api.resolveProjectId(optional(ctx.query, "projectId"));
+
+  if (req.method === "POST" && verb === "ack") {
+    const body = await readJsonBody(req, ctx, AckBody);
+    return api.ack(projectId(), insightId, body, viewer);
+  }
+  if (req.method === "POST" && verb === "snooze") {
+    const body = await readJsonBody(req, ctx, SnoozeBody);
+    return api.snooze(projectId(), insightId, body, viewer);
+  }
+  if (req.method === "DELETE" && verb === "snooze") {
+    const role = oneOf<InsightRole>(ctx.query, "role", InsightRoleSchema.options);
+    if (role === undefined) {
+      throw new BadRequest(`role is required: one of ${InsightRoleSchema.options.join(", ")}`);
+    }
+    return api.unsnooze(insightId, role, viewer);
+  }
+  return undefined;
+}
+
 /** Resolves one GET to its response body; undefined for an unknown path. */
 async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unknown> {
-  const segments = ctx.pathname
-    .slice(DASHBOARD_API_PREFIX.length)
-    .split("/")
-    .filter((s) => s !== "");
+  const segments = segmentsOf(ctx);
   const { query } = ctx;
   const [head, second, ...rest] = segments;
-  if (rest.length > 0) return undefined;
   const projectId = () => api.resolveProjectId(optional(query, "projectId"));
+  /** For reads that only enrich with project data: no project is not an error. */
+  const maybeProjectId = () => api.tryResolveProjectId(optional(query, "projectId"));
+
+  if (head === "attention" && second !== undefined) return undefined;
+  if (head === "agents" && second !== undefined && rest.length === 1 && rest[0] === "activity") {
+    return api.agentActivity(decodePathSegment(second), pageParams(query));
+  }
+  if (rest.length > 0) return undefined;
 
   switch (head) {
     case "meta":
       return second === undefined ? api.meta() : undefined;
 
     case "attention": {
-      if (second !== undefined) return undefined;
       const role = oneOf<InsightRole>(query, "role", InsightRoleSchema.options);
       if (role === undefined) {
         throw new BadRequest(`role is required: one of ${InsightRoleSchema.options.join(", ")}`);
       }
-      return api.attention(projectId(), role);
+      const rawLimit = query.get("limit");
+      const types = listParam(query, "types");
+      for (const type of types ?? []) {
+        if (!(INSIGHT_TYPES as readonly string[]).includes(type)) {
+          throw new BadRequest(
+            `types must be a comma-separated list of: ${INSIGHT_TYPES.join(", ")}`
+          );
+        }
+      }
+      return api.attention(projectId(), role, {
+        ...(rawLimit === null ? {} : { limit: pageParams(query).limit }),
+        cursor: optional(query, "cursor"),
+        minSeverity: oneOf(query, "minSeverity", InsightSeveritySchema.options),
+        types: types as InsightType[] | undefined,
+        agentId: optional(query, "agentId"),
+      });
     }
 
     case "insights":
-      return second === undefined ? api.insights(projectId(), pageParams(query)) : undefined;
+      if (second !== undefined) return api.insight(projectId(), decodePathSegment(second));
+      return api.insights(projectId(), pageParams(query));
 
     case "briefs": {
       if (second === undefined) return undefined;
       if (!(DASHBOARD_BRIEF_NAMES as readonly string[]).includes(second)) return undefined;
-      return api.brief(second as DashboardBriefName, projectId(), {
+      const options: BriefOptions = {
         sprintId: optional(query, "sprintId"),
         milestone: milestoneParam(query),
         capacity: capacityParam(query),
-      });
+        days: daysParam(query),
+        agentIds: listParam(query, "agentIds"),
+        agentId: optional(query, "agentId"),
+        lastN: lastNParam(query),
+      };
+      return api.brief(second as DashboardBriefName, projectId(), options);
     }
 
     case "agents":
-      if (second !== undefined) return api.agent(decodePathSegment(second));
+      if (second !== undefined) return api.agent(decodePathSegment(second), maybeProjectId());
       return api.agents({
         ...pageParams(query),
         includeOffline: query.get("includeOffline") === "true",
       });
+
+    case "tasks":
+      return second === undefined
+        ? undefined
+        : api.task(numberSegment(second, "task number"), maybeProjectId());
 
     case "sprints":
       if (second === "current") return api.currentSprint(projectId());
@@ -195,10 +432,19 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
       });
 
     case "milestones":
-      if (second !== undefined) return undefined;
+      if (second !== undefined) {
+        return api.milestone(numberSegment(second, "milestone number"), maybeProjectId());
+      }
       return api.milestones({
         ...pageParams(query),
         status: oneOf(query, "status", ["open", "closed", "all"] as const),
+      });
+
+    case "projects":
+      if (second !== undefined) return undefined;
+      return api.projects({
+        ...pageParams(query),
+        status: oneOf(query, "status", ["active", "closed", "all"] as const),
       });
 
     case "events":
@@ -211,6 +457,12 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
       });
 
     case "audit":
+      if (second === "summary") {
+        return api.auditSummary({
+          since: isoParam(query, "since"),
+          until: isoParam(query, "until"),
+        });
+      }
       if (second !== undefined) return undefined;
       return api.audit({
         ...pageParams(query),
@@ -218,6 +470,18 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
         tool: optional(query, "tool"),
         outcome: oneOf(query, "outcome", ["success", "error"] as const),
       });
+
+    case "review-queue":
+      if (second !== undefined) return undefined;
+      return api.reviewQueue(projectId(), {
+        ...(query.get("limit") === null ? {} : { limit: pageParams(query).limit }),
+      });
+
+    case "policy":
+      return second === undefined ? api.policy() : undefined;
+
+    case "setup":
+      return second === undefined ? api.setup(maybeProjectId()) : undefined;
 
     case "doctor":
       return second === undefined ? api.doctor(optional(query, "projectId")) : undefined;

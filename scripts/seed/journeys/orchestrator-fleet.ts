@@ -90,6 +90,8 @@ export const journey = defineJourney({
   name: JOURNEY,
   role: "orchestrator",
   needsDomains: ["labels-milestones", "project", "agents"],
+  // Asserts an exact fleet-wide stale and swarm listing: other lanes' agents would pollute it.
+  serial: true,
   tiers: ["full"],
   async run(ctx: SeedContext, j: JourneyRunner) {
     const seedFleet: AgentRef[] = [

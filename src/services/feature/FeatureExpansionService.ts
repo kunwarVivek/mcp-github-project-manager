@@ -1,4 +1,4 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { v4 as uuidv4 } from "uuid";
 import {
   type AITask,
@@ -11,6 +11,7 @@ import {
 } from "../../domain/ai-types";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { defaultPromptRegistry } from "../ai/prompts";
 import { FEATURE_PROMPT_CONFIGS } from "../ai/prompts/FeatureAdditionPrompts";
 import { TaskGenerationService } from "../TaskGenerationService";
@@ -75,7 +76,7 @@ export class FeatureExpansionService {
         integrationPoints: params.integrationPoints?.join(", ") || "No specific integration points",
       });
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,
@@ -96,7 +97,7 @@ export class FeatureExpansionService {
         tags: [...(task.tags || []), "feature-expansion", `feature-${params.feature.id}`],
       }));
 
-      const tasksWithDependencies = await this.taskService.detectTaskDependencies(tasks);
+      const tasksWithDependencies = await this.taskService.validateTaskDependencies(tasks);
       const totalEffort = tasksWithDependencies.reduce((sum, task) => sum + task.estimatedHours, 0);
 
       return {

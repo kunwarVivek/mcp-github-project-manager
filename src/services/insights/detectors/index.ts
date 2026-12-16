@@ -8,6 +8,12 @@ import {
   detectClaimWithoutProgress,
 } from "./agent-health";
 import {
+  detectBacklogOrphaned,
+  detectBacklogStale,
+  detectBacklogUnestimated,
+  detectBacklogUnprioritized,
+} from "./backlog";
+import {
   detectCycleTimeOutlier,
   detectMilestoneAtRisk,
   detectSprintOffTrack,
@@ -24,6 +30,14 @@ import {
 import { detectRateLimitPressure, detectRegistryDrift, detectUnpaidDebitPending } from "./platform";
 import type { Detector, InsightPolicy } from "./policy";
 import { detectPrMergedUnsettled } from "./pr-merged-unsettled";
+import {
+  detectAgentStaleSoon,
+  detectClaimAtRisk,
+  detectReleaseUnlikely,
+  detectReviewSlaForecast,
+  detectScopeCreep,
+  detectSinglePointOfFailure,
+} from "./preventive";
 import {
   detectPrCiRed,
   detectPrStale,
@@ -63,6 +77,16 @@ export const DETECTORS: Record<InsightType, Detector> = {
   rate_limit_pressure: detectRateLimitPressure,
   registry_drift: detectRegistryDrift,
   unpaid_debit_pending: detectUnpaidDebitPending,
+  agent_stale_soon: detectAgentStaleSoon,
+  claim_at_risk: detectClaimAtRisk,
+  review_sla_forecast: detectReviewSlaForecast,
+  release_unlikely: detectReleaseUnlikely,
+  scope_creep: detectScopeCreep,
+  single_point_of_failure: detectSinglePointOfFailure,
+  backlog_unprioritized: detectBacklogUnprioritized,
+  backlog_unestimated: detectBacklogUnestimated,
+  backlog_stale: detectBacklogStale,
+  backlog_orphaned: detectBacklogOrphaned,
 };
 
 export interface DetectorFailure {

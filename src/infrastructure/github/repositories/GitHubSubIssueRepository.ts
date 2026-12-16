@@ -286,6 +286,7 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     subIssueId: string,
     replaceParent: boolean = false
   ): Promise<SubIssueResult> {
+    await this.assertNodesInAllowedRepos([parentIssueId, subIssueId]);
     const response = await this.graphql<AddSubIssueResponse>(ADD_SUB_ISSUE_MUTATION, {
       input: {
         issueId: parentIssueId,
@@ -397,6 +398,7 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     subIssueId: string,
     afterId?: string
   ): Promise<SubIssueResult> {
+    await this.assertNodesInAllowedRepos([parentIssueId, subIssueId]);
     const response = await this.graphql<ReprioritizeSubIssueResponse>(
       REPRIORITIZE_SUB_ISSUE_MUTATION,
       {
@@ -432,6 +434,7 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
    * @param subIssueId - Node ID of the sub-issue to remove
    */
   async removeSubIssue(parentIssueId: string, subIssueId: string): Promise<void> {
+    await this.assertNodesInAllowedRepos([parentIssueId, subIssueId]);
     await this.graphql<RemoveSubIssueResponse>(REMOVE_SUB_ISSUE_MUTATION, {
       input: {
         issueId: parentIssueId,

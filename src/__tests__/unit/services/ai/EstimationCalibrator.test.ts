@@ -471,3 +471,29 @@ function defined<T>(value: T | undefined | null, message: string): T {
   }
   return value;
 }
+
+describe("EstimationCalibrator completions recorded from the board", () => {
+  it("reports the pooled median factor only from three completed tasks", () => {
+    const calibrator = new EstimationCalibrator();
+    calibrator.recordCompletion({ taskId: "1", estimatedPoints: 1, actualPoints: 2 });
+    calibrator.recordCompletion({ taskId: "2", estimatedPoints: 8, actualPoints: 16 });
+    expect(calibrator.getOverallCalibration()).toBeNull();
+    expect(calibrator.getCalibrationReport()).toMatchObject({
+      calibrated: false,
+      factor: 1,
+      samples: 2,
+    });
+
+    calibrator.recordCompletion({ taskId: "3", estimatedPoints: 3, actualPoints: 3 });
+    expect(calibrator.getOverallCalibration()).toEqual({ factor: 2, samples: 3 });
+  });
+
+  it("bands a completion by its points so band calibration applies to generated estimates", () => {
+    const calibrator = new EstimationCalibrator();
+    for (const id of ["1", "2", "3"]) {
+      calibrator.recordCompletion({ taskId: id, estimatedPoints: 5, actualPoints: 10 });
+    }
+    expect(calibrator.getCalibrationFactor("medium")).toBe(2);
+    expect(calibrator.getCalibrationFactor("low")).toBeNull();
+  });
+});

@@ -148,6 +148,17 @@ export const SprintCapacityInputSchema = z.object({
 export type SprintCapacityInput = z.infer<typeof SprintCapacityInputSchema>;
 
 /**
+ * How estimate calibration entered a plan: the factor (actual / estimated effort) and the
+ * samples behind it, or a caveat when too few tasks reported `actualPoints`.
+ */
+export const CalibrationReportSchema = z.object({
+  calibrated: z.boolean(),
+  factor: z.number().positive(),
+  samples: z.number().int().min(0),
+  caveat: z.string().optional(),
+});
+
+/**
  * Output schema for sprint capacity calculation.
  */
 export const SprintCapacityOutputSchema = z.object({
@@ -164,6 +175,8 @@ export const SprintCapacityOutputSchema = z.object({
   }),
   /** Confidence scoring */
   confidence: SectionConfidenceSchema,
+  /** The estimate calibration applied to `totalPoints`, or why none was */
+  calibration: CalibrationReportSchema.optional(),
 });
 
 export type SprintCapacityOutput = z.infer<typeof SprintCapacityOutputSchema>;
@@ -435,6 +448,8 @@ export const SprintSuggestionOutputSchema = z.object({
   risks: z.array(SprintRiskSchema),
   /** Confidence scoring */
   confidence: SectionConfidenceSchema,
+  /** The estimate calibration applied to the sprint's capacity, or why none was */
+  calibration: CalibrationReportSchema.optional(),
 });
 
 export type SprintSuggestionOutput = z.infer<typeof SprintSuggestionOutputSchema>;

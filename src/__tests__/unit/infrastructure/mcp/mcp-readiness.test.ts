@@ -51,7 +51,11 @@ function serverDeps(
 }
 
 async function okResult() {
-  return { content: [{ type: "text" as const, text: "ran" }] };
+  // Results are held to the tool's output contract: a bare `content` is an OutputContractViolation.
+  return {
+    content: [{ type: "text" as const, text: "ran" }],
+    structuredContent: { ok: true, data: {} },
+  };
 }
 
 /** The production construction (`createMcpServer`) behind a real Client. */

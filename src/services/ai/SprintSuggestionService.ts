@@ -10,7 +10,6 @@
 import { Output } from "ai";
 import { z } from "zod";
 import { DependencyGraph, type GraphAnalysisResult } from "../../analysis/DependencyGraph";
-import type { EstimationCalibrator } from "../../analysis/EstimationCalibrator";
 import {
   type AITask,
   type ConfidenceFactors,
@@ -34,6 +33,7 @@ import { countOf } from "../../domain/text";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { AIServiceFactory } from "./AIServiceFactory";
 import { BacklogPrioritizer } from "./BacklogPrioritizer";
+import type { CalibrationSource } from "./CalibrationLedger";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
 import {
   type AIResponseMeta,
@@ -103,8 +103,6 @@ export interface SprintSuggestionParams {
   riskTolerance?: "low" | "medium" | "high";
   /** Optional historical sprint data */
   historicalSprints?: SprintMetrics[];
-  /** Optional estimation calibrator for better estimates */
-  estimationCalibrator?: EstimationCalibrator;
   /** Real project context (see AIContextLoader) put in front of the AI prompts. */
   grounding?: string;
 }
@@ -125,9 +123,9 @@ export class SprintSuggestionService {
   private prioritizer: BacklogPrioritizer;
   private riskAssessor: SprintRiskAssessor;
 
-  constructor(aiFactory?: AIServiceFactory, estimationCalibrator?: EstimationCalibrator) {
+  constructor(aiFactory?: AIServiceFactory, calibration?: CalibrationSource) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
-    this.capacityAnalyzer = new SprintCapacityAnalyzer(estimationCalibrator);
+    this.capacityAnalyzer = new SprintCapacityAnalyzer(calibration);
     this.prioritizer = new BacklogPrioritizer(this.aiFactory);
     this.riskAssessor = new SprintRiskAssessor(this.aiFactory);
   }
@@ -219,6 +217,7 @@ export class SprintSuggestionService {
       reasoning,
       risks: riskAssessment.risks,
       confidence,
+      ...(capacity.calibration ? { calibration: capacity.calibration } : {}),
     };
   }
 

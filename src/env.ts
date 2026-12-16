@@ -1,6 +1,7 @@
 import { join, resolve } from "node:path";
 import * as dotenv from "dotenv";
 import { parseCommandLineArgs } from "./cli";
+import { DEFAULT_AGENT_BUDGET_TOKENS } from "./domain/agent-orchestration-types";
 import { validateConfig, validateConfigWarnings } from "./domain/config-schema";
 import type { RepoAllowList } from "./domain/repo-ref";
 import { RepoAllowListSchema } from "./domain/repo-ref";
@@ -280,15 +281,8 @@ export function getGitHubAppCredentials(): GitHubAppCredentials | undefined {
   return readGitHubAppCredentials((name) => getOptionalConfigValue(name, ""));
 }
 
-// Sync configuration
-export const SYNC_ENABLED = getBooleanConfigValue("SYNC_ENABLED", true);
-export const SYNC_TIMEOUT_MS = getNumericConfigValue("SYNC_TIMEOUT_MS", 30000);
-export const SYNC_INTERVAL_MS = getNumericConfigValue("SYNC_INTERVAL_MS", 0); // 0 = disabled
+// Event-store storage
 export const CACHE_DIRECTORY = getOptionalConfigValue("CACHE_DIRECTORY", ".mcp-cache");
-export const SYNC_RESOURCES = getOptionalConfigValue(
-  "SYNC_RESOURCES",
-  "PROJECT,MILESTONE,ISSUE,SPRINT"
-).split(",");
 
 // Agent orchestration — auto-reclaim scheduler
 // The scheduler is a server-side background sweep that detects agents whose
@@ -343,12 +337,30 @@ export const A2A_PUBLIC_URL = getOptionalConfigValue("A2A_PUBLIC_URL", "");
 export const DASHBOARD_ENABLED = getBooleanConfigValue("DASHBOARD_ENABLED", false);
 export const EVENT_RETENTION_DAYS = getNumericConfigValue("EVENT_RETENTION_DAYS", 7);
 export const MAX_EVENTS_IN_MEMORY = getNumericConfigValue("MAX_EVENTS_IN_MEMORY", 1000);
-// Preventive push: every INSIGHT_PUSH_INTERVAL_MS the server recomputes insights and publishes
-// `insight.raised` / `insight.worsened` / `insight.resolved` events for new, worsened or resolved ones. 0 = off (default).
-export const INSIGHT_PUSH_INTERVAL_MS = getNumericConfigValue("INSIGHT_PUSH_INTERVAL_MS", 0);
+// Overall budget for a graceful shutdown (drain, HTTP close, cleanup); the process exits when it runs out.
+export const SHUTDOWN_DEADLINE_MS = getNumericConfigValue("SHUTDOWN_DEADLINE_MS", 10_000);
 // The default GitHub Project (v2 node id, `PVT_...`): every project-scoped action uses it when
 // `projectId` is omitted, and the preventive push watches it (the push stays off without it).
 export const PROJECT_ID = getOptionalConfigValue("PROJECT_ID", "");
+// Preventive push: every INSIGHT_PUSH_INTERVAL_MS the server recomputes insights and publishes
+// `insight.raised` / `insight.worsened` / `insight.resolved` events for new, worsened or resolved ones.
+// On by default (every 5 minutes) when a default project exists to watch; 0 = off.
+export const INSIGHT_PUSH_INTERVAL_MS = getNumericConfigValue(
+  "INSIGHT_PUSH_INTERVAL_MS",
+  PROJECT_ID ? 300_000 : 0
+);
+// Weakest severity the push announces (`low`, `medium`, `high`, `critical`); weaker insights stay
+// on the pull side (`insights.list`).
+export const INSIGHT_PUSH_MIN_SEVERITY = getOptionalConfigValue(
+  "INSIGHT_PUSH_MIN_SEVERITY",
+  "high"
+);
+// Daily history: every HISTORY_DIGEST_INTERVAL_MS the server records today's digest of PROJECT_ID
+// on the registry branch (written once per UTC day). 0 = off.
+export const HISTORY_DIGEST_INTERVAL_MS = getNumericConfigValue(
+  "HISTORY_DIGEST_INTERVAL_MS",
+  3_600_000
+);
 export const HTTP_TIMEOUT_MS = getNumericConfigValue("HTTP_TIMEOUT_MS", 5000);
 export const HTTP_ALLOWED_ORIGINS = getOptionalConfigValue("HTTP_ALLOWED_ORIGINS", "");
 export const HTTP_RATE_LIMIT = getNumericConfigValue("HTTP_RATE_LIMIT", 100);
@@ -406,6 +418,17 @@ export function getRemoteOrchestratorPrincipals(): string[] {
     .split(",")
     .map((entry) => entry.trim())
     .filter(Boolean);
+}
+
+// Most tokens a remote caller that is not an orchestrator may grant a NEW agent identity through
+// `agent_work register budgetTokens` (default: the standard agent budget). Orchestrator
+// principals and stdio (the operator) are not capped; `set_budget` is theirs alone.
+export function getAgentRegisterBudgetCapTokens(): number {
+  const parsed = Number.parseInt(
+    getOptionalConfigValue("AGENT_REGISTER_BUDGET_CAP_TOKENS", String(DEFAULT_AGENT_BUDGET_TOKENS)),
+    10
+  );
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AGENT_BUDGET_TOKENS;
 }
 
 // OpenTelemetry export. Tracing export is active only when an endpoint is set.
@@ -470,7 +493,6 @@ export const DEFAULT_COMPLEXITY_THRESHOLD = getNumericConfigValue(
   7
 );
 export const MAX_SUBTASK_DEPTH = getNumericConfigValue("MAX_SUBTASK_DEPTH", 3);
-export const AUTO_DEPENDENCY_DETECTION = getBooleanConfigValue("AUTO_DEPENDENCY_DETECTION", true);
 export const AUTO_EFFORT_ESTIMATION = getBooleanConfigValue("AUTO_EFFORT_ESTIMATION", true);
 
 // Enhanced Task Generation configuration

@@ -1,6 +1,10 @@
 import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { countOf } from "../../../../../domain/text";
 import type { Milestone } from "../../../../../domain/types";
-import type { MilestoneMetrics } from "../../../../../services/MilestoneService";
+import type {
+  MilestoneClosePreview,
+  MilestoneMetrics,
+} from "../../../../../services/MilestoneService";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
@@ -12,6 +16,34 @@ import {
   manageMilestonesTool,
   milestoneMetricsNextAction,
 } from "./schema";
+
+/** Open issues listed in a close preview or refusal; the count is always exact. */
+const OPEN_ITEM_CAP = 20;
+
+type ClosePreview = {
+  dryRun: true;
+  wouldClose: boolean;
+  openCount: number;
+  openIssues: MilestoneClosePreview["openIssues"];
+  truncated: boolean;
+  message: string;
+};
+
+/** The update fields the caller gave, to repeat the call in a next action. */
+function definedFields(args: Args<"update">): Record<string, unknown> {
+  const { title, description, dueDate, state } = args;
+  return Object.fromEntries(
+    Object.entries({ title, description, dueDate, state }).filter(([, v]) => v !== undefined)
+  );
+}
+
+function closePreviewMessage(preview: MilestoneClosePreview | undefined): string {
+  if (preview === undefined) return "Nothing is written; the update does not close the milestone.";
+  if (preview.alreadyClosed) return `Milestone "${preview.title}" is already closed.`;
+  return preview.openCount === 0
+    ? `Would close milestone "${preview.title}"; it has no open issues.`
+    : `Would close milestone "${preview.title}" with ${countOf(preview.openCount, "open issue")} left behind.`;
+}
 
 type Args<A extends ManageMilestonesArgs["action"]> = Extract<ManageMilestonesArgs, { action: A }>;
 
@@ -52,14 +84,67 @@ async function createMilestone(args: Args<"create">): Promise<ActionOutcome<Mile
   });
 }
 
-async function updateMilestone(args: Args<"update">): Promise<ActionOutcome<Milestone>> {
+async function updateMilestone(
+  args: Args<"update">
+): Promise<ActionOutcome<Milestone | ClosePreview>> {
   const { milestoneId, title, description, dueDate, state } = args;
   if ([title, description, dueDate, state].every((field) => field === undefined)) {
     return failedOutcome("NOTHING_TO_UPDATE", {
       state: { message: "Give at least one of title, description, dueDate or state." },
     });
   }
-  const milestone = await getPMS(repoScopeOf(args)).milestones.updateMilestone({
+  const svc = getPMS(repoScopeOf(args)).milestones;
+  const scope = repoScopeArgs(args);
+  const closing = state === "closed";
+  const preview = closing ? await svc.previewClose(milestoneId, OPEN_ITEM_CAP) : undefined;
+  const leavesOpenItems = preview !== undefined && preview.openCount > 0;
+  const retry = (extra: Record<string, unknown>, reason: string) =>
+    nextAction(
+      manageMilestonesTool,
+      { action: "update", milestoneId, ...definedFields(args), ...extra, ...scope },
+      reason
+    );
+  if (args.dryRun === true) {
+    return okOutcome<ClosePreview>(
+      {
+        dryRun: true,
+        wouldClose: closing && preview?.alreadyClosed !== true,
+        openCount: preview?.openCount ?? 0,
+        openIssues: preview?.openIssues ?? [],
+        truncated: preview?.truncated ?? false,
+        message: closePreviewMessage(preview),
+      },
+      {
+        nextActions: [
+          leavesOpenItems
+            ? retry(
+                { dryRun: false, confirm: true },
+                "Close the milestone although its open issues remain"
+              )
+            : retry({ dryRun: false }, "Apply the update now that the preview is acceptable"),
+        ],
+      }
+    );
+  }
+  if (leavesOpenItems && args.confirm !== true) {
+    return failedOutcome("MILESTONE_HAS_OPEN_ITEMS", {
+      state: {
+        openCount: preview.openCount,
+        openIssues: preview.openIssues,
+        truncated: preview.truncated,
+      },
+      nextActions: [
+        retry({ dryRun: true }, "Preview the open issues that closing would leave behind"),
+        retry({ confirm: true }, "Close the milestone although its open issues remain"),
+        nextAction(
+          manageMilestonesTool,
+          { action: "get_metrics", milestoneId, includeIssues: true, ...scope },
+          "Review the milestone's issues before deciding"
+        ),
+      ],
+    });
+  }
+  const milestone = await svc.updateMilestone({
     milestoneId,
     title,
     description,

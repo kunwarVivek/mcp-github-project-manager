@@ -1120,19 +1120,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -1226,7 +1237,7 @@
                       "title"
                     ],
                     "additionalProperties": false,
-                    "description": "Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create)"
+                    "description": "Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label (create it with manage_labels.create)"
                   },
                   {
                     "type": "object",
@@ -1294,7 +1305,7 @@
                       "issueId"
                     ],
                     "additionalProperties": false,
-                    "description": "Change an issue and return it; only the fields given change (labels and assignees REPLACE the current set, status closed closes it, milestoneId null removes the milestone); no field given is ok:false NOTHING_TO_UPDATE"
+                    "description": "Change an issue and return it; only the fields given change (labels and assignees REPLACE the current set, status closed closes it, milestoneId null removes the milestone); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label; an unknown `type` is refused before anything is written as ok:false UNKNOWN_ISSUE_TYPE with the available types (nextAction list_issue_types); no field given is ok:false NOTHING_TO_UPDATE"
                   },
                   {
                     "type": "object",
@@ -1590,7 +1601,7 @@
                       "issueId"
                     ],
                     "additionalProperties": false,
-                    "description": "List every blocking edge of an issue: blocked_by = the issues that block it, blocking = the issues it blocks (complete list, native edges plus blocked-by:#N labels)"
+                    "description": "List every blocking edge of an issue: blocked_by = the issues that block it, blocking = the issues it blocks (complete list of GitHub's native dependency edges)"
                   },
                   {
                     "type": "object",
@@ -1647,7 +1658,7 @@
                       "action"
                     ],
                     "additionalProperties": false,
-                    "description": "List the issue types the organization defines (use a name as `type` in create / update)"
+                    "description": "List the native issue types of the repository's owner, user or organization (use a name as `type` in create / update)"
                   }
                 ],
                 "type": "object",
@@ -1750,12 +1761,12 @@
                   "type": {
                     "anyOf": [
                       {
-                        "description": "Issue type: a native organization issue type (name or IT_… id; see list_issue_types) or bug/feature/enhancement/documentation for the label fallback",
+                        "description": "Issue type: a native GitHub issue type of the repository's owner (name or IT_… id; see list_issue_types). An unknown type is refused (UNKNOWN_ISSUE_TYPE) with the available types; no label is written",
                         "type": "string",
                         "minLength": 1
                       },
                       {
-                        "description": "Issue type name or IT_… id",
+                        "description": "Native issue type name or IT_… id (see list_issue_types)",
                         "type": "string",
                         "minLength": 1
                       }
@@ -2022,19 +2033,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -2451,19 +2473,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -2646,6 +2679,8 @@
                       "description": {},
                       "dueDate": {},
                       "state": {},
+                      "dryRun": {},
+                      "confirm": {},
                       "owner": {},
                       "repo": {}
                     },
@@ -2654,7 +2689,7 @@
                       "milestoneId"
                     ],
                     "additionalProperties": false,
-                    "description": "Change a milestone's title, description, due date or state (open/closed) and return it; no field given is ok:false NOTHING_TO_UPDATE; fields not given are left as they are"
+                    "description": "Change a milestone's title, description, due date or state (open/closed) and return it; no field given is ok:false NOTHING_TO_UPDATE; fields not given are left as they are. Closing a milestone that still has open issues is ok:false MILESTONE_HAS_OPEN_ITEMS unless confirm: true; dryRun: true writes nothing and previews the open issues that closing would leave behind"
                   },
                   {
                     "type": "object",
@@ -2820,8 +2855,23 @@
                     ]
                   },
                   "dryRun": {
+                    "anyOf": [
+                      {
+                        "default": false,
+                        "description": "Preview only: write nothing; with state closed, list the open issues left behind",
+                        "type": "boolean"
+                      },
+                      {
+                        "default": false,
+                        "description": "Preview only: report what would be deleted",
+                        "type": "boolean"
+                      }
+                    ],
+                    "default": false
+                  },
+                  "confirm": {
                     "default": false,
-                    "description": "Preview only: report what would be deleted",
+                    "description": "Close the milestone although open issues remain",
                     "type": "boolean"
                   },
                   "action": {
@@ -2852,19 +2902,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -3472,19 +3533,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -3667,19 +3739,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -3864,19 +3947,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -4220,19 +4314,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -4441,19 +4546,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -4538,6 +4654,8 @@
                       "timeline": {},
                       "complexity": {},
                       "stakeholders": {},
+                      "industryContext": {},
+                      "includeResearch": {},
                       "apply": {},
                       "agentId": {}
                     },
@@ -4594,17 +4712,19 @@
                         "const": "generate_tasks"
                       },
                       "prd": {},
+                      "prdContent": {},
+                      "teamSkills": {},
+                      "targetComplexity": {},
                       "maxTasks": {},
                       "includeSubtasks": {},
                       "projectId": {},
                       "agentId": {}
                     },
                     "required": [
-                      "action",
-                      "prd"
+                      "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; the result's nextActions carry the materialize_tasks call that creates the issues)"
+                    "description": "Break a PRD into a task plan with dependencies and estimates: a stored PRD (prd) or PRD text (prdContent), exactly one (nothing is written; the result's nextActions carry the materialize_tasks call that creates the issues)"
                   },
                   {
                     "type": "object",
@@ -4648,6 +4768,7 @@
                       "excludeBlocked": {},
                       "maxComplexity": {},
                       "limit": {},
+                      "capacity": {},
                       "view": {}
                     },
                     "required": [
@@ -4799,6 +4920,15 @@
                       "type": "string"
                     }
                   },
+                  "industryContext": {
+                    "description": "Industry or domain the project belongs to; the PRD is written for it",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "includeResearch": {
+                    "description": "Add market and competitive research (uses the research model role, else the prd role); without a configured research or prd model the PRD is drafted without it and says so",
+                    "type": "boolean"
+                  },
                   "apply": {
                     "description": "true performs the proposed GitHub writes; omitted or false only previews them",
                     "type": "boolean"
@@ -4814,6 +4944,11 @@
                         "type": "string",
                         "pattern": "^[1-9]\\d*$",
                         "description": "The PRD issue number as a digit string, e.g. \"42\""
+                      },
+                      {
+                        "description": "Stored PRD issue number; give this or prdContent",
+                        "type": "string",
+                        "pattern": "^[1-9]\\d*$"
                       },
                       {
                         "description": "Stored PRD the tasks belong to: its sections go into the issue bodies (wins over prdContent), every issue names it and becomes its sub-issue, and the same task title under another PRD is a separate issue",
@@ -4838,6 +4973,63 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "prdContent": {
+                    "anyOf": [
+                      {
+                        "description": "PRD text (markdown, text or JSON) to plan from; give this or prd",
+                        "type": "string",
+                        "minLength": 100
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 100,
+                        "description": "PRD text to extract requirements from"
+                      },
+                      {
+                        "description": "PRD text whose sections go into the issue bodies",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "teamSkills": {
+                    "anyOf": [
+                      {
+                        "description": "Skills the team has; the plan is written for a team that can staff them",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "description": "Labels the team masters; matching tasks rank higher within a priority",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "targetComplexity": {
+                    "anyOf": [
+                      {
+                        "description": "Maximum complexity (1-10) of any one task; larger work is split, tasks above it are dropped",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 5
+                      }
+                    ]
                   },
                   "maxTasks": {
                     "description": "Upper bound on the task count",
@@ -4911,23 +5103,6 @@
                     "description": "Only tasks assigned to this login",
                     "type": "string"
                   },
-                  "teamSkills": {
-                    "anyOf": [
-                      {
-                        "description": "Labels the team masters; matching tasks rank higher within a priority",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      }
-                    ]
-                  },
                   "currentPhase": {
                     "type": "string",
                     "enum": [
@@ -4953,6 +5128,11 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 20
+                  },
+                  "capacity": {
+                    "description": "Capacity in HOURS (not points): the returned tasks are packed greedily in rank order against their hour estimates and each gets sprintFit; tasks with no hour estimate never fit. The packed total is in `capacity`",
+                    "type": "number",
+                    "exclusiveMinimum": 0
                   },
                   "view": {
                     "default": "summary",
@@ -5011,11 +5191,6 @@
                     "minimum": 1,
                     "maximum": 3
                   },
-                  "targetComplexity": {
-                    "type": "number",
-                    "minimum": 1,
-                    "maximum": 5
-                  },
                   "includeEstimates": {
                     "type": "boolean"
                   },
@@ -5027,19 +5202,6 @@
                   },
                   "projectType": {
                     "type": "string"
-                  },
-                  "prdContent": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "minLength": 100,
-                        "description": "PRD text to extract requirements from"
-                      },
-                      {
-                        "description": "PRD text whose sections go into the issue bodies",
-                        "type": "string"
-                      }
-                    ]
                   },
                   "features": {
                     "type": "array",
@@ -5275,19 +5437,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -5393,6 +5566,8 @@
                       "issueDescription": {},
                       "projectContext": {},
                       "repositoryLabels": {},
+                      "owner": {},
+                      "repo": {},
                       "agentId": {}
                     },
                     "required": [
@@ -5484,12 +5659,13 @@
                       "existingLabels": {},
                       "issueHistory": {},
                       "config": {},
+                      "owner": {},
+                      "repo": {},
                       "agentId": {}
                     },
                     "required": [
                       "action",
-                      "issueTitle",
-                      "existingLabels"
+                      "issueTitle"
                     ],
                     "additionalProperties": false,
                     "description": "Suggest labels for an issue from the repository's label list, grouped by confidence (a keyword match stands in without an AI key)"
@@ -5506,15 +5682,16 @@
                       "existingIssues": {},
                       "thresholds": {},
                       "maxResults": {},
+                      "owner": {},
+                      "repo": {},
                       "agentId": {}
                     },
                     "required": [
                       "action",
-                      "issueTitle",
-                      "existingIssues"
+                      "issueTitle"
                     ],
                     "additionalProperties": false,
-                    "description": "Find likely duplicates of an issue among the issues you pass, in confidence tiers (nothing is written)"
+                    "description": "Find likely duplicates of an issue in confidence tiers (nothing is written): among the issues you pass, or among the repository's most recent issues when you pass none"
                   },
                   {
                     "type": "object",
@@ -5529,16 +5706,17 @@
                       "issueLabels": {},
                       "repositoryIssues": {},
                       "relationConfig": {},
+                      "owner": {},
+                      "repo": {},
                       "agentId": {}
                     },
                     "required": [
                       "action",
                       "issueId",
-                      "issueTitle",
-                      "repositoryIssues"
+                      "issueTitle"
                     ],
                     "additionalProperties": false,
-                    "description": "Find issues related to one issue by similarity, dependency and shared labels among the issues you pass"
+                    "description": "Find issues related to one issue by similarity, dependency and shared labels among the issues you pass, or among the repository's most recent issues when you pass none"
                   }
                 ],
                 "type": "object",
@@ -5609,6 +5787,7 @@
                   },
                   "repositoryLabels": {
                     "description": "Label names the suggestions may use",
+                    "maxItems": 200,
                     "type": "array",
                     "items": {
                       "type": "string",
@@ -5636,7 +5815,9 @@
                     "type": "boolean"
                   },
                   "existingLabels": {
+                    "description": "The labels to choose from; the repository's own label list when omitted",
                     "minItems": 1,
+                    "maxItems": 200,
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -5655,11 +5836,11 @@
                       "required": [
                         "name"
                       ]
-                    },
-                    "description": "The repository's labels to choose from"
+                    }
                   },
                   "issueHistory": {
                     "description": "Previously labelled issues, as examples",
+                    "maxItems": 50,
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -5697,6 +5878,8 @@
                     }
                   },
                   "existingIssues": {
+                    "description": "Candidate issues to compare against (at most 200); the repository's 200 most recent issues when omitted",
+                    "maxItems": 200,
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -5721,6 +5904,15 @@
                             "open",
                             "closed"
                           ]
+                        },
+                        "labels": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "createdAt": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5730,8 +5922,7 @@
                         "body",
                         "state"
                       ]
-                    },
-                    "description": "Candidate issues to compare against"
+                    }
                   },
                   "thresholds": {
                     "type": "object",
@@ -5760,6 +5951,8 @@
                     }
                   },
                   "repositoryIssues": {
+                    "description": "Candidate issues to compare against (at most 200); the repository's 200 most recent issues when omitted",
+                    "maxItems": 200,
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -5790,6 +5983,9 @@
                             "open",
                             "closed"
                           ]
+                        },
+                        "createdAt": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5800,8 +5996,7 @@
                         "labels",
                         "state"
                       ]
-                    },
-                    "description": "Candidate issues to compare against"
+                    }
                   },
                   "relationConfig": {
                     "type": "object",
@@ -5846,19 +6041,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -6482,6 +6688,31 @@
                           "factors",
                           "needsReview"
                         ]
+                      },
+                      "calibration": {
+                        "type": "object",
+                        "properties": {
+                          "calibrated": {
+                            "type": "boolean"
+                          },
+                          "factor": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
+                          "samples": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "caveat": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "calibrated",
+                          "factor",
+                          "samples"
+                        ]
                       }
                     },
                     "required": [
@@ -6888,19 +7119,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -6964,7 +7206,7 @@
       "post": {
         "operationId": "agent_work",
         "summary": "Agent Work",
-        "description": "Agent work operations: register agents, see an agent's own state with its next step (get_my_state), checkout/release/complete tasks, heartbeat, submit and review (approve/reject) work, check PR status, validate work products, and get handoff context. Every result carries nextActions. Use the `action` field to select the operation.",
+        "description": "Agent work operations: register agents, see an agent's own state with its next step (get_my_state), checkout/release/complete tasks, heartbeat, record work products, submit, withdraw and review (approve/reject) work, check PR status, validate work products, and get handoff context. Every result carries nextActions. Use the `action` field to select the operation.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6991,7 +7233,7 @@
                       "name"
                     ],
                     "additionalProperties": false,
-                    "description": "Register an agent in the registry and return its record (the id is used by every other action); agent tools are single-repository: the registry, claims and budgets live on the configured repository and owner/repo are not accepted"
+                    "description": "Register an agent in the registry and return its record (the id is used by every other action). An identity (name, runtime, owner login) that already has a record is resumed: the same record comes back with its budget, claims and task, and the response says `resumed`; a second live process using the identity is refused AGENT_KEY_IN_USE. Agent tools are single-repository: the registry, claims and budgets live on the configured repository and owner/repo are not accepted"
                   },
                   {
                     "type": "object",
@@ -7001,14 +7243,15 @@
                         "const": "get_my_state"
                       },
                       "agentId": {},
+                      "name": {},
+                      "runtime": {},
                       "staleAfterMinutes": {}
                     },
                     "required": [
-                      "action",
-                      "agentId"
+                      "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Show one agent's record, held task (issue title, url, state), budget, heartbeat staleness and rework feedback, with the obvious next call"
+                    "description": "Show one agent's record, held task (issue title, url, state), budget, heartbeat staleness, review wait and rework feedback, with the obvious next call; name the agent by agentId, or by name (and runtime) when the id was lost in a restart: exactly one of agentId and name"
                   },
                   {
                     "type": "object",
@@ -7065,7 +7308,8 @@
                       "summary": {},
                       "closeIssue": {},
                       "prNumber": {},
-                      "autoCheckoutNext": {}
+                      "autoCheckoutNext": {},
+                      "actualPoints": {}
                     },
                     "required": [
                       "action",
@@ -7138,6 +7382,34 @@
                     "properties": {
                       "action": {
                         "type": "string",
+                        "const": "submit_work_product"
+                      },
+                      "agentId": {},
+                      "taskId": {},
+                      "branch": {},
+                      "prNumber": {},
+                      "noPrReason": {},
+                      "commitShas": {},
+                      "filesChanged": {},
+                      "testsPassed": {},
+                      "testsFailed": {},
+                      "testsTotal": {},
+                      "summary": {}
+                    },
+                    "required": [
+                      "action",
+                      "agentId",
+                      "taskId",
+                      "summary"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Record a work product (branch, PR, files, test results) on a task's issue for review; only the agent holding the task may submit, and when the work-loop policy requires a linked PR it must name a PR that exists and closes the issue"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
                         "const": "submit_for_review"
                       },
                       "agentId": {},
@@ -7151,6 +7423,24 @@
                     ],
                     "additionalProperties": false,
                     "description": "Move a held task into the review queue; the submitter then waits for a verdict. When the work-loop policy requires a linked PR, the newest work product must name a PR that exists and closes the issue (PR_REQUIRED / PR_NOT_LINKED otherwise)"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "withdraw_submission"
+                      },
+                      "taskId": {},
+                      "agentId": {}
+                    },
+                    "required": [
+                      "action",
+                      "taskId",
+                      "agentId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Take a submitted task back out of the review queue: the agent is working again and holds the claim, e.g. to fix the work while no reviewer has picked it up; refused with NOT_TASK_OWNER, NOT_IN_REVIEW or CLAIM_HELD"
                   },
                   {
                     "type": "object",
@@ -7227,8 +7517,17 @@
                 "type": "object",
                 "properties": {
                   "name": {
-                    "type": "string",
-                    "minLength": 1
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "description": "The registered name, instead of agentId; resolves the caller's own agent",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ]
                   },
                   "role": {
                     "default": "engineer",
@@ -7244,15 +7543,31 @@
                     ]
                   },
                   "runtime": {
-                    "default": "claude-code",
-                    "type": "string",
-                    "enum": [
-                      "claude-code",
-                      "codex",
-                      "cursor",
-                      "cli",
-                      "http",
-                      "custom"
+                    "anyOf": [
+                      {
+                        "default": "claude-code",
+                        "type": "string",
+                        "enum": [
+                          "claude-code",
+                          "codex",
+                          "cursor",
+                          "cli",
+                          "http",
+                          "custom"
+                        ]
+                      },
+                      {
+                        "description": "With name: narrows to this runtime",
+                        "type": "string",
+                        "enum": [
+                          "claude-code",
+                          "codex",
+                          "cursor",
+                          "cli",
+                          "http",
+                          "custom"
+                        ]
+                      }
                     ]
                   },
                   "capabilities": {
@@ -7280,8 +7595,17 @@
                     "type": "string"
                   },
                   "agentId": {
-                    "type": "string",
-                    "minLength": 1
+                    "anyOf": [
+                      {
+                        "description": "The id register returned",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ]
                   },
                   "staleAfterMinutes": {
                     "default": 30,
@@ -7383,6 +7707,11 @@
                     "default": true,
                     "type": "boolean"
                   },
+                  "actualPoints": {
+                    "description": "What the task actually took, in the unit of the project's Estimate field; recorded against its Estimate to calibrate ai_plan capacity and composition",
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
                   "status": {
                     "type": "string",
                     "enum": [
@@ -7409,6 +7738,40 @@
                   "blockerDescription": {
                     "type": "string"
                   },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "noPrReason": {
+                    "description": "Why there is no PR; accepted only when the policy does not require a linked PR",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "commitShas": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "filesChanged": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "testsPassed": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "testsFailed": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "testsTotal": {
+                    "type": "number",
+                    "minimum": 0
+                  },
                   "reviewerId": {
                     "type": "string",
                     "minLength": 1
@@ -7428,7 +7791,9 @@
                       "heartbeat",
                       "check_work_status",
                       "get_task_context",
+                      "submit_work_product",
                       "submit_for_review",
+                      "withdraw_submission",
                       "approve_task",
                       "reject_task",
                       "validate_work_product",
@@ -7451,19 +7816,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -7613,34 +7989,6 @@
                     "properties": {
                       "action": {
                         "type": "string",
-                        "const": "submit_work_product"
-                      },
-                      "agentId": {},
-                      "taskId": {},
-                      "branch": {},
-                      "prNumber": {},
-                      "noPrReason": {},
-                      "commitShas": {},
-                      "filesChanged": {},
-                      "testsPassed": {},
-                      "testsFailed": {},
-                      "testsTotal": {},
-                      "summary": {}
-                    },
-                    "required": [
-                      "action",
-                      "agentId",
-                      "taskId",
-                      "summary"
-                    ],
-                    "additionalProperties": false,
-                    "description": "Record a work product (branch, PR, files, test results) on a task's issue for review; only the agent holding the task may submit, and when the work-loop policy requires a linked PR it must name a PR that exists and closes the issue"
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "action": {
-                        "type": "string",
                         "const": "get_budget"
                       },
                       "agentId": {}
@@ -7682,13 +8030,14 @@
                       },
                       "staleAfterMinutes": {},
                       "agentIds": {},
+                      "namePattern": {},
                       "dryRun": {}
                     },
                     "required": [
                       "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Free the task claims of agents silent past their stale limit (each role's limit in the team policy unless a flat staleAfterMinutes is given; agentIds narrows the sweep; dryRun lists them first)"
+                    "description": "Free the task claims of agents silent past their stale limit (each role's limit in the team policy unless a flat staleAfterMinutes is given; agentIds and namePattern narrow the sweep; dryRun lists them first)"
                   },
                   {
                     "type": "object",
@@ -8117,49 +8466,6 @@
                     "pattern": "^[1-9]\\d{0,14}$",
                     "description": "Task id: the GitHub issue number as a digit string, e.g. \"42\""
                   },
-                  "branch": {
-                    "type": "string"
-                  },
-                  "prNumber": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "noPrReason": {
-                    "description": "Why there is no PR; accepted only when the policy does not require a linked PR",
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "commitShas": {
-                    "default": [],
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "filesChanged": {
-                    "default": [],
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "testsPassed": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "testsFailed": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "testsTotal": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "summary": {
-                    "type": "string",
-                    "minLength": 1
-                  },
                   "totalTokens": {
                     "type": "number",
                     "exclusiveMinimum": 0
@@ -8209,6 +8515,11 @@
                         }
                       }
                     ]
+                  },
+                  "namePattern": {
+                    "description": "Reclaim only from agents whose name contains this text (case-insensitive)",
+                    "type": "string",
+                    "minLength": 1
                   },
                   "tokensUsed": {
                     "type": "number",
@@ -8314,7 +8625,6 @@
                       "deregister",
                       "get_activity",
                       "list_work_products",
-                      "submit_work_product",
                       "get_budget",
                       "set_budget",
                       "reclaim_stale",
@@ -8352,19 +8662,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -8428,7 +8749,7 @@
       "post": {
         "operationId": "system",
         "summary": "System",
-        "description": "System operations: health check, doctor (diagnose and fix setup), audit query, active policy, project field setup. Use the `action` field to select the operation.",
+        "description": "System operations: health check, doctor (diagnose and fix setup), setup readiness per capability, audit query and summary, active policy. Use the `action` field to select the operation.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8492,6 +8813,37 @@
                     "properties": {
                       "action": {
                         "type": "string",
+                        "const": "setup_readiness"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Show which platform capabilities (worker loop, review gate, AI planning, events, dashboard, remote MCP) are ready, degraded or unavailable, each with the findings behind it and the fix"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "audit_summary"
+                      },
+                      "since": {},
+                      "until": {},
+                      "limit": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Count the recorded mutations by actor and tool and rank the most frequent refusals and errors, newest records first, for a time window"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
                         "const": "policy"
                       }
                     },
@@ -8499,7 +8851,7 @@
                       "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Show what the server refuses (read-only mode, deny-list), the stored team policy (stale thresholds, review and linked-PR gates) and the reclaim sweep"
+                    "description": "Show what the server refuses (read-only mode, deny-list), the stored team policy (stale thresholds, review, linked-PR and reviewer-role gates, insight ack lifetime, effective insight thresholds and which are overridden) and the reclaim sweep"
                   },
                   {
                     "type": "object",
@@ -8509,19 +8861,20 @@
                         "const": "update_policy"
                       },
                       "stale": {},
-                      "workLoop": {}
+                      "workLoop": {},
+                      "insights": {}
                     },
                     "required": [
                       "action"
                     ],
                     "additionalProperties": false,
-                    "description": "Change the team policy stored on the registry branch (stale thresholds, review and linked-PR gates); only the fields you pass change, and the effective policy comes back"
+                    "description": "Change the team policy stored on the registry branch (stale thresholds, review, linked-PR and reviewer-role gates, insight ack lifetime, insight thresholds); only the fields you pass change, and the effective policy comes back"
                   }
                 ],
                 "type": "object",
                 "properties": {
                   "projectId": {
-                    "description": "Project whose agent fields to verify; omitted = the check is skipped",
+                    "description": "Project whose agent fields to verify; omitted = the finding project-fields.id-missing lists the owner's open projects to pick a PROJECT_ID from",
                     "type": "string",
                     "minLength": 1
                   },
@@ -8560,11 +8913,21 @@
                     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
                   },
                   "limit": {
-                    "default": 50,
-                    "description": "Items per page (1-500)",
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 500
+                    "anyOf": [
+                      {
+                        "default": 50,
+                        "description": "Items per page (1-500)",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 500
+                      },
+                      {
+                        "description": "Most records to read, newest first (default 2000, at most 20000)",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20000
+                      }
+                    ]
                   },
                   "cursor": {
                     "description": "`pageInfo.nextCursor` of the previous page; omit for the first page",
@@ -8610,7 +8973,7 @@
                     "additionalProperties": false
                   },
                   "workLoop": {
-                    "description": "requireReview: a task completes only through an approved review; requireLinkedPr: a work product must link a PR that closes the issue",
+                    "description": "requireReview: a task completes only through an approved review; requireLinkedPr: a work product must link a PR that closes the issue; reviewerRoleRequired: only agents with the reviewer role may approve or reject (default false)",
                     "type": "object",
                     "properties": {
                       "requireReview": {
@@ -8618,6 +8981,470 @@
                       },
                       "requireLinkedPr": {
                         "type": "boolean"
+                      },
+                      "reviewerRoleRequired": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "insights": {
+                    "description": "ackTtlHours: hours an acknowledged insight stays hidden when the ack names no ttl (default 168); thresholds: per-key overrides of the insight thresholds (e.g. stalledItemDays, prdUnplannedDays, unownedReadyMaxAgeDays, reviewQueueHours), a number sets one, null restores its default; an unknown key is refused with POLICY_INVALID",
+                    "type": "object",
+                    "properties": {
+                      "ackTtlHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "thresholds": {
+                        "type": "object",
+                        "properties": {
+                          "milestoneThroughputWindowDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "milestoneAtRiskSlipDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "milestoneFullImpactItems": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sprintBehindOnTrack": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sprintBehindAtRisk": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "throughputRecentDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "throughputBaselineDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "throughputMinBaselinePerWeek": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "throughputDropFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cycleTimeWindowDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cycleTimeMinSamples": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cycleTimeP90Multiple": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 100
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cycleTimeMinAgeDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "wipLimit": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "stalledItemDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "unownedReadyMaxAgeDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "prdUnplannedDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "claimWithoutProgressMinutes": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 5256000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "budgetWarnFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "agentBlockedFullUrgencyMinutes": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 5256000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reviewQueueHours": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 87600
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "prStaleDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "rejectionLoopCount": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "rateLimitLowFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "agentStaleSoonFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "claimAtRiskHorizonHours": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 87600
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reviewSlaForecastFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "scopeCreepFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "scopeCreepMinAdded": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "singlePointShare": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "singlePointMinOpenItems": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "singlePointChainItems": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "releaseBlockedShare": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "backlogGroupMinItems": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "backlogStaleDays": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 3650
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "releaseDecideByFraction": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "maxInsightsPerType": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "additionalProperties": false
@@ -8628,6 +9455,8 @@
                       "health_check",
                       "doctor",
                       "audit_query",
+                      "setup_readiness",
+                      "audit_summary",
                       "policy",
                       "update_policy"
                     ]
@@ -8648,19 +9477,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -8724,7 +9564,7 @@
       "post": {
         "operationId": "discover_tools",
         "summary": "Discover Tools",
-        "description": "Discover tools and their actions. No arguments: every domain with its tool, a one-line summary and action names. `domain`, `tool` or `action` return full detail (effects, parameters); `query` searches. Available in every role preset and group, and describes tools outside yours.",
+        "description": "Discover tools and their actions. No arguments: every domain with its tool, a one-line summary and action names. `domain`, `tool` or `action` return full detail (effects, parameters); `tool` and `action` also return each action's full output JSON Schema (tools/list lists only the result envelope); `query` searches. Available in every role preset and group, and describes tools outside yours.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8785,19 +9625,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -8921,6 +9772,7 @@
                       "insightId": {},
                       "role": {},
                       "note": {},
+                      "ttlHours": {},
                       "agentId": {}
                     },
                     "required": [
@@ -8929,7 +9781,7 @@
                       "role"
                     ],
                     "additionalProperties": false,
-                    "description": "Acknowledge an insight for your role so it stops showing in that role's digest until it gets worse; refuses with INSIGHT_NOT_FOUND when nothing raises it any more and INSIGHT_NOT_FOR_ROLE when it is not addressed to your role"
+                    "description": "Acknowledge an insight for your role so it stops showing in that role's digest until it gets worse or ttlHours pass; refuses with INSIGHT_NOT_FOUND when nothing raises it any more and INSIGHT_NOT_FOR_ROLE when it is not addressed to your role"
                   },
                   {
                     "type": "object",
@@ -9059,7 +9911,17 @@
                         "rejection_loop",
                         "rate_limit_pressure",
                         "registry_drift",
-                        "unpaid_debit_pending"
+                        "unpaid_debit_pending",
+                        "agent_stale_soon",
+                        "claim_at_risk",
+                        "review_sla_forecast",
+                        "release_unlikely",
+                        "scope_creep",
+                        "single_point_of_failure",
+                        "backlog_unprioritized",
+                        "backlog_unestimated",
+                        "backlog_stale",
+                        "backlog_orphaned"
                       ]
                     }
                   },
@@ -9134,6 +9996,11 @@
                       }
                     ]
                   },
+                  "ttlHours": {
+                    "description": "Hours the ack hides the insight before it shows again (default: the team policy's insights.ackTtlHours, 168)",
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
                   "until": {
                     "type": "string",
                     "format": "date-time",
@@ -9166,19 +10033,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -9611,19 +10489,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -9932,19 +10821,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -10258,19 +11158,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -10501,6 +11412,189 @@
                     ],
                     "additionalProperties": false,
                     "description": "Propose what fits the next sprint (carry-over first, then ranked ready work) against capacity, with exclusions explained (preview only); nextActions commits it with manage_sprints add_issues"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "exec_summary"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "One verdict on the nearest-due release (on track / at risk / off track), what it costs, and the decisions waiting on an executive"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "standup"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "What changed since the previous recorded day: shipped, newly blocked, new and resolved risks, work in review, decisions needed"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "capacity"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Ready work (demand by priority) against idle agents (supply by role), the gaps and work no agent can take"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "assignment_plan"
+                      },
+                      "projectId": {},
+                      "agentIds": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Dry-run of who would get which ready task and which claims a rebalance would move (nothing is assigned); nextActions applies it"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "agent_scorecards"
+                      },
+                      "projectId": {},
+                      "days": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Per-agent delivery over a window: closed items, merged PRs, first-pass rate, rework, token spend and cost per merged PR"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "trends"
+                      },
+                      "projectId": {},
+                      "periodDays": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Daily series of open / closed counts, throughput, cycle time and token spend from recorded history, with deltas over the period"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "backlog_health"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "How much backlog work lacks a priority or an estimate, went stale or is attached to nothing, with the top offenders"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "prd_funnel"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Each open PRD's stage from drafted to done (tasks generated, materialized, in progress) with its task counts"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "critical_path"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "The longest estimate-weighted chain of open work over blocked-by links and the slack it leaves before the tightest milestone"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "bottlenecks"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Time in each stage (p50 / p85), the stage where work waits longest and the share of work sent back for rework"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "inflight_etas"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Expected finish of each claimed, in-flight task from how long recently closed work took (claim to close), per task and per agent, with the work already past the slow tail"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "policy_vs_actual"
+                      },
+                      "projectId": {}
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false,
+                    "description": "The team's limits (WIP per owner, agent silence, review wait, stalled work, claims without a PR, rejection loops, idle PRs) against what is measured now, breached first with the worst offenders"
                   }
                 ],
                 "type": "object",
@@ -10587,6 +11681,26 @@
                     "type": "number",
                     "exclusiveMinimum": 0
                   },
+                  "agentIds": {
+                    "description": "Plan for these agents only (default: every idle agent)",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "days": {
+                    "description": "Window in days (default 14)",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "periodDays": {
+                    "description": "Period in days to chart and compare (default 7)",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "action": {
                     "type": "string",
                     "enum": [
@@ -10599,7 +11713,19 @@
                       "sprint_health",
                       "release_readiness",
                       "status_draft",
-                      "sprint_plan_preview"
+                      "sprint_plan_preview",
+                      "exec_summary",
+                      "standup",
+                      "capacity",
+                      "assignment_plan",
+                      "agent_scorecards",
+                      "trends",
+                      "backlog_health",
+                      "prd_funnel",
+                      "critical_path",
+                      "bottlenecks",
+                      "inflight_etas",
+                      "policy_vs_actual"
                     ]
                   }
                 },
@@ -10618,19 +11744,30 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "type": {
-                            "type": "string"
-                          },
-                          "text": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {},
+                    "state": {},
+                    "failures": {
+                      "type": "array"
+                    },
+                    "nextActions": {
+                      "type": "array"
+                    },
+                    "items": {
+                      "type": "array"
+                    },
+                    "pageInfo": {},
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "meta": {},
+                    "replayed": {
+                      "type": "boolean"
                     }
                   }
                 }

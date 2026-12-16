@@ -19,8 +19,9 @@ includes `**/*.test.ts`, `*.spec.ts`, `*.e2e.ts`.
   `--testPathIgnorePatterns` — Vitest 5 exits with `CACError: Unknown option`.
 - `test:coverage` excludes e2e. Thresholds: lines 67, functions 71,
   branches 56, statements 66.
-- E2E mocks GitHub by default. `E2E_REAL_API=true` hits the live API and
-  spends rate limit.
+- E2E suites run against nock fakes or a spawned server with fake values; none
+  needs credentials. The real GitHub API is covered only by the seed
+  (`scripts/seed/`, `pnpm run seed:smoke`).
 
 ## Setup that applies to every file
 

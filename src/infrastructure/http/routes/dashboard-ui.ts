@@ -12,7 +12,7 @@ export const DASHBOARD_UI_MOUNT = "/ui";
  * levels up; under `tsx` (no build/ beside src/) the working directory's
  * `build/ui` is used.
  */
-function findUiRoot(): string | undefined {
+export function findUiRoot(): string | undefined {
   const candidates = [
     fileURLToPath(new URL("../../../ui", import.meta.url)),
     path.resolve(process.cwd(), "build", "ui"),

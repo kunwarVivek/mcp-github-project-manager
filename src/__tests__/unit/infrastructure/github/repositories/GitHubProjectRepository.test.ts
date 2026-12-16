@@ -556,4 +556,93 @@ describe("GitHubProjectRepository", () => {
       expect(page.nodes[0].status).toBe(ResourceStatus.CLOSED);
     });
   });
+
+  describe("findByOwner", () => {
+    const node = (number: number, closed = false) => ({
+      id: `PVT_${number}`,
+      title: `Project ${number}`,
+      shortDescription: null,
+      number,
+      url: `https://github.com/orgs/acme/projects/${number}`,
+      closed,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-02T00:00:00Z",
+    });
+    const connection = (
+      nodes: ReturnType<typeof node>[],
+      totalCount = nodes.length,
+      next: string | null = null
+    ) => ({
+      repositoryOwner: {
+        projectsV2: {
+          totalCount,
+          pageInfo: { hasNextPage: next !== null, endCursor: next },
+          nodes,
+        },
+      },
+    });
+
+    it("lists a user's projects through one repositoryOwner lookup", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce(connection([node(2), node(1)], 2));
+
+      const { projects, totalCount } = await repository.findByOwner("kunwarVivek");
+
+      expect(projects.map((p) => [p.number, p.id, p.owner])).toEqual([
+        [2, "PVT_2", "kunwarVivek"],
+        [1, "PVT_1", "kunwarVivek"],
+      ]);
+      expect(totalCount).toBe(2);
+      const [query, variables] = mockOctokit.graphql.mock.calls[0] as [
+        string,
+        Record<string, unknown>,
+      ];
+      // `user(login)` is null for an organization and `organization(login)` errors for a
+      // user, so the lookup must not use either.
+      expect(query).toContain("repositoryOwner(login: $owner)");
+      expect(query).toContain("... on ProjectV2Owner");
+      expect(query).not.toMatch(/\buser\(login/);
+      expect(query).not.toMatch(/organization\(login/);
+      expect(variables).toMatchObject({ owner: "kunwarVivek", search: "is:open", first: 20 });
+    });
+
+    it("lists an organization's projects the same way", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce(connection([node(7)], 15));
+
+      const { projects, totalCount } = await repository.findByOwner("acme");
+
+      expect(projects).toHaveLength(1);
+      expect(projects[0]).toMatchObject({ id: "PVT_7", owner: "acme", closed: false });
+      expect(totalCount).toBe(15);
+    });
+
+    it("returns nothing for an unknown owner", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce({ repositoryOwner: null });
+
+      await expect(repository.findByOwner("nobody-here")).resolves.toEqual({
+        projects: [],
+        totalCount: 0,
+      });
+    });
+
+    it("is bounded by the limit and pages until it is reached", async () => {
+      mockOctokit.graphql
+        .mockResolvedValueOnce(connection([node(5), node(4)], 9, "C1"))
+        .mockResolvedValueOnce(connection([node(3)], 9, "C2"));
+
+      const { projects } = await repository.findByOwner("acme", { limit: 3 });
+
+      expect(projects.map((p) => p.number)).toEqual([5, 4, 3]);
+      expect(mockOctokit.graphql).toHaveBeenCalledTimes(2);
+      expect(mockOctokit.graphql.mock.calls[1][1]).toMatchObject({ after: "C1", first: 1 });
+    });
+
+    it("includes closed projects only when asked", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce(connection([node(1, true)]));
+
+      const { projects } = await repository.findByOwner("acme", { includeClosed: true });
+
+      expect(projects[0].closed).toBe(true);
+      expect(mockOctokit.graphql.mock.calls[0][1]).toMatchObject({ search: null });
+    });
+  });
 });

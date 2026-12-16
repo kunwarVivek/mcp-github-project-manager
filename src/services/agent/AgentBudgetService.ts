@@ -5,6 +5,7 @@ import {
   DEFAULT_AGENT_BUDGET_TOKENS,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../domain/agent-orchestration-types";
+import { agentStatusForBudget } from "../../domain/claim-state-machine";
 import { AgentStore } from "../../infrastructure/agent/AgentStore";
 import { type ILogger, Logger } from "../../infrastructure/logger";
 import { safeCall } from "../utils/safeCall";
@@ -46,8 +47,38 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Most unpaid debits kept on the registry branch; older ones are dropped (and were logged at the cap). */
+/** Worst-case tokens one spending call is assumed to use while it is in flight. */
+export const SPEND_RESERVATION_TOKENS = 20_000;
+
+/** A spend admitted by {@link AgentBudgetService.reserveSpend}. */
+export interface SpendReservation {
+  /** Give the reservation back; idempotent. Call after the call's debit has been written. */
+  release: () => void;
+}
+
+/** Tokens held by spending calls in flight, by budget owner. Per process, like the calls themselves. */
+const inFlightSpend = new Map<string, number>();
+
+/** Most unpaid debits kept loose on the registry branch; older ones are folded into one standing debit per owner. */
 const MAX_DURABLE_DEBITS = 1000;
+
+/**
+ * Keep the durable file bounded without reopening a budget: debits beyond the cap are summed
+ * into one standing `consolidated:<owner>` debit each, never dropped.
+ */
+function capDurableDebits(debits: UnpaidDebit[]): UnpaidDebit[] {
+  const loose = debits.filter((d) => !d.id.startsWith("consolidated:"));
+  if (loose.length <= MAX_DURABLE_DEBITS) return debits;
+  const folded = loose.slice(0, loose.length - MAX_DURABLE_DEBITS);
+  const kept = debits.filter((d) => !folded.includes(d));
+  for (const entry of folded) {
+    const id = `consolidated:${entry.budgetOwnerId ?? entry.agentId}`;
+    const standing = kept.find((d) => d.id === id);
+    if (standing) standing.tokens += entry.tokens;
+    else kept.push({ ...entry, id });
+  }
+  return kept;
+}
 
 const UnpaidDebitFileSchema = z.array(
   z.object({
@@ -276,7 +307,7 @@ export class AgentBudgetService {
       await this.durable.update((current) =>
         current.some((entry) => entry.id === debit.id)
           ? current
-          : [...current, debit].slice(-MAX_DURABLE_DEBITS)
+          : capDurableDebits([...current, debit])
       );
       this.ledger.markDurable(debit.id);
     } catch (error) {
@@ -314,15 +345,41 @@ export class AgentBudgetService {
   }
 
   /**
-   * Gate a spend: throws {@link BudgetExhaustedError} when the agent's budget
-   * (its root's, for subagents) is exhausted under a hard stop. Callers run it
-   * before tool calls that spend server-side AI tokens.
+   * Admit one spending call under the agent's hard stop, reserving its worst-case spend until
+   * `release` runs (after the call's debit has landed).
+   *
+   * A bare "is the budget spent?" check lets N concurrent calls all pass a budget only one fits in.
+   * Here each admitted call holds up to {@link SPEND_RESERVATION_TOKENS} of the budget owner's
+   * remaining tokens, in this process, and a call is refused once the remainder is spoken for.
+   * An agent that is not registered has no budget to protect. A registry that cannot be read
+   * throws: the caller must treat that as a refusal.
+   *
+   * @throws {BudgetExhaustedError} when the budget is spent or fully reserved by calls in flight.
    */
-  async assertCanSpend(agentId: string): Promise<void> {
-    const status = await this.getBudgetStatus(agentId);
-    if (status.isExhausted) {
+  async reserveSpend(agentId: string): Promise<SpendReservation> {
+    const agent = await this.agentStore.getAgent(agentId);
+    if (!agent) return { release: () => undefined };
+
+    const owner = await this.resolveBudgetOwner(agent);
+    const status = await this.getBudgetStatus(agentId, agent);
+    const hardStop = (owner.budget ?? defaultBudget()).hardStop !== false;
+    const held = inFlightSpend.get(status.agentId) ?? 0;
+    if (status.isExhausted || (hardStop && status.remainingTokens - held <= 0)) {
       throw new BudgetExhaustedError(agentId, status);
     }
+    // No await between the check above and the hold below: a second call sees this one's hold.
+    const hold = hardStop ? Math.min(SPEND_RESERVATION_TOKENS, status.remainingTokens - held) : 0;
+    inFlightSpend.set(status.agentId, held + hold);
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        const left = (inFlightSpend.get(status.agentId) ?? 0) - hold;
+        if (left > 0) inFlightSpend.set(status.agentId, left);
+        else inFlightSpend.delete(status.agentId);
+      },
+    };
   }
 
   /** Reset the budget if the reset period has elapsed. Returns true if a reset occurred. */
@@ -487,18 +544,12 @@ function applyBudgetReset(agent: Agent, now: Date): Agent {
 }
 
 /**
- * The registry status that follows from `budget`: `budget_exhausted` exactly
- * while a hard stop is reached, and when it is no longer reached (budget
- * raised, hard stop off, period reset) the status the agent had before it
- * ran out: `working` when it still holds a task, else `idle`. Every other
- * status is left alone. Every write of an owner's budget derives its status
- * here, so the stored status can never outlive the condition that set it.
+ * The registry status that follows from `budget` (the claim state machine's rule): a task in
+ * review keeps `needs_review` (exhaustion is read from the counters, never by overwriting the
+ * review state), otherwise `budget_exhausted` exactly while a hard stop is reached.
  */
 function statusForBudget(agent: Agent, budget: AgentBudget): Agent["status"] {
-  const exhausted = budget.hardStop === true && budget.usedTokens >= budget.totalTokens;
-  if (exhausted) return "budget_exhausted";
-  if (agent.status !== "budget_exhausted") return agent.status;
-  return agent.currentTaskId ? "working" : "idle";
+  return agentStatusForBudget(agent, budget);
 }
 
 /**

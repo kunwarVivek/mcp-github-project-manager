@@ -30,6 +30,8 @@ export enum MCPErrorCode {
   TOOL_EXECUTION_FAILED = -32000,
   RESOURCE_NOT_FOUND = -32001,
   PERMISSION_DENIED = -32002,
+  /** The thing a create call asked for already exists (label name, duplicate resource). */
+  ALREADY_EXISTS = -32003,
 
   // GitHub API Errors (Application-specific: -31000 to -31999)
   GITHUB_RATE_LIMITED = -31001,
@@ -38,6 +40,8 @@ export enum MCPErrorCode {
   GITHUB_FORBIDDEN = -31004,
   GITHUB_VALIDATION_ERROR = -31005,
   GITHUB_SERVER_ERROR = -31006,
+  /** The network path to GitHub failed (DNS, refused, reset, timeout): GitHub was never reached. */
+  GITHUB_UNREACHABLE = -31007,
 
   // Protocol Errors
   PROTOCOL_VERSION_MISMATCH = -31100,
@@ -67,6 +71,8 @@ export const LegacyErrorCodeMap: Record<string, MCPErrorCode> = {
 export interface MCPErrorData {
   /** Tool name that caused the error, if applicable */
   tool?: string;
+  /** What the caller can do next, when the code alone does not say. */
+  hint?: string;
   /** Affected resource type and ID */
   resource?: {
     type: "project" | "issue" | "milestone" | "sprint" | "field" | "view" | "item" | "pr";

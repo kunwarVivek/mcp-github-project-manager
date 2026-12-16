@@ -76,7 +76,8 @@ export class GitHubReleaseRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      "listing releases"
+      "listing releases",
+      { idempotent: true }
     );
     return { items: response.data.map(toRelease), hasNext: restHasNext(response.headers?.link) };
   }
@@ -85,7 +86,8 @@ export class GitHubReleaseRepository extends BaseGitHubRepository {
     const response = await this.executor.run(
       "rest",
       () => this.octokit.rest.repos.getRelease({ ...this.scope, release_id: releaseId }),
-      `getting release ${releaseId}`
+      `getting release ${releaseId}`,
+      { idempotent: true }
     );
     return toRelease(response.data);
   }
@@ -94,7 +96,8 @@ export class GitHubReleaseRepository extends BaseGitHubRepository {
     const response = await this.executor.run(
       "rest",
       () => this.octokit.rest.repos.getLatestRelease(this.scope),
-      "getting the latest release"
+      "getting the latest release",
+      { idempotent: true }
     );
     return toRelease(response.data);
   }
@@ -115,7 +118,8 @@ export class GitHubReleaseRepository extends BaseGitHubRepository {
           prerelease: data.prerelease,
           generate_release_notes: data.generateReleaseNotes,
         }),
-      "creating a release"
+      "creating a release",
+      { idempotent: false }
     );
     return toRelease(response.data);
   }
@@ -134,7 +138,8 @@ export class GitHubReleaseRepository extends BaseGitHubRepository {
           draft: data.draft,
           prerelease: data.prerelease,
         }),
-      `updating release ${releaseId}`
+      `updating release ${releaseId}`,
+      { idempotent: false }
     );
     return toRelease(response.data);
   }
@@ -143,7 +148,8 @@ export class GitHubReleaseRepository extends BaseGitHubRepository {
     await this.executor.run(
       "rest",
       () => this.octokit.rest.repos.deleteRelease({ ...this.scope, release_id: releaseId }),
-      `deleting release ${releaseId}`
+      `deleting release ${releaseId}`,
+      { idempotent: false }
     );
   }
 }

@@ -2,11 +2,12 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateObject, generateText } from "ai";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { traceContext } from "../../../../infrastructure/observability/CorrelationContext";
 import { AIResiliencePolicy } from "../../../../infrastructure/resilience/AIResiliencePolicy";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
+import { claudeBackend, codexBackend } from "../../../../services/ai/CliBackends";
 import { CliProviderError } from "../../../../services/ai/CliLanguageModel";
 import { probeCli, rolesSelecting } from "../../../../services/ai/CliProbe";
 import { DoctorService } from "../../../../services/ops/DoctorService";
@@ -139,8 +140,19 @@ describe("CLI language model providers", () => {
     process.env.CODEX_CLI_PATH = fake;
     process.env.AI_MAIN_PROVIDER = "claude-cli";
     process.env.FAKE_LOG = join(dir, `log-${Math.random().toString(36).slice(2)}.jsonl`);
+    // The real child env is an allow-list; the fake CLI's test controls (FAKE_*) ride on top of it.
+    for (const backend of [claudeBackend, codexBackend]) {
+      const real = backend.childEnv.bind(backend);
+      vi.spyOn(backend, "childEnv").mockImplementation(() => ({
+        ...real(),
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([name]) => name.startsWith("FAKE_"))
+        ),
+      }));
+    }
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const name of touched) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];

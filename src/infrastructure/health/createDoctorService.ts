@@ -86,7 +86,7 @@ async function probeDirectory(
 }
 
 async function probeStorage(): Promise<DoctorStorageProbe[]> {
-  const probes = [probeDirectory("cache", "CACHE_DIRECTORY", CACHE_DIRECTORY)];
+  const probes = [probeDirectory("event store", "CACHE_DIRECTORY", CACHE_DIRECTORY)];
   if (AUDIT_LOG_ENABLED) {
     probes.push(probeDirectory("audit log", "AUDIT_LOG_PATH", dirname(AUDIT_LOG_PATH)));
   }
@@ -130,6 +130,21 @@ export function createDoctorService(
       ? {
           scopes: () => inspectScopes(factory),
           registryExists: () => new AgentStore(factory).registryExists(),
+          ownerProjects: async () => {
+            const { projects, totalCount } = await factory
+              .createProjectRepository()
+              .findByOwner(factory.getConfig().owner);
+            return {
+              totalCount,
+              projects: projects.map(({ number, title, id, url, closed }) => ({
+                number,
+                title,
+                id,
+                url,
+                closed,
+              })),
+            };
+          },
           projectFieldNames: async (projectId: string) => {
             const response = await factory.graphql<FieldNamesResponse>(
               `query($projectId: ID!) {

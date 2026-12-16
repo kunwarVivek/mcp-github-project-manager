@@ -90,7 +90,7 @@ export interface Issue {
   updatedAt: string;
   url: string;
   /**
-   * The name of the native GitHub issue type (an organization issue type),
+   * The name of the native GitHub issue type (an issue type of the repository owner),
    * e.g. "Bug". Absent when the issue has no native type.
    */
   issueTypeName?: string;
@@ -166,7 +166,7 @@ export interface IssueRepository {
   removeBlocker(id: IssueId, blockingIssueId: IssueId): Promise<void>;
 
   // ── Native issue types ────────────────────────────────────────────────
-  /** The organization issue type catalogue. */
+  /** The native issue type catalogue of the repository owner (organization or user). */
   listIssueTypes(): Promise<IssueTypeDefinition[]>;
   /** The native issue type of an issue, when it has one. */
   getIssueType(id: IssueId): Promise<IssueTypeDefinition | null>;
@@ -185,15 +185,6 @@ export interface IssueRepository {
 }
 
 /**
- * Where a native GitHub capability was read from.
- *
- * `native` — GitHub's own API (issue edges, organization issue types).
- * `label` — the platform's label emulation (`blocked-by:#123`, `type:bug`),
- * used as a fallback when the deployment does not expose the native field.
- */
-export type IssueNativeSource = "native" | "label";
-
-/**
  * A "blocked by" edge between two issues.
  *
  * `issueId` is the blocked issue (the one that cannot proceed);
@@ -204,20 +195,18 @@ export interface IssueDependency {
   issueId: IssueId;
   /** Number of the blocked issue. */
   issueNumber: number;
-  /** Node id of the blocking issue, when it could be resolved. */
-  blockingIssueId: IssueId | null;
+  /** Node id of the blocking issue. */
+  blockingIssueId: IssueId;
   /** Number of the blocking issue. */
   blockingIssueNumber: number;
   /** Title of the blocking issue, when known. */
   title?: string;
   /** State of the blocking issue, when known. */
   state?: string;
-  /** Whether the edge is a GitHub edge or the label emulation. */
-  source: IssueNativeSource;
 }
 
 /**
- * An organization issue type — GitHub's native issue-kind catalogue.
+ * A GitHub issue type of the repository owner — GitHub's native issue-kind catalogue.
  */
 export interface IssueTypeDefinition {
   /** Node id of the issue type (`IT_...`), when known. */
@@ -230,8 +219,6 @@ export interface IssueTypeDefinition {
   description?: string;
   /** Whether the organization has the type enabled. */
   isEnabled?: boolean;
-  /** Whether the value came from the native type or the `type:` label. */
-  source?: IssueNativeSource;
 }
 
 /**
@@ -333,6 +320,15 @@ export interface SprintIssueFailure {
 export interface SprintIssueOutcome {
   succeeded: IssueId[];
   failed: SprintIssueFailure[];
+  /** The board was larger than the scan cap: an issue reported as missing may exist past it. */
+  truncated?: boolean;
+}
+
+/** The issue items of a sprint, read from a board scan that is capped. */
+export interface SprintItemList {
+  items: SprintItem[];
+  /** The board was larger than the scan cap, so `items` may be incomplete. */
+  truncated: boolean;
 }
 
 /**
@@ -358,7 +354,7 @@ export interface SprintRepository {
     issueIds: IssueId[],
     projectId?: string
   ): Promise<SprintIssueOutcome>;
-  getSprintItems(sprintId: SprintId, projectId?: string): Promise<SprintItem[]>;
+  getSprintItems(sprintId: SprintId, projectId?: string): Promise<SprintItemList>;
   getIssues(sprintId: SprintId, projectId?: string): Promise<Issue[]>;
 }
 
@@ -514,13 +510,22 @@ export interface CreateProject {
   goals?: string[];
 }
 
+/** The projects an owner (user or organization) has, newest first, and how many it has in all. */
+export interface OwnerProjects {
+  projects: Project[];
+  totalCount: number;
+}
+
 // Project repository interface
 export interface ProjectRepository {
   create(project: CreateProject): Promise<Project>;
   update(id: ProjectId, data: Partial<Project>): Promise<Project>;
   delete(id: ProjectId): Promise<void>;
   findById(id: ProjectId): Promise<Project | null>;
-  findByOwner(owner: string): Promise<Project[]>;
+  findByOwner(
+    owner: string,
+    options?: { limit?: number; includeClosed?: boolean }
+  ): Promise<OwnerProjects>;
   findAll(): Promise<Project[]>;
 
   // Field operations

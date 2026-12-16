@@ -1,24 +1,34 @@
+import { container } from "../../container";
 import {
   A2A_ENABLED,
   AGENT_RECLAIM_ENABLED,
+  AGENT_RECLAIM_INTERVAL_MS,
   AGUI_ENABLED,
   AUDIT_LOG_ENABLED,
   GITHUB_OWNER,
   GITHUB_REPO,
+  getRepoAllowList,
   INSIGHT_PUSH_INTERVAL_MS,
+  MCP_DENY_ACTIONS,
   MCP_HTTP_ENABLED,
+  MCP_READ_ONLY,
   PROJECT_ID,
   SSE_ENABLED,
   WEBHOOK_SECRET,
 } from "../../env";
+import type { AuditSummaryService } from "../../services/ops/AuditSummaryService";
+import { parseActionPolicy } from "../../services/ops/action-policy";
+import type { SetupReadinessService } from "../../services/ops/SetupReadinessService";
 import { PACKAGE_VERSION } from "../../version";
+import { describeAuthFromEnv } from "../ops/createOpsServices";
 import {
   getAuditLog,
   getDoctorService,
   getEventStore,
   getInsightService,
+  getOpsPolicyProvider,
 } from "../tools/compound/shared/runtime";
-import { getBriefService, getPMS } from "../tools/compound/shared/services";
+import { getBriefService, getPMS, getSnapshotService } from "../tools/compound/shared/services";
 import { getAgentQueryService } from "../tools/shared-services";
 import { DashboardApi } from "./DashboardApi";
 
@@ -46,13 +56,23 @@ export function createDashboardApi(): DashboardApi {
         agentReclaim: AGENT_RECLAIM_ENABLED,
       },
     },
+    repoAllowList: getRepoAllowList,
+    snapshots: getSnapshotService,
+    auth: describeAuthFromEnv,
+    actionPolicy: () => parseActionPolicy(MCP_READ_ONLY, MCP_DENY_ACTIONS),
+    reclaimEnabled: () => AGENT_RECLAIM_ENABLED && AGENT_RECLAIM_INTERVAL_MS > 0,
+    opsPolicy: getOpsPolicyProvider,
     briefs: getBriefService,
     insights: getInsightService,
     agents: getAgentQueryService,
+    issues: () => getPMS().issues,
+    projects: () => getPMS().projects,
     sprints: () => getPMS().sprints,
     milestones: () => getPMS().milestones,
     events: getEventStore,
     audit: getAuditLog,
+    auditSummary: () => container.resolve<AuditSummaryService>("AuditSummaryService"),
+    setup: () => container.resolve<SetupReadinessService>("SetupReadinessService"),
     doctor: getDoctorService,
   });
 }

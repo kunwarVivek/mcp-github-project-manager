@@ -58,5 +58,136 @@
         "useArrowFunction": "off"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["src/services/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/infrastructure", "**/infrastructure/**"],
+                    "message": "src/services must not import from src/infrastructure (dependency direction: infrastructure -> services -> domain). Define a port in src/services or src/domain and inject the adapter."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/domain/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**/infrastructure",
+                      "**/infrastructure/**",
+                      "**/services",
+                      "**/services/**"
+                    ],
+                    "message": "src/domain imports nothing outward: no src/services, no src/infrastructure."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/services/AnalyticsService.ts",
+        "src/services/BranchProtectionService.ts",
+        "src/services/FieldValueService.ts",
+        "src/services/GitHubStateSyncService.ts",
+        "src/services/IssueEnrichmentService.ts",
+        "src/services/IssueService.ts",
+        "src/services/IssueTriagingService.ts",
+        "src/services/LabelService.ts",
+        "src/services/MilestoneService.ts",
+        "src/services/NextTaskService.ts",
+        "src/services/ProjectAutomationService.ts",
+        "src/services/ProjectItemService.ts",
+        "src/services/ProjectLinkingService.ts",
+        "src/services/ProjectSearchService.ts",
+        "src/services/ProjectStatusService.ts",
+        "src/services/ProjectTemplateService.ts",
+        "src/services/PullRequestService.ts",
+        "src/services/ReleaseService.ts",
+        "src/services/RoadmapPlanningService.ts",
+        "src/services/RoadmapService.ts",
+        "src/services/SprintPlanningService.ts",
+        "src/services/SubIssueService.ts",
+        "src/services/TaskContextGenerationService.ts",
+        "src/services/TaskGenerationService.ts",
+        "src/services/WorkflowService.ts",
+        "src/services/a2a/A2ATaskPool.ts",
+        "src/services/agent/AgentAssignmentService.ts",
+        "src/services/agent/AgentBudgetService.ts",
+        "src/services/agent/AgentContextService.ts",
+        "src/services/agent/AgentFieldProvisioner.ts",
+        "src/services/agent/AgentHeartbeatResolver.ts",
+        "src/services/agent/AgentMetricsService.ts",
+        "src/services/agent/AgentQueryService.ts",
+        "src/services/agent/AgentReclaimScheduler.ts",
+        "src/services/agent/AgentRegistrationService.ts",
+        "src/services/agent/AgentRegistryCleanupService.ts",
+        "src/services/agent/ClaimContext.ts",
+        "src/services/agent/ClaimLifecycle.ts",
+        "src/services/agent/ClaimPool.ts",
+        "src/services/agent/ConvergenceEffects.ts",
+        "src/services/agent/CopilotWorkerService.ts",
+        "src/services/agent/PrLinkage.ts",
+        "src/services/agent/ProjectConvergenceService.ts",
+        "src/services/agent/ReviewWorkflow.ts",
+        "src/services/agent/StaleReaper.ts",
+        "src/services/agent/TaskCheckoutService.ts",
+        "src/services/agent/UnpaidDebitLedger.ts",
+        "src/services/agent/WorkProductService.ts",
+        "src/services/agent/WorkValidationService.ts",
+        "src/services/ai/AIServiceFactory.ts",
+        "src/services/ai/AITaskProcessor.ts",
+        "src/services/ai/BacklogPrioritizer.ts",
+        "src/services/ai/CliLanguageModel.ts",
+        "src/services/ai/DuplicateDetectionService.ts",
+        "src/services/ai/IssueEnrichmentAIService.ts",
+        "src/services/ai/LabelSuggestionService.ts",
+        "src/services/ai/RelatedIssueLinkingService.ts",
+        "src/services/ai/SprintRiskAssessor.ts",
+        "src/services/ai/TokenBudgetManager.ts",
+        "src/services/ai/context/AIContextLoader.ts",
+        "src/services/context/BudgetedAI.ts",
+        "src/services/context/CodeExampleGenerator.ts",
+        "src/services/context/ContextualReferenceGenerator.ts",
+        "src/services/context/DependencyContextGenerator.ts",
+        "src/services/feature/FeatureAnalysisService.ts",
+        "src/services/feature/FeatureExpansionService.ts",
+        "src/services/feature/FeaturePRDService.ts",
+        "src/services/feature/TaskLifecycleService.ts",
+        "src/services/history/HistoryScheduler.ts",
+        "src/services/history/HistoryService.ts",
+        "src/services/insights/InsightScheduler.ts",
+        "src/services/insights/InsightService.ts",
+        "src/services/insights/ProjectSnapshotService.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": "off"
+          }
+        }
+      }
+    }
+  ]
 }

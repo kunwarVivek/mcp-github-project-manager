@@ -145,6 +145,48 @@ describe("InsightScheduler", () => {
   });
 });
 
+describe("InsightScheduler severity gate", () => {
+  const at = (ref: string, severity: Insight["severity"], score: number): Insight => ({
+    ...insight(ref, score),
+    severity,
+  });
+
+  it("announces only insights at or above the floor, and never announces weaker ones as resolved", async () => {
+    let current = [at("#1", "critical", 90), at("#2", "high", 60), at("#3", "medium", 40)];
+    const published: InsightPushEvent[] = [];
+    const scheduler = new InsightScheduler({
+      run: async () => current,
+      publish: async (e) => {
+        published.push(e);
+      },
+      intervalMs: 1000,
+      minSeverity: "high",
+      logger,
+    });
+
+    const first = await scheduler.tick();
+    expect(first.raised.sort()).toEqual(["stuck_issue:issue:#1", "stuck_issue:issue:#2"]);
+
+    // The medium one clears: it was never announced, so nothing resolves for it.
+    current = [at("#1", "critical", 90), at("#2", "high", 60)];
+    expect((await scheduler.tick()).resolved).toEqual([]);
+
+    // A high one that drops below the floor reads as resolved to subscribers.
+    current = [at("#1", "critical", 90), at("#2", "medium", 40)];
+    expect((await scheduler.tick()).resolved).toEqual(["stuck_issue:issue:#2"]);
+    expect(published.map((e) => e.kind)).toEqual([
+      "insight.raised",
+      "insight.raised",
+      "insight.resolved",
+    ]);
+  });
+
+  it("announces everything when no floor is set", async () => {
+    const s = setup([at("#1", "low", 10)]);
+    expect((await s.scheduler.tick()).raised).toEqual(["stuck_issue:issue:#1"]);
+  });
+});
+
 describe("InsightScheduler persisted baseline", () => {
   function durable(initial: Insight[], stored: Record<string, number> = {}) {
     const port = {

@@ -1,8 +1,9 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import { type PRDDocument, type TaskComplexity, TaskPriority } from "../../domain/ai-types";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { defaultPromptRegistry } from "../ai/prompts";
 import { FEATURE_PROMPT_CONFIGS } from "../ai/prompts/FeatureAdditionPrompts";
 import { InputSanitizer } from "../utils/InputSanitizer";
@@ -89,7 +90,7 @@ export class FeatureAnalysisService {
         targetUsers: params.targetUsers?.join(", ") || "General users",
       });
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,

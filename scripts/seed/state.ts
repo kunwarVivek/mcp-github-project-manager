@@ -7,6 +7,8 @@
  * manifest.json so `journey --run-id` can run later).
  */
 
+import type { AiMode } from "./runtime/ai-mode";
+
 export interface IssueRef {
   number: number;
   /** GitHub node id (I_...), when the product returned it. */
@@ -34,11 +36,19 @@ export interface SharedSchema {
   "preflight.owner": string;
   "preflight.repo": string;
   "preflight.aiAvailable": boolean;
+  /** The SEED_AI mode this run verified against the server: off | fake | claude-cli | provider. */
+  "preflight.aiMode": AiMode;
   /** labels-milestones */
   "labels.runTag": string;
   "labels.all": string[];
   "milestones.mvp": MilestoneRef;
   "milestones.ga": MilestoneRef;
+  /**
+   * Fixtures whose slip is real: a milestone already past due with open issues, and one due in a
+   * few days whose open scope cannot finish at the throughput its board shows.
+   */
+  "slip.overdue": { milestone: MilestoneRef; issues: number[] };
+  "slip.tight": { milestone: MilestoneRef; open: number[]; closed: number[] };
   /** project */
   "project.id": string;
   "project.number": number;
@@ -74,6 +84,7 @@ const PRODUCER: Record<string, string> = {
   preflight: "preflight",
   labels: "labels-milestones",
   milestones: "labels-milestones",
+  slip: "labels-milestones",
   project: "project",
   work: "work-breakdown",
   sprints: "sprints",

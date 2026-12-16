@@ -1,119 +1,13 @@
 import type { TaskRefusalCode, WorkProduct } from "../../domain/agent-orchestration-types";
-import { AGENT_FIELDS } from "../../domain/agent-orchestration-types";
 import { defaultOpsPolicyDocument, type OpsPolicyProvider } from "../../domain/policy";
 import type { AgentStore } from "../../infrastructure/agent/AgentStore";
+import { BoardGateway } from "../../infrastructure/agent/BoardGateway";
 import type { WorkProductStore } from "../../infrastructure/agent/WorkProductStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
-import { projectFieldUnionSelection } from "../../infrastructure/github/project-field-fragments";
 import { safeCall } from "../utils/safeCall";
 import { claimantChain } from "./AgentHeartbeatResolver";
 import { checkPrLinksIssue } from "./PrLinkage";
 import { invalidTaskId, parseTaskId } from "./task-id";
-
-// ---------------------------------------------------------------------------
-// GraphQL helpers
-// ---------------------------------------------------------------------------
-
-/** Find the project item ID for an issue in a project. */
-const FIND_PROJECT_ITEM_QUERY = `
-  query($owner: String!, $repo: String!, $issueNumber: Int!) {
-    repository(owner: $owner, name: $repo) {
-      issue(number: $issueNumber) {
-        projectItems(first: 10) {
-          nodes {
-            id
-            project { id }
-            fieldValues(first: 30) {
-              nodes {
-                ... on ProjectV2ItemFieldTextValue  { field { ... on ProjectV2Field { name } } text }
-                ... on ProjectV2ItemFieldNumberValue { field { ... on ProjectV2Field { name } } number }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-`;
-
-interface ProjectItemNode {
-  id: string;
-  project: { id: string };
-  fieldValues: {
-    nodes: Array<{
-      field?: { name: string };
-      text?: string;
-      number?: number;
-    }>;
-  };
-}
-
-/** The ISO claim time stored in the item's `agent_claimed_at` text field, if it is set. */
-function claimedAtOf(item: ProjectItemNode): string | undefined {
-  const value = item.fieldValues.nodes.find((n) => n.field?.name === AGENT_FIELDS.CLAIMED_AT)?.text;
-  return value && !Number.isNaN(new Date(value).getTime()) ? value : undefined;
-}
-
-interface FindProjectItemResponse {
-  repository: {
-    issue: {
-      projectItems: {
-        nodes: ProjectItemNode[];
-      };
-    } | null;
-  };
-}
-
-const LIST_FIELDS_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        fields(first: 50) {
-          nodes {
-            ${projectFieldUnionSelection({ singleSelect: "options { id name }" })}
-          }
-        }
-      }
-    }
-  }
-`;
-
-interface FieldNode {
-  id: string;
-  name: string;
-  dataType: string;
-  options?: Array<{ id: string; name: string }>;
-}
-
-interface ListFieldsResponse {
-  node: {
-    fields: {
-      nodes: FieldNode[];
-    };
-  };
-}
-
-const UPDATE_TEXT_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId
-      itemId: $itemId
-      fieldId: $fieldId
-      value: { text: $value }
-    }) { projectV2Item { id } }
-  }
-`;
-
-const UPDATE_NUMBER_FIELD = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: Float!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId
-      itemId: $itemId
-      fieldId: $fieldId
-      value: { number: $value }
-    }) { projectV2Item { id } }
-  }
-`;
 
 // ---------------------------------------------------------------------------
 // Service
@@ -135,6 +29,7 @@ export type SubmitWorkProductResult =
  */
 export class WorkProductService {
   private readonly factory: GitHubRepositoryFactory;
+  private readonly board: BoardGateway;
   private readonly workProductStore: WorkProductStore;
 
   private readonly agents: Pick<AgentStore, "listAgents">;
@@ -147,6 +42,7 @@ export class WorkProductService {
     policy?: OpsPolicyProvider
   ) {
     this.factory = factory;
+    this.board = new BoardGateway(factory);
     this.workProductStore = workProductStore;
     this.agents = agents;
     this.policy = policy ?? { get: async () => defaultOpsPolicyDocument(new Date()) };
@@ -202,8 +98,8 @@ export class WorkProductService {
       // Best-effort: locate the claimed project item. Its agent_claimed_at is
       // the only surviving record of the claim time (it is cleared on
       // completion), so stamp it on the product for cycle-time metrics.
-      const item = await this.findProjectItem(issueNumber).catch(() => undefined);
-      const claimedAt = item ? claimedAtOf(item) : undefined;
+      const item = await this.board.readWorkItem(issueNumber).catch(() => undefined);
+      const claimedAt = item?.claimedAt;
       const stamped: WorkProduct = {
         ...product,
         ...(prUrl ? { prUrl } : {}),
@@ -216,7 +112,7 @@ export class WorkProductService {
       // The product is stored; a board field that could not be written is reported, not hidden.
       const warnings: string[] = [];
       if (item) {
-        await this.updateProjectFields(item, stamped).catch((error) => {
+        await this.board.writeWorkProductFields(item, stamped).catch((error) => {
           warnings.push(
             `Work product stored, but the board fields (agent_work_branch, agent_pr_number) of #${issueNumber} could not be written: ${error instanceof Error ? error.message : String(error)}`
           );
@@ -261,60 +157,5 @@ export class WorkProductService {
 
       return results;
     });
-  }
-
-  // -----------------------------------------------------------------------
-  // Private helpers
-  // -----------------------------------------------------------------------
-
-  /** The first project item of an issue, with its text/number field values. */
-  private async findProjectItem(issueNumber: number): Promise<ProjectItemNode | undefined> {
-    const config = this.factory.getConfig();
-    const itemResp = await this.factory.graphql<FindProjectItemResponse>(FIND_PROJECT_ITEM_QUERY, {
-      owner: config.owner,
-      repo: config.repo,
-      issueNumber,
-    });
-    return itemResp.repository.issue?.projectItems.nodes[0];
-  }
-
-  /** Update agent_work_branch and agent_pr_number on the project item. */
-  private async updateProjectFields(item: ProjectItemNode, product: WorkProduct): Promise<void> {
-    const projectId = item.project.id;
-    const itemId = item.id;
-
-    // Load project fields to find our custom field IDs
-    const fieldsResp = await this.factory.graphql<ListFieldsResponse>(LIST_FIELDS_QUERY, {
-      projectId,
-    });
-
-    const fields = fieldsResp.node.fields.nodes;
-    const fieldMap = new Map(fields.map((f) => [f.name, f]));
-
-    // Update branch
-    if (product.branch) {
-      const branchField = fieldMap.get(AGENT_FIELDS.WORK_BRANCH);
-      if (branchField) {
-        await this.factory.graphql(UPDATE_TEXT_FIELD, {
-          projectId,
-          itemId,
-          fieldId: branchField.id,
-          value: product.branch,
-        });
-      }
-    }
-
-    // Update PR number
-    if (product.prNumber != null) {
-      const prField = fieldMap.get(AGENT_FIELDS.PR_NUMBER);
-      if (prField) {
-        await this.factory.graphql(UPDATE_NUMBER_FIELD, {
-          projectId,
-          itemId,
-          fieldId: prField.id,
-          value: product.prNumber,
-        });
-      }
-    }
   }
 }

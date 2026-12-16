@@ -1,6 +1,11 @@
+import { AGENT_FIELDS } from "../domain/agent-orchestration-types";
+import { BoardGateway } from "../infrastructure/agent/BoardGateway";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubFieldValueRepository } from "../infrastructure/github/repositories/GitHubFieldValueRepository";
 import { safeCall } from "./utils/safeCall";
+
+/** Names of the fields that hold an item's status: the board's own and the claim's. */
+const STATUS_FIELD_NAMES: ReadonlySet<string> = new Set(["Status", AGENT_FIELDS.STATUS]);
 
 /**
  * Service for managing GitHub Projects v2 custom field values.
@@ -34,6 +39,10 @@ export class FieldValueService {
   }): Promise<{ success: boolean; message: string }> {
     return safeCall(async () => {
       const fieldName = await this.fieldValueRepo.setValue(data);
+      // A status moved by hand is still a transition: stamp it like the claim paths do.
+      if (STATUS_FIELD_NAMES.has(fieldName)) {
+        await new BoardGateway(this.factory).stampStatusEntered(data.projectId, data.itemId);
+      }
       return { success: true, message: `Field ${fieldName} updated successfully` };
     });
   }

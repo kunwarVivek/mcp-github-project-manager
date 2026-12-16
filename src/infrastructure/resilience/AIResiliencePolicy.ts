@@ -11,7 +11,9 @@
  * retry wraps circuit breaker calls, circuit breaker wraps timeouts.
  */
 
+import { APICallError } from "@ai-sdk/provider";
 import {
+  BrokenCircuitError,
   ExponentialBackoff,
   fallback,
   handleAll,
@@ -69,6 +71,24 @@ export interface DegradedResult {
   message: string;
 }
 
+/** Breaker key used when the caller does not name a provider. */
+const DEFAULT_BREAKER_KEY = "default";
+
+/**
+ * Whether a repeat can succeed. A provider 4xx (bad key, bad request, context
+ * length), an open circuit and an error that declares `retryable: false` (a CLI
+ * that is logged out, a sampling client that cannot sample) fail identically
+ * on every attempt, so retrying only multiplies paid calls and latency.
+ */
+function isRetryable(error: unknown): boolean {
+  if (error instanceof BrokenCircuitError) return false;
+  if ((error as { retryable?: unknown } | null)?.retryable === false) return false;
+  if (APICallError.isInstance(error)) return error.isRetryable;
+  return true;
+}
+
+const STATE_SEVERITY: Record<CircuitBreakerState, number> = { closed: 0, "half-open": 1, open: 2 };
+
 /**
  * Default configuration values
  */
@@ -105,7 +125,8 @@ const DEFAULT_CONFIG: Required<AIResilienceConfig> = {
  * ```
  */
 export class AIResiliencePolicy {
-  private readonly circuitBreaker: CircuitBreakerService;
+  /** One breaker per provider: an outage of one must not block the others. */
+  private readonly circuitBreakers = new Map<string, CircuitBreakerService>();
   private readonly config: Required<AIResilienceConfig>;
   private readonly timeoutPolicy: ReturnType<typeof timeout>;
   private readonly retryPolicy: ReturnType<typeof retry>;
@@ -118,25 +139,14 @@ export class AIResiliencePolicy {
   constructor(config?: AIResilienceConfig) {
     this.config = { ...DEFAULT_CONFIG, ...config };
 
-    // Create circuit breaker for AI calls
-    this.circuitBreaker = new CircuitBreakerService("AI", {
-      halfOpenAfter: this.config.halfOpenAfterMs,
-      consecutiveFailures: this.config.consecutiveFailures,
-    });
-
     // Create timeout policy (Cooperative strategy to allow graceful cancellation)
     this.timeoutPolicy = timeout(this.config.timeoutMs, TimeoutStrategy.Cooperative);
 
     // Create retry policy with exponential backoff
-    // An error that declares `retryable: false` (a CLI provider that is missing,
-    // logged out, out of quota or timed out) cannot succeed on a repeat.
-    this.retryPolicy = retry(
-      handleWhen((error) => (error as { retryable?: unknown }).retryable !== false),
-      {
-        maxAttempts: this.config.maxRetries,
-        backoff: new ExponentialBackoff(),
-      }
-    );
+    this.retryPolicy = retry(handleWhen(isRetryable), {
+      maxAttempts: this.config.maxRetries,
+      backoff: new ExponentialBackoff(),
+    });
 
     process.stderr.write(
       `[AIResiliencePolicy] Initialized with: maxRetries=${this.config.maxRetries}, ` +
@@ -153,13 +163,16 @@ export class AIResiliencePolicy {
    * 3. Circuit Breaker - prevents cascading failures
    * 4. Timeout - ensures timely completion
    *
-   * @param operation - The async operation to execute
+   * @param operation - The async operation to execute; receives the attempt's
+   *   timeout signal, which it should honour so a timed-out attempt stops
    * @param fallbackFn - Optional function to provide fallback response
+   * @param breakerKey - Circuit breaker to use (one per provider)
    * @returns The operation result, or a DegradedResult if fallback is used
    */
   async execute<T>(
-    operation: () => Promise<T>,
-    fallbackFn?: () => T | DegradedResult
+    operation: (signal: AbortSignal) => Promise<T>,
+    fallbackFn?: () => T | DegradedResult,
+    breakerKey: string = DEFAULT_BREAKER_KEY
   ): Promise<T | DegradedResult> {
     // Default fallback
     const defaultFallback = (): DegradedResult => ({
@@ -184,17 +197,7 @@ export class AIResiliencePolicy {
     const wrappedPolicy = wrap(fallbackPolicy, this.retryPolicy);
 
     // Execute with composed policy, circuit breaker, and timeout
-    return wrappedPolicy.execute(async () => {
-      return this.circuitBreaker.execute(async () => {
-        return this.timeoutPolicy.execute(async ({ signal }) => {
-          // Check if operation was cancelled due to timeout
-          if (signal.aborted) {
-            throw new TaskCancelledError("Operation timed out");
-          }
-          return operation();
-        });
-      });
-    });
+    return wrappedPolicy.execute(() => this.attempt(operation, breakerKey));
   }
 
   /**
@@ -204,38 +207,62 @@ export class AIResiliencePolicy {
    * DegradedResult. Designed for the metering middleware where the caller's
    * existing try/catch provides the fallback.
    */
-  async executeRaw<T>(operation: () => Promise<T>): Promise<T> {
-    return this.retryPolicy.execute(async () => {
-      return this.circuitBreaker.execute(async () => {
-        return this.timeoutPolicy.execute(async ({ signal }) => {
-          if (signal.aborted) {
-            throw new TaskCancelledError("Operation timed out");
-          }
-          return operation();
-        });
+  async executeRaw<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    breakerKey: string = DEFAULT_BREAKER_KEY
+  ): Promise<T> {
+    return this.retryPolicy.execute(() => this.attempt(operation, breakerKey));
+  }
+
+  /** One attempt: breaker(timeout(operation)), with the timeout signal handed to the operation. */
+  private attempt<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    breakerKey: string
+  ): Promise<T> {
+    return this.breaker(breakerKey).execute(() =>
+      this.timeoutPolicy.execute(async ({ signal }) => {
+        if (signal.aborted) {
+          throw new TaskCancelledError("Operation timed out");
+        }
+        return operation(signal);
+      })
+    );
+  }
+
+  private breaker(key: string): CircuitBreakerService {
+    let breaker = this.circuitBreakers.get(key);
+    if (!breaker) {
+      breaker = new CircuitBreakerService(`AI:${key}`, {
+        halfOpenAfter: this.config.halfOpenAfterMs,
+        consecutiveFailures: this.config.consecutiveFailures,
       });
-    });
+      this.circuitBreakers.set(key, breaker);
+    }
+    return breaker;
   }
 
   /**
-   * Get the current state of the circuit breaker.
-   *
-   * @returns The current circuit state: 'closed', 'open', or 'half-open'
+   * Circuit state of one breaker, or the worst state across all of them when no
+   * key is given (open > half-open > closed). A breaker nobody has used is closed.
    */
-  getCircuitState(): CircuitBreakerState {
-    return this.circuitBreaker.getState();
+  getCircuitState(breakerKey?: string): CircuitBreakerState {
+    if (breakerKey !== undefined) {
+      return this.circuitBreakers.get(breakerKey)?.getState() ?? "closed";
+    }
+    let worst: CircuitBreakerState = "closed";
+    for (const breaker of this.circuitBreakers.values()) {
+      const state = breaker.getState();
+      if (STATE_SEVERITY[state] > STATE_SEVERITY[worst]) worst = state;
+    }
+    return worst;
   }
 
   /**
-   * Check if the circuit is currently open (blocking requests).
-   *
-   * When the circuit is open, execute() will immediately use the fallback
-   * without attempting the operation.
-   *
-   * @returns true if the circuit is open
+   * Whether a breaker is currently open (blocking requests); with no key,
+   * whether any is.
    */
-  isCircuitOpen(): boolean {
-    return this.circuitBreaker.isOpen();
+  isCircuitOpen(breakerKey?: string): boolean {
+    return this.getCircuitState(breakerKey) === "open";
   }
 
   /**

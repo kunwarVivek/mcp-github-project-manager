@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 
 const serverModule = vi.hoisted(() => ({ loads: 0 }));
 const runAuthCli = vi.hoisted(() => vi.fn());
+const runDoctorCli = vi.hoisted(() => vi.fn());
+const runInitCli = vi.hoisted(() => vi.fn());
 
 // Evaluating the server module is what boots the MCP server and validates its
 // required config, so counting factory runs counts server boots.
@@ -10,6 +12,8 @@ vi.mock("../../index", () => {
   return {};
 });
 vi.mock("../../auth-cli", () => ({ runAuthCli }));
+vi.mock("../../cli/doctor-cli", () => ({ runDoctorCli }));
+vi.mock("../../cli/init-cli", () => ({ runInitCli }));
 
 describe("process entry routing", () => {
   const originalArgv = process.argv;
@@ -19,6 +23,8 @@ describe("process entry routing", () => {
   beforeEach(() => {
     serverModule.loads = 0;
     runAuthCli.mockReset();
+    runDoctorCli.mockReset();
+    runInitCli.mockReset();
     vi.resetModules();
     stdoutWrite = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   });
@@ -46,6 +52,22 @@ describe("process entry routing", () => {
     await import("../../bin");
 
     expect(process.exitCode).toBe(1);
+  });
+
+  it("routes `doctor` and `init` to their CLIs without booting the server, using their exit codes", async () => {
+    process.argv = ["node", "bin", "doctor", "--json"];
+    runDoctorCli.mockResolvedValue(1);
+    await import("../../bin");
+    expect(runDoctorCli).toHaveBeenCalledWith(["--json"]);
+    expect(process.exitCode).toBe(1);
+
+    vi.resetModules();
+    process.argv = ["node", "bin", "init"];
+    runInitCli.mockResolvedValue(0);
+    await import("../../bin");
+    expect(runInitCli).toHaveBeenCalledWith([]);
+    expect(process.exitCode).toBe(0);
+    expect(serverModule.loads).toBe(0);
   });
 
   it("boots the server for anything that is not an auth command", async () => {

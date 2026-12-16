@@ -1,6 +1,7 @@
 import type * as http from "node:http";
 import { toCloudEvent } from "../../events/EventEnvelope";
 import { InvalidEventCursorError } from "../../events/EventStore";
+import { SubscriptionLimitError } from "../../events/EventSubscriptionManager";
 import type { SSEConnection } from "./sse-hub";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
 
@@ -94,8 +95,8 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
     const body = await ctx.readBody();
     try {
       const data = JSON.parse(body);
-      if (!data.clientId) {
-        ctx.error(400, "Missing required field: clientId");
+      if (typeof data.clientId !== "string" || data.clientId === "") {
+        ctx.error(400, "Missing required field: clientId (a non-empty string)");
         return;
       }
       const transport = data.transport ?? "sse";
@@ -112,6 +113,10 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
       });
       ctx.json(201, { subscriptionId, success: true });
     } catch (error) {
+      if (error instanceof SubscriptionLimitError) {
+        ctx.error(429, error.message);
+        return;
+      }
       logger.error("Error creating subscription:", error);
       ctx.error(400, "Invalid subscription data");
     }

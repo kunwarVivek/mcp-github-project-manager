@@ -104,7 +104,7 @@ describe("GitHubMilestoneRepository", () => {
         updatedAt: "2023-01-01T00:00:00Z",
         url: `https://github.com/${config.owner}/${config.repo}/milestone/1`,
         progress: {
-          percent: 0,
+          percent: 37.5,
           complete: 3,
           total: 8,
         },
@@ -150,12 +150,9 @@ describe("GitHubMilestoneRepository", () => {
             state: "open",
             createdAt: "2023-01-01T00:00:00Z",
             updatedAt: "2023-01-01T00:00:00Z",
-            progress: {
-              enabled: true,
-              openIssues: 5,
-              closedIssues: 3,
-              completionPercentage: 37.5,
-            },
+            progressPercentage: 37.5,
+            open: { totalCount: 5 },
+            closed: { totalCount: 3 },
           },
         },
       };
@@ -182,6 +179,11 @@ describe("GitHubMilestoneRepository", () => {
           total: 8,
         },
       });
+      // The progress counts must be selected, or GitHub never sends them (a 0/0/0 read).
+      const [query] = mockOctokit.graphql.mock.calls[0];
+      expect(query).toContain("issues(states: OPEN)");
+      expect(query).toContain("issues(states: CLOSED)");
+      expect(query).toContain("progressPercentage");
     });
 
     it("should return null if milestone not found", async () => {
@@ -341,6 +343,9 @@ describe("GitHubMilestoneRepository", () => {
       state: "OPEN",
       createdAt: "2025-01-01T00:00:00Z",
       updatedAt: "2025-01-01T00:00:00Z",
+      progressPercentage: 0,
+      open: { totalCount: 0 },
+      closed: { totalCount: 0 },
     });
 
     it("pages past the first 100 milestones", async () => {
@@ -413,6 +418,25 @@ describe("GitHubMilestoneRepository", () => {
       state: "open",
       createdAt: "2023-01-01T00:00:00Z",
       updatedAt: "2023-01-01T00:00:00Z",
+      progressPercentage: 25,
+      open: { totalCount: 3 },
+      closed: { totalCount: 1 },
+    });
+
+    it("reports the real progress of every milestone on the page, not 0/0/0", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce({
+        repository: {
+          milestones: {
+            totalCount: 1,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [node(1)],
+          },
+        },
+      });
+
+      const page = await repository.findPage({ limit: 10 });
+
+      expect(page.nodes[0].progress).toEqual({ percent: 25, complete: 1, total: 4 });
     });
 
     it("asks GitHub for one page filtered and ordered, and resumes from the cursor it is given", async () => {

@@ -2,6 +2,8 @@
 
 6.0.0 is a breaking release: new environment variable names, a strict tool contract, a stricter work loop and one fewer tool. This guide lists every change that can break a 5.x deployment or client, each with a before and after. The full release notes are in the [CHANGELOG](../CHANGELOG.md#600---2026-12-07); the per-action reference is [TOOLS.md](TOOLS.md).
 
+> `submit_work_product` is an `agent_work` action from 7.0 on (it was `agent_manage` in 6.x); the calls below use its current home.
+
 The surface grows from 21 tools / 175 actions to 21 tools / 195 actions (`manage_iterations` is gone, `insights` is new).
 
 ## Checklist
@@ -74,13 +76,13 @@ New settings, all optional (see [CONFIGURATION](CONFIGURATION.md)):
 Before (silently ignored `issueNumber`):
 
 ```json
-{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "issue-42", "issueNumber": 42, "prNumber": 99, "summary": "Login form"}}
+{"tool": "agent_work", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "issue-42", "issueNumber": 42, "prNumber": 99, "summary": "Login form"}}
 ```
 
 After:
 
 ```json
-{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "prNumber": 99, "summary": "Login form"}}
+{"tool": "agent_work", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "prNumber": 99, "summary": "Login form"}}
 ```
 
 **Canonical task id.** A task id is the GitHub issue number as a digit string. `issue-42`, `#42` and `042` are rejected with an error naming the expected format; they are not normalised. The same holds for the `prd` of `ai_generate` (`"42"`) and for sprint `issueIds`.
@@ -166,7 +168,7 @@ Without an AI provider key every model-backed action answers `AI_UNAVAILABLE` at
 | `agent_work validate_work_product`, `check_work_status` | `agentId` required | `taskId` only (`check_work_status` also takes `prNumber`) |
 | `agent_work reject_task` | `feedback` not required | `feedback` required (`FEEDBACK_REQUIRED`) |
 | `agent_work checkout_task` | pool only | also `issueNumber` (claim exactly that issue, or take a rejected task back); the pool is now the open items of `projectId` (else `PROJECT_ID`), never the whole repository, and never an epic/PRD or an issue with open sub-issues |
-| `agent_manage submit_work_product` | `issueNumber` required | removed; `taskId` is the issue number |
+| `submit_work_product` | `issueNumber` required | removed; `taskId` is the issue number |
 | `agent_manage reclaim_stale` | `timeoutMinutes`, default 30 | `staleAfterMinutes`, no default (per-role team policy); `agentIds`, `dryRun` |
 | `agent_manage assign_task` | no blocker check | `skipBlocked` (default true) refuses a task with an open blocker (`TASK_BLOCKED`) and one not free on the board (`TASK_NOT_CLAIMABLE`) |
 | `agent_manage get_activity` | `agentId` | pages (`limit`, `cursor`, `view`) |
@@ -196,14 +198,14 @@ The review gate and the PR gate are on by default. 5.x let an agent call `comple
 Before (5.x loop):
 
 ```json
-{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "issue-42", "issueNumber": 42, "summary": "done"}}
+{"tool": "agent_work", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "issue-42", "issueNumber": 42, "summary": "done"}}
 {"tool": "agent_work", "arguments": {"action": "complete_task", "agentId": "agent-abc123", "taskId": "issue-42", "summary": "done"}}
 ```
 
 After (6.0 loop):
 
 ```json
-{"tool": "agent_manage", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "prNumber": 99, "summary": "done"}}
+{"tool": "agent_work", "arguments": {"action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "prNumber": 99, "summary": "done"}}
 {"tool": "agent_work", "arguments": {"action": "submit_for_review", "agentId": "agent-abc123", "taskId": "42", "summary": "done"}}
 {"tool": "agent_work", "arguments": {"action": "approve_task", "reviewerId": "reviewer-1", "taskId": "42", "summary": "LGTM"}}
 ```

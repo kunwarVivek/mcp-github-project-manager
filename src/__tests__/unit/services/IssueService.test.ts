@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, type Mocked, vi } from "vitest";
+import { UnknownIssueTypeError } from "../../../domain/errors";
 import { ResourceStatus } from "../../../domain/resource-types";
 import type { Issue } from "../../../domain/types";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
@@ -124,7 +125,7 @@ describe("IssueService", () => {
   });
 
   describe("createIssue issue type", () => {
-    const nativeBug = { id: "IT_1", name: "Bug", source: "native" as const };
+    const nativeBug = { id: "IT_1", name: "Bug" };
 
     it("sets the native issue type instead of adding a type label", async () => {
       mockIssueRepo.create.mockResolvedValue({ ...mockIssue, labels: [] });
@@ -143,16 +144,34 @@ describe("IssueService", () => {
       expect(result.labels).toEqual([]);
     });
 
-    it("shows the type label on the returned issue when only the fallback applied", async () => {
-      mockIssueRepo.create.mockResolvedValue({ ...mockIssue, labels: [] });
+    it("reports an unknown type with the available types and adds no type label", async () => {
+      mockIssueRepo.create.mockResolvedValue({ ...mockIssue, number: 7, labels: [] });
       Object.assign(mockIssueRepo, {
-        setIssueType: vi.fn().mockResolvedValue({ name: "Chore", source: "label" }),
+        setIssueType: vi
+          .fn()
+          .mockRejectedValue(new UnknownIssueTypeError("Chore", ["Task", "Bug"])),
       });
 
-      const result = await service.createIssue({ title: "t", description: "d", type: "Chore" });
+      const outcome = await service.createIssueWithOutcome({
+        title: "t",
+        description: "d",
+        type: "Chore",
+      });
 
-      expect(result.labels).toEqual(["type:chore"]);
-      expect(result.issueTypeName).toBeUndefined();
+      expect(outcome.typeFailure).toContain("Available issue types: Task, Bug");
+      expect(outcome.issue.labels).toEqual([]);
+    });
+
+    it("writes the type of an update before the issue, so a refused type changes nothing", async () => {
+      mockIssueRepo.findById.mockResolvedValue(mockIssue);
+      Object.assign(mockIssueRepo, {
+        setIssueType: vi.fn().mockRejectedValue(new UnknownIssueTypeError("Chore", ["Task"])),
+      });
+
+      await expect(service.updateIssue("1", { title: "new", type: "Chore" })).rejects.toThrow(
+        /Unknown issue type "Chore"/
+      );
+      expect(mockIssueRepo.update).not.toHaveBeenCalled();
     });
 
     it("names the created issue when the type write fails", async () => {

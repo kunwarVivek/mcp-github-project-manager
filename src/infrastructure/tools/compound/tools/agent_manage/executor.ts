@@ -13,6 +13,7 @@ import {
   okOutcome,
 } from "../../../../../domain/contract";
 import { countOf, plural } from "../../../../../domain/text";
+import { getRemoteOrchestratorPrincipals } from "../../../../../env";
 import { AgentAssignmentService } from "../../../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
@@ -30,21 +31,22 @@ import {
   type DecomposeEffects,
   TaskDecompositionService,
 } from "../../../../../services/agent/TaskDecompositionService";
-import { WorkProductService } from "../../../../../services/agent/WorkProductService";
+import { SubIssueService } from "../../../../../services/SubIssueService";
 import type { AgentStore } from "../../../../agent/AgentStore";
 import { ProjectFieldSetup } from "../../../../agent/ProjectFieldSetup";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
+import { operatorOnlyRefusal } from "../../../../mcp/agent-ownership";
+import { currentPrincipal } from "../../../../mcp/caller-context";
 import {
   getAgentQueryService,
   getCopilotWorkerService,
   getSharedAgentStore,
 } from "../../../shared-services";
-import { executeAddSubIssue } from "../../../sub-issue-tools";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { getBriefService, getPMS } from "../../shared/services";
-import { getMyStateAction, recoveryActions } from "../agent_work/next-actions";
+import { getMyStateAction } from "../agent_work/next-actions";
 import { lazyOpsPolicy } from "../agent_work/ops-policy";
 import { agentWorkTool } from "../agent_work/schema";
 import { type AgentManageArgs, agentManageTool } from "./schema";
@@ -146,13 +148,11 @@ function decomposeEffects(): DecomposeEffects {
       return { number: data.number, title: data.title, nodeId: data.node_id };
     },
     linkSubIssue: async (parentIssueNumber, subIssueNumber) => {
-      await executeAddSubIssue({
-        owner,
-        repo,
+      await new SubIssueService(createGitHubFactory(owner, repo)).addSubIssue(
         parentIssueNumber,
         subIssueNumber,
-        replaceParent: false,
-      });
+        false
+      );
     },
     addToProject: async (projectId, contentId) => {
       await getPMS().linking.addProjectItem({ projectId, contentId, contentType: "issue" });
@@ -220,53 +220,6 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
       return projectList(page, args.view, workProductSummary);
     }
 
-    case "submit_work_product": {
-      const factory = createGitHubFactory();
-      const product: WorkProduct = {
-        id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        agentId: args.agentId,
-        taskId: args.taskId,
-        branch: args.branch,
-        prNumber: args.prNumber,
-        noPrReason: args.noPrReason,
-        commitShas: args.commitShas,
-        filesChanged: args.filesChanged,
-        testResults:
-          args.testsTotal != null
-            ? {
-                passed: args.testsPassed ?? 0,
-                failed: args.testsFailed ?? 0,
-                skipped: 0,
-                total: args.testsTotal,
-              }
-            : undefined,
-        summary: args.summary,
-        submittedAt: new Date().toISOString(),
-      };
-      const result = await new WorkProductService(
-        factory,
-        new WorkProductStore(factory),
-        getSharedAgentStore(),
-        lazyOpsPolicy
-      ).submitWorkProduct(product);
-      if (!result.success) {
-        return failedOutcome(result.code, {
-          data: { message: result.message },
-          nextActions: recoveryActions(result.code, args.agentId, undefined, args.taskId),
-        });
-      }
-      return okOutcome(result.product, {
-        ...(result.warnings ? { state: { warnings: result.warnings } } : {}),
-        nextActions: [
-          nextAction(
-            agentWorkTool,
-            { action: "submit_for_review", agentId: args.agentId, taskId: args.taskId },
-            `Move task ${args.taskId} into the review queue`
-          ),
-        ],
-      });
-    }
-
     case "get_budget": {
       const store = getSharedAgentStore();
       if (!(await store.getAgent(args.agentId))) return agentNotFound(args.agentId);
@@ -279,6 +232,12 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "set_budget": {
+      const denied = operatorOnlyRefusal(
+        currentPrincipal(),
+        getRemoteOrchestratorPrincipals(),
+        "set_budget"
+      );
+      if (denied) return failedOutcome("PolicyDenied", { data: { message: denied } });
       const store = getSharedAgentStore();
       if (!(await store.getAgent(args.agentId))) return agentNotFound(args.agentId);
       const status = await new AgentBudgetService(store).setBudget(
@@ -341,7 +300,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
       const factory = createGitHubFactory();
       const result = await checkoutService(factory, getSharedAgentStore()).reclaimStaleTasks(
         args.staleAfterMinutes,
-        { dryRun: args.dryRun, agentIds: args.agentIds }
+        { dryRun: args.dryRun, scope: { agentIds: args.agentIds, namePattern: args.namePattern } }
       );
       return reportOutcome(
         result,
@@ -355,6 +314,7 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                   action: "reclaim_stale",
                   ...(args.staleAfterMinutes ? { staleAfterMinutes: args.staleAfterMinutes } : {}),
                   ...(args.agentIds ? { agentIds: args.agentIds } : {}),
+                  ...(args.namePattern ? { namePattern: args.namePattern } : {}),
                 },
                 `Free the ${countOf(result.details.length, "stale claim")} listed`
               ),
@@ -508,7 +468,6 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
       const store = getSharedAgentStore();
       const effects = createConvergeEffects({
         factory,
-        store,
         checkoutService: checkoutService(factory, store),
         reviewerId: args.reviewerId,
         addToProject: async (projectId, contentId) => {

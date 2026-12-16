@@ -115,39 +115,6 @@ export interface ResourceValidationRule {
   message: string; // Added this message property
 }
 
-export interface ResourceCacheOptions {
-  ttl?: number;
-  refreshInterval?: number;
-  maxSize?: number;
-  tags?: string[];
-  namespaces?: string[];
-  includeDeleted?: boolean;
-}
-
-export interface ResourceUpdateOptions {
-  expectedVersion?: number;
-  validate?: boolean;
-  optimisticLock?: boolean;
-  tags?: string[];
-  namespaces?: string[];
-}
-
-/**
- * Per-resource synchronization metadata tracked by the cache, persistence
- * adapter, and GitHub state sync service. Lives in the domain layer so
- * infrastructure (cache, persistence) and services can all depend on it
- * without infrastructure importing from the service layer (which previously
- * created a FilePersistenceAdapter <-> GitHubStateSyncService import cycle).
- */
-export interface SyncMetadata {
-  resourceId: string;
-  resourceType: ResourceType;
-  lastModified: string;
-  etag?: string;
-  version: number;
-  syncedAt: string;
-}
-
 export interface ResourceRepository<T extends Resource> {
   create(data: Omit<T, "id" | "createdAt" | "updatedAt">): Promise<T>;
   update(id: string, data: Partial<T>): Promise<T>;

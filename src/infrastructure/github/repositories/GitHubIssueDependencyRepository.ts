@@ -24,11 +24,6 @@ const LIST_BLOCKERS_QUERY = `
       ... on Issue {
         id
         number
-        labels(first: 100) {
-          nodes {
-            name
-          }
-        }
         blockedBy(first: 100) {
           nodes {
             id
@@ -109,7 +104,6 @@ interface ListBlockersResponse {
   node: {
     id: string;
     number: number;
-    labels: { nodes: Array<{ name: string }> };
     blockedBy: { nodes: IssueEdgeNode[] } | null;
   } | null;
 }
@@ -143,22 +137,12 @@ interface RemoveBlockedByResponse {
 /**
  * Repository for GitHub's native issue dependency edges ("blocked by").
  *
- * These edges are the platform's replacement for the `blocked-by:#123`
- * label emulation. The repository only speaks the native API; the decision
- * to fall back to the label emulation lives in `GitHubIssueRepository`,
- * which owns the labels.
+ * The edges are native-only: there is no label emulation, and a GraphQL
+ * schema error surfaces to the caller.
  */
 export class GitHubIssueDependencyRepository extends BaseGitHubRepository {
-  /**
-   * The issues that block the given issue.
-   *
-   * The issue's labels come back with the edges so the caller can merge the
-   * legacy `blocked-by:#123` emulation into the result.
-   */
-  async listBlockers(issueNodeId: string): Promise<{
-    edges: IssueEdgeNode[];
-    labels: string[];
-  }> {
+  /** The issues that block the given issue. */
+  async listBlockers(issueNodeId: string): Promise<IssueEdgeNode[]> {
     const response = await this.graphql<ListBlockersResponse>(LIST_BLOCKERS_QUERY, {
       issueId: issueNodeId,
     });
@@ -167,10 +151,7 @@ export class GitHubIssueDependencyRepository extends BaseGitHubRepository {
       throw new Error(`Issue with ID ${issueNodeId} not found`);
     }
 
-    return {
-      edges: response.node.blockedBy?.nodes ?? [],
-      labels: response.node.labels?.nodes?.map((node) => node.name) ?? [],
-    };
+    return response.node.blockedBy?.nodes ?? [];
   }
 
   /** The issues the given issue blocks. */
@@ -193,6 +174,7 @@ export class GitHubIssueDependencyRepository extends BaseGitHubRepository {
    * @param blockingNodeId - Node id of the issue that blocks it
    */
   async addBlocker(issueNodeId: string, blockingNodeId: string): Promise<IssueEdgeNode> {
+    await this.assertNodesInAllowedRepos([issueNodeId, blockingNodeId]);
     const response = await this.graphql<AddBlockedByResponse>(ADD_BLOCKED_BY_MUTATION, {
       input: {
         issueId: issueNodeId,
@@ -217,6 +199,7 @@ export class GitHubIssueDependencyRepository extends BaseGitHubRepository {
    * @param blockingNodeId - Node id of the issue that blocks it
    */
   async removeBlocker(issueNodeId: string, blockingNodeId: string): Promise<void> {
+    await this.assertNodesInAllowedRepos([issueNodeId, blockingNodeId]);
     await this.graphql<RemoveBlockedByResponse>(REMOVE_BLOCKED_BY_MUTATION, {
       input: {
         issueId: issueNodeId,

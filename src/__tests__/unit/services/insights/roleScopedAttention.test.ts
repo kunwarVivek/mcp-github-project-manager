@@ -147,15 +147,25 @@ describe("a worker's attention is about that worker", () => {
     const w2 = await service.list({ projectId: P, role: "worker", agentId: "w2" });
     expect(w2.items.map((i) => i.subject.ref)).toEqual(["#72"]);
     const w1 = await service.list({ projectId: P, role: "worker", agentId: "w1" });
+    // w1's own budget warning (subject: the agent w1) belongs to w1 as much as its PR does.
     expect(w1.items.map((i) => i.subject.ref).sort()).toEqual(["#71", "w1"]);
   });
 
-  it("delivers budget_burn_risk to the worker who draws on the budget, not to others", async () => {
+  it("budget_burn_risk warns the worker with a call its preset can send, and the orchestrator with the budget calls", async () => {
+    // A worker preset lists no agent_manage: the worker reads its remaining budget in get_my_state.
     const { service } = setup(twoWorkers());
     const w1 = await service.list({ projectId: P, role: "worker", agentId: "w1" });
-    expect(w1.items.map((i) => i.type)).toContain("budget_burn_risk");
-    const w2 = await service.list({ projectId: P, role: "worker", agentId: "w2" });
-    expect(w2.items.map((i) => i.type)).not.toContain("budget_burn_risk");
+    const burn = w1.items.find((i) => i.type === "budget_burn_risk");
+    expect(burn?.next.map((n) => `${n.tool}.${String(n.args.action)}`)).toEqual([
+      "agent_work.get_my_state",
+    ]);
+    expect(burn).not.toHaveProperty("nextByRole");
+    const orchestrator = await service.list({ projectId: P, role: "orchestrator" });
+    const raised = orchestrator.items.find((i) => i.type === "budget_burn_risk");
+    expect(raised?.next.map((n) => `${n.tool}.${String(n.args.action)}`)).toEqual([
+      "agent_manage.get_budget",
+      "agent_manage.set_budget",
+    ]);
   });
 
   it("without an agentId the worker digest stays project-wide", async () => {

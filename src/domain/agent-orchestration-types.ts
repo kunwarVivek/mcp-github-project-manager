@@ -65,6 +65,12 @@ export interface Agent {
   budget?: AgentBudget;
   /** Authenticated principal that registered the agent over `/mcp`; absent for stdio registrations. */
   ownerPrincipal?: string;
+  /** Stable identity (`agentKey(name, runtime, owner)`): a restart with the same key resumes this record. */
+  agentKey?: string;
+  /** The server process that last registered or beat for this record; a different live process is refused `AGENT_KEY_IN_USE`. */
+  instanceId?: string;
+  /** ISO time the agent's task was last submitted for review; the review wait is measured from here. */
+  reviewSubmittedAt?: string;
   /**
    * A rejected task held for the agent that authored it: until `until`, the
    * claiming pool does not offer `taskId` to anyone else, so the rework goes
@@ -95,6 +101,9 @@ export const AgentSchema = z.object({
   parentAgentId: z.string().optional(),
   budget: z.lazy(() => AgentBudgetSchema).optional(),
   ownerPrincipal: z.string().optional(),
+  agentKey: z.string().optional(),
+  instanceId: z.string().optional(),
+  reviewSubmittedAt: z.string().optional(),
   reworkReservation: z.object({ taskId: z.string().min(1), until: z.string() }).optional(),
 });
 
@@ -167,8 +176,11 @@ export type TaskRefusalCode =
   | "PR_REQUIRED"
   | "PR_NOT_FOUND"
   | "PR_NOT_LINKED"
+  | "PR_CLOSED"
   | "FEEDBACK_REQUIRED"
-  | "INVALID_HEARTBEAT_STATUS";
+  | "INVALID_HEARTBEAT_STATUS"
+  | "AGENT_KEY_IN_USE"
+  | "NOT_A_REVIEWER";
 
 /** Result of a task checkout operation. */
 export interface TaskCheckoutResult {
@@ -592,7 +604,26 @@ export const AGENT_FIELDS = {
   HEARTBEAT_AT: "agent_heartbeat_at",
   /** 0-100 progress of the claimed item, as last reported by its agent. */
   PROGRESS: "agent_progress",
+  /** ISO timestamp (TEXT) of the last product-driven status transition of the item; read by time-in-stage analytics. */
+  STATUS_ENTERED_AT: "Status Entered At",
 } as const;
+
+function keyPart(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Stable identity of an agent across restarts: normalized (name, runtime, owner login),
+ * e.g. `Coder One`, `Claude Code`, `Alice` -> `coder-one:claude-code:alice`.
+ * Case and punctuation differences do not make a new agent; parts never contain `:`.
+ */
+export function agentKey(name: string, runtime: string, ownerLogin: string): string {
+  return `${keyPart(name)}:${keyPart(runtime)}:${keyPart(ownerLogin)}`;
+}
 
 /** Valid values for the agent_status project field. */
 export const AGENT_STATUS_OPTIONS = [

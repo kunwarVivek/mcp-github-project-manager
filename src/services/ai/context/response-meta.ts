@@ -119,9 +119,15 @@ export class AICallRecorder {
   private readonly gaps: GroundingGap[] = [];
   private lastFailure: unknown;
 
-  /** Record that a model was used without usage figures (embedding models report none here). */
+  /** Record that a model was used without usage figures. */
   recordModel(model: LanguageModel | EmbeddingModel): void {
     this.noteModel(model);
+  }
+
+  /** Record one embedding call: the model and the input tokens it billed. */
+  recordEmbedding(model: EmbeddingModel, tokens: number): void {
+    this.noteModel(model);
+    this.inputTokens += tokenCount(tokens);
   }
 
   /** Record one model call that returned. `usage` is the AI SDK usage object. */
@@ -268,14 +274,24 @@ export function currentRecorder(): AICallRecorder | undefined {
 }
 
 /**
+ * The AI SDK's own retry is off: `AIResiliencePolicy` (enabled at startup)
+ * retries the model call once, with a breaker and timeout. Leaving the SDK
+ * default (2) on would multiply every paid attempt.
+ */
+export const AI_SDK_MAX_RETRIES = 0;
+
+/**
  * Drop-in for `generateText` that records model, provider and usage (and a
- * failure) on the ambient recorder. Behavior is otherwise identical; errors are
- * rethrown untouched.
+ * failure) on the ambient recorder. Errors are rethrown untouched. Callers get
+ * {@link AI_SDK_MAX_RETRIES} unless they set `maxRetries`.
  */
 export const trackedGenerateText = (async (options: Parameters<typeof generateText>[0]) => {
   const recorder = recorderStorage.getStore();
   try {
-    const result = await generateText(options);
+    const result = await generateText({
+      maxRetries: AI_SDK_MAX_RETRIES,
+      ...options,
+    });
     recorder?.recordCall(options.model, result.usage);
     return result;
   } catch (error) {

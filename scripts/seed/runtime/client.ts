@@ -1,7 +1,12 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { type CallToolResult, Client } from "@modelcontextprotocol/client";
+import {
+  type CallToolResult,
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 export type Json = Record<string, unknown>;
@@ -45,19 +50,67 @@ export class SeedToolError extends Error {
   }
 }
 
+/** A running server reached over Streamable HTTP (`POST /mcp`) instead of a spawned stdio child. */
+export interface RemoteServer {
+  /** The /mcp endpoint, e.g. http://platform:3001/mcp. */
+  url: string;
+  /** Sent as `Authorization: Bearer`; the server's EVENTS_AUTH_TOKEN or an OAuth access token. */
+  token?: string;
+}
+
+export type SeedTransport = "stdio" | "http";
+
+export function isSeedTransport(value: string): value is SeedTransport {
+  return value === "stdio" || value === "http";
+}
+
+/**
+ * The transport the seed runs over: `SEED_TRANSPORT` (default stdio). For http the server is
+ * `SEED_MCP_URL` (default http://127.0.0.1:3001/mcp) with the bearer `SEED_MCP_TOKEN`, else
+ * `EVENTS_AUTH_TOKEN`, else the file `$SECRETS_DIR/EVENTS_AUTH_TOKEN`.
+ */
+export function remoteFromEnv(transport: SeedTransport): RemoteServer | undefined {
+  if (transport !== "http") return undefined;
+  let token = process.env.SEED_MCP_TOKEN || process.env.EVENTS_AUTH_TOKEN;
+  if (!token && process.env.SECRETS_DIR) {
+    try {
+      token = readFileSync(join(process.env.SECRETS_DIR, "EVENTS_AUTH_TOKEN"), "utf8").trim();
+    } catch {
+      // no secret file: the server may be unauthenticated
+    }
+  }
+  return {
+    url: process.env.SEED_MCP_URL || "http://127.0.0.1:3001/mcp",
+    token: token || undefined,
+  };
+}
+
 export interface SeedClientOptions {
+  /**
+   * Talk to a running server over Streamable HTTP. The server's own configuration (owner, repo,
+   * token, policy, reclaim) is then the server's, not the seed's `env`; `sibling()` still starts a
+   * local stdio server for the checks that need their own configuration.
+   */
+  remote?: RemoteServer;
   /** Command line of the server, e.g. `node build/bin.js` (split on whitespace). */
   serverCmd?: string;
-  /** Env layered over the process env for the spawned server. */
-  env?: Record<string, string>;
+  /** Env layered over the process env for the spawned server; an `undefined` value removes the variable. */
+  env?: Record<string, string | undefined>;
   /** calls.jsonl path; every call appends one CallRecord. */
   callsLogPath?: string;
 }
 
 interface Core {
   client: Client;
+  transport: StdioClientTransport | StreamableHTTPClientTransport;
   callsLogPath?: string;
   options: SeedClientOptions;
+}
+
+/** Per-call options. */
+export interface CallOptions {
+  /** Request timeout in ms (the SDK default is 60 000); set it above a slow tool's own limit. */
+  timeoutMs?: number;
 }
 
 /** A successful tool answer: its parsed payload and how long it took. */
@@ -158,27 +211,92 @@ export class SeedClient {
     this.domain = domain;
   }
 
-  static async start(options: SeedClientOptions = {}): Promise<SeedClient> {
+  private static async connect(options: SeedClientOptions): Promise<{
+    client: Client;
+    transport: StdioClientTransport | StreamableHTTPClientTransport;
+  }> {
+    if (options.remote) {
+      const { url, token } = options.remote;
+      const client = new Client({ name: "seed", version: "1.0.0" });
+      const transport = new StreamableHTTPClientTransport(new URL(url), {
+        requestInit: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
+      });
+      await client.connect(transport);
+      return { client, transport };
+    }
     const { command, args } = options.serverCmd
       ? splitCommand(options.serverCmd)
       : { command: process.execPath, args: [join(process.cwd(), "build/bin.js")] };
 
-    const baseEnv: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined) baseEnv[key] = value;
-    }
-    const env: Record<string, string> = {
-      ...baseEnv,
+    const merged: Record<string, string | undefined> = {
+      ...process.env,
       // No webhook listener: a fixed HTTP_PORT would collide across runs.
       SSE_ENABLED: "false",
       // The 5-minute auto-reclaim sweep would race the staged stale-agent step.
       AGENT_RECLAIM_ENABLED: "false",
       ...options.env,
     };
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(merged)) {
+      if (value !== undefined) env[key] = value;
+    }
 
     const client = new Client({ name: "seed", version: "1.0.0" });
-    await client.connect(new StdioClientTransport({ command, args, env }));
-    return new SeedClient({ client, callsLogPath: options.callsLogPath, options }, "-");
+    const transport = new StdioClientTransport({ command, args, env });
+    await client.connect(transport);
+    return { client, transport };
+  }
+
+  static async start(options: SeedClientOptions = {}): Promise<SeedClient> {
+    const { client, transport } = await SeedClient.connect(options);
+    return new SeedClient({ client, transport, callsLogPath: options.callsLogPath, options }, "-");
+  }
+
+  /** How this connection reaches the server. */
+  get transport(): SeedTransport {
+    return this.core.options.remote ? "http" : "stdio";
+  }
+
+  /**
+   * SIGKILL the server child: a crash, with no shutdown hooks. Every scoped view
+   * of this connection is dead until `restart()`. Over http the server is not ours to kill:
+   * only the connection is dropped.
+   */
+  async kill(): Promise<void> {
+    const { transport } = this.core;
+    const pid = transport instanceof StdioClientTransport ? transport.pid : null;
+    if (pid !== null) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+    await this.core.client.close().catch(() => undefined);
+  }
+
+  /**
+   * Replace the server process behind this connection (kill it first when still
+   * alive) with a new one on a fresh, empty CACHE_DIRECTORY, so nothing survives
+   * except what the product persisted to GitHub. All scoped views follow. Over http it only
+   * reconnects: the remote server keeps its process and cache.
+   */
+  async restart(env: Record<string, string | undefined> = {}): Promise<void> {
+    await this.kill();
+    const options: SeedClientOptions = this.core.options.remote
+      ? this.core.options
+      : {
+          ...this.core.options,
+          env: {
+            ...this.core.options.env,
+            CACHE_DIRECTORY: mkdtempSync(join(tmpdir(), "seed-cache-")),
+            ...env,
+          },
+        };
+    const { client, transport } = await SeedClient.connect(options);
+    this.core.client = client;
+    this.core.transport = transport;
+    this.core.options = options;
   }
 
   scoped(domain: string): SeedClient {
@@ -188,11 +306,16 @@ export class SeedClient {
   /**
    * A second server process with extra env, same command and call log. For
    * checks that need server configuration the main process was not started
-   * with (e.g. `PROJECT_ID` for the attention resource). The caller closes it.
+   * with (e.g. `PROJECT_ID` for the attention resource). The caller closes it. Always a local
+   * stdio server, also when this connection is http.
    */
-  async sibling(env: Record<string, string>): Promise<SeedClient> {
+  async sibling(env: Record<string, string | undefined>): Promise<SeedClient> {
     const { options } = this.core;
-    const started = await SeedClient.start({ ...options, env: { ...options.env, ...env } });
+    const started = await SeedClient.start({
+      ...options,
+      remote: undefined,
+      env: { ...options.env, ...env },
+    });
     return started.scoped(this.domain);
   }
 
@@ -205,13 +328,20 @@ export class SeedClient {
    * Call a compound tool and return what it answered, flagged `isError` or not.
    * Only a transport failure throws (SeedToolError, code `transport`).
    */
-  async invoke(tool: string, args: Record<string, unknown>): Promise<RawReply> {
+  async invoke(
+    tool: string,
+    args: Record<string, unknown>,
+    options: CallOptions = {}
+  ): Promise<RawReply> {
     const action = typeof args.action === "string" ? args.action : "-";
     const started = Date.now();
 
     let result: CallToolResult;
     try {
-      result = await this.core.client.callTool({ name: tool, arguments: args });
+      result = await this.core.client.callTool(
+        { name: tool, arguments: args },
+        options.timeoutMs === undefined ? undefined : { timeout: options.timeoutMs }
+      );
     } catch (error) {
       this.append({
         ts: new Date(started).toISOString(),
@@ -266,8 +396,12 @@ export class SeedClient {
    * fields; throws SeedToolError when the result is flagged `isError`
    * (a refused `ok:false` outcome is one: use `invoke` to inspect it).
    */
-  async call(tool: string, args: Record<string, unknown>): Promise<CallResult> {
-    const reply = await this.invoke(tool, args);
+  async call(
+    tool: string,
+    args: Record<string, unknown>,
+    options: CallOptions = {}
+  ): Promise<CallResult> {
+    const reply = await this.invoke(tool, args, options);
     if (reply.isError) {
       throw new SeedToolError({
         tool,

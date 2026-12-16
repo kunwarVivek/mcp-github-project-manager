@@ -1,5 +1,11 @@
-import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
-import { ResourceNotFoundError } from "../../../../../domain/errors";
+import {
+  type ActionFailure,
+  type ActionOutcome,
+  failedOutcome,
+  type NextAction,
+  okOutcome,
+} from "../../../../../domain/contract";
+import { ResourceNotFoundError, UnknownIssueTypeError } from "../../../../../domain/errors";
 import { ResourceType } from "../../../../../domain/resource-types";
 import type { Issue, IssueDependency, IssueTypeDefinition } from "../../../../../domain/types";
 import { ProjectItemService } from "../../../../../services/ProjectItemService";
@@ -12,11 +18,12 @@ import type { IssueComment } from "../../../../github/repositories/GitHubIssueCo
 import type { SubIssueListItem } from "../../../../github/repositories/types";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusable, unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
 import { type RepoScope, repoScopeArgs, repoScopeOf } from "../../shared/repo-scope";
 import { toPlain } from "../../shared/serialization";
 import { getPMS, getRepoFactory } from "../../shared/services";
+import { manageLabelsTool } from "../manage_labels/schema";
 import { getIssueNextAction, type ManageIssuesArgs, manageIssuesTool } from "./schema";
 
 type Args<A extends ManageIssuesArgs["action"]> = Extract<ManageIssuesArgs, { action: A }>;
@@ -95,6 +102,34 @@ export function executeManageIssues(args: ManageIssuesArgs): Promise<unknown> {
   }
 }
 
+/**
+ * GitHub ignores label names that do not exist in the repository, so a label
+ * that is requested but absent from the written issue was dropped. Matching is
+ * case-insensitive, like GitHub's.
+ */
+function droppedLabelOutcome(
+  requested: readonly string[],
+  issue: Issue,
+  scope: RepoScope
+): { failures: ActionFailure[]; nextActions: NextAction[] } {
+  if (requested.length === 0) return { failures: [], nextActions: [] };
+  const applied = new Set(issue.labels.map((label) => label.toLowerCase()));
+  const dropped = [...new Set(requested)].filter((label) => !applied.has(label.toLowerCase()));
+  return {
+    failures: dropped.map((label) => ({
+      target: label,
+      reason: `Label "${label}" does not exist in the repository, so it was not set on #${issue.number}. Create it with manage_labels.create, or pick one of the existing labels (manage_labels.list)`,
+    })),
+    nextActions: dropped.map((label) =>
+      nextAction(
+        manageLabelsTool,
+        { action: "create", name: label, ...repoScopeArgs(scope) },
+        `Create the missing label "${label}", then set it on #${issue.number} with manage_issues.update (labels replace the current set)`
+      )
+    ),
+  };
+}
+
 async function createIssue(args: Args<"create">): Promise<ActionOutcome<Issue>> {
   const { issue, typeFailure } = await getPMS(repoScopeOf(args)).issues.createIssueWithOutcome({
     title: args.title,
@@ -107,11 +142,17 @@ async function createIssue(args: Args<"create">): Promise<ActionOutcome<Issue>> 
   });
   const created = toPlain(issue);
   const ref = String(issue.number);
+  const requestedLabels = [
+    ...(args.labels ?? []),
+    ...(args.priority ? [`priority:${args.priority}`] : []),
+  ];
+  const dropped = droppedLabelOutcome(requestedLabels, issue, args);
   if (typeFailure !== undefined && args.type !== undefined) {
     return failedOutcome("ISSUE_TYPE_NOT_SET", {
       data: created,
-      failures: [{ target: `#${ref}`, reason: typeFailure }],
+      failures: [{ target: `#${ref}`, reason: typeFailure }, ...dropped.failures],
       nextActions: [
+        ...dropped.nextActions,
         nextAction(
           manageIssuesTool,
           { action: "list_issue_types", ...repoScopeArgs(args) },
@@ -125,8 +166,47 @@ async function createIssue(args: Args<"create">): Promise<ActionOutcome<Issue>> 
       ],
     });
   }
+  if (dropped.failures.length > 0) {
+    return failedOutcome("LABEL_NOT_FOUND", {
+      data: created,
+      failures: dropped.failures,
+      nextActions: [
+        ...dropped.nextActions,
+        getIssueNextAction(
+          ref,
+          `Read issue #${ref}; it was created without the missing labels`,
+          args
+        ),
+      ],
+    });
+  }
   return okOutcome(created, {
     nextActions: [getIssueNextAction(ref, `Read issue #${ref} back, or continue with it`, args)],
+  });
+}
+
+/** The unknown-issue-type refusal an error stands for, looking through the service's wrapper. */
+function unknownIssueTypeOf(error: unknown): UnknownIssueTypeError | undefined {
+  if (error instanceof UnknownIssueTypeError) return error;
+  return error instanceof Error && error.cause !== undefined
+    ? unknownIssueTypeOf(error.cause)
+    : undefined;
+}
+
+function unknownIssueTypeOutcome(
+  error: UnknownIssueTypeError,
+  scope: RepoScope
+): ActionOutcome<never> {
+  return failedOutcome("UNKNOWN_ISSUE_TYPE", {
+    state: { requested: error.requested, available: error.available },
+    failures: [{ target: error.requested, reason: error.message }],
+    nextActions: [
+      nextAction(
+        manageIssuesTool,
+        { action: "list_issue_types", ...repoScopeArgs(scope) },
+        "See the issue types this repository's owner defines"
+      ),
+    ],
   });
 }
 
@@ -141,7 +221,22 @@ async function updateIssue(args: Args<"update">): Promise<ActionOutcome<Issue>> 
       },
     });
   }
-  const issue = await getPMS(repoScopeOf(args)).issues.updateIssue(issueId, changes);
+  let issue: Issue;
+  try {
+    issue = await getPMS(repoScopeOf(args)).issues.updateIssue(issueId, changes);
+  } catch (error) {
+    const unknown = unknownIssueTypeOf(error);
+    if (!unknown) throw error;
+    return unknownIssueTypeOutcome(unknown, args);
+  }
+  const dropped = droppedLabelOutcome(labels ?? [], issue, args);
+  if (dropped.failures.length > 0) {
+    return failedOutcome("LABEL_NOT_FOUND", {
+      data: toPlain(issue),
+      failures: dropped.failures,
+      nextActions: dropped.nextActions,
+    });
+  }
   return okOutcome(toPlain(issue), {
     nextActions: [
       getIssueNextAction(
@@ -288,8 +383,15 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
         })
       );
     case "delete_draft":
-      return okOutcome(
-        await svc.deleteDraftIssue({ projectId: args.projectId, itemId: args.itemId })
+      return refusable(
+        async () =>
+          okOutcome(await svc.deleteDraftIssue({ projectId: args.projectId, itemId: args.itemId })),
+        {
+          NOT_FOUND: {
+            code: "DRAFT_NOT_FOUND",
+            hint: "The draft item does not exist (already deleted?): pass a project item id (PVTI_…) from manage_project list_items.",
+          },
+        }
       );
     case "convert_draft":
       return convertDraft(args);

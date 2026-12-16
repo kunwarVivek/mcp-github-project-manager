@@ -28,7 +28,9 @@ export function useResource<T>(
   load: (api: ApiClient, signal: AbortSignal) => Promise<T>,
   refreshToken: unknown = 0
 ): Resource<T> {
-  const { api, authEpoch } = useApiContext();
+  const { api, authEpoch, projectId } = useApiContext();
+  // A resource is about one project: switching project never shows the previous one's numbers.
+  const scopedKey = projectId === undefined ? key : `${projectId}|${key}`;
   const [version, setVersion] = useState(0);
   const [state, setState] = useState<{ key: string; data?: T; at?: Date; error?: ApiError }>({
     key: "",
@@ -42,7 +44,7 @@ export function useResource<T>(
     if (armed.current) setAppliedToken(refreshToken);
   }, [refreshToken]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `load` is intentionally keyed by `key`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `load` is intentionally keyed by `scopedKey`
   useEffect(() => {
     const controller = new AbortController();
     setPending(true);
@@ -50,14 +52,14 @@ export function useResource<T>(
       .then((data) => {
         if (controller.signal.aborted) return;
         armed.current = true;
-        setState({ key, data, at: new Date() });
+        setState({ key: scopedKey, data, at: new Date() });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setState((previous) => ({
-          key,
-          data: previous.key === key ? previous.data : undefined,
-          at: previous.key === key ? previous.at : undefined,
+          key: scopedKey,
+          data: previous.key === scopedKey ? previous.data : undefined,
+          at: previous.key === scopedKey ? previous.at : undefined,
           error: toApiError(error),
         }));
       })
@@ -65,10 +67,10 @@ export function useResource<T>(
         if (!controller.signal.aborted) setPending(false);
       });
     return () => controller.abort();
-  }, [api, authEpoch, key, version, appliedToken]);
+  }, [api, authEpoch, scopedKey, version, appliedToken]);
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
-  const current = state.key === key ? state : undefined;
+  const current = state.key === scopedKey ? state : undefined;
   return {
     data: current?.data,
     error: current?.error,

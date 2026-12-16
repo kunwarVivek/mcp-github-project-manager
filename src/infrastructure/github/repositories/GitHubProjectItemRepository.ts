@@ -1,4 +1,4 @@
-import { AGENT_FIELDS } from "../../../domain/agent-orchestration-types";
+import { boardItemFieldsSelection, readBoardClaimFields } from "../board-item-fields";
 import { BaseGitHubRepository } from "./BaseRepository";
 
 // ============================================================================
@@ -73,12 +73,7 @@ const LIST_PROJECT_ISSUE_ITEMS_QUERY = `
                 subIssuesSummary { total completed }
               }
             }
-            fieldValues(first: 30) {
-              nodes {
-                ... on ProjectV2ItemFieldTextValue { field { ... on ProjectV2Field { name } } text }
-                ... on ProjectV2ItemFieldSingleSelectValue { field { ... on ProjectV2SingleSelectField { name } } name }
-              }
-            }
+            ${boardItemFieldsSelection()}
           }
         }
       }
@@ -108,32 +103,40 @@ export interface ProjectIssueItem {
   issueType?: string;
   /** Sub-issues that are still open: an issue with any is a container, not claimable work. */
   openSubIssues?: number;
+  /**
+   * The item has more field values than one page holds. `claimedBy` and `agentStatus` are read
+   * by name and stay exact; any other custom field of this item may be missing.
+   */
+  fieldsTruncated?: true;
 }
 
 interface ListProjectIssueItemsResponse {
   node: {
     items: {
       pageInfo: { hasNextPage: boolean; endCursor: string | null };
-      nodes: Array<{
-        id: string;
-        content: {
-          number: number;
-          title: string;
-          state: string;
-          body: string | null;
-          labels: { nodes: Array<{ name: string }> };
-          blockedBy?: { nodes: Array<{ number: number; state?: string }> };
-          issueType?: { name: string } | null;
-          subIssuesSummary?: { total: number; completed: number } | null;
-        } | null;
-        fieldValues: {
-          nodes: Array<{
-            field?: { name?: string };
-            text?: string;
-            name?: string;
-          } | null>;
-        };
-      }>;
+      nodes: Array<
+        {
+          id: string;
+          content: {
+            number: number;
+            title: string;
+            state: string;
+            body: string | null;
+            labels: { nodes: Array<{ name: string }> };
+            blockedBy?: { nodes: Array<{ number: number; state?: string }> };
+            issueType?: { name: string } | null;
+            subIssuesSummary?: { total: number; completed: number } | null;
+          } | null;
+          fieldValues: {
+            pageInfo?: { hasNextPage?: boolean } | null;
+            nodes: Array<{
+              field?: { name?: string };
+              text?: string;
+              name?: string;
+            } | null>;
+          };
+        } & Record<string, unknown>
+      >;
     };
   } | null;
 }
@@ -262,13 +265,7 @@ export class GitHubProjectItemRepository extends BaseGitHubRepository {
         const content = node.content;
         if (!content || content.number == null) continue;
 
-        let claimedBy: string | undefined;
-        let agentStatus: string | undefined;
-        for (const value of node.fieldValues.nodes) {
-          if (!value?.field?.name) continue;
-          if (value.field.name === AGENT_FIELDS.CLAIMED_BY && value.text) claimedBy = value.text;
-          if (value.field.name === AGENT_FIELDS.STATUS && value.name) agentStatus = value.name;
-        }
+        const { claimedBy, status: agentStatus, truncated } = readBoardClaimFields(node);
 
         issues.push({
           itemId: node.id,
@@ -279,6 +276,7 @@ export class GitHubProjectItemRepository extends BaseGitHubRepository {
           labels: content.labels.nodes.map((l) => l.name),
           claimedBy,
           agentStatus,
+          ...(truncated ? { fieldsTruncated: true as const } : {}),
           ...(content.blockedBy ? { blockedBy: content.blockedBy } : {}),
           ...(content.issueType ? { issueType: content.issueType.name } : {}),
           ...(content.subIssuesSummary

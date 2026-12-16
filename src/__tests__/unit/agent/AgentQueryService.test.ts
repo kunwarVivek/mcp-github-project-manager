@@ -287,3 +287,84 @@ describe("external workers (Copilot) are never stale", () => {
     expect(swarm.stale).toBe(1);
   });
 });
+
+describe("AgentQueryService.getAgentState: review wait", () => {
+  const reviewing = (over: Partial<Agent> = {}) =>
+    agent("w1", { status: "needs_review", currentTaskId: "42", ...over });
+
+  it("reports how long the submission has waited against the SLA", async () => {
+    const { svc } = service([reviewing({ reviewSubmittedAt: minutesAgo(90) })], {
+      reviewSlaMinutes: 60,
+    });
+
+    const state = await svc.getAgentState("w1");
+
+    expect(state?.review).toEqual({
+      submittedAt: minutesAgo(90),
+      waitingMinutes: 90,
+      slaMinutes: 60,
+      overSla: true,
+    });
+  });
+
+  it("a wait inside the SLA is not over it, and the default SLA is the review-queue threshold", async () => {
+    const { svc } = service([reviewing({ reviewSubmittedAt: minutesAgo(30) })]);
+
+    const review = (await svc.getAgentState("w1"))?.review;
+
+    expect(review).toMatchObject({ waitingMinutes: 30, slaMinutes: 24 * 60, overSla: false });
+  });
+
+  it("a record with no submission time says the wait cannot be measured", async () => {
+    const { svc } = service([reviewing()]);
+
+    const state = await svc.getAgentState("w1");
+
+    expect(state?.review).toEqual({ slaMinutes: 24 * 60, overSla: false });
+    expect(state?.caveats.join(" ")).toContain("submission time");
+  });
+
+  it("an agent that is not awaiting review has no review block", async () => {
+    const { svc } = service([agent("w1", { status: "working", currentTaskId: "42" })]);
+
+    expect((await svc.getAgentState("w1"))?.review).toBeUndefined();
+  });
+});
+
+describe("AgentQueryService.getAgentStateByName", () => {
+  const owned = (id: string, name: string, runtime: Agent["runtime"], owner?: string) =>
+    agent(id, { name, runtime, ...(owner ? { ownerPrincipal: owner } : {}) });
+
+  it("finds the root agent by normalized name, with or without a runtime", async () => {
+    const { svc } = service([
+      owned("a1", "Coder One", "claude-code"),
+      owned("a2", "Coder One", "codex"),
+    ]);
+
+    expect((await svc.getAgentStateByName("coder-one", "codex"))?.agent.id).toBe("a2");
+    expect((await svc.getAgentStateByName("CODER ONE", "claude-code"))?.agent.id).toBe("a1");
+    expect(await svc.getAgentStateByName("coder-one", "cursor")).toBeUndefined();
+    expect(await svc.getAgentStateByName("nobody")).toBeUndefined();
+  });
+
+  it("does not find subagents by name", async () => {
+    const { svc } = service([
+      owned("boss", "boss", "claude-code"),
+      agent("kid", { name: "helper", parentAgentId: "boss" }),
+    ]);
+
+    expect(await svc.getAgentStateByName("helper")).toBeUndefined();
+  });
+
+  it("with several owners the caller's own record wins, and a caveat says there were several", async () => {
+    const { svc } = service([
+      owned("a1", "worker", "claude-code", "alice"),
+      owned("a2", "worker", "claude-code", "bob"),
+    ]);
+
+    const state = await svc.getAgentStateByName("worker", undefined, { ownerLogin: "bob" });
+
+    expect(state?.agent.id).toBe("a2");
+    expect(state?.caveats.join(" ")).toContain("2 agents are registered");
+  });
+});

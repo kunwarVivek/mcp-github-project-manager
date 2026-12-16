@@ -1,7 +1,32 @@
-import { listPage } from "../journeys/support";
+import { arr, listPage, rec } from "../journeys/support";
+import { type AiMode, aiModeInUse } from "../runtime/ai-mode";
 import { isRecord } from "../runtime/client";
+import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
 import { put } from "../state";
+
+/**
+ * A run that asks for AI must not quietly cover less: the server has to report a
+ * model it can reach (health), and `doctor` (no model call) must have no warning
+ * about the AI setup (a CLI that is missing or logged out, an open breaker).
+ */
+async function verifyAi(ctx: SeedContext, mode: AiMode, available: boolean): Promise<void> {
+  const report = rec((await ctx.client.call("system", { action: "doctor" })).data, "doctor");
+  const problems = arr(report.findings, "doctor.findings")
+    .map((f, i) => rec(f, `doctor.findings[${i}]`))
+    .filter((f) => f.area === "ai" && f.severity !== "info")
+    .map((f) => `${String(f.id)}: ${String(f.message)}`);
+  if (!available) {
+    throw new Error(
+      `SEED_AI=${mode} but system/health_check reports ai.available=false` +
+        `${mode === "fake" ? " (the server must be started with the stub's AI_*_BASE_URL; set SEED_FAKE_LLM_URL for a running server)" : ""}. ` +
+        "Run with SEED_AI=off to skip the AI journeys."
+    );
+  }
+  if (problems.length > 0) {
+    throw new Error(`SEED_AI=${mode} but doctor reports AI problems: ${problems.join(" | ")}`);
+  }
+}
 
 export const domain = defineDomain({
   name: "preflight",
@@ -32,11 +57,22 @@ export const domain = defineDomain({
 
     const reading = await ctx.budget.read();
     const aiAvailable = ai?.available === true;
+    const aiMode = aiModeInUse();
+    if (aiMode === "off") {
+      if (aiAvailable) {
+        ctx.log(
+          "SEED_AI=off, but the server has an AI provider of its own: AI journeys still skip"
+        );
+      }
+    } else {
+      await verifyAi(ctx, aiMode, aiAvailable);
+    }
     put(ctx.shared, "preflight.owner", ctx.owner);
     put(ctx.shared, "preflight.repo", ctx.repo);
     put(ctx.shared, "preflight.aiAvailable", aiAvailable);
+    put(ctx.shared, "preflight.aiMode", aiMode);
     ctx.log(
-      `auth ok; ${ctx.owner}/${ctx.repo} reachable; ${reading.source} remaining ${reading.remaining}/${reading.limit}; ai=${aiAvailable}`
+      `auth ok; ${ctx.owner}/${ctx.repo} reachable; ${reading.source} remaining ${reading.remaining}/${reading.limit}; ai=${aiAvailable} mode=${aiMode}`
     );
   },
 });

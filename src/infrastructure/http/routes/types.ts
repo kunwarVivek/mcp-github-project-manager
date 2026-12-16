@@ -38,6 +38,11 @@ export interface HttpRoute {
   method: HttpMethod | readonly HttpMethod[] | "*";
   path: HttpRoutePath;
   auth: "public" | "inbound";
+  /**
+   * `"ip"` (default): counted by the per-IP rate limiter. `"none"`: exempt, for a route that
+   * authenticates every request itself and must not drop legitimate bursts (a signed webhook).
+   */
+  rateLimit?: "ip" | "none";
   handle(req: http.IncomingMessage, res: http.ServerResponse, ctx: HttpRouteContext): Promise<void>;
   /** Called when the server stops (close streams, timers). */
   onStop?(): void | Promise<void>;
@@ -62,6 +67,8 @@ export interface HttpRouteContext {
   allowedOrigin?: string;
   /** Reads the body as UTF-8 text; rejects with `statusCode: 413` above 1 MB. */
   readBody(): Promise<string>;
+  /** Reads the body as the exact bytes received (signatures are computed over these); 413 above 1 MB. */
+  readRawBody(): Promise<Buffer>;
   /**
    * Call before writing a long-lived (SSE) response: lifts the server-wide socket timeout
    * (`HTTP_TIMEOUT_MS`), which would otherwise destroy a stream that is quiet for longer than it.

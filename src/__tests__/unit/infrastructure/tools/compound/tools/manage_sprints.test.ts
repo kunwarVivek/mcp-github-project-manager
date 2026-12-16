@@ -8,11 +8,13 @@ import { SprintPlanningService } from "../../../../../../services/SprintPlanning
 import { asFactory } from "../../../../../helpers/mockTypes";
 
 const pms = vi.hoisted(() => ({ value: undefined as unknown, scopes: [] as unknown[] }));
+const load = vi.hoisted(() => ({ sprintLoad: undefined as unknown }));
 vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () => ({
   getPMS: (scope?: unknown) => {
     pms.scopes.push(scope);
     return pms.value;
   },
+  getBriefService: () => ({ sprintLoad: load.sprintLoad }),
 }));
 
 const PROJECT = "PVT_1";
@@ -43,11 +45,14 @@ function fakeSprintRepository(sprints = [1, 2, 3, 4, 5].map((n) => sprint(n))) {
     delete: vi.fn(async () => undefined),
     addIssues: vi.fn(),
     removeIssues: vi.fn(),
-    getSprintItems: vi.fn(async () => [
-      { itemId: "PVTI_1", issueId: "I_1", issueNumber: 1, state: "OPEN" },
-      { itemId: "PVTI_2", issueId: "I_2", issueNumber: 2, state: "CLOSED" },
-      { itemId: "PVTI_3", issueId: "I_3", issueNumber: 3, state: "OPEN" },
-    ]),
+    getSprintItems: vi.fn(async () => ({
+      items: [
+        { itemId: "PVTI_1", issueId: "I_1", issueNumber: 1, state: "OPEN" },
+        { itemId: "PVTI_2", issueId: "I_2", issueNumber: 2, state: "CLOSED" },
+        { itemId: "PVTI_3", issueId: "I_3", issueNumber: 3, state: "OPEN" },
+      ],
+      truncated: false,
+    })),
     getIssues: vi.fn(async () => []),
   };
 }
@@ -72,6 +77,13 @@ const fieldValues = { setFieldValue: vi.fn() };
 const templates = { listProjectFields: vi.fn() };
 
 beforeEach(() => {
+  load.sprintLoad = vi.fn(async () => ({
+    unit: "points",
+    capacity: 10,
+    committed: 4,
+    isOvercommitted: false,
+    by: 0,
+  }));
   repo = fakeSprintRepository();
   statusUpdates.length = 0;
   failWrites = false;
@@ -219,6 +231,53 @@ describe("manage_sprints add_issues / remove_issues", () => {
       failures: [{ target: "43", reason: "Issue #43 not found" }],
     });
     expectValidNextActions(outcome);
+  });
+
+  it("still adds into an overcommitted sprint, with a caveat and next actions", async () => {
+    repo.addIssues.mockResolvedValue({ succeeded: ["42", "43"], failed: [] });
+    load.sprintLoad = vi.fn(async () => ({
+      unit: "points",
+      capacity: 10,
+      committed: 14,
+      isOvercommitted: true,
+      by: 4,
+    }));
+
+    const outcome = await executeManageSprints({
+      action: "add_issues",
+      projectId: PROJECT,
+      sprintId: "S_1",
+      issueIds: ["42", "43"],
+    });
+
+    expect(load.sprintLoad).toHaveBeenCalledWith(PROJECT, "S_1", { issueNumbers: [42, 43] });
+    expect(outputOf("add_issues").safeParse(outcome).success).toBe(true);
+    expect(outcome).toMatchObject({
+      ok: true,
+      data: { succeeded: ["42", "43"] },
+      state: { load: { by: 4 } },
+    });
+    const { state, nextActions } = outcome as {
+      state: { caveats: string[] };
+      nextActions: Array<{ args: { action: string } }>;
+    };
+    expect(state.caveats[0]).toContain("overcommitted");
+    expect(nextActions.map((n) => n.args.action)).toEqual(
+      expect.arrayContaining(["get_metrics", "list_items"])
+    );
+    expectValidNextActions(outcome);
+  });
+
+  it("adds without a caveat while the sprint fits its capacity", async () => {
+    repo.addIssues.mockResolvedValue({ succeeded: ["42"], failed: [] });
+    const outcome = await executeManageSprints({
+      action: "add_issues",
+      projectId: PROJECT,
+      sprintId: "S_1",
+      issueIds: ["42"],
+    });
+    expect(outcome).toMatchObject({ ok: true });
+    expect(outcome).not.toHaveProperty("state");
   });
 
   it("is ok:true when every issue was removed", async () => {
@@ -449,7 +508,7 @@ describe("manage_sprints delete", () => {
         sprintId: "nope",
         confirm: true,
       })
-    ).rejects.toThrow(/nope/);
+    ).resolves.toMatchObject({ ok: false, code: "SPRINT_NOT_FOUND" });
     expect(repo.delete).not.toHaveBeenCalled();
   });
 });

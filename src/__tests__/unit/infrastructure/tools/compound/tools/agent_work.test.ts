@@ -2,18 +2,20 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Agent } from "../../../../../../domain/agent-orchestration-types";
 import type { ActionOutcome, NextAction } from "../../../../../../domain/contract";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
-import { agentManageTool } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/schema";
-import { executeAgentWork } from "../../../../../../infrastructure/tools/compound/tools/agent_work/executor";
+import { executeAgentWork as executeAgentWorkRaw } from "../../../../../../infrastructure/tools/compound/tools/agent_work/executor";
 import {
   AGENT_WORK_REFUSAL_CODES,
   nextActionsForState,
   recoveryActions,
 } from "../../../../../../infrastructure/tools/compound/tools/agent_work/next-actions";
 import { agentWorkTool } from "../../../../../../infrastructure/tools/compound/tools/agent_work/schema";
-import { manageIssuesTool } from "../../../../../../infrastructure/tools/compound/tools/manage_issues/schema";
-import { manageProjectTool } from "../../../../../../infrastructure/tools/compound/tools/manage_project/schema";
+import { discoverToolsSchema } from "../../../../../../infrastructure/tools/compound/tools/discover_tools/schema";
+import { insightsTool } from "../../../../../../infrastructure/tools/compound/tools/insights/schema";
 import type { AgentState } from "../../../../../../services/agent/AgentQueryService";
+import { conforming } from "../../../../../helpers/conformingExecutor";
 import { InMemoryAgentStore } from "../../../../../helpers/InMemoryAgentStore";
+
+const executeAgentWork = conforming(agentWorkTool, executeAgentWorkRaw);
 
 const holder = vi.hoisted(() => ({
   store: undefined as unknown,
@@ -32,9 +34,12 @@ vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () =>
   }),
 }));
 
-vi.mock("../../../../../../infrastructure/tools/agent-orchestration-tools", () => ({
-  executeCheckWorkStatus: async () => ({ structuredContent: holder.workStatus }),
-}));
+vi.mock(
+  "../../../../../../infrastructure/tools/compound/tools/agent_work/check-work-status",
+  () => ({
+    executeCheckWorkStatus: async () => ({ structuredContent: holder.workStatus }),
+  })
+);
 
 vi.mock("../../../../../../services/project/default-project", () => ({
   defaultProjectId: () => holder.defaultProject,
@@ -351,7 +356,7 @@ describe("agent_work lifecycle outcomes", () => {
     expect(outcome).toMatchObject({ ok: false, code: "PR_NOT_LINKED" });
     expect(outcome.nextActions).toEqual([
       expect.objectContaining({
-        tool: "agent_manage",
+        tool: "agent_work",
         args: expect.objectContaining({
           action: "submit_work_product",
           agentId: "w1",
@@ -433,8 +438,10 @@ describe("agent_work lifecycle outcomes", () => {
     const outcome = await outcomeOf({ action: "release_task", agentId: "w1", taskId: "42" });
 
     expect(outcome.nextActions).toHaveLength(1);
-    expect(outcome.nextActions[0]).toMatchObject({ tool: "manage_project" });
-    expect(outcome.nextActions[0]?.args).toMatchObject({ action: "list" });
+    expect(outcome.nextActions[0]).toMatchObject({ tool: "discover_tools" });
+    expect(outcome.nextActions[0]?.args).toMatchObject({
+      query: expect.stringContaining("project"),
+    });
   });
 });
 
@@ -458,7 +465,7 @@ describe("agent_work check_work_status without a PR", () => {
 
     expect(outcome.nextActions).toHaveLength(1);
     expect(outcome.nextActions[0]).toMatchObject({
-      tool: "agent_manage",
+      tool: "agent_work",
       args: { action: "submit_work_product", agentId: "w1", taskId: "42" },
     });
     expect(outcome.nextActions[0]?.reason).toMatch(/Closes #42/);
@@ -631,9 +638,8 @@ function outputOf(action: string) {
 function expectSendable(actions: NextAction[]) {
   const schemas: Record<string, { safeParse(v: unknown): { success: boolean } }> = {
     agent_work: agentWorkTool.schema,
-    agent_manage: agentManageTool.schema,
-    manage_issues: manageIssuesTool.schema,
-    manage_project: manageProjectTool.schema,
+    discover_tools: discoverToolsSchema,
+    insights: insightsTool.schema,
   };
   for (const next of actions) {
     const schema = schemas[next.tool];
@@ -720,10 +726,10 @@ describe("agent_work refusals always leave a next step", () => {
     });
   });
 
-  it("an invalid task id explains the format and points at a list call", () => {
+  it("an invalid task id explains the format and points at the agent's state", () => {
     const actions = recoveryActions("INVALID_TASK_ID", "w1");
-    expect(actions.map((a) => a.tool)).toEqual(["agent_work", "manage_issues"]);
-    expect(actions[1]?.reason).toMatch(/digit string/);
+    expect(actions.map((a) => a.args)).toEqual([{ action: "get_my_state", agentId: "w1" }]);
+    expect(actions[0]?.reason).toMatch(/digit string/);
   });
 
   it("NOT_IN_REVIEW points at the task's status and the agent's state", () => {
@@ -829,7 +835,7 @@ describe("agent_work check_work_status once a PR exists", () => {
   it("a closed PR sends the holder to record a new work product", async () => {
     const outcome = await withPr({ prState: "closed" });
     expect(outcome.nextActions[0]).toMatchObject({
-      tool: "agent_manage",
+      tool: "agent_work",
       args: { action: "submit_work_product", agentId: "w1", taskId: "42" },
     });
   });
@@ -838,5 +844,165 @@ describe("agent_work check_work_status once a PR exists", () => {
     holder.store = new InMemoryAgentStore([agent("w1")]);
     const outcome = await withPr({ prState: "merged" });
     expect(outcome.nextActions.length).toBeGreaterThan(0);
+  });
+});
+
+describe("agent_work submit_work_product", () => {
+  it("is refused NOT_TASK_OWNER for an agent that does not hold the task", async () => {
+    holder.store = new InMemoryAgentStore([
+      agent("idler"),
+      agent("w1", { status: "working", currentTaskId: "42" }),
+    ]);
+
+    const outcome = await outcomeOf({
+      action: "submit_work_product",
+      agentId: "idler",
+      taskId: "42",
+      summary: "I did it",
+      commitShas: [],
+      filesChanged: [],
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "NOT_TASK_OWNER" });
+    expect(outcome.nextActions.length).toBeGreaterThan(0);
+  });
+});
+
+describe("agent_work withdraw_submission", () => {
+  let checkout: Checkout;
+
+  beforeEach(() => {
+    checkout = { withdrawSubmission: vi.fn() };
+    holder.checkout = checkout;
+    holder.store = new InMemoryAgentStore();
+    holder.defaultProject = "P1";
+  });
+
+  it("returns the task to its holder with the working calls and drops the stale insights snapshot", async () => {
+    checkout.withdrawSubmission.mockResolvedValue({ success: true, message: "withdrawn" });
+
+    const outcome = await outcomeOf({ action: "withdraw_submission", taskId: "42", agentId: "w1" });
+
+    expect(checkout.withdrawSubmission).toHaveBeenCalledWith("42", "w1");
+    expect(outcome.ok).toBe(true);
+    expect(outcome.nextActions.map((n) => n.args.action)).toEqual([
+      "get_handoff_context",
+      "heartbeat",
+    ]);
+    expect(holder.invalidations).toHaveLength(1);
+  });
+
+  it.each([
+    "NOT_TASK_OWNER",
+    "NOT_IN_REVIEW",
+    "CLAIM_HELD",
+    "ISSUE_NOT_IN_PROJECT",
+    "PROJECT_FIELDS_MISSING",
+    "AGENT_NOT_FOUND",
+  ])("%s is a typed refusal with a sendable next call", async (code) => {
+    checkout.withdrawSubmission.mockResolvedValue({ success: false, code, message: "no" });
+
+    const outcome = await outcomeOf({ action: "withdraw_submission", taskId: "42", agentId: "w1" });
+
+    expect(outcome).toMatchObject({ ok: false, code });
+    expect(outcome.nextActions.length).toBeGreaterThan(0);
+    expectSendable(outcome.nextActions);
+  });
+});
+
+describe("agent_work get_my_state by name", () => {
+  beforeEach(() => {
+    holder.checkout = {};
+    holder.store = new InMemoryAgentStore([agent("worker-a", { name: "Worker A" })]);
+  });
+
+  it("finds an agent by its registered name when the id was lost", async () => {
+    const outcome = await outcomeOf({
+      action: "get_my_state",
+      name: "worker-a",
+      staleAfterMinutes: 30,
+    });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.data).toMatchObject({ agent: { id: "worker-a" } });
+  });
+
+  it("is refused AGENT_NOT_FOUND for an unknown name", async () => {
+    const outcome = await outcomeOf({
+      action: "get_my_state",
+      name: "ghost",
+      staleAfterMinutes: 30,
+    });
+    expect(outcome).toMatchObject({ ok: false, code: "AGENT_NOT_FOUND" });
+  });
+
+  it.each([
+    ["neither", {}],
+    ["both", { agentId: "worker-a", name: "worker-a" }],
+  ])("is refused AGENT_REF_INVALID with %s of agentId and name", async (_label, ref) => {
+    const outcome = await outcomeOf({
+      action: "get_my_state",
+      staleAfterMinutes: 30,
+      ...ref,
+    } as never);
+    expect(outcome).toMatchObject({ ok: false, code: "AGENT_REF_INVALID" });
+    expect(outcome.nextActions[0]).toMatchObject({ tool: "agent_work" });
+  });
+
+  it("AGENT_KEY_IN_USE recovery reads the state by name", () => {
+    const [next] = recoveryActions("AGENT_KEY_IN_USE", "worker-a");
+    expect(next.args).toEqual({ action: "get_my_state", name: "worker-a" });
+    expect(agentWorkTool.schema.safeParse(next.args).success).toBe(true);
+  });
+});
+
+describe("agent_work register of an existing identity", () => {
+  it("resumes the record and points at its state instead of a fresh checkout", async () => {
+    holder.checkout = {};
+    holder.store = new InMemoryAgentStore();
+    const input = {
+      action: "register",
+      name: "resumer",
+      role: "engineer",
+      runtime: "claude-code",
+      capabilities: [] as string[],
+    } as const;
+    const first = await outcomeOf(input);
+    const again = await outcomeOf(input);
+
+    expect(again.ok).toBe(true);
+    expect((again.data as { id: string }).id).toBe((first.data as { id: string }).id);
+    expect(again.state).toMatchObject({ resumed: true });
+    expect(again.nextActions.map((n) => n.args.action)).toEqual(["get_my_state"]);
+    expect((holder.store as InMemoryAgentStore).agents.size).toBe(1);
+  });
+});
+
+describe("agent_work needs_review recommendations", () => {
+  const waiting = (overSla: boolean): AgentState => ({
+    agent: {
+      id: "w1",
+      name: "w1",
+      role: "engineer",
+      runtime: "claude-code",
+      status: "needs_review",
+      capabilities: [],
+    },
+    task: { taskId: "42", issueNumber: 42, title: "Add login", url: "https://x/42" },
+    budget: null,
+    heartbeat: { staleAfterMinutes: 30, isStale: false, ageMinutes: 2 },
+    review: { submittedAt: "2026-12-07T00:00:00Z", waitingMinutes: 500, slaMinutes: 240, overSla },
+    caveats: [],
+  });
+
+  it("within the SLA only waits", () => {
+    expect(nextActionsForState(waiting(false)).map((n) => n.args.action)).toEqual([
+      "check_work_status",
+    ]);
+  });
+
+  it("past the SLA also offers to withdraw the submission", () => {
+    const next = nextActionsForState(waiting(true));
+    expect(next.map((n) => n.args.action)).toEqual(["check_work_status", "withdraw_submission"]);
+    expect(next[1].args).toEqual({ action: "withdraw_submission", agentId: "w1", taskId: "42" });
   });
 });

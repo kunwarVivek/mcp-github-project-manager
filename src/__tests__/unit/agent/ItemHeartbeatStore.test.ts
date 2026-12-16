@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Agent } from "../../../domain/agent-orchestration-types";
+import { MissingAgentFieldError } from "../../../infrastructure/agent/BoardGateway";
 import {
   ClaimNotHeldError,
   clearItemHeartbeatTargets,
   ItemHeartbeatStore,
-  MissingAgentFieldError,
 } from "../../../infrastructure/agent/ItemHeartbeatStore";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import {

@@ -1,10 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { IssueCreatedEvent } from "../../../../domain/events/DomainEvent";
 import { DomainEventBus } from "../../../../domain/events/DomainEventBus";
-import { CachePersistence } from "../../../../infrastructure/cache/CachePersistence";
+import { PoolWebhookSignalEvent } from "../../../../domain/events/PoolEvents";
 import { GracefulShutdown } from "../../../../infrastructure/lifecycle/GracefulShutdown";
 import { startTrace } from "../../../../infrastructure/observability/CorrelationContext";
 import { createMutationAuditLog } from "../../../../infrastructure/observability/MutationAuditLog";
@@ -24,6 +23,14 @@ vi.mock("ai", async (importOriginal) => ({
     array: ({ element }: { element: unknown }) => ({ element }),
   },
 }));
+
+const POOL_SIGNAL = () =>
+  PoolWebhookSignalEvent.create({
+    signal: "pr_merged",
+    repository: "o/r",
+    prNumbers: [1],
+    issueNumbers: [],
+  });
 
 function stderrText(spy: MockInstance<typeof process.stderr.write>): string {
   return spy.mock.calls.map((call) => String(call[0])).join("");
@@ -72,17 +79,15 @@ describe("direct stderr sinks redact credential-shaped values", () => {
 
   it("domain event bus default reporter prints the error name but never its message", () => {
     const bus = DomainEventBus.getInstance();
-    bus.subscribeByName("IssueCreated", () => {
+    bus.subscribeToAll(() => {
       throw new TypeError(`webhook delivery failed with ${GITHUB_TOKEN}`);
     });
 
-    bus.publish(
-      IssueCreatedEvent.create({ issueId: "1", title: "t", description: "d", causedBy: "test" })
-    );
+    bus.publish(POOL_SIGNAL());
     DomainEventBus.resetInstance();
 
     const text = stderrText(stderrSpy);
-    expect(text).toContain("Error in event handler for IssueCreated: (TypeError)");
+    expect(text).toContain("Error in event handler for PoolWebhookSignal: (TypeError)");
     expect(text).not.toContain(GITHUB_TOKEN);
     expect(text).not.toContain("webhook delivery failed");
   });
@@ -92,18 +97,14 @@ describe("direct stderr sinks redact credential-shaped values", () => {
     const received: Array<[string, unknown]> = [];
     bus.setErrorReporter((message, error) => received.push([message, error]));
     const failure = new Error("handler broke");
-    bus.subscribeByNameAsync("IssueCreated", async () => {
+    bus.subscribeByNameAsync("PoolWebhookSignal", async () => {
       throw failure;
     });
 
-    await expect(
-      bus.publishAsync(
-        IssueCreatedEvent.create({ issueId: "1", title: "t", description: "d", causedBy: "test" })
-      )
-    ).rejects.toBe(failure);
+    await expect(bus.publishAsync(POOL_SIGNAL())).rejects.toBe(failure);
     DomainEventBus.resetInstance();
 
-    expect(received).toEqual([["Error in event handler for IssueCreated:", failure]]);
+    expect(received).toEqual([["Error in event handler for PoolWebhookSignal:", failure]]);
     expect(stderrText(stderrSpy)).not.toContain("Error in event handler");
   });
 
@@ -136,25 +137,6 @@ describe("direct stderr sinks redact credential-shaped values", () => {
     expect(text).toContain("[Shutdown] Cleanup error: cleanup could not revoke");
     expect(text).not.toContain(GITHUB_TOKEN);
     expect(exitSpy).toHaveBeenCalledWith(0);
-  });
-
-  it("cache persistence failures scrub a token embedded in the failing path", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "sink-"));
-    try {
-      // A regular file used as the cache directory makes mkdir fail with ENOTDIR,
-      // and the OS error text includes the path (which carries the token here).
-      const blocker = join(dir, GITHUB_TOKEN);
-      await writeFile(blocker, "x");
-      const persistence = new CachePersistence(join(blocker, "cache"));
-
-      await expect(persistence.save(new Map())).rejects.toThrow();
-
-      const text = stderrText(stderrSpy);
-      expect(text).toContain("[CachePersistence] Failed to save cache:");
-      expect(text).not.toContain(GITHUB_TOKEN);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
   });
 });
 

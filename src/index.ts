@@ -8,7 +8,8 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { DependencyContainer } from "tsyringe";
 import { configureContainer } from "./container";
-import { InsightRoleSchema } from "./domain/insights/types";
+import { domainEventBus } from "./domain/events/DomainEventBus";
+import { InsightRoleSchema, InsightSeveritySchema } from "./domain/insights/types";
 import { countOf } from "./domain/text";
 import {
   A2A_ENABLED,
@@ -31,9 +32,11 @@ import {
   GITHUB_REPO,
   getGhCliTokenSource,
   getSecret,
+  HISTORY_DIGEST_INTERVAL_MS,
   HTTP_HOST,
   HTTP_PORT,
   INSIGHT_PUSH_INTERVAL_MS,
+  INSIGHT_PUSH_MIN_SEVERITY,
   MCP_HTTP_ENABLED,
   OAUTH_AUDIENCE,
   OAUTH_ISSUER,
@@ -42,26 +45,22 @@ import {
   OAUTH_RESOURCE_URL,
   PROJECT_ID,
   SSE_ENABLED,
-  SYNC_ENABLED,
-  SYNC_TIMEOUT_MS,
   WEBHOOK_SECRET,
 } from "./env";
 import { createA2aConfig } from "./infrastructure/a2a/create-a2a-config";
 import { registerCopilotWebhookSync } from "./infrastructure/agent/CopilotWebhookSync";
-import type { ResourceCache } from "./infrastructure/cache/ResourceCache";
 import { createDashboardApi } from "./infrastructure/dashboard/createDashboardApi";
+import { bridgeAgentBusToEventStream } from "./infrastructure/events/AgentBusBridge";
 import { createContentRefResolver } from "./infrastructure/events/ContentRefResolver";
 import {
   DomainEventPublisher,
   insightPushToDomainEvent,
+  publishDomainEvent,
   setDomainEventPublisher,
 } from "./infrastructure/events/DomainEventPublisher";
 import type { EventStore } from "./infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "./infrastructure/events/EventSubscriptionManager";
-import type {
-  GitHubWebhookHandler,
-  ResourceEvent,
-} from "./infrastructure/events/GitHubWebhookHandler";
+import type { GitHubWebhookHandler } from "./infrastructure/events/GitHubWebhookHandler";
 import { registerPoolWebhookSync } from "./infrastructure/events/PoolWebhookSync";
 import { GitHubAuthUnavailableError } from "./infrastructure/github/auth/GitHubAuth";
 import { warnOnMissingGhScopes } from "./infrastructure/github/auth/gh/ghScopeWarning";
@@ -89,7 +88,6 @@ import {
   shutdownTelemetry,
   type TelemetryConfig,
 } from "./infrastructure/observability/otel";
-import type { FilePersistenceAdapter } from "./infrastructure/persistence/FilePersistenceAdapter";
 import { registerCompoundExecutors } from "./infrastructure/tools/compound/register-executors";
 import { setTokenIdentity } from "./infrastructure/tools/compound/shared/runtime";
 import type { ToolPreset } from "./infrastructure/tools/compound/tool-presets";
@@ -105,7 +103,8 @@ import {
 } from "./services/ai/SamplingLanguageModel";
 import type { BriefService } from "./services/briefs/BriefService";
 import { DashboardStateService } from "./services/dashboard/DashboardStateService";
-import { GitHubStateSyncService } from "./services/GitHubStateSyncService";
+import { HistoryScheduler } from "./services/history/HistoryScheduler";
+import type { HistoryService } from "./services/history/HistoryService";
 import { InsightScheduler } from "./services/insights/InsightScheduler";
 import type { InsightService } from "./services/insights/InsightService";
 import type { ProjectSnapshotService } from "./services/insights/ProjectSnapshotService";
@@ -131,9 +130,6 @@ class GitHubProjectManagerServer {
   private aiFactory: AIServiceFactory;
 
   // Persistence and sync components
-  private cache: ResourceCache;
-  private persistence: FilePersistenceAdapter;
-  private syncService?: GitHubStateSyncService;
 
   // Event system components
   private webhookHandler: GitHubWebhookHandler;
@@ -142,6 +138,7 @@ class GitHubProjectManagerServer {
   private httpServer?: HttpServer;
   private unsubscribeCopilotSync?: () => void;
   private unsubscribePoolSync?: () => void;
+  private unsubscribeAgentBridge?: () => void;
   private gracefulShutdown: GracefulShutdown;
 
   // Observability
@@ -153,6 +150,7 @@ class GitHubProjectManagerServer {
 
   // Preventive push of insights onto the event stream (off unless configured)
   private insightScheduler?: InsightScheduler;
+  private historyScheduler?: HistoryScheduler;
   /** Login of the token, resolved once in the background; audit actor when no agent id is given. */
   private tokenLogin?: string;
 
@@ -174,8 +172,6 @@ class GitHubProjectManagerServer {
     this.di = configureContainer(auth, GITHUB_OWNER, GITHUB_REPO);
     this.service = this.di.resolve("ProjectManagementService");
     this.aiFactory = this.di.resolve("AIServiceFactory");
-    this.cache = this.di.resolve("ResourceCache");
-    this.persistence = this.di.resolve("FilePersistenceAdapter");
     this.webhookHandler = this.di.resolve("GitHubWebhookHandler");
     this.subscriptionManager = this.di.resolve("EventSubscriptionManager");
     this.eventStore = this.di.resolve("EventStore");
@@ -394,21 +390,21 @@ class GitHubProjectManagerServer {
    * Setup event handlers for the event system
    */
   private setupEventHandlers(): void {
-    // Handle events from subscription manager
-    this.subscriptionManager.on("internalEvent", ({ event }) => {
-      this.logger.debug(
-        `Internal event notification: ${event.type} ${event.resourceType} ${event.resourceId}`
-      );
-      // Handle internal events (e.g., cache invalidation)
-      this.handleInternalEvent(event);
-    });
-
     // Server-originated events (tool mutations, pushed insights) join the same
     // stored, subscribable stream as webhook events. The publisher and the
     // webhook path both persist before notifying, so nothing re-stores here.
     const publisher = new DomainEventPublisher(this.eventStore, this.subscriptionManager);
     setDomainEventPublisher(publisher);
+    // Fleet liveness that no tool call announced (A2A pool beats, ...) joins the stream too.
+    this.unsubscribeAgentBridge = bridgeAgentBusToEventStream({
+      bus: domainEventBus,
+      publish: publishDomainEvent,
+    });
+    // Housekeeping while serving: event retention and subscription expiry.
+    this.eventStore.startRetention();
+    this.subscriptionManager.startExpirySweep();
     this.startInsightScheduler(publisher);
+    this.startHistoryScheduler();
   }
 
   /**
@@ -428,6 +424,7 @@ class GitHubProjectManagerServer {
     const insights = this.di.resolve<InsightService>("InsightService");
     this.insightScheduler = new InsightScheduler({
       intervalMs: INSIGHT_PUSH_INTERVAL_MS,
+      minSeverity: InsightSeveritySchema.catch("high").parse(INSIGHT_PUSH_MIN_SEVERITY),
       run: () => insights.listAll(PROJECT_ID),
       baseline: this.di.resolve<InsightPushBaselineStore>("InsightPushBaselineStore"),
       publish: async (push) => {
@@ -441,6 +438,21 @@ class GitHubProjectManagerServer {
       logger: this.logger,
     });
     this.insightScheduler.start();
+  }
+
+  /** Record the daily project digest for the default PROJECT_ID; off at interval 0 or without one. */
+  private startHistoryScheduler(): void {
+    if (HISTORY_DIGEST_INTERVAL_MS <= 0 || !PROJECT_ID) {
+      return;
+    }
+    const history = this.di.resolve<HistoryService>("HistoryService");
+    this.historyScheduler = new HistoryScheduler({
+      intervalMs: HISTORY_DIGEST_INTERVAL_MS,
+      projectId: PROJECT_ID,
+      record: (projectId) => history.recordToday(projectId),
+      logger: this.logger,
+    });
+    this.historyScheduler.start();
   }
 
   /**
@@ -461,17 +473,6 @@ class GitHubProjectManagerServer {
   }
 
   /**
-   * Handle internal events (e.g., cache invalidation)
-   */
-  private handleInternalEvent(event: ResourceEvent): void {
-    // Invalidate cache for the affected resource
-    if (event.resourceType && event.resourceId) {
-      this.cache.invalidate(event.resourceType, event.resourceId);
-      this.logger.debug(`Invalidated cache for ${event.resourceType}:${event.resourceId}`);
-    }
-  }
-
-  /**
    * Rebuild the create-idempotency store from the audit log so duplicate
    * creates are still refused after a restart. Never fails startup.
    */
@@ -485,37 +486,6 @@ class GitHubProjectManagerServer {
       this.logger.info(`Restored ${countOf(restored, "idempotency key")} from the audit log`);
     } catch (error) {
       this.logger.warn("Could not hydrate idempotency keys from the audit log:", error);
-    }
-  }
-
-  /**
-   * Initialize sync service and perform initial sync
-   */
-  private async initializeSync(): Promise<void> {
-    if (!SYNC_ENABLED) {
-      this.logger.info("Sync is disabled, skipping initialization");
-      return;
-    }
-
-    try {
-      // Initialize sync service
-      const factory = this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
-      this.syncService = new GitHubStateSyncService(factory, this.cache, this.persistence);
-
-      // Perform initial sync with timeout
-      this.logger.info("Starting initial GitHub state sync...");
-      const syncResult = await this.syncService.performInitialSync(SYNC_TIMEOUT_MS);
-
-      if (syncResult.success) {
-        this.logger.info(
-          `Initial sync completed successfully: ${syncResult.syncedResources} resources synced, ${syncResult.skippedResources} skipped in ${syncResult.duration}ms`
-        );
-      } else {
-        this.logger.warn(`Initial sync completed with errors: ${syncResult.errors.join(", ")}`);
-      }
-    } catch (error) {
-      this.logger.error("Failed to initialize sync service:", error);
-      this.logger.warn("Continuing without sync - cache will be populated on demand");
     }
   }
 
@@ -643,8 +613,12 @@ class GitHubProjectManagerServer {
       // Stop the agent auto-reclaim scheduler
       this.reclaimScheduler.stop();
       this.insightScheduler?.stop();
+      this.historyScheduler?.stop();
       this.unsubscribeCopilotSync?.();
       this.unsubscribePoolSync?.();
+      this.unsubscribeAgentBridge?.();
+      this.eventStore.stopRetention();
+      this.subscriptionManager.stopExpirySweep();
       setDomainEventPublisher(undefined);
 
       // Stop HTTP server
@@ -658,14 +632,6 @@ class GitHubProjectManagerServer {
         await this.stdioHandle.close();
         this.logger.info("Stdio transport closed");
       }
-
-      // Cleanup event store
-      await this.eventStore.cleanup();
-      this.logger.info("Event store cleaned up");
-
-      // Cleanup persistence
-      await this.persistence.cleanup();
-      this.logger.info("Persistence cleaned up");
 
       // Close MCP server
       await this.server?.close();
@@ -685,9 +651,6 @@ class GitHubProjectManagerServer {
       await initTelemetry(this.telemetryConfig);
       await this.hydrateIdempotency();
       void this.resolveTokenLogin();
-
-      // Initialize sync service first
-      await this.initializeSync();
 
       // Initialize HTTP server
       await this.initializeHttpServer();
@@ -720,8 +683,7 @@ class GitHubProjectManagerServer {
         process.stderr.write(`- Repository: ${GITHUB_REPO}\n`);
         process.stderr.write(`- auth: ${this.authDescription}\n`);
         process.stderr.write(`- Environment file: ${CLI_OPTIONS.envFile || ".env (default)"}\n`);
-        process.stderr.write(`- Sync enabled: ${SYNC_ENABLED}\n`);
-        process.stderr.write(`- Cache directory: ${CACHE_DIRECTORY}\n`);
+        process.stderr.write(`- Event store directory: ${CACHE_DIRECTORY}\n`);
         process.stderr.write(`- HTTP port: ${HTTP_PORT}\n`);
         process.stderr.write(`- SSE enabled: ${SSE_ENABLED}\n`);
         process.stderr.write(

@@ -1,26 +1,12 @@
-/**
- * Health check MCP tool for system monitoring.
- *
- * Provides the health_check tool which returns comprehensive
- * system health status including GitHub, AI, and cache services.
- */
+/** Executor behind `system.health_check`: GitHub and AI service health plus tool telemetry. */
 
 import { z } from "zod";
 import { AIServiceFactory } from "../../services/ai/AIServiceFactory.js";
-import { ResourceCache } from "../cache/ResourceCache.js";
 import { GitHubAuthUnavailableError } from "../github/auth/GitHubAuth.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import { HealthService } from "../health/index.js";
 import { ToolTelemetry } from "./ToolTelemetry.js";
-import type { ToolDefinition, ToolSchema } from "./ToolValidator.js";
 import { createGitHubFactory } from "./tool-factory.js";
-
-/**
- * Schema for health_check tool input (no parameters required)
- */
-export const healthCheckSchema = z.object({});
-
-export type HealthCheckArgs = z.infer<typeof healthCheckSchema>;
 
 /**
  * Zod schema for health status output - matches HealthStatus interface
@@ -86,46 +72,11 @@ export const HealthStatusOutputSchema = z.object({
         unavailable: z.array(z.string()),
       }),
     }),
-    cache: z.object({
-      entries: z.number(),
-      persistenceEnabled: z.boolean(),
-      lastPersist: z.string().optional(),
-    }),
   }),
   toolTelemetry: z.array(ToolMetricsSchema).optional(),
 });
 
 export type HealthStatusOutput = z.infer<typeof HealthStatusOutputSchema>;
-
-/**
- * health_check MCP tool definition.
- *
- * Returns comprehensive system health status including:
- * - GitHub connection status
- * - AI service availability and circuit breaker state
- * - Cache status and persistence info
- */
-export const healthCheckTool: ToolDefinition<HealthCheckArgs, HealthStatusOutput> = {
-  name: "health_check",
-  title: "Health Check",
-  description:
-    "Check system health and service availability. Returns status of GitHub connection, AI services, and cache.",
-  schema: healthCheckSchema as unknown as ToolSchema<HealthCheckArgs>,
-  outputSchema: HealthStatusOutputSchema,
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: true, // Makes an external call: GitHub REST rate-limit probe
-  },
-  examples: [
-    {
-      name: "Check system health",
-      description: "Get the current health status of all system services",
-      args: {},
-    },
-  ],
-};
 
 /**
  * The GitHub factory used to probe connectivity, or undefined when no
@@ -152,7 +103,6 @@ function createHealthGitHubFactory(): GitHubRepositoryFactory | undefined {
 export async function executeHealthCheck(): Promise<HealthStatusOutput> {
   const healthService = new HealthService({
     aiFactory: AIServiceFactory.getInstance(),
-    cache: ResourceCache.getInstance(),
     githubFactory: createHealthGitHubFactory(),
   });
 

@@ -73,9 +73,11 @@ export class GitHubPullRequestRepository extends BaseGitHubRepository {
   }
 
   async get(pullNumber: number): Promise<PullRequestDetails> {
-    const pr = await this.rest((params: GetParams) => this.octokit.rest.pulls.get(params), {
-      pull_number: pullNumber,
-    });
+    const pr = await this.rest(
+      (params: GetParams) => this.octokit.rest.pulls.get(params),
+      { pull_number: pullNumber },
+      { idempotent: true }
+    );
 
     return {
       number: pr.number,
@@ -93,9 +95,11 @@ export class GitHubPullRequestRepository extends BaseGitHubRepository {
   }
 
   async getMergeability(pullNumber: number): Promise<PullRequestMergeability> {
-    const pr = await this.rest((params: GetParams) => this.octokit.rest.pulls.get(params), {
-      pull_number: pullNumber,
-    });
+    const pr = await this.rest(
+      (params: GetParams) => this.octokit.rest.pulls.get(params),
+      { pull_number: pullNumber },
+      { idempotent: true }
+    );
     return {
       number: pr.number,
       state: pr.state,
@@ -126,7 +130,8 @@ export class GitHubPullRequestRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      "listing pull requests"
+      "listing pull requests",
+      { idempotent: true }
     );
     return {
       items: response.data.map((pr) => ({
@@ -195,7 +200,8 @@ export class GitHubPullRequestRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      "listing pull request reviews"
+      "listing pull request reviews",
+      { idempotent: true }
     );
     return {
       items: response.data.map((review) => ({

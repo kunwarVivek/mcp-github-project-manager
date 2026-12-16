@@ -7,14 +7,15 @@
  * Implements requirement AI-09: Sprint capacity planning with velocity.
  */
 
-import type { EstimationCalibrator } from "../../analysis/EstimationCalibrator";
 import type { ConfidenceFactors, SectionConfidence } from "../../domain/ai-types";
 import type {
+  CalibrationReport,
   SprintCapacity,
   SprintMetrics,
   TeamAvailability,
   TeamMember,
 } from "../../domain/sprint-planning-types";
+import type { CalibrationSource } from "./CalibrationLedger";
 import { calculateWeightedScore, getConfidenceTier } from "./ConfidenceScorer";
 
 /**
@@ -48,12 +49,13 @@ export interface CapacityParams {
  * Sprint capacity analyzer with velocity calibration and confidence scoring.
  */
 export class SprintCapacityAnalyzer {
-  private estimationCalibrator?: EstimationCalibrator;
+  private calibration?: CalibrationSource;
   private defaultVelocity = 20;
   private defaultBuffer = 0.2; // 20%
 
-  constructor(estimationCalibrator?: EstimationCalibrator) {
-    this.estimationCalibrator = estimationCalibrator;
+  /** @param calibration - Where the estimate-vs-actual factor comes from; none means uncalibrated. */
+  constructor(calibration?: CalibrationSource) {
+    this.calibration = calibration;
   }
 
   /**
@@ -72,9 +74,12 @@ export class SprintCapacityAnalyzer {
     // 2. Calculate team availability factor
     const availabilityResult = this.calculateTeamAvailability(params.teamMembers);
 
-    // 3. Apply calibration from EstimationCalibrator if available
-    const calibrationFactor = this.getCalibrationFactor();
-    const calibratedVelocity = Math.floor(velocity * availabilityResult.factor * calibrationFactor);
+    // 3. Apply the estimate calibration: tasks that took `factor` times their estimate leave
+    // 1/factor of the nominal velocity in estimated points
+    const calibration = await this.getCalibration();
+    const calibratedVelocity = Math.floor(
+      (velocity * availabilityResult.factor) / calibration.factor
+    );
 
     // 4. Apply buffer for sustainability
     const bufferPercentage = params.bufferPercentage ?? this.defaultBuffer;
@@ -100,6 +105,7 @@ export class SprintCapacityAnalyzer {
         reasoning: this.getBufferReasoning(bufferPercentage, hasHistoricalData),
       },
       confidence,
+      calibration,
     };
   }
 
@@ -205,17 +211,17 @@ export class SprintCapacityAnalyzer {
     return { factor, adjustments };
   }
 
-  /**
-   * Get calibration factor from EstimationCalibrator.
-   */
-  private getCalibrationFactor(): number {
-    if (!this.estimationCalibrator) {
-      return 1.0;
+  /** The calibration to apply and report; uncalibrated (factor 1, with a caveat) without a source. */
+  private async getCalibration(): Promise<CalibrationReport> {
+    if (!this.calibration) {
+      return {
+        calibrated: false,
+        factor: 1,
+        samples: 0,
+        caveat: "Uncalibrated: no estimate-vs-actual history is connected to this calculation.",
+      };
     }
-
-    // Use medium complexity band as representative
-    const calibrationFactor = this.estimationCalibrator.getCalibrationFactor("medium");
-    return calibrationFactor ?? 1.0;
+    return this.calibration.report();
   }
 
   /**

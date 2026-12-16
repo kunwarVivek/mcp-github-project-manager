@@ -30,13 +30,25 @@ interface GitHubMilestone {
   createdAt: string;
   updatedAt: string;
   closedAt?: string | null;
-  progress?: {
-    enabled: boolean;
-    openIssues: number;
-    closedIssues: number;
-    completionPercentage: number;
-  };
+  progressPercentage: number;
+  open: { totalCount: number };
+  closed: { totalCount: number };
 }
+
+/** The milestone selection every GraphQL read shares, progress counts included. */
+const MILESTONE_FIELDS = `
+  id
+  number
+  title
+  description
+  dueOn
+  state
+  createdAt
+  updatedAt
+  progressPercentage
+  open: issues(states: OPEN) { totalCount }
+  closed: issues(states: CLOSED) { totalCount }
+`;
 
 interface GetMilestoneResponse {
   repository: {
@@ -85,11 +97,9 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       dueDate: githubMilestone.dueOn || undefined,
       status: parseResourceStatus(githubMilestone.state, "githubMilestone"),
       progress: {
-        percent: githubMilestone.progress?.completionPercentage || 0,
-        complete: githubMilestone.progress?.closedIssues || 0,
-        total:
-          (githubMilestone.progress?.openIssues || 0) +
-          (githubMilestone.progress?.closedIssues || 0),
+        percent: githubMilestone.progressPercentage,
+        complete: githubMilestone.closed.totalCount,
+        total: githubMilestone.open.totalCount + githubMilestone.closed.totalCount,
       },
       createdAt: githubMilestone.createdAt,
       updatedAt: githubMilestone.updatedAt,
@@ -98,6 +108,8 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
   }
 
   private mapRestMilestoneToMilestone(restMilestone: RestMilestonePayload): Milestone {
+    const closed = restMilestone.closed_issues || 0;
+    const total = closed + (restMilestone.open_issues || 0);
     return {
       id: restMilestone.node_id,
       number: restMilestone.number,
@@ -106,9 +118,9 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       dueDate: restMilestone.due_on || undefined,
       status: parseResourceStatus(restMilestone.state, "githubMilestone"),
       progress: {
-        percent: 0, // REST API doesn't provide progress info
-        complete: restMilestone.closed_issues || 0,
-        total: (restMilestone.open_issues || 0) + (restMilestone.closed_issues || 0),
+        percent: total === 0 ? 0 : (closed / total) * 100,
+        complete: closed,
+        total,
       },
       createdAt: restMilestone.created_at,
       updatedAt: restMilestone.updated_at,
@@ -166,7 +178,8 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
   private async resolveNumber(id: MilestoneId): Promise<number> {
     const parsed = parseInt(id, 10);
     if (!Number.isNaN(parsed) && String(parsed) === id) return parsed;
-    // Node ID — look up the milestone to get its number
+    // Node ID — the number only means something in this repository, so the node must live here
+    await this.assertNodesInAllowedRepos([id]);
     const milestone = await this.findByNodeId(id);
     if (!milestone) throw new Error(`Milestone not found: ${id}`);
     return milestone.number;
@@ -188,14 +201,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       query($owner: String!, $repo: String!, $number: Int!) {
         repository(owner: $owner, name: $repo) {
           milestone(number: $number) {
-            id
-            number
-            title
-            description
-            dueOn
-            state
-            createdAt
-            updatedAt
+            ${MILESTONE_FIELDS}
           }
         }
       }
@@ -218,14 +224,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       query($id: ID!) {
         node(id: $id) {
           ... on Milestone {
-            id
-            number
-            title
-            description
-            dueOn
-            state
-            createdAt
-            updatedAt
+            ${MILESTONE_FIELDS}
           }
         }
       }
@@ -248,14 +247,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
               endCursor
             }
             nodes {
-              id
-              number
-              title
-              description
-              dueOn
-              state
-              createdAt
-              updatedAt
+              ${MILESTONE_FIELDS}
             }
           }
         }
@@ -304,14 +296,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
               endCursor
             }
             nodes {
-              id
-              number
-              title
-              description
-              dueOn
-              state
-              createdAt
-              updatedAt
+              ${MILESTONE_FIELDS}
             }
           }
         }
@@ -367,7 +352,8 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
     for (let page = 1; page <= MAX_CONNECTION_PAGES; page++) {
       const milestones = await this.rest(
         (params: ListMilestonesParams) => this.octokit.rest.issues.listMilestones(params),
-        { state, sort: "due_on", direction: "asc", per_page: perPage, page }
+        { state, sort: "due_on", direction: "asc", per_page: perPage, page },
+        { idempotent: true }
       );
 
       for (const milestone of milestones) {

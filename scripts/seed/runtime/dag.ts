@@ -21,6 +21,9 @@ export interface DomainResult {
   wave: number;
   /** GraphQL points consumed; approximate when domains overlap in a wave. */
   points?: number;
+  /** The estimate the budget guard held the domain to, and whether it spent more (a stale estimate; flagged, not a failure). */
+  estimate?: number;
+  overEstimate?: boolean;
   error?: string;
   /** Why a domain was skipped. */
   reason?: string;
@@ -107,8 +110,20 @@ async function runOne(ctx: SeedContext, domain: SeedDomain, wave: number): Promi
     await domain.run(scoped);
     const after = await ctx.budget.remaining();
     const points = ctx.budget.record(domain.name, before, after).used;
-    scoped.log(`passed (${points} points)`);
-    return { name: domain.name, status: "passed", ms: Date.now() - started, wave, points };
+    const estimate = domain.estimatePoints[ctx.tier];
+    const overEstimate = points > estimate;
+    scoped.log(
+      `passed (${points} points${overEstimate ? `, above its estimate of ${estimate}` : ""})`
+    );
+    return {
+      name: domain.name,
+      status: "passed",
+      ms: Date.now() - started,
+      wave,
+      points,
+      estimate,
+      ...(overEstimate ? { overEstimate: true } : {}),
+    };
   } catch (error) {
     scoped.log(`FAILED: ${message(error)}`);
     return {

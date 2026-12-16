@@ -17,6 +17,9 @@ export interface ApiClientOptions {
 
 export interface ApiClient {
   get<T>(path: string, signal?: AbortSignal): Promise<T>;
+  /** JSON body. */
+  post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T>;
+  delete<T>(path: string, signal?: AbortSignal): Promise<T>;
 }
 
 async function errorMessage(response: Response): Promise<string> {
@@ -35,28 +38,40 @@ async function errorMessage(response: Response): Promise<string> {
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const base = options.baseUrl ?? "";
+  async function send<T>(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    body: unknown,
+    signal?: AbortSignal
+  ): Promise<T> {
+    const token = options.getToken();
+    let response: Response;
+    try {
+      response = await doFetch(`${base}${path}`, {
+        method,
+        signal,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        headers: {
+          Accept: "application/json",
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(token !== undefined ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new ApiError(0, "Cannot reach the server.");
+    }
+    if (response.status === 401) {
+      options.onUnauthorized();
+      throw new ApiError(401, await errorMessage(response));
+    }
+    if (!response.ok) throw new ApiError(response.status, await errorMessage(response));
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  }
   return {
-    async get<T>(path: string, signal?: AbortSignal): Promise<T> {
-      const token = options.getToken();
-      let response: Response;
-      try {
-        response = await doFetch(`${base}${path}`, {
-          signal,
-          headers: {
-            Accept: "application/json",
-            ...(token !== undefined ? { Authorization: `Bearer ${token}` } : {}),
-          },
-        });
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        throw new ApiError(0, "Cannot reach the server.");
-      }
-      if (response.status === 401) {
-        options.onUnauthorized();
-        throw new ApiError(401, await errorMessage(response));
-      }
-      if (!response.ok) throw new ApiError(response.status, await errorMessage(response));
-      return (await response.json()) as T;
-    },
+    get: (path, signal) => send("GET", path, undefined, signal),
+    post: (path, body, signal) => send("POST", path, body ?? {}, signal),
+    delete: (path, signal) => send("DELETE", path, undefined, signal),
   };
 }

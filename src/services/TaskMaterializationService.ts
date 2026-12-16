@@ -52,8 +52,13 @@ export interface MaterializeResult {
   milestones: Array<{ id: string; number: number; title: string; phase: number }>;
   sprints: Array<{ id: string; title: string; phase: number }>;
   issues: Array<{ id: string; number: number; title: string; phase: number; milestone: string }>;
-  /** Tasks whose issue already existed from an earlier run; nothing was written for them. */
+  /** Tasks whose issue already existed from an earlier run and was complete; nothing was written for them. */
   skipped: Array<{ title: string; issueNumber: number }>;
+  /**
+   * Tasks whose issue existed from an earlier run but was half-created (not a project
+   * item, not linked to its PRD); the missing pieces were written now.
+   */
+  repaired: Array<{ title: string; issueNumber: number; repairs: string[] }>;
   errors?: Array<{ title: string; error: string }>;
   /**
    * Native "blocked by" edges between the materialized issues. Written
@@ -206,11 +211,24 @@ export class TaskMaterializationService {
     // ── 2. Look up what an earlier run already created ───────────
     const existingByKey = new Map<string, { id: string; number: number }>();
     const markerRe = /<!-- materialize-key:([0-9a-f]{16}) -->/;
-    const allIssues = await svc.issues.listIssues({ status: "all", limit: 100000 });
-    for (const issue of allIssues) {
-      const m = markerRe.exec(issue.description ?? "");
-      if (m) existingByKey.set(m[1], { id: issue.id, number: issue.number });
-    }
+    // Every issue this tool creates carries the label prefix, so the lookup pages
+    // through exactly that set (not the whole repository, and not a capped list).
+    let cursor: string | undefined;
+    do {
+      const page = await svc.issues.listIssuesPaged({
+        status: "all",
+        labels: [labelPrefix],
+        sort: "created",
+        direction: "asc",
+        limit: 100,
+        cursor,
+      });
+      for (const issue of page.items) {
+        const m = markerRe.exec(issue.description ?? "");
+        if (m) existingByKey.set(m[1], { id: issue.id, number: issue.number });
+      }
+      cursor = page.pageInfo.hasMore ? page.pageInfo.nextCursor : undefined;
+    } while (cursor);
 
     const plan: MaterializePlannedTask[] = [];
     phases.forEach((phaseTaskIds, phaseIdx) => {
@@ -247,6 +265,7 @@ export class TaskMaterializationService {
         sprints: [],
         issues: [],
         skipped: [],
+        repaired: [],
         dependencies: emptyDependencies(),
         labels: emptyLabels(),
         errors: errors.length > 0 ? errors : undefined,
@@ -302,6 +321,7 @@ export class TaskMaterializationService {
     const createdSprints: MaterializeResult["sprints"] = [];
     const createdIssues: MaterializeResult["issues"] = [];
     const skipped: MaterializeResult["skipped"] = [];
+    const repaired: MaterializeResult["repaired"] = [];
 
     for (let phaseIdx = 0; phaseIdx < phases.length; phaseIdx++) {
       const phaseTaskIds = phases[phaseIdx];
@@ -366,7 +386,22 @@ export class TaskMaterializationService {
         const key = materializeKey(projectId, labelPrefix, task.title, prd);
         const existing = existingByKey.get(key);
         if (existing) {
-          skipped.push({ title: task.title, issueNumber: existing.number });
+          // An earlier run may have died between creating the issue and wiring it
+          // (project item, PRD link): finish that now instead of reporting "skipped".
+          const repairs = await this.repairExisting({
+            existing,
+            title: task.title,
+            projectId,
+            prd,
+            addToProject: args.addToProject !== false,
+            errors,
+          });
+          if (repairs.length === 0) {
+            skipped.push({ title: task.title, issueNumber: existing.number });
+          } else {
+            repaired.push({ title: task.title, issueNumber: existing.number, repairs });
+            if (repairs.includes("project item")) phaseIssueIds.push(existing.id);
+          }
           continue;
         }
 
@@ -463,15 +498,67 @@ export class TaskMaterializationService {
     return {
       ...base,
       dryRun: false,
-      summary: `Created ${countOf(createdIssues.length, "issue")}, reused ${skipped.length} existing, across ${countOf(phases.length, "phase")} (${countOf(createdMilestones.length, "milestone")}, ${countOf(createdSprints.length, "sprint")}); ${countOf(dependencies.created.length, "dependency edge")} created, ${dependencies.skipped.length} skipped, ${dependencies.failed.length} failed`,
+      summary: `Created ${countOf(createdIssues.length, "issue")}, repaired ${repaired.length}, reused ${skipped.length} unchanged, across ${countOf(phases.length, "phase")} (${countOf(createdMilestones.length, "milestone")}, ${countOf(createdSprints.length, "sprint")}); ${countOf(dependencies.created.length, "dependency edge")} created, ${dependencies.skipped.length} skipped, ${dependencies.failed.length} failed`,
       milestones: createdMilestones,
       sprints: createdSprints,
       issues: createdIssues,
       skipped,
+      repaired,
       dependencies,
       labels: labelReport,
       errors: errors.length > 0 ? errors : undefined,
     };
+  }
+
+  /**
+   * Completes the wiring of an issue an earlier run created: adds it to the
+   * project when it is not an item, and links it to its PRD when it is not that
+   * PRD's sub-issue. Returns the repairs made (empty when it was complete).
+   * A failed check or write is reported in `errors`, never thrown.
+   */
+  private async repairExisting(p: {
+    existing: { id: string; number: number };
+    title: string;
+    projectId: string;
+    prd?: string;
+    addToProject: boolean;
+    errors: Array<{ title: string; error: string }>;
+  }): Promise<string[]> {
+    const repairs: string[] = [];
+    const fail = (what: string, e: unknown) =>
+      p.errors.push({
+        title: p.title,
+        error: `Issue #${p.existing.number} ${what}: ${e instanceof Error ? e.message : String(e)}`,
+      });
+
+    if (p.addToProject) {
+      try {
+        const membership = await this.pms.issues.getIssueProjectMembership(p.existing.id);
+        if (!membership.projectIds.includes(p.projectId)) {
+          await this.pms.linking.addProjectItem({
+            projectId: p.projectId,
+            contentId: p.existing.id,
+            contentType: "issue",
+          });
+          repairs.push("project item");
+        }
+      } catch (e) {
+        fail("exists but could not be added to the project", e);
+      }
+    }
+
+    if (p.prd) {
+      try {
+        const parent = await this.pms.subIssues.getParentIssue(p.existing.number);
+        if (parent?.number !== Number(p.prd)) {
+          await this.pms.subIssues.addSubIssue(Number(p.prd), p.existing.number);
+          repairs.push("PRD sub-issue link");
+        }
+      } catch (e) {
+        fail(`exists but could not be linked as a sub-issue of PRD #${p.prd}`, e);
+      }
+    }
+    return repairs;
   }
 
   /**

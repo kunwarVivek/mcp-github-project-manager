@@ -37,6 +37,41 @@ export function blockedByEdges(snapshot: ProjectSnapshot): Map<string, string> {
   return edges;
 }
 
+/**
+ * The open items of one milestone that wait on an open blocker, grouped by the root of their
+ * chain (the same root `blocked_chain` names as its subject): root ref -> blocked item numbers.
+ */
+export function milestoneBlockedRoots(
+  snapshot: ProjectSnapshot,
+  edges: ReadonlyMap<string, string>,
+  milestoneNumber: number
+): Map<string, number[]> {
+  const roots = new Map<string, number[]>();
+  for (const item of snapshot.items) {
+    if (!isOpen(item) || item.milestoneNumber !== milestoneNumber) continue;
+    const ref = issueRef(item.number);
+    if (!edges.has(ref)) continue;
+    const root = resolveRootCause(ref, edges);
+    roots.set(root, [...(roots.get(root) ?? []), item.number]);
+  }
+  return roots;
+}
+
+/** The root that blocks the most of a milestone's items (ties: the lowest issue number). */
+export function dominantBlockedRoot(roots: ReadonlyMap<string, number[]>): string | undefined {
+  let best: { root: string; count: number } | undefined;
+  for (const [root, items] of roots) {
+    if (
+      best === undefined ||
+      items.length > best.count ||
+      (items.length === best.count && Number(root.slice(1)) < Number(best.root.slice(1)))
+    ) {
+      best = { root, count: items.length };
+    }
+  }
+  return best?.root;
+}
+
 function numberOf(ref: string): number {
   return Number(ref.slice(1));
 }

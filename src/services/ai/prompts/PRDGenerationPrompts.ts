@@ -176,8 +176,22 @@ Ensure stories are:
 
 Return as a structured JSON array of user stories.`;
 
+const RESEARCH_PRD_CONTEXT_PROMPT = `Research the market context for the following project so a PRD can be written against it.
+
+Project Idea: {{projectIdea}}
+Industry Context: {{industryContext}}
+
+Summarize, concisely and only from what you know with confidence:
+- The market and the main competitors or comparable products
+- What users in this space expect as table stakes, and where products leave gaps
+- Regulatory, compliance or integration constraints typical for this industry
+- Risks and open questions the PRD should address
+
+Mark anything you are unsure of as an assumption. Do not invent figures or sources.`;
+
 export const PRD_PROMPT_IDS = {
   system: "prd.system",
+  research: "prd.research",
   generateFromIdea: "prd.generate-from-idea",
   enhanceExisting: "prd.enhance-existing",
   extractFeatures: "prd.extract-features",
@@ -188,6 +202,7 @@ export const PRD_PROMPT_IDS = {
 /** Register every PRD prompt (version 1.0.0). */
 export function registerPRDPrompts(registry: PromptRegistry): void {
   registry.register(PRD_PROMPT_IDS.system, "1.0.0", PRD_GENERATION_SYSTEM_PROMPT);
+  registry.register(PRD_PROMPT_IDS.research, "1.0.0", RESEARCH_PRD_CONTEXT_PROMPT);
   registry.register(PRD_PROMPT_IDS.generateFromIdea, "1.0.0", GENERATE_PRD_FROM_IDEA_PROMPT);
   registry.register(PRD_PROMPT_IDS.enhanceExisting, "1.0.0", ENHANCE_EXISTING_PRD_PROMPT);
   registry.register(PRD_PROMPT_IDS.extractFeatures, "1.0.0", EXTRACT_FEATURES_FROM_PRD_PROMPT);

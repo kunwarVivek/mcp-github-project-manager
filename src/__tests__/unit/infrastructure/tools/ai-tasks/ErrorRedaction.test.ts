@@ -3,9 +3,6 @@ import type { MCPResponse } from "../../../../../domain/mcp-types";
 import { executeAddFeature } from "../../../../../infrastructure/tools/ai-tasks/AddFeatureTool";
 import { executeAnalyzeTaskComplexity } from "../../../../../infrastructure/tools/ai-tasks/AnalyzeTaskComplexityTool";
 import { executeCreateTraceabilityMatrix } from "../../../../../infrastructure/tools/ai-tasks/CreateTraceabilityMatrixTool";
-import { executeEnhancePRD } from "../../../../../infrastructure/tools/ai-tasks/EnhancePRDTool";
-import { executeGetNextTask } from "../../../../../infrastructure/tools/ai-tasks/GetNextTaskTool";
-import { executeParsePRD } from "../../../../../infrastructure/tools/ai-tasks/ParsePRDTool";
 
 const TOKEN = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
 const FAILURE = new Error(`upstream rejected request using ${TOKEN} while calling provider`);
@@ -25,19 +22,6 @@ vi.mock("../../../../../services/TaskGenerationService", () => ({
 vi.mock("../../../../../services/RequirementsTraceabilityService", () => ({
   RequirementsTraceabilityService: vi.fn().mockImplementation(function () {
     return { createTraceabilityMatrix: vi.fn().mockImplementation(failing.fail) };
-  }),
-}));
-vi.mock("../../../../../services/PRDGenerationService", () => ({
-  PRDGenerationService: vi.fn().mockImplementation(function () {
-    return {
-      enhancePRD: vi.fn().mockImplementation(failing.fail),
-      extractFeaturesFromPRD: vi.fn().mockImplementation(failing.fail),
-    };
-  }),
-}));
-vi.mock("../../../../../services/NextTaskService", () => ({
-  NextTaskService: vi.fn().mockImplementation(function () {
-    return { recommend: vi.fn().mockImplementation(failing.fail) };
   }),
 }));
 vi.mock("../../../../../infrastructure/tools/tool-factory", () => ({
@@ -93,30 +77,6 @@ const CASES: ReadonlyArray<{
         features: [],
         tasks: [],
       }),
-  },
-  {
-    tool: "enhance_prd",
-    returned: "Failed to enhance PRD",
-    run: () =>
-      executeEnhancePRD({
-        prdContent: PRD,
-        enhancementType: "comprehensive",
-        focusAreas: [],
-        includeResearch: false,
-        targetAudience: "mixed",
-        addMissingElements: false,
-        validateQuality: false,
-      }),
-  },
-  {
-    tool: "get_next_task",
-    returned: "Failed to get task recommendations",
-    run: () => executeGetNextTask({}),
-  },
-  {
-    tool: "parse_prd",
-    returned: "parse_prd needs an AI provider",
-    run: () => asThrown(() => executeParsePRD({ prdContent: PRD })),
   },
 ];
 

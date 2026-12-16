@@ -50,6 +50,12 @@ export interface NextTaskOptions {
   maxComplexity?: number;
   /** Maximum number of recommendations (default 5). */
   limit?: number;
+  /**
+   * Capacity in HOURS. The recommendations are packed greedily, in rank order,
+   * against the items' hour estimates; each gets `sprintFit`. Items without an hour
+   * estimate cannot be sized and never fit (the unit-less "Estimate" field is not hours).
+   */
+  capacity?: number;
 }
 
 export interface TaskRecommendation {
@@ -75,6 +81,17 @@ export interface TaskRecommendation {
   tags: string[];
   /** Why the item is where it is in the ranking, derived from its data. */
   reason: string;
+  /** Present only when a capacity was given: the item fit in the remaining hours when its turn came. */
+  sprintFit?: boolean;
+}
+
+/** How a capacity was used (present only when one was given). */
+export interface CapacityPacking {
+  /** The capacity given, in hours. */
+  hours: number;
+  /** Hours of the recommendations that fit. */
+  packedHours: number;
+  remainingHours: number;
 }
 
 export interface NextTaskResult {
@@ -85,6 +102,7 @@ export interface NextTaskResult {
   blockedCount: number;
   /** Where the candidates were read from. */
   source: "project" | "repository";
+  packing?: CapacityPacking;
 }
 
 interface Candidate {
@@ -221,6 +239,20 @@ function compareCandidates(a: Candidate, b: Candidate): number {
  * recommended while `excludeBlocked` holds. Data the source does not carry is
  * left out of the result, never guessed.
  */
+/**
+ * Greedy packing in rank order: an item fits when its hours fit in what is left;
+ * one that does not is skipped (`sprintFit: false`) and smaller ones behind it can still fit.
+ */
+function packIntoCapacity(recommendations: TaskRecommendation[], hours: number): CapacityPacking {
+  let packedHours = 0;
+  for (const item of recommendations) {
+    const size = item.estimatedHours;
+    item.sprintFit = size !== undefined && packedHours + size <= hours;
+    if (item.sprintFit && size !== undefined) packedHours += size;
+  }
+  return { hours, packedHours, remainingHours: hours - packedHours };
+}
+
 export class NextTaskService {
   private readonly search: ProjectSearchService;
 
@@ -277,7 +309,17 @@ export class NextTaskService {
       });
     }
 
-    return { recommendations, candidateCount: candidates.length, blockedCount, source };
+    const packing =
+      options.capacity === undefined
+        ? undefined
+        : packIntoCapacity(recommendations, options.capacity);
+    return {
+      recommendations,
+      candidateCount: candidates.length,
+      blockedCount,
+      source,
+      ...(packing ? { packing } : {}),
+    };
   }
 
   private matches(candidate: Candidate, options: NextTaskOptions): boolean {

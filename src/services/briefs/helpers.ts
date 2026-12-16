@@ -90,7 +90,10 @@ export function isComplete(snapshot: ProjectSnapshot): boolean {
   return !(t.items || t.pullRequests || t.milestones);
 }
 
-/** The status draft as the MCP tool returns it: the body travels once, in the ready-to-send create call. */
+/**
+ * The status draft as the MCP tool returns it: the body travels once, in the ready-to-send create
+ * call. `delta` stays: it is the structured form of the changes the body already narrates.
+ */
 export function compactStatusDraft(brief: StatusUpdateDraftBrief) {
   const { components: _components, draft, ...rest } = brief;
   const { body: _body, ...summary } = draft;

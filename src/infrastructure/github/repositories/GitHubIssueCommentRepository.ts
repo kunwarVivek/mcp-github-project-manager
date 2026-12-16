@@ -64,7 +64,8 @@ export class GitHubIssueCommentRepository extends BaseGitHubRepository {
   async list(issueNumber: number, limit = 30): Promise<IssueComment[]> {
     const comments = await this.rest(
       (params: ListCommentsParams) => this.octokit.rest.issues.listComments(params),
-      { issue_number: issueNumber, per_page: limit }
+      { issue_number: issueNumber, per_page: limit },
+      { idempotent: true }
     );
     return comments.map(toComment);
   }
@@ -88,7 +89,8 @@ export class GitHubIssueCommentRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      `listing comments of issue #${issueNumber}`
+      `listing comments of issue #${issueNumber}`,
+      { idempotent: true }
     );
     return {
       items: response.data.map(toComment),

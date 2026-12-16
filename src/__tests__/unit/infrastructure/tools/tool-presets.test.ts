@@ -13,7 +13,13 @@ import { executeDiscoverTools } from "../../../../infrastructure/tools/compound/
 import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
 
 const registry = ToolRegistry.getInstance();
-const bytes = (preset: ToolPreset) => JSON.stringify(registry.getToolsForMCP(preset)).length;
+const listing = (preset: ToolPreset) => registry.getToolsForMCP(preset);
+/** The input side of the listing: what the budgets below were set against. */
+const bytes = (preset: ToolPreset) =>
+  JSON.stringify(listing(preset).map(({ outputSchema: _output, ...tool }) => tool)).length;
+/** The listed `outputSchema`s, budgeted apart from the inputs. */
+const outputBytes = (preset: ToolPreset) =>
+  JSON.stringify(listing(preset).map((tool) => tool.outputSchema ?? null)).length;
 const names = (preset: ToolPreset) =>
   registry
     .getToolsForMCP(preset)
@@ -27,6 +33,9 @@ const names = (preset: ToolPreset) =>
  */
 const ALL_BUDGET_BYTES = 165_000;
 const WORKER_BUDGET_BYTES = 60_000;
+/** The listing carries only the result envelope per tool (~270 B each); measured 5.7 KB for `all`, 3 KB for `worker`. */
+const ALL_OUTPUT_BUDGET_BYTES = 6_500;
+const WORKER_OUTPUT_BUDGET_BYTES = 2_500;
 
 describe("role presets", () => {
   it("only name tools that exist, and always keep discover_tools", () => {
@@ -51,17 +60,30 @@ describe("role presets", () => {
       [
         "agent_manage",
         "agent_work",
+        "analytics",
         "discover_tools",
         "insights",
         "manage_issues",
+        "manage_prs",
         "manage_sprints",
         "system",
       ].sort()
     );
-    for (const role of ["pm", "exec"] as const) {
-      expect(names(role)).toContain("analytics");
-      expect(names(role)).not.toContain("agent_work");
-    }
+    expect(names("exec")).toEqual(
+      [
+        "analytics",
+        "discover_tools",
+        "insights",
+        "manage_milestones",
+        "manage_prs",
+        "manage_releases",
+        "manage_sprints",
+        "manage_status_updates",
+        "ai_plan",
+      ].sort()
+    );
+    expect(names("pm")).toContain("analytics");
+    expect(names("pm")).not.toContain("agent_work");
     expect(names("all")).toHaveLength(compoundToolDefinitions.length);
   });
 
@@ -80,6 +102,11 @@ describe("tools/list context cost", () => {
 
   it("keeps the whole surface under its budget", () => {
     expect(bytes("all")).toBeLessThan(ALL_BUDGET_BYTES);
+  });
+
+  it("keeps the published output schemas under their budget", () => {
+    expect(outputBytes("worker")).toBeLessThan(WORKER_OUTPUT_BUDGET_BYTES);
+    expect(outputBytes("all")).toBeLessThan(ALL_OUTPUT_BUDGET_BYTES);
   });
 
   it("states every parameter once in the listing but keeps each action's contract", () => {

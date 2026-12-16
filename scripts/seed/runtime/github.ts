@@ -56,7 +56,7 @@ export async function gh(
 /** Replays a manifest `restCleanup`; 404/422 (ref or file already gone) count as done. */
 export async function runRestCleanup(spec: RestCleanupSpec): Promise<"cleaned" | "alreadyGone"> {
   try {
-    await gh(await githubToken(), spec.method, spec.path);
+    await gh(await githubToken(), spec.method, spec.path, spec.body);
     return "cleaned";
   } catch (error) {
     if (error instanceof GitHubRestError && (error.status === 404 || error.status === 422)) {

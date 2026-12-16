@@ -241,18 +241,18 @@ state-changing tool call can be recorded in the mutation audit log
 
 ## E2E verification
 
-A real-GitHub E2E suite exercises the whole lifecycle end-to-end through the MCP
+The seed (`scripts/seed/`, real GitHub API) exercises the whole lifecycle end-to-end through the MCP
 interface — tool presence, field provisioning, register → checkout → context →
 heartbeat → work product → review → approve, budgets, crash-recovery reclaim,
 and metrics:
 
 ```bash
 npm run build        # or: pnpm run build
-npm run test:e2e:tools:real:agent
+GITHUB_TOKEN=$(gh auth token) npm run seed:smoke
 ```
 
-It auto-skips when `GITHUB_TOKEN` / `GITHUB_OWNER` / `GITHUB_REPO` are missing or
-fake. See [docs/e2e-testing-guide.md](e2e-testing-guide.md) for the broader suite.
+It runs against the scratch repo named by `SEED_GITHUB_OWNER` / `SEED_GITHUB_REPO` and
+cleans up after itself. See [docs/e2e-testing-guide.md](e2e-testing-guide.md) for the broader suite.
 
 ## Reference
 

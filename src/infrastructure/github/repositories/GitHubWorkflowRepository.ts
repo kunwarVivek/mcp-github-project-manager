@@ -99,7 +99,8 @@ export class GitHubWorkflowRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      "listing workflows"
+      "listing workflows",
+      { idempotent: true }
     );
     return {
       items: response.data.workflows.map((w) => ({
@@ -128,7 +129,8 @@ export class GitHubWorkflowRepository extends BaseGitHubRepository {
           ref: options.ref,
           inputs: options.inputs,
         }),
-      `dispatching workflow ${options.workflowId}`
+      `dispatching workflow ${options.workflowId}`,
+      { idempotent: false }
     );
   }
 
@@ -136,7 +138,8 @@ export class GitHubWorkflowRepository extends BaseGitHubRepository {
     const response = await this.executor.run(
       "rest",
       () => this.octokit.rest.actions.getWorkflowRun({ ...this.scope, run_id: runId }),
-      `getting workflow run ${runId}`
+      `getting workflow run ${runId}`,
+      { idempotent: true }
     );
     return toRun(response.data);
   }
@@ -165,7 +168,8 @@ export class GitHubWorkflowRepository extends BaseGitHubRepository {
               ...filters,
               workflow_id: options.workflowId,
             }),
-      "listing workflow runs"
+      "listing workflow runs",
+      { idempotent: true }
     );
     return {
       items: response.data.workflow_runs.map(toRun),
@@ -182,7 +186,8 @@ export class GitHubWorkflowRepository extends BaseGitHubRepository {
     const response = await this.executor.run(
       "rest",
       () => this.octokit.rest.actions.downloadWorkflowRunLogs({ ...this.scope, run_id: runId }),
-      `getting logs of workflow run ${runId}`
+      `getting logs of workflow run ${runId}`,
+      { idempotent: true }
     );
     return response.url;
   }
@@ -191,7 +196,8 @@ export class GitHubWorkflowRepository extends BaseGitHubRepository {
     await this.executor.run(
       "rest",
       () => this.octokit.rest.actions.cancelWorkflowRun({ ...this.scope, run_id: runId }),
-      `cancelling workflow run ${runId}`
+      `cancelling workflow run ${runId}`,
+      { idempotent: false }
     );
   }
 }

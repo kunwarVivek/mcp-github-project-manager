@@ -11,6 +11,7 @@ export const InsightFamilySchema = z.enum([
   "agent_health",
   "review_quality",
   "platform",
+  "backlog",
 ]);
 export type InsightFamily = z.infer<typeof InsightFamilySchema>;
 
@@ -41,6 +42,16 @@ export const INSIGHT_FAMILY_BY_TYPE = {
   rate_limit_pressure: "platform",
   registry_drift: "platform",
   unpaid_debit_pending: "platform",
+  agent_stale_soon: "agent_health",
+  claim_at_risk: "agent_health",
+  review_sla_forecast: "review_quality",
+  release_unlikely: "delivery_risk",
+  scope_creep: "delivery_risk",
+  single_point_of_failure: "agent_health",
+  backlog_unprioritized: "backlog",
+  backlog_unestimated: "backlog",
+  backlog_stale: "backlog",
+  backlog_orphaned: "backlog",
 } as const satisfies Record<string, InsightFamily>;
 
 export const INSIGHT_TYPES = Object.keys(INSIGHT_FAMILY_BY_TYPE) as [
@@ -91,6 +102,8 @@ export const InsightAckSchema = z.object({
   role: InsightRoleSchema.optional(),
   at: z.iso.datetime({ offset: true }),
   note: z.string().optional(),
+  /** After this time the ack no longer hides the insight. Absent = never expires. */
+  expiresAt: z.iso.datetime({ offset: true }).optional(),
   /** Score when acknowledged: the insight resurfaces if it worsens past this by the resurface delta. */
   scoreAtAck: z.number().min(0).max(100),
 });
@@ -109,6 +122,23 @@ export const InsightSnoozeSchema = z.object({
   groupId: z.string().min(1).optional(),
 });
 export type InsightSnooze = z.infer<typeof InsightSnoozeSchema>;
+
+/** A choice an exec/pm must make: the question, each option's consequence and the call that carries it out. */
+export const InsightDecisionSchema = z.object({
+  question: z.string().min(1),
+  options: z
+    .array(
+      z.object({
+        label: z.string().min(1),
+        consequence: z.string().min(1),
+        next: NextActionSchema.optional(),
+      })
+    )
+    .min(1),
+  decideBy: z.iso.datetime({ offset: true }).optional(),
+  owner: z.object({ login: z.string().min(1).optional(), role: InsightRoleSchema }).optional(),
+});
+export type InsightDecision = z.infer<typeof InsightDecisionSchema>;
 
 export const InsightSchema = z
   .object({
@@ -140,8 +170,17 @@ export const InsightSchema = z
      * exhausted budget). A worker's digest is narrowed to the insights naming that worker.
      */
     agentIds: z.array(z.string().min(1)).optional(),
+    /** Insights folded into this one by cause (`collapseByCause`); their subjects are in `relatedSubjects`. */
+    foldedIds: z.array(z.string().min(1)).optional(),
+    /** The decision this insight asks of its reader; set by exec/pm-facing detectors. */
+    decision: InsightDecisionSchema.optional(),
     /** Ranked, >= 1; each is a ready-to-send tool call. Insights never act on their own. */
     next: z.array(NextActionSchema).min(1),
+    /**
+     * Calls that replace `next` for one role whose preset cannot send them (a worker has no
+     * `agent_manage`). Applied and removed when a digest is built for that role.
+     */
+    nextByRole: z.partialRecord(InsightRoleSchema, z.array(NextActionSchema).min(1)).optional(),
     firstSeenAt: z.iso.datetime({ offset: true }),
     ack: InsightAckSchema.optional(),
     snooze: InsightSnoozeSchema.optional(),

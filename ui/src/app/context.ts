@@ -8,6 +8,8 @@ export interface ApiContextValue {
   api: ApiClient;
   /** Bumps when a new token is accepted, so every resource refetches. */
   authEpoch: number;
+  /** The explicitly selected project every read is scoped to; undefined means the server default. */
+  projectId?: string;
 }
 
 export const ApiContext = createContext<ApiContextValue | undefined>(undefined);

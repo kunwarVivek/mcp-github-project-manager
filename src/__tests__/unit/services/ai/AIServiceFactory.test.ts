@@ -14,6 +14,7 @@ vi.hoisted(() => {
   process.env.AI_PRD_MODEL = "gemini-2.5-pro";
 });
 
+import { embed } from "ai";
 import {
   AI_FALLBACK_MODEL,
   AI_MAIN_MODEL,
@@ -24,8 +25,11 @@ import {
   OPENAI_API_KEY,
   PERPLEXITY_API_KEY,
 } from "../../../../env";
+import { traceContext } from "../../../../infrastructure/observability/CorrelationContext";
+import { AIResiliencePolicy } from "../../../../infrastructure/resilience/AIResiliencePolicy";
 import {
   AIServiceFactory,
+  createUsageMeteringMiddleware,
   resolveProvider,
   SUPPORTED_PROVIDERS,
 } from "../../../../services/ai/AIServiceFactory";
@@ -304,6 +308,132 @@ describe("AIServiceFactory", () => {
       } finally {
         process.env.OPENAI_API_KEY = saved;
       }
+    });
+  });
+
+  describe("embedding metering and resilience", () => {
+    const openAiEmbeddingResponse = (tokens: number) =>
+      new Response(
+        JSON.stringify({
+          object: "list",
+          data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }],
+          model: "text-embedding-3-small",
+          usage: { prompt_tokens: tokens, total_tokens: tokens },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    const trace = (usage: { tokens: number }) => ({
+      correlationId: "t",
+      startTime: Date.now(),
+      operation: "t",
+      agentId: "a",
+      usage,
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("adds the embedding call's billed tokens to the trace usage sink", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(openAiEmbeddingResponse(7));
+      const model = factory.getEmbeddingModel();
+      if (!model) throw new Error("embedding model expected");
+      const usage = { tokens: 0 };
+
+      await traceContext.run(trace(usage), () => embed({ model, value: "hello", maxRetries: 0 }));
+
+      expect(usage.tokens).toBe(7);
+    });
+
+    it("does not retry a 4xx embedding failure, and the SDK adds no retries of its own", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ error: { message: "bad key" } }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          })
+      );
+      factory.enableResilience(new AIResiliencePolicy({ maxRetries: 3, timeoutMs: 5000 }));
+      const model = factory.getEmbeddingModel();
+      if (!model) throw new Error("embedding model expected");
+
+      await expect(embed({ model, value: "hello", maxRetries: 0 })).rejects.toThrow();
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("timeout aborts the provider call", () => {
+    it("hands the attempt's abort signal to the model, so a timed-out attempt is cancelled", async () => {
+      factory.enableResilience(new AIResiliencePolicy({ maxRetries: 1, timeoutMs: 40 }));
+      let seen: AbortSignal | undefined;
+      const doGenerate = (params: { abortSignal?: AbortSignal }) =>
+        new Promise<never>((_, reject) => {
+          seen = params.abortSignal;
+          params.abortSignal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+
+      const middleware = createUsageMeteringMiddleware("anthropic");
+      await expect(
+        (
+          middleware.wrapGenerate as unknown as (a: {
+            doGenerate: () => Promise<unknown>;
+            model: { doGenerate: typeof doGenerate };
+            params: object;
+          }) => Promise<unknown>
+        )({ doGenerate: async () => ({}), model: { doGenerate }, params: {} })
+      ).rejects.toThrow("aborted");
+
+      expect(seen?.aborted).toBe(true);
+    });
+  });
+
+  describe("per-provider circuit breakers and failover", () => {
+    const tripBreaker = async (policy: AIResiliencePolicy, provider: string) => {
+      await policy
+        .executeRaw(async () => {
+          throw new Error("provider down");
+        }, provider)
+        .catch(() => undefined);
+    };
+
+    beforeEach(() => {
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("fails over from main to the fallback provider while main's provider circuit is open", async () => {
+      const policy = new AIResiliencePolicy({ maxRetries: 1, consecutiveFailures: 1 });
+      factory.enableResilience(policy);
+      const main = factory.getMainModel() as { modelId: string };
+      expect(main.modelId).toBe("claude-opus-5");
+
+      await tripBreaker(policy, "anthropic");
+
+      expect((factory.getBestAvailableModel() as { modelId: string }).modelId).toBe("gpt-5");
+      expect((factory.getModel("main") as { modelId: string }).modelId).toBe("gpt-5");
+    });
+
+    it("reports health per provider: only the tripped one is unhealthy", async () => {
+      const policy = new AIResiliencePolicy({ maxRetries: 1, consecutiveFailures: 1 });
+      factory.enableResilience(policy);
+      await tripBreaker(policy, "anthropic");
+
+      const byName = Object.fromEntries(
+        factory.getAvailabilityStatus().providers.map((p) => [p.name, p.healthy])
+      );
+      expect(byName.anthropic).toBe(false);
+      expect(byName.openai).toBe(true);
+      expect(byName.google).toBe(true);
+    });
+
+    it("keeps serving main once its circuit has not tripped", () => {
+      factory.enableResilience(new AIResiliencePolicy({ maxRetries: 1 }));
+      expect((factory.getBestAvailableModel() as { modelId: string }).modelId).toBe(
+        "claude-opus-5"
+      );
     });
   });
 });

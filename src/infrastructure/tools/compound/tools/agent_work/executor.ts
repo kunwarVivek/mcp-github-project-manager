@@ -1,17 +1,21 @@
+import type { WorkProduct } from "../../../../../domain/agent-orchestration-types";
 import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
 import { AgentContextService } from "../../../../../services/agent/AgentContextService";
+import { AgentHeartbeatResolver } from "../../../../../services/agent/AgentHeartbeatResolver";
 import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
 import { TaskCheckoutService } from "../../../../../services/agent/TaskCheckoutService";
+import { WorkProductService } from "../../../../../services/agent/WorkProductService";
 import { WorkValidationService } from "../../../../../services/agent/WorkValidationService";
+import { ItemHeartbeatStore } from "../../../../agent/ItemHeartbeatStore";
 import { WorkProductStore } from "../../../../agent/WorkProductStore";
-import { executeCheckWorkStatus } from "../../../agent-orchestration-tools";
+import { currentPrincipal } from "../../../../mcp/caller-context";
 import { getAgentQueryService, getSharedAgentStore } from "../../../shared-services";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { withoutAction } from "../../shared/routing";
 import { getSnapshotService } from "../../shared/services";
-import { agentManageTool } from "../agent_manage/schema";
+import { executeCheckWorkStatus } from "./check-work-status";
 import {
   checkoutActions,
   getMyStateAction,
@@ -52,6 +56,11 @@ function lifecycleOutcome<R extends LifecycleResult>(
       });
 }
 
+/** Who owns an agent identity: the remote request's principal, else `local`. */
+function ownerLogin(): string {
+  return currentPrincipal() ?? "local";
+}
+
 function checkoutService(): TaskCheckoutService {
   const factory = createGitHubFactory();
   return new TaskCheckoutService(
@@ -80,7 +89,7 @@ async function submitWorkProductActions(taskId: string): Promise<ActionOutcome["
   if (!holder) return [];
   return [
     nextAction(
-      agentManageTool,
+      agentWorkTool,
       {
         action: "submit_work_product",
         agentId: holder.id,
@@ -226,6 +235,7 @@ const SNAPSHOT_INVALIDATING: ReadonlySet<string> = new Set([
   "complete_task",
   "approve_task",
   "reject_task",
+  "withdraw_submission",
 ]);
 
 export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
@@ -237,9 +247,13 @@ export async function executeAgentWork(args: AgentWorkArgs): Promise<unknown> {
 async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
   switch (args.action) {
     case "register": {
-      const result = await new AgentRegistrationService(getSharedAgentStore()).register(
-        withoutAction(args)
-      );
+      const factory = createGitHubFactory();
+      const result = await new AgentRegistrationService(
+        getSharedAgentStore(),
+        undefined,
+        new AgentHeartbeatResolver(new ItemHeartbeatStore(factory)),
+        lazyOpsPolicy
+      ).register({ ...withoutAction(args), ownerLogin: ownerLogin() });
       if (!result.ok) {
         return failedOutcome(result.code, {
           data: { message: result.message },
@@ -247,22 +261,43 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
         });
       }
       return okOutcome(result.agent, {
-        nextActions: checkoutActions(
-          result.agent.id,
-          `Claim the first task for ${result.agent.name} (${result.agent.id})`,
-          undefined
-        ),
+        ...(result.resumed ? { state: { resumed: true } } : {}),
+        nextActions: result.resumed
+          ? [
+              getMyStateAction(
+                result.agent.id,
+                `${result.agent.name} was already registered: this is its existing record. See the task it holds and its budget before claiming anything`
+              ),
+            ]
+          : checkoutActions(
+              result.agent.id,
+              `Claim the first task for ${result.agent.name} (${result.agent.id})`,
+              undefined
+            ),
       });
     }
 
     case "get_my_state": {
-      const state = await getAgentQueryService().getAgentState(args.agentId, {
-        staleAfterMinutes: args.staleAfterMinutes,
-      });
+      if ((args.agentId === undefined) === (args.name === undefined)) {
+        return failedOutcome("AGENT_REF_INVALID", {
+          data: { message: "Pass exactly one of agentId and name." },
+          nextActions: recoveryActions("AGENT_REF_INVALID", args.name ?? "<agent name>"),
+        });
+      }
+      const state =
+        args.agentId === undefined
+          ? await getAgentQueryService().getAgentStateByName(args.name as string, args.runtime, {
+              ownerLogin: ownerLogin(),
+              staleAfterMinutes: args.staleAfterMinutes,
+            })
+          : await getAgentQueryService().getAgentState(args.agentId, {
+              staleAfterMinutes: args.staleAfterMinutes,
+            });
       if (!state) {
+        const who = args.agentId ?? (args.name as string);
         return failedOutcome("AGENT_NOT_FOUND", {
-          data: { message: `Agent not found: ${args.agentId}` },
-          nextActions: recoveryActions("AGENT_NOT_FOUND", args.agentId),
+          data: { message: `Agent not found: ${who}` },
+          nextActions: recoveryActions("AGENT_NOT_FOUND", who),
         });
       }
       return okOutcome(state, { nextActions: nextActionsForState(state) });
@@ -304,6 +339,7 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
         closeIssue: args.closeIssue,
         prNumber: args.prNumber,
         autoCheckoutNext: args.autoCheckoutNext,
+        actualPoints: args.actualPoints,
       });
       return lifecycleOutcome(
         result,
@@ -367,6 +403,64 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
           ),
         ],
       });
+    }
+
+    case "submit_work_product": {
+      const factory = createGitHubFactory();
+      const product: WorkProduct = {
+        id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        agentId: args.agentId,
+        taskId: args.taskId,
+        branch: args.branch,
+        prNumber: args.prNumber,
+        noPrReason: args.noPrReason,
+        commitShas: args.commitShas,
+        filesChanged: args.filesChanged,
+        testResults:
+          args.testsTotal != null
+            ? {
+                passed: args.testsPassed ?? 0,
+                failed: args.testsFailed ?? 0,
+                skipped: 0,
+                total: args.testsTotal,
+              }
+            : undefined,
+        summary: args.summary,
+        submittedAt: new Date().toISOString(),
+      };
+      const result = await new WorkProductService(
+        factory,
+        new WorkProductStore(factory),
+        getSharedAgentStore(),
+        lazyOpsPolicy
+      ).submitWorkProduct(product);
+      if (!result.success) {
+        return failedOutcome(result.code, {
+          data: { message: result.message },
+          nextActions: recoveryActions(result.code, args.agentId, undefined, args.taskId),
+        });
+      }
+      return okOutcome(result.product, {
+        ...(result.warnings ? { state: { warnings: result.warnings } } : {}),
+        nextActions: [
+          nextAction(
+            agentWorkTool,
+            { action: "submit_for_review", agentId: args.agentId, taskId: args.taskId },
+            `Move task ${args.taskId} into the review queue`
+          ),
+        ],
+      });
+    }
+
+    case "withdraw_submission": {
+      const result = await checkoutService().withdrawSubmission(args.taskId, args.agentId);
+      return lifecycleOutcome(
+        result,
+        () => startWorkActions(args.agentId, args.taskId),
+        args.agentId,
+        undefined,
+        args.taskId
+      );
     }
 
     case "submit_for_review": {

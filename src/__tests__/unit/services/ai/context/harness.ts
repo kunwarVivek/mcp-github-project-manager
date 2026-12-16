@@ -12,7 +12,10 @@ export const fakeModel = {
 } as unknown as LanguageModel;
 
 /** An AI factory that serves `model` for every role (or none). */
-export function fakeFactory(model: LanguageModel | null = fakeModel) {
+export function fakeFactory(model: LanguageModel | null = fakeModel): {
+  getModel: Mock;
+  getBestAvailableModel: Mock;
+} {
   return {
     getModel: vi.fn().mockReturnValue(model),
     getBestAvailableModel: vi.fn().mockReturnValue(model),
@@ -49,6 +52,7 @@ export interface FakePMS {
     | "getIssue"
     | "listIssues"
     | "listIssuesPage"
+    | "listIssuesPaged"
     | "updateIssue"
     | "createIssue"
     | "createIssueComment",
@@ -73,6 +77,12 @@ export function fakePMS(over: { issues?: Issue[] } = {}): FakePMS {
     ),
     listIssues: vi.fn(async () => all),
     listIssuesPage: vi.fn(async () => ({ issues: all, totalCount: all.length, truncated: false })),
+    listIssuesPaged: vi.fn(async () => ({
+      items: all,
+      pageInfo: { hasMore: false },
+      truncated: false,
+      view: "summary" as const,
+    })),
     updateIssue: vi.fn(
       async (id: string) => all.find((i) => i.id === id || String(i.number) === id) ?? makeIssue(0)
     ),

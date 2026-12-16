@@ -8,12 +8,11 @@ import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
  *
  * Two defects motivated this file, and both were silent:
  *
- * 1. `enrich_issue` and `generate_roadmap` were each defined twice — once by
- *    the ai-automation schemas and once by the issue-intelligence / roadmap-ai
- *    modules. `registerTool` overwrote the first entry with the second and only
- *    logged to stderr, so the loser became unreachable code while the survivor
- *    advertised a schema its executor did not implement. The registry must
- *    never contain two definitions under one name.
+ * 1. A tool name registered twice: the second definition overwrote the first
+ *    and only logged to stderr, so the loser became unreachable code. The
+ *    registry must never contain two definitions under one name, and must not
+ *    know a retired granular name at all (the dispatcher then answers it with
+ *    the unknown-tool hint, never with a legacy schema error).
  *
  * 2. `discover_tools` advertises the action list clients are told to call.
  *    If that catalog drifts from the tool's own zod schema, agents call
@@ -25,7 +24,7 @@ describe("tool registration surface", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       // Fresh singleton: re-importing the module resets `getInstance()`, whose
-      // first call registers every built-in and compound tool and logs a
+      // first call registers every compound tool and logs a
       // warning for each duplicate name.
       vi.resetModules();
       const { ToolRegistry: FreshToolRegistry } = await import(
@@ -40,6 +39,13 @@ describe("tool registration surface", () => {
     const duplicates = messages.filter((m) => /already registered/.test(m));
 
     expect(duplicates, `duplicate tool names:\n${duplicates.join("\n")}`).toEqual([]);
+  });
+
+  it("does not know a retired granular tool name", () => {
+    const registry = ToolRegistry.getInstance();
+
+    expect(registry.getTool("list_projects")).toBeUndefined();
+    expect(registry.getTool("manage_project")).toBeDefined();
   });
 
   it("exposes a stable compound tool surface", () => {

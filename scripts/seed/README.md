@@ -10,8 +10,8 @@ never shipped to npm.
 
 ```bash
 pnpm run build                       # the seed spawns build/bin.js
-pnpm run seed:smoke                  # tier smoke (<= ~400 GraphQL points)
-pnpm run seed                        # tier full  (<= ~3,000 GraphQL points)
+pnpm run seed:smoke                  # tier smoke
+pnpm run seed                        # tier full
 pnpm exec tsx scripts/seed/cli.ts run --tier smoke --domains preflight
 ```
 
@@ -22,26 +22,47 @@ chain resolves one (the `gh` CLI on a dev machine). Target override: `SEED_GITHU
 ## Commands
 
 ```
-cli.ts run     [--tier smoke|full] [--domains a,b] [--server-cmd "<cmd>"]
-cli.ts journey [--run-id <id>|latest]      run journeys against a finished run's manifest
+cli.ts run     [--tier smoke|full] [--domains a,b] [--keep] [--server-cmd "<cmd>"] [--transport stdio|http] [--concurrency N]
+cli.ts journey [--run-id <id>|latest] [--journeys a,b]   run journeys against a finished run's manifest
 cli.ts cleanup [--run-id <id>|latest]      replay cleanup specs, newest entity first
+cli.ts sweep   [--older-than 24h] [--apply] [--owner o] [--repo r]
 cli.ts report  [--run-id <id>|latest]      re-render report.md
 ```
 
-Exit codes: `0` all green, `1` a domain, journey or cleanup failed, `2` usage or preflight
-error (bad `--tier`, unknown domain, missing `build/bin.js`, unknown run id).
-Logs go to stderr; a human summary prints at the end.
+Exit codes: `0` all green, `1` a domain, journey or cleanup failed (also: a journey that is skipped
+or recorded no steps and was not left out by `--domains` / `--journeys` / its tier, or anything
+left after cleanup), `2` usage or preflight error (bad `--tier`, unknown domain, missing
+`build/bin.js`, unknown run id). Logs go to stderr; a human summary prints at the end.
 
 ## Tiers
 
-- `smoke`: small, CI-able, <= ~400 GraphQL points.
-- `full`: every domain and journey (strict PRD-to-done loop, claims, policy, surfaces), <= ~3,500 GraphQL points (a run measured ~850).
+- `smoke`: small, CI-able; domain estimates sum to ~350 GraphQL points.
+- `full`: every domain and journey (strict PRD-to-done loop, claims, policy, surfaces). Domains
+  measured ~290 points in the last full run (journeys were never measured; each is guarded at an
+  estimate of 60 unless it declares `estimatePoints`). Allow ~1,000 points of headroom.
 
-Each domain declares an estimate per tier. Before it runs, the budget guard aborts it when
-fewer than `estimate + 300` points remain. GraphQL remaining is read with `gh api rate_limit`
-when `gh` exists (the product's `system/health_check` reports only the REST core bucket);
-otherwise the product's REST figure is the fallback. Points per domain are before/after
-readings, so they are approximate when domains run in the same wave.
+Action coverage: a full run lists the actions the server publishes (`tools/list`) and compares them
+with `calls.jsonl`. An action that no domain or journey called fails the run (a refusal counts as
+called). The only exemptions are entries of `UNCALLABLE` in `runtime/coverage.ts`, each with a
+reason; an entry whose action is called after all, or no longer exists, fails too. The gate applies
+when every domain and journey ran and passed (not with `--domains`); otherwise `report.md` lists
+the gap without failing the run. The gate is AI-aware: the actions of the server's AI-spending tools
+(`AI_SPENDING_TOOL_NAMES`, the set the budget gate uses) that a `SEED_AI=off` run did not call are
+reported as `not covered: ai-off` and never fail it, and journeys that skipped every step as `ai-off`
+do not drop the gate for the rest; with a model (`fake`, `claude-cli`, `provider`) they must be called.
+
+Each domain and journey declares an estimate (domains: ~1.5x the measured figure). Before it runs,
+the budget guard aborts it when fewer than `estimate + 300` points remain. GraphQL remaining is
+read with `gh api rate_limit` when `gh` exists (the product's `system/health_check` reports only
+the REST core bucket); otherwise the product's REST figure is the fallback. Points are accumulated
+across readings, so an hourly window reset during the run is detected (reset timestamp changed or
+`remaining` went up), counted correctly and flagged in `report.md`. Points per unit are
+approximate when units overlap. REST core and secondary limits are not tracked.
+
+The guard also runs inside a journey: before each step the remaining points are read again, and
+below 150 (half the reserve) the journey stops, its remaining steps recorded as failed. A unit that
+spent more than its estimate is flagged `above its estimate` in `report.md` (the estimate is stale;
+it is not a failure).
 
 ## Run ids and data
 
@@ -67,10 +88,92 @@ port with webhooks, `/mcp` and AG-UI enabled, and its own `CACHE_DIRECTORY`.
 
 ## Cleanup
 
-`cleanup` replays each entity's `cleanup` spec in reverse creation order. A target that is
-already gone (not found, already closed or deleted) counts as done, so reruns are safe.
-Anything that could not be cleaned is listed in the output and in `report.md`, and the exit
-code is `1`.
+`run` cleans up after itself, in a `finally`, on SIGINT/SIGTERM and after a crash of the run,
+unless `--keep`. `cleanup` replays the same thing for a finished run: each entity's `cleanup` spec
+in reverse creation order. A target that is already gone (not found, already closed or deleted)
+counts as done, so reruns are safe. A dead server is restarted once to finish the cleanup.
+
+Every manifest entity needs a way out: a product `cleanup` call, a `restCleanup` (REST `DELETE`;
+`manage_labels` has no delete, so a recorded `label` gets `DELETE /repos/{o}/{r}/labels/{name}`
+automatically), or `cascade: "project"` (project items and status updates die with their
+project; set automatically for kinds `project-item` and `status-update`, and settled once every
+project is cleaned). `skippedNoSpec` must be 0: anything left (failed call, no spec, cascade whose
+project is still there) is listed in the output and `report.md` and the exit code is `1`.
+
+Write-ahead: call `manifest.intend({ domain, kind, tag })` before a create call and pass the same
+`tag` to the `manifest.record(...)` after it (`manifest.abandon(...)` when the call failed). An
+intent still open after a crash is an entity with no id on file; cleanup reports it and `sweep`
+finds it by its run tag.
+
+## Sweep
+
+`sweep` finds what a crashed or SIGKILLed run (or the `src/__tests__/e2e` suites) left WITHOUT a
+manifest, older than `--older-than` (default `24h`; `30m`, `7d`, `0m` for everything):
+
+- projects titled `... [YYYYMMDD-HHMMSS]` or named `E2E Agent Project`, `E2E Product Project`,
+  `E2E View Project`, `E2E Converge`, `G13 live`, `G13b legacy`, `Updated Test Project`,
+  `Platform Test Project`;
+- open issues carrying a stale `seed:<runId>` label, open PRs whose title ends `[<runId>]`,
+  `seed/<runId>-*` branches, agents named `*-<runId>`, and the stale `seed:<runId>` labels.
+
+It prints a table (kind, id, title, age) and deletes nothing. `--apply` removes through the product
+where an action exists (`dryRun` first for projects and agents), otherwise through REST. Anything
+that does not match a pattern is never touched.
+
+## Journeys
+
+`j.step(title, fn, { critical: true })`: when a critical step fails, every later step of that
+journey is recorded `blocked` and not run (no assertions on half-built state). `j.skip(title,
+"ai-off")` records a step that does not apply without AI; it is shown in `report.md` and counts
+neither green nor red (a journey whose every step is skipped is an excluded skip). A journey that
+records no steps fails. `preflight` records the mode in `ctx.shared` key `preflight.aiMode`
+(`off|fake|claude-cli|provider`); it is printed in `report.md`.
+
+### AI tier (`SEED_AI`)
+
+`SEED_AI` (or the mode recorded by the run being resumed) picks how the server gets a model:
+
+| Mode | The server uses | Needs |
+|---|---|---|
+| `off` (default) | no model; AI journeys record an `ai-off` skip | nothing |
+| `fake` | `scripts/seed/fake-llm`, an OpenAI-compatible stub with deterministic answers per prompt kind | nothing (in-process, or `SEED_FAKE_LLM_URL`) |
+| `claude-cli` | the Claude Code CLI on the subscription (`SEED_AI_CLAUDE_MODEL`, default `haiku`) | the `seed-ai` image / a logged-in `claude` |
+| `provider` | whatever `AI_*` / `*_API_KEY` the environment carries | real keys |
+
+The seed sets the server's per-role `AI_*_PROVIDER/BASE_URL/API_KEY/MODEL` (and the embedding
+model) itself (`runtime/ai-mode.ts`); preflight then requires `system doctor` to report no AI
+finding above info. The stub deliberately invents labels, issues, milestones and invalid task
+dependencies and bills tokens (`ceil(chars/4)`), so the journeys can assert that the product
+discards what is not real, repairs plans (`meta.degraded` with a reason) and meters spend to the
+token. Those stub-specific assertions run only in `fake`; other modes assert the invariants.
+Run it alone with `npx tsx scripts/seed/fake-llm/main.ts [port] [host]` (default 4010) and point
+the seed at it with `SEED_FAKE_LLM_URL`; over `--transport http` the server is not the seed's to
+configure, so give it the `AI_*` env (compose: the `fake-llm` service in the `platform` profile)
+and the seed `SEED_FAKE_LLM_URL`.
+
+AI journeys: `pm-prd-to-tasks` (smoke, full), `pm-triage`, `pm-planning-ai`, `admin-ai` and
+`ai-coverage` (full; `admin-ai` is serial because it reads the stub's global counters, `ai-coverage`
+because its "nothing was created" checks read the repository's newest issue). `ai-coverage` calls the
+remaining AI actions (`add_feature`, `analyze_complexity`, `expand_task`, `create_traceability_matrix`,
+`enrich_issue_sections`, `find_related`, `triage_all`, `assess_risk`, `generate_roadmap`,
+`plan_project_roadmap`, `generate_visualization`) and, against the stub, asserts that every one of
+its prompts got its own answer (no `generic(...)` kind) and that no answer was schema-invalid.
+
+Journeys run as parallel lanes (`runtime/lanes.ts`): a journey starts once the journeys it
+`dependsOn` have passed, up to `--concurrency` (`SEED_CONCURRENCY`, default 3) at a time, and the
+report lists them in registry order (fan-out, then fan-in). `serial: true` marks a journey that
+changes global state other lanes observe; it runs alone, after the ready parallel ones.
+Serial today: `insight-catalogue` (the `agent_stale` row lowers the team-wide engineer stale
+limit), `ops-policy` (`update_policy`) and `orchestrator-fleet` (exact fleet-wide listings). The
+agents domain reclaims with `namePattern` set to the run id, so only this run's agents are touched.
+
+## Client
+
+`SeedClient.start({ env })` overlays the server env; an `undefined` value removes the variable
+(e.g. drop `ANTHROPIC_API_KEY`). `client.kill()` SIGKILLs the server (a crash);
+`client.restart()` starts a new one on a fresh empty `CACHE_DIRECTORY` (all scoped views follow),
+so a test can prove state is recovered from GitHub alone. `client.call/invoke(tool, args, {
+timeoutMs })` overrides the SDK's 60 s request timeout.
 
 ## Docker
 
@@ -81,6 +184,27 @@ docker run --rm -e GITHUB_TOKEN -v "$PWD/.seed:/app/.seed" gpm-seed run --tier s
 
 `GITHUB_TOKEN` is required in Docker (no `gh` CLI). The mounted `.seed` directory must be
 writable by uid 10001. The entrypoint is `npx tsx scripts/seed/cli.ts`.
+
+### Whole platform and Streamable HTTP
+
+`--transport http` (or `SEED_TRANSPORT=http`) drives a RUNNING server over Streamable HTTP
+(`SEED_MCP_URL`, default `http://127.0.0.1:3001/mcp`; bearer `SEED_MCP_TOKEN`, else
+`EVENTS_AUTH_TOKEN`, else `$SECRETS_DIR/EVENTS_AUTH_TOKEN`). The server's own configuration
+applies (owner, repo, policy, reclaim); `client.kill()` only drops the connection and
+`client.restart()` reconnects. `client.sibling(env)` still spawns a local stdio server for the
+checks that need their own configuration, so `build/bin.js` must exist next to the seed.
+
+```bash
+export EVENTS_AUTH_TOKEN=$(openssl rand -hex 32) WEBHOOK_SECRET=$(openssl rand -hex 32)
+export A2A_PROJECT_ID=PVT_...       # the A2A surface needs a Projects v2 pool and refuses to start without
+GITHUB_TOKEN=$(gh auth token) docker compose --profile platform up --build \
+  --abort-on-container-exit --exit-code-from seed-remote seed-remote
+```
+
+The `platform` service enables every surface (remote MCP, events/SSE, webhooks, dashboard API and
+UI, AG-UI, A2A); `seed-remote` starts once it is healthy. `.github/workflows/seed-nightly.yml`
+runs the smoke tier nightly over stdio and then over this platform profile (repository secrets
+`SEED_GITHUB_TOKEN`, `SEED_GITHUB_OWNER`, `SEED_GITHUB_REPO`) and uploads `.seed/runs/`.
 
 ## Adding a domain or journey
 

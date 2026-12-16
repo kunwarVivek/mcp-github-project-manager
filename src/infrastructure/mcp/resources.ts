@@ -17,6 +17,12 @@ import type { ILogger } from "../logger/index";
 import type { ToolPreset } from "../tools/compound/tool-presets";
 import type { ToolRegistry } from "../tools/ToolRegistry";
 import { sortedPublicTools } from "./register-tools";
+import {
+  assertCanReadAgent,
+  assertPresetAllowsResource,
+  type ResourceAccessDeps,
+  visibleAgents,
+} from "./resource-access";
 
 /** v2 SDK: `McpError` is `ProtocolError`; error codes are plain numeric constants. */
 const McpError = ProtocolError;
@@ -32,6 +38,10 @@ export interface RegisterResourcesDeps {
   serverVersion: string;
   /** The preset this connection lists tools for; absent = the process default (`MCP_TOOL_PRESET`). */
   toolPreset?: ToolPreset;
+  /** Registered owner of an agent; defaults to `agentStore`. Remote reads only. */
+  agentOwner?: ResourceAccessDeps["agentOwner"];
+  /** Remote principals that may read any agent; defaults to `REMOTE_ORCHESTRATOR_PRINCIPALS`. */
+  orchestratorPrincipals?: ResourceAccessDeps["orchestratorPrincipals"];
   /** The role digest resource; absent = not registered. */
   attention?: {
     insights: Pick<InsightService, "list">;
@@ -84,7 +94,8 @@ function bareWorkerDigest(uri: URL): { role: "worker"; items: []; hint: string }
 function registerAttentionResource(
   server: McpServer,
   attention: NonNullable<RegisterResourcesDeps["attention"]>,
-  logger: ILogger
+  logger: ILogger,
+  access: ResourceAccessDeps
 ): void {
   server.registerResource(
     "attention",
@@ -112,6 +123,7 @@ function registerAttentionResource(
           `Unknown role "${String(variables.role)}". Use one of: ${InsightRoleSchema.options.join(", ")}.`
         );
       }
+      assertPresetAllowsResource(access, "attention", role.data);
       if (!attention.projectId) {
         throw new McpError(
           ErrorCode.InternalError,
@@ -139,7 +151,8 @@ function registerAttentionResource(
 function registerWorkerAttentionResource(
   server: McpServer,
   attention: NonNullable<RegisterResourcesDeps["attention"]>,
-  logger: ILogger
+  logger: ILogger,
+  access: ResourceAccessDeps
 ): void {
   server.registerResource(
     "attention-worker",
@@ -156,6 +169,8 @@ function registerWorkerAttentionResource(
       if (!agentId) {
         throw new McpError(INVALID_PARAMS, "A worker digest needs an agent id.");
       }
+      assertPresetAllowsResource(access, "attention-worker", "worker");
+      await assertCanReadAgent(access, agentId);
       if (!attention.projectId) {
         throw new McpError(
           ErrorCode.InternalError,
@@ -194,9 +209,19 @@ function registerWorkerAttentionResource(
  */
 export function registerResources(server: McpServer, deps: RegisterResourcesDeps): void {
   const { service, toolRegistry, agentStore, aiFactory, logger, serverVersion } = deps;
+  const access: ResourceAccessDeps = {
+    toolPreset: deps.toolPreset,
+    orchestratorPrincipals: deps.orchestratorPrincipals,
+    agentOwner:
+      deps.agentOwner ??
+      (async (agentId) => {
+        const agent = await agentStore.getAgent(agentId);
+        return agent ? { found: true, ownerPrincipal: agent.ownerPrincipal } : { found: false };
+      }),
+  };
   if (deps.attention) {
-    registerAttentionResource(server, deps.attention, logger);
-    registerWorkerAttentionResource(server, deps.attention, logger);
+    registerAttentionResource(server, deps.attention, logger, access);
+    registerWorkerAttentionResource(server, deps.attention, logger, access);
   }
 
   server.registerResource(
@@ -243,6 +268,7 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
     },
     async (uri) => {
       logger.debug(`Resource read: ${uri.href}`);
+      assertPresetAllowsResource(access, "projects");
       try {
         const projects = await service.projects.listProjects();
         return jsonResource(uri, projects);
@@ -266,6 +292,7 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
     },
     async (uri) => {
       logger.debug(`Resource read: ${uri.href}`);
+      assertPresetAllowsResource(access, "current-sprint");
       try {
         const sprint = await service.sprints.getCurrentSprint();
         return jsonResource(uri, sprint);
@@ -289,6 +316,7 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
     },
     async (uri) => {
       logger.debug(`Resource read: ${uri.href}`);
+      assertPresetAllowsResource(access, "milestones");
       try {
         const milestones = await service.milestones.listMilestones("open", "due_on", "asc");
         return jsonResource(uri, milestones);
@@ -312,9 +340,10 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
     },
     async (uri) => {
       logger.debug(`Resource read: ${uri.href}`);
+      assertPresetAllowsResource(access, "agents");
       try {
         const agents = await agentStore.listAgents();
-        return jsonResource(uri, agents);
+        return jsonResource(uri, visibleAgents(access, agents));
       } catch (error) {
         logger.error("Failed to read github://agents resource", error);
         throw new McpError(

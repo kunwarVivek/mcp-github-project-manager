@@ -13,7 +13,8 @@ import {
   mergeLiveAttention,
   type RosterEntry,
 } from "../../../../ui/src/lib/models";
-import { correctedHash, hashFor, roleFromHash, visibleRoles } from "../../../../ui/src/lib/roles";
+import { visibleRoles, visibleViews } from "../../../../ui/src/lib/roles";
+import { correctedHash, hrefFor, resolveRoute } from "../../../../ui/src/lib/routes";
 import type { Insight } from "../../../domain/insights/types";
 
 const NOW = new Date("2026-03-10T12:00:00Z");
@@ -224,22 +225,24 @@ describe("formatting and routing", () => {
     expect(formatMinutes(3 * 24 * 60)).toBe("3 d");
   });
 
-  it("offers only the roles the server lists and falls back to the first for an unknown route", () => {
-    const roles = visibleRoles(["worker", "reviewer", "exec"]);
-    expect(roles).toEqual(["exec", "reviewer"]);
-    expect(roleFromHash("#/reviewer", roles)).toBe("reviewer");
-    expect(roleFromHash("#/pm", roles)).toBe("exec");
-    expect(roleFromHash("", roles)).toBe("exec");
-    expect(roleFromHash("#/em", [])).toBeUndefined();
-    expect(hashFor("pm")).toBe("#/pm");
+  it("offers only the roles the server lists, plus the platform view, and falls back to the first for an unknown route", () => {
+    expect(visibleRoles(["worker", "reviewer", "exec"])).toEqual(["exec", "reviewer"]);
+    const views = visibleViews(["worker", "reviewer", "exec"]);
+    expect(views).toEqual(["exec", "reviewer", "ops"]);
+    expect(resolveRoute("#/reviewer", views)).toEqual({ kind: "reviewer" });
+    expect(resolveRoute("#/ops", views)).toEqual({ kind: "ops" });
+    expect(resolveRoute("#/pm", views)).toEqual({ kind: "exec" });
+    expect(resolveRoute("", views)).toEqual({ kind: "exec" });
+    expect(resolveRoute("#/em", [])).toBeUndefined();
+    expect(hrefFor({ kind: "pm" })).toBe("#/pm");
   });
 
-  it("corrects an address bar that names no offered role, and leaves a good one alone", () => {
-    const roles = visibleRoles(["exec", "pm"]);
-    expect(correctedHash("#/bogus", roles)).toBe("#/exec");
-    expect(correctedHash("#/em", roles)).toBe("#/exec");
-    expect(correctedHash("#/pm", roles)).toBeUndefined();
-    expect(correctedHash("#/pm/agent/x", roles)).toBeUndefined();
+  it("corrects an address bar that names no offered view, and leaves a good one alone", () => {
+    const views = visibleViews(["exec", "pm"]);
+    expect(correctedHash("#/bogus", views)).toBe("#/exec");
+    expect(correctedHash("#/em", views)).toBe("#/exec");
+    expect(correctedHash("#/pm", views)).toBeUndefined();
+    expect(correctedHash("#/pm/agent/x", views)).toBeUndefined();
     expect(correctedHash("#/pm", [])).toBeUndefined();
   });
 });

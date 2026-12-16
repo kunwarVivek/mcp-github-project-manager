@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+/**
+ * What `discover_tools` returns: a map of domains, or one tool, action or search result.
+ * The shapes differ per query and are catalog data, so the contract is "an object".
+ */
+export const discoverToolsOutputSchema = z.record(z.string(), z.unknown());
+
 export const discoverToolsSchema = z
   .object({
     domain: z

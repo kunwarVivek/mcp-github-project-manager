@@ -136,6 +136,99 @@ describe("ai_analyze", () => {
     });
   });
 
+  describe("read actions are grounded on the repository, not on what the caller pastes", () => {
+    type Grounded = {
+      meta: AIResponseMeta;
+      highConfidence?: Array<{ issueNumber: number }>;
+      mediumConfidence?: Array<{ issueNumber: number }>;
+      lowConfidence?: Array<{ issueNumber: number }>;
+    };
+    const run = (input: Record<string, unknown>) =>
+      executeAiAnalyze(aiAnalyzeTool.schema.parse(input)) as Promise<Grounded>;
+
+    it("detect_duplicates without existingIssues compares against the repository's issues", async () => {
+      useProvider(false);
+
+      const outcome = await run({
+        action: "detect_duplicates",
+        issueTitle: "Crash on save",
+        issueDescription: "Crash on save",
+      });
+
+      expect(fake.issues.listIssuesPage).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "all", limit: 200 })
+      );
+      const found = [
+        ...(outcome.highConfidence ?? []),
+        ...(outcome.mediumConfidence ?? []),
+        ...(outcome.lowConfidence ?? []),
+      ];
+      expect(found.map((c) => c.issueNumber)).toContain(1);
+      expect(outcome.meta.groundedOn).toEqual(
+        expect.arrayContaining([expect.objectContaining({ source: "issues", items: 1 })])
+      );
+    });
+
+    it("find_related without repositoryIssues reads them from the repository", async () => {
+      useProvider(false);
+
+      const outcome = await run({
+        action: "find_related",
+        issueId: "999",
+        issueTitle: "Crash on save of large documents",
+      });
+
+      expect(fake.issues.listIssuesPage).toHaveBeenCalledTimes(1);
+      expect(outcome.meta.groundedOn).toEqual(
+        expect.arrayContaining([expect.objectContaining({ source: "issues" })])
+      );
+    });
+
+    it("does not read the repository when the caller passes its own candidates", async () => {
+      useProvider(false);
+
+      await run({
+        action: "detect_duplicates",
+        issueTitle: "Crash on save",
+        existingIssues: [{ id: "x", number: 5, title: "Crash on save", body: "", state: "open" }],
+      });
+
+      expect(fake.issues.listIssuesPage).not.toHaveBeenCalled();
+    });
+
+    it("suggest_labels without existingLabels grounds on the repository's label catalog", async () => {
+      useProvider(false);
+
+      const outcome = await run({ action: "suggest_labels", issueTitle: "Crash when saving" });
+
+      expect(fake.labels.listLabels).toHaveBeenCalled();
+      expect(outcome.meta.groundedOn).toEqual(
+        expect.arrayContaining([expect.objectContaining({ source: "labels" })])
+      );
+    });
+
+    it("caps caller-supplied candidate arrays so one call cannot embed an unbounded list", () => {
+      const issue = { id: "x", number: 1, title: "t", body: "", state: "open" };
+      const tooMany = Array.from({ length: 201 }, () => issue);
+
+      expect(
+        aiAnalyzeTool.schema.safeParse({
+          action: "detect_duplicates",
+          issueTitle: "t",
+          existingIssues: tooMany,
+        }).success
+      ).toBe(false);
+      expect(
+        aiAnalyzeTool.schema.safeParse({
+          action: "find_related",
+          issueId: "1",
+          issueTitle: "t",
+          repositoryIssues: tooMany.map((i) => ({ ...i, labels: [] })),
+        }).success
+      ).toBe(false);
+    });
+  });
+
   describe("enrich_issue writes only when told to", () => {
     it("previews first, then the recommended apply call writes the labels", async () => {
       generate.mockResolvedValue(modelResult(suggestion));
@@ -200,9 +293,9 @@ describe("ai_analyze", () => {
 
   describe("the input guard", () => {
     it("names the missing required parameter of the action", () => {
-      expect(
-        explainInvalidCall(aiAnalyzeTool, { action: "suggest_labels", issueTitle: "x" })
-      ).toMatch(/Missing required parameter 'existingLabels'/);
+      expect(explainInvalidCall(aiAnalyzeTool, { action: "detect_duplicates" })).toMatch(
+        /Missing required parameter 'issueTitle'/
+      );
     });
 
     it("rejects a parameter the action does not take and lists the valid ones", () => {

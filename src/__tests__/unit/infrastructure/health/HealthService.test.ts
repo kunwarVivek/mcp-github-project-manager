@@ -6,11 +6,9 @@ import { type Mock, vi } from "vitest";
  * Tests health check aggregation:
  * - Overall status computation
  * - Service status checks
- * - Cache stats inclusion
  * - AI availability and circuit state
  */
 
-import type { CacheStats, ResourceCache } from "../../../../infrastructure/cache/ResourceCache";
 import type { GitHubRepositoryFactory } from "../../../../infrastructure/github/GitHubRepositoryFactory";
 import { HealthService } from "../../../../infrastructure/health/HealthService";
 import type { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
@@ -23,10 +21,6 @@ type MockAIServiceFactory = {
   validateConfiguration: Mock;
 };
 
-type MockResourceCache = {
-  getStats: Mock;
-};
-
 type MockGitHubFactory = {
   getOctokit: Mock;
   getAuthInfo: Mock;
@@ -34,7 +28,6 @@ type MockGitHubFactory = {
 
 describe("HealthService", () => {
   let mockAIFactory: MockAIServiceFactory;
-  let mockCache: MockResourceCache;
   let mockGitHubFactory: MockGitHubFactory;
 
   beforeEach(() => {
@@ -66,14 +59,6 @@ describe("HealthService", () => {
       }),
     };
 
-    mockCache = {
-      getStats: vi.fn().mockReturnValue({
-        size: 100,
-        persistenceEnabled: true,
-        lastPersist: "2026-01-31T07:00:00Z",
-      } as CacheStats),
-    };
-
     mockAIFactory.getCircuitState.mockReturnValue("closed");
   });
 
@@ -88,13 +73,12 @@ describe("HealthService", () => {
       expect(status).toHaveProperty("services");
       expect(status.services).toHaveProperty("github");
       expect(status.services).toHaveProperty("ai");
-      expect(status.services).toHaveProperty("cache");
+      expect(status.services).not.toHaveProperty("cache");
     });
 
     it("returns healthy status when all services ok", async () => {
       const healthService = new HealthService({
         aiFactory: partialFake<AIServiceFactory>(mockAIFactory),
-        cache: partialFake<ResourceCache>(mockCache),
         githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
       });
 
@@ -192,7 +176,6 @@ describe("HealthService", () => {
 
       const healthService = new HealthService({
         aiFactory: partialFake<AIServiceFactory>(mockAIFactory),
-        cache: partialFake<ResourceCache>(mockCache),
         githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
       });
 
@@ -207,7 +190,6 @@ describe("HealthService", () => {
 
       const healthService = new HealthService({
         aiFactory: partialFake<AIServiceFactory>(mockAIFactory),
-        cache: partialFake<ResourceCache>(mockCache),
         githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
       });
 
@@ -222,7 +204,6 @@ describe("HealthService", () => {
 
       const healthService = new HealthService({
         aiFactory: partialFake<AIServiceFactory>(mockAIFactory),
-        cache: partialFake<ResourceCache>(mockCache),
         githubFactory: partialFake<GitHubRepositoryFactory>(mockGitHubFactory),
       });
 
@@ -230,18 +211,6 @@ describe("HealthService", () => {
 
       expect(status.status).toBe("degraded");
       expect(status.services.ai.circuitState).toBe("open");
-    });
-
-    it("includes cache stats", async () => {
-      const healthService = new HealthService({
-        cache: partialFake<ResourceCache>(mockCache),
-      });
-
-      const status = await healthService.check();
-
-      expect(status.services.cache.entries).toBe(100);
-      expect(status.services.cache.persistenceEnabled).toBe(true);
-      expect(status.services.cache.lastPersist).toBe("2026-01-31T07:00:00Z");
     });
 
     it("includes AI model configuration", async () => {
@@ -277,9 +246,7 @@ describe("HealthService", () => {
 
   describe("service availability", () => {
     it("handles missing aiFactory gracefully", async () => {
-      const healthService = new HealthService({
-        cache: partialFake<ResourceCache>(mockCache),
-      });
+      const healthService = new HealthService({});
 
       const status = await healthService.check();
 
@@ -291,18 +258,6 @@ describe("HealthService", () => {
         "fallback",
         "prd",
       ]);
-    });
-
-    it("handles missing cache gracefully", async () => {
-      const healthService = new HealthService({
-        aiFactory: partialFake<AIServiceFactory>(mockAIFactory),
-      });
-
-      const status = await healthService.check();
-
-      expect(status.services.cache.entries).toBe(0);
-      expect(status.services.cache.persistenceEnabled).toBe(false);
-      expect(status.services.cache.lastPersist).toBeUndefined();
     });
 
     it("reports circuit disabled only when the factory reports resilience off", async () => {
@@ -345,16 +300,13 @@ describe("HealthService", () => {
     });
 
     it("accepts partial dependencies", () => {
-      const healthService = new HealthService({
-        cache: partialFake<ResourceCache>(mockCache),
-      });
+      const healthService = new HealthService({});
       expect(healthService).toBeInstanceOf(HealthService);
     });
 
     it("accepts all dependencies", () => {
       const healthService = new HealthService({
         aiFactory: partialFake<AIServiceFactory>(mockAIFactory),
-        cache: partialFake<ResourceCache>(mockCache),
       });
       expect(healthService).toBeInstanceOf(HealthService);
     });

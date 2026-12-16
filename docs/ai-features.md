@@ -3,7 +3,7 @@
 This document provides comprehensive documentation for the AI-powered task management and requirements traceability features in the GitHub Project Manager MCP Server.
 
 The AI features are exposed through **three compound tools** — `ai_generate`
-(9 actions), `ai_analyze` (9 actions) and `ai_plan` (6 actions). This page uses
+(<!-- count:actions:ai_generate -->10<!-- /count --> actions), `ai_analyze` (<!-- count:actions:ai_analyze -->8<!-- /count --> actions) and `ai_plan` (<!-- count:actions:ai_plan -->7<!-- /count --> actions). This page uses
 the `tool/action` notation, e.g. `ai_generate/generate_prd`.
 
 ## Overview
@@ -234,7 +234,6 @@ Each role can also override its provider, key and endpoint independently:
 MAX_TASKS_PER_PRD=50
 DEFAULT_COMPLEXITY_THRESHOLD=7
 MAX_SUBTASK_DEPTH=3
-AUTO_DEPENDENCY_DETECTION=true
 AUTO_EFFORT_ESTIMATION=true
 ```
 

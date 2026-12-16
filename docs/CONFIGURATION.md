@@ -353,7 +353,6 @@ overrides falls back to the global key and its model-prefix-detected provider.
 | `MAX_TASKS_PER_PRD` | `50` | Maximum tasks generated per PRD |
 | `DEFAULT_COMPLEXITY_THRESHOLD` | `7` | Complexity threshold for task expansion |
 | `MAX_SUBTASK_DEPTH` | `3` | Maximum depth for subtask generation |
-| `AUTO_DEPENDENCY_DETECTION` | `true` | Automatically detect task dependencies |
 | `AUTO_EFFORT_ESTIMATION` | `true` | Automatically estimate effort |
 
 ### Enhanced Task Context Configuration
@@ -390,6 +389,8 @@ overrides falls back to the global key and its model-prefix-detected provider.
 | `LOG_FORMAT` | `text` | Log output format: `text` (human-readable) or `json` (structured JSON to stderr) |
 | `GH_CLI_TOKEN_FALLBACK` | `true` | Allow the `gh auth token` credential fallback. Automatically off under `NODE_ENV=test`. |
 | `GH_CLI_USER` | _(gh's active account)_ | Pin the gh account whose token is used (`gh auth token --user`). Honours `SECRETS_DIR`. |
+
+`.env.example` lists every variable in this guide, in the same order, commented out with the code's default. Setting `SECRETS_DIR` makes a file `SECRETS_DIR/<NAME>` outrank `<NAME>` for every variable, not only secrets.
 
 ### Tool Exposure
 
@@ -447,14 +448,12 @@ variable — the Docker secrets / Kubernetes mounted-secret convention.
 To integrate HashiCorp Vault or AWS Secrets Manager, implement `SecretProvider`
 in `src/infrastructure/secrets/` and add it to the resolver chain.
 
-### Events, Webhooks & Sync
+### Events, Webhooks & HTTP Surfaces
+
+The old `WEBHOOK_PORT`, `WEBHOOK_HOST` and `WEBHOOK_TRUSTED_PROXIES` are gone: the webhook route shares the HTTP listener and uses `HTTP_PORT`, `HTTP_HOST` and `HTTP_TRUSTED_PROXIES`. `SYNC_ENABLED`, `SYNC_TIMEOUT_MS`, `SYNC_INTERVAL_MS`, `SYNC_RESOURCES`, `MAX_CACHE_ENTRIES` and `AUTO_DEPENDENCY_DETECTION` are no longer read; remove them from your environment.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SYNC_ENABLED` | `true` | Enable bidirectional GitHub state sync |
-| `SYNC_TIMEOUT_MS` | `30000` | Sync operation timeout (ms) |
-| `SYNC_INTERVAL_MS` | `0` | Background sync interval in ms; `0` disables the interval |
-| `SYNC_RESOURCES` | `PROJECT,MILESTONE,ISSUE,SPRINT` | Comma-separated resource types to sync |
 | `WEBHOOK_SECRET` | _(unset)_ | HMAC secret for GitHub webhook signature validation |
 | `WEBHOOK_ALLOW_UNSIGNED` | `false` | **Security:** when no `WEBHOOK_SECRET` is set, webhooks are rejected (fail closed). Set `true` only in trusted dev to accept unsigned webhooks. |
 | `HTTP_PORT` | `3001` | Port of the HTTP listener (`/webhooks`, `/events/*`, `/mcp`, `/a2a`, `/agui`, `/api/v1`, `/ui`, `/health`, OAuth metadata; see [deployment.md](deployment.md#http-surfaces)) |
@@ -478,8 +477,11 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 | `A2A_TASK_LABEL` | `a2a` | Label put on every issue created through A2A `SendMessage`. |
 | `A2A_PUBLIC_URL` | _(derived)_ | Public base URL published in the agent card (`<url>/a2a` is the JSON-RPC endpoint). Default `http://HTTP_HOST:HTTP_PORT` (`localhost` for a wildcard bind). Set it behind a reverse proxy. |
 | `DASHBOARD_ENABLED` | `false` | Serve the read-only dashboard JSON API under `/api/v1` on the HTTP listener (and `/ui` when the UI is built). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); `projectId` defaults to `PROJECT_ID`. Turning it on starts the listener. See [features/dashboard-api.md](features/dashboard-api.md). |
-| `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events |
-| `INSIGHT_PUSH_INTERVAL_MS` | `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` / `insight.resolved` events are published to the event stream; a persistent insight is not re-published until it worsens |
+| `EVENT_RETENTION_DAYS` | `7` | Days to retain stored events; enforced hourly while the server runs, not only at shutdown |
+| `SHUTDOWN_DEADLINE_MS` | `10000` | Overall budget for a graceful shutdown (in-flight drain, HTTP close, cleanup). When it runs out the process exits with code 1; a second SIGINT/SIGTERM exits immediately |
+| `INSIGHT_PUSH_INTERVAL_MS` | `300000` (5 min) when `PROJECT_ID` is set, else `0` (off) | Interval at which insights are recomputed and `insight.raised` / `insight.worsened` / `insight.resolved` events are published to the event stream; a persistent insight is not re-published until it worsens. `0` turns the push off |
+| `INSIGHT_PUSH_MIN_SEVERITY` | `high` | Weakest severity the push announces (`low`, `medium`, `high`, `critical`). Weaker insights are not pushed (or announced as resolved) but stay listed by `insights.list`. An unknown value falls back to `high` |
+| `HISTORY_DIGEST_INTERVAL_MS` | `3600000` (1 h) | Interval of the daily history recorder: it records today's project digest (counts, milestone forecasts, budgets, insights) on the registry branch, one line per UTC day; later ticks of the day write nothing. Runs only for `PROJECT_ID`. `0` turns it off |
 | `PROJECT_ID` | _(unset)_ | The default GitHub Project (v2 node id, `PVT_...`). Every project-scoped action uses it when `projectId` is omitted (an explicit `projectId` wins; destructive actions such as `manage_project.delete` always need an explicit one); with neither, the call fails `PROJECT_REQUIRED`. It is also the project the insight push watches: when unset the push stays off and the server logs why |
 | `MAX_EVENTS_IN_MEMORY` | `1000` | Max events held in memory |
 
@@ -554,23 +556,25 @@ ignored when any credentials are configured.
 | `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work); a refused call returns a `PolicyDenied` error naming the policy |
 | `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*` |
 | `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. A caller authenticated by the shared secret (`EVENTS_AUTH_TOKEN`) has the fixed principal `shared-token`: it is not an orchestrator unless `shared-token` is listed here, so it may act only as agents it registered itself. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
+| `AGENT_REGISTER_BUDGET_CAP_TOKENS` | `500000` | Most tokens a remote caller that is not an orchestrator may grant a **new** agent identity with `agent_work register budgetTokens` (larger requests are capped to it). `budgetTokens` never applies to an identity that already has a record: `register` resumes it with its budget and spend, and a deregistered identity gets its remembered spend back. `agent_manage set_budget` is for orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio only |
 | `AUDIT_LOG_PATH` | `.mcp-audit/mutations.jsonl` | Audit log file path |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP endpoint for trace export; export is active only when set |
 | `OTEL_SERVICE_NAME` | `mcp-github-project-manager` | Service name reported to OpenTelemetry |
 | `RATE_LIMIT_FLOOR` | `100` | Remaining GitHub GraphQL points below which callers back off |
 
-**Where decision state lives.** State that decides what an agent may do is on GitHub, not in the process: unpaid budget debits are in `unpaid-debits.json` on the `agent-registry` branch (sha compare-and-swap), so a restart or another replica still refuses `checkout_task` with `DEBITS_UNSETTLED` until they are paid; an `idempotencyKey` on `manage_issues` `create` is stamped as a hidden marker in the created issue body and looked up before creating, so a retry after a restart finds the existing issue (the in-memory key store is only a cache). The **audit log** (`AUDIT_LOG_PATH`) and the **event history** (`CACHE_DIRECTORY`) are per-instance files: run a single writer per deployment, or ship them to your log store; two replicas keep two separate histories.
+**Where decision state lives.** State that decides what an agent may do is on GitHub, not in the process: unpaid budget debits are in `unpaid-debits.json` on the `agent-registry` branch (sha compare-and-swap), so a restart or another replica still refuses `checkout_task` with `DEBITS_UNSETTLED` until they are paid; estimate-vs-actual effort (`complete_task actualPoints`) is in `calibration/estimates.json` on the same branch (the newest 500 records per project), so planning stays calibrated across restarts and replicas; an `idempotencyKey` on `manage_issues` `create` is stamped as a hidden marker in the created issue body and looked up before creating, so a retry after a restart finds the existing issue (the in-memory key store is only a cache). The **audit log** (`AUDIT_LOG_PATH`) and the **event history** (`CACHE_DIRECTORY`) are per-instance files: run a single writer per deployment, or ship them to your log store; two replicas keep two separate histories.
 
 ### Team process policy
 
 Not an environment variable: the stale-agent threshold (`stale.defaultMinutes`, `stale.perRole`) and the work-loop gates (`workLoop.requireReview`, `workLoop.requireLinkedPr`) live in `ops/policy.json` on the `agent-registry` branch. Read it with `system.policy`, change it with `system.update_policy` ([ADR-021](adr/021-team-process-policy-on-the-registry-branch.md)). Defaults: 30 minutes, review required, linked PR required. Operator security (`MCP_READ_ONLY`, `MCP_DENY_ACTIONS`) stays environment-only.
+
+Insight thresholds are team policy too: `insights.thresholds` overrides any subset of the detector constants (for example `stalledItemDays`, `prdUnplannedDays`, `unownedReadyMaxAgeDays`, `reviewQueueHours`; days, hours or minutes as the key name says, fractions in 0-1). `system.update_policy` merges per key (`null` restores a key's default); an unknown key or an out-of-bound value is refused with `POLICY_INVALID`. `system.policy` and `GET /api/v1/policy` return `team.insightThresholds` with the effective values and the overridden keys.
 
 ### Cache
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CACHE_DIRECTORY` | `.mcp-cache` | Directory for persistent cache/event state |
-| `MAX_CACHE_ENTRIES` | `10000` | Maximum in-memory resource-cache entries before oldest-first eviction |
 
 ### Agent Orchestration
 
@@ -1023,7 +1027,6 @@ PERPLEXITY_API_KEY=pplx-xxxx
 MAX_TASKS_PER_PRD=50
 DEFAULT_COMPLEXITY_THRESHOLD=7
 MAX_SUBTASK_DEPTH=3
-AUTO_DEPENDENCY_DETECTION=true
 AUTO_EFFORT_ESTIMATION=true
 
 # ===========================
@@ -1076,10 +1079,14 @@ LOG_FORMAT=text
 # OTEL_EXPORTER_OTLP_ENDPOINT=
 # OTEL_SERVICE_NAME=mcp-github-project-manager
 # RATE_LIMIT_FLOOR=100
-# SYNC_ENABLED=true
 # SSE_ENABLED=true
 # CACHE_DIRECTORY=.mcp-cache
-# MAX_CACHE_ENTRIES=10000
+# SHUTDOWN_DEADLINE_MS=10000
+# PROJECT_ID=PVT_xxxx
+# INSIGHT_PUSH_INTERVAL_MS=300000      # default 5 min when PROJECT_ID is set; 0 = off
+# INSIGHT_PUSH_MIN_SEVERITY=high
+# HISTORY_DIGEST_INTERVAL_MS=3600000
+# AGENT_REGISTER_BUDGET_CAP_TOKENS=500000
 
 # ===========================
 # Tool Exposure
@@ -1099,7 +1106,7 @@ MCP_TOOL_PRESET=all
 ## See Also
 
 - [Troubleshooting Guide](TROUBLESHOOTING.md) - Common issues and solutions
-- [Tool Reference](TOOLS.md) - <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->191<!-- /count --> actions) documented
+- [Tool Reference](TOOLS.md) - <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) documented
 - [API Reference](API.md) - Service and infrastructure APIs
 - [User Guide](user-guide.md) - Getting started guide
 - [Deployment Guide](deployment.md) - Docker and client installation

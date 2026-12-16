@@ -2,6 +2,34 @@
 
 Storage rules: `src/infrastructure/agent/CLAUDE.md`. Terms: `/CONTEXT.md`.
 
+## Claim lifecycle (the seams)
+
+`TaskCheckoutService` is a thin facade. The work lives in `ClaimPool` (the one
+capped board read, shared by pool and snapshot via
+`infrastructure/github/board-item-fields.ts`), `ClaimLifecycle` (checkout,
+release, complete, heartbeat), `ReviewWorkflow` (submit, withdraw, approve,
+reject), `StaleReaper` (reclaim and the orphan-claim sweep) and `ClaimContext`
+(shared end-of-claim plumbing). Every board read/write of claim fields goes
+through `infrastructure/agent/BoardGateway`. The legal moves, the guards run
+inside the atomic commit (`checkoutRefusal`: held, exhausted) and the
+review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
+
+- Ending a claim (release, complete, verdict, reclaim) clears the board, then
+  drops the `claims.json` entry and updates the agent pointers in ONE registry
+  commit (`endClaim`); the claim stays until that commit, so a retry or the
+  orphan sweep (`reclaim_stale`, `orphanClaimsFreed`) finishes a crashed end.
+  The pool excludes issues with a live (non-orphan) registry claim.
+- Review needs a registry `needs_review` record (board `review` alone is not a
+  submission) and a reviewer outside the submitter's ancestor/descendant tree;
+  approve re-checks the PR (`PR_CLOSED`). Convergence never closes a task itself.
+- `needs_review` and `budget_exhausted`: a budget update never overwrites
+  `needs_review`; checkout never clears `budget_exhausted`. A budget outlives
+  its record (`agent-budgets.json`, by agent key). `set_budget` is for
+  orchestrator principals and stdio; `budgetTokens` at register is capped for
+  other remote callers and ignored for an existing identity.
+- An unpaid debit is never evicted: over the cap or TTL it is folded into a
+  standing `consolidated:<owner>` debit, so checkout stays closed.
+
 ## Heartbeat and staleness
 
 - `TaskCheckoutService` writes the registry only on a **cold** change (status
@@ -95,9 +123,22 @@ Storage rules: `src/infrastructure/agent/CLAUDE.md`. Terms: `/CONTEXT.md`.
 - A heartbeat is `working` or `blocked`; `needs_review` is refused. A blocked
   beat writes board `agent_status=blocked`, the next working beat `in_progress`.
 - `reclaimStaleTasks(timeoutMinutes?)`: no flat limit = each agent judged by
-  `staleMinutesFor(policy.stale, agent.role)`; `agentIds` narrows the sweep. A
-  `budget_exhausted` status survives release, verdict and reclaim
-  (`statusAfterRelease`).
+  `staleMinutesFor(policy.stale, agent.role)`; `scope` (`agentIds`, `namePattern`)
+  narrows the sweep. A `budget_exhausted` status survives release, verdict and
+  reclaim (`statusAfterRelease`).
+- `register` is idempotent by `agentKey(name, runtime, owner login)`: an existing
+  record comes back (`resumed: true`) with budget, claims and task. Another
+  process (`Agent.instanceId`, `PROCESS_INSTANCE_ID`) holding a record that is
+  still live is refused `AGENT_KEY_IN_USE`; a stale one is taken over. A heartbeat
+  re-stamps the instance once, so steady-state beats cost no registry write.
+- Every product-driven board status write carries `Status Entered At` in the same
+  field-write call (`statusEnteredWrites`; heartbeat and convergence paths too). A
+  status written by hand (`manage_project.set_field_value` on `Status` or
+  `agent_status`) is stamped through `BoardGateway.stampStatusEntered`. Moves made
+  in the GitHub UI are not observed: those items age from the last stamp.
+- `withdrawSubmission` restores a `needs_review` task to its submitter in one
+  registry commit (`acquireIssueClaimWithAgent`); `workLoop.reviewerRoleRequired`
+  makes `checkReviewable` refuse non-reviewer agents `NOT_A_REVIEWER`.
 
 ## Tests
 

@@ -433,7 +433,7 @@ describe("Platform Validation E2E", () => {
       }
 
       const product = record(
-        await utils.callTool("agent_manage", {
+        await utils.callTool("agent_work", {
           action: "submit_work_product",
           agentId,
           taskId: String(issueNumber),

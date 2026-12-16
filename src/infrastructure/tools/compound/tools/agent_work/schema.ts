@@ -6,6 +6,7 @@ import {
   BudgetStatusSchema,
   CheckoutStrategySchema,
   TaskCheckoutResultSchema,
+  WorkProductSchema,
 } from "../../../../../domain/agent-orchestration-types";
 import { actionOutcomeSchema } from "../../../../../domain/contract";
 import {
@@ -19,11 +20,13 @@ import { defineAction, defineSpecTool } from "../../shared/spec";
 /** The `data` of an action whose payload is a loose record (message, warnings, report fields). */
 const payload = z.record(z.string(), z.unknown());
 
+const positiveIntSchema = z.number().int().positive();
+
 const register = defineAction({
   name: "register",
   effect: "write",
   summary:
-    "Register an agent in the registry and return its record (the id is used by every other action); agent tools are single-repository: the registry, claims and budgets live on the configured repository and owner/repo are not accepted",
+    "Register an agent in the registry and return its record (the id is used by every other action). An identity (name, runtime, owner login) that already has a record is resumed: the same record comes back with its budget, claims and task, and the response says `resumed`; a second live process using the identity is refused AGENT_KEY_IN_USE. Agent tools are single-repository: the registry, claims and budgets live on the configured repository and owner/repo are not accepted",
   input: z.strictObject({
     name: z.string().min(1, "Agent name is required"),
     role: AgentRoleSchema.default("engineer"),
@@ -47,9 +50,15 @@ const getMyState = defineAction({
   name: "get_my_state",
   effect: "read",
   summary:
-    "Show one agent's record, held task (issue title, url, state), budget, heartbeat staleness and rework feedback, with the obvious next call",
+    "Show one agent's record, held task (issue title, url, state), budget, heartbeat staleness, review wait and rework feedback, with the obvious next call; name the agent by agentId, or by name (and runtime) when the id was lost in a restart: exactly one of agentId and name",
   input: z.strictObject({
-    agentId: agentIdSchema,
+    agentId: agentIdSchema.optional().describe("The id register returned"),
+    name: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The registered name, instead of agentId; resolves the caller's own agent"),
+    runtime: AgentRuntimeSchema.optional().describe("With name: narrows to this runtime"),
     staleAfterMinutes: z
       .number()
       .positive()
@@ -134,6 +143,13 @@ const completeTask = defineAction({
     closeIssue: z.boolean().default(true),
     prNumber: z.number().int().positive().optional(),
     autoCheckoutNext: z.boolean().default(true),
+    actualPoints: z
+      .number()
+      .positive()
+      .optional()
+      .describe(
+        "What the task actually took, in the unit of the project's Estimate field; recorded against its Estimate to calibrate ai_plan capacity and composition"
+      ),
   }),
   output: actionOutcomeSchema(payload),
 });
@@ -184,6 +200,31 @@ const getTaskContext = defineAction({
   output: actionOutcomeSchema(payload),
 });
 
+const submitWorkProduct = defineAction({
+  name: "submit_work_product",
+  effect: "write",
+  summary:
+    "Record a work product (branch, PR, files, test results) on a task's issue for review; only the agent holding the task may submit, and when the work-loop policy requires a linked PR it must name a PR that exists and closes the issue",
+  input: z.strictObject({
+    agentId: agentIdSchema,
+    taskId: taskIdSchema,
+    branch: z.string().optional(),
+    prNumber: positiveIntSchema.optional(),
+    noPrReason: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Why there is no PR; accepted only when the policy does not require a linked PR"),
+    commitShas: z.array(z.string()).default([]),
+    filesChanged: z.array(z.string()).default([]),
+    testsPassed: z.number().nonnegative().optional(),
+    testsFailed: z.number().nonnegative().optional(),
+    testsTotal: z.number().nonnegative().optional(),
+    summary: z.string().min(1),
+  }),
+  output: actionOutcomeSchema(WorkProductSchema),
+});
+
 const submitForReview = defineAction({
   name: "submit_for_review",
   effect: "write",
@@ -194,6 +235,15 @@ const submitForReview = defineAction({
     taskId: taskIdSchema,
     summary: z.string().optional(),
   }),
+  output: actionOutcomeSchema(payload),
+});
+
+const withdrawSubmission = defineAction({
+  name: "withdraw_submission",
+  effect: "write",
+  summary:
+    "Take a submitted task back out of the review queue: the agent is working again and holds the claim, e.g. to fix the work while no reviewer has picked it up; refused with NOT_TASK_OWNER, NOT_IN_REVIEW or CLAIM_HELD",
+  input: z.strictObject({ taskId: taskIdSchema, agentId: agentIdSchema }),
   output: actionOutcomeSchema(payload),
 });
 
@@ -252,7 +302,9 @@ export const agentWorkTool = defineSpecTool("agent_work", [
   heartbeat,
   checkWorkStatus,
   getTaskContext,
+  submitWorkProduct,
   submitForReview,
+  withdrawSubmission,
   approveTask,
   rejectTask,
   validateWorkProduct,

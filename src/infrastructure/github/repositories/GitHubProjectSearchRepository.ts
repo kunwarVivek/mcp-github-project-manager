@@ -6,8 +6,8 @@ import { BaseGitHubRepository } from "./BaseRepository";
 // ============================================================================
 
 const SEARCH_ISSUES_ADVANCED_QUERY = `
-  query SearchIssuesAdvanced($query: String!, $first: Int!, $after: String) {
-    search(query: $query, type: ISSUE, first: $first, after: $after) {
+  query SearchIssuesAdvanced($searchQuery: String!, $first: Int!, $after: String) {
+    search(query: $searchQuery, type: ISSUE, first: $first, after: $after) {
       issueCount
       nodes {
         ... on Issue {
@@ -299,7 +299,8 @@ export class GitHubProjectSearchRepository extends BaseGitHubRepository {
    */
   async searchIssues(query: string, first: number, after?: string): Promise<IssueSearchPage> {
     const response = await this.graphql<SearchIssuesResponse>(SEARCH_ISSUES_ADVANCED_QUERY, {
-      query,
+      // Not `query`: Octokit rejects it as a variable name (it is the request's own key).
+      searchQuery: query,
       first,
       after,
     });

@@ -8,11 +8,9 @@ import {
   GitHubWebhookHandler,
   type ResourceEvent,
 } from "../../infrastructure/events/GitHubWebhookHandler";
-import { FilePersistenceAdapter } from "../../infrastructure/persistence/FilePersistenceAdapter";
 
-describe("Persistence and Events Integration", () => {
+describe("Webhook and Events Integration", () => {
   const testCacheDir = ".test-cache";
-  let persistence: FilePersistenceAdapter;
   let webhookHandler: GitHubWebhookHandler;
   let subscriptionManager: EventSubscriptionManager;
 
@@ -25,13 +23,6 @@ describe("Persistence and Events Integration", () => {
     }
 
     // Initialize components
-    persistence = new FilePersistenceAdapter({
-      cacheDirectory: testCacheDir,
-      enableCompression: false, // Disable for easier testing
-      maxBackups: 3,
-      atomicWrites: true,
-    });
-
     webhookHandler = new GitHubWebhookHandler("test-secret");
     subscriptionManager = new EventSubscriptionManager();
     // EventStore will be created fresh in each test that needs it
@@ -46,67 +37,6 @@ describe("Persistence and Events Integration", () => {
     } catch {
       // Directory might not exist
     }
-  });
-
-  describe("FilePersistenceAdapter", () => {
-    it("should save and load metadata", async () => {
-      const metadata = {
-        resourceId: "test-project-1",
-        resourceType: ResourceType.PROJECT,
-        lastModified: new Date().toISOString(),
-        version: 1,
-        syncedAt: new Date().toISOString(),
-      };
-
-      await persistence.saveMetadata(metadata);
-      const loaded = await persistence.loadMetadata();
-
-      expect(loaded).toHaveLength(1);
-      expect(loaded[0]).toEqual(metadata);
-    });
-
-    it("should handle multiple metadata entries", async () => {
-      const metadata1 = {
-        resourceId: "project-1",
-        resourceType: ResourceType.PROJECT,
-        lastModified: new Date().toISOString(),
-        version: 1,
-        syncedAt: new Date().toISOString(),
-      };
-
-      const metadata2 = {
-        resourceId: "issue-1",
-        resourceType: ResourceType.ISSUE,
-        lastModified: new Date().toISOString(),
-        version: 1,
-        syncedAt: new Date().toISOString(),
-      };
-
-      await persistence.saveMetadata(metadata1);
-      await persistence.saveMetadata(metadata2);
-
-      const loaded = await persistence.loadMetadata();
-      expect(loaded).toHaveLength(2);
-      expect(loaded.find((m) => m.resourceId === "project-1")).toBeDefined();
-      expect(loaded.find((m) => m.resourceId === "issue-1")).toBeDefined();
-    });
-
-    it("should get persistence stats", async () => {
-      const metadata = {
-        resourceId: "test-project",
-        resourceType: ResourceType.PROJECT,
-        lastModified: new Date().toISOString(),
-        version: 1,
-        syncedAt: new Date().toISOString(),
-      };
-
-      await persistence.saveMetadata(metadata);
-      const stats = await persistence.getStats();
-
-      expect(stats.totalMetadataEntries).toBe(1);
-      expect(stats.fileSize).toBeGreaterThan(0);
-      expect(stats.lastModified).toBeInstanceOf(Date);
-    });
   });
 
   describe("GitHubWebhookHandler", () => {

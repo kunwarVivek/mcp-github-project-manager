@@ -7,11 +7,6 @@ import {
   mapToGraphQLFieldType,
 } from "../../../../infrastructure/github/util/graphql-helpers";
 import { manageProjectSchema } from "../../../../infrastructure/tools/compound/tools";
-import {
-  createProjectFieldSchema,
-  createProjectViewSchema,
-  updateProjectViewSchema,
-} from "../../../../infrastructure/tools/schemas/core-tool-schemas";
 import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
 
 /**
@@ -108,26 +103,6 @@ describe("creatable field types", () => {
     expect(fieldTypeIsTheCreatableSet && viewLayoutIsTheThreeLayouts).toBe(true);
   });
 
-  it("are the only types create_project_field accepts", () => {
-    for (const type of CREATABLE_FIELD_TYPES) {
-      const result = createProjectFieldSchema.safeParse({
-        projectId: "PVT_kwDOLhQ7gc4AOEbH",
-        name: "A field",
-        type,
-      });
-      expect(result.success, `type "${type}" must be accepted`).toBe(true);
-    }
-
-    for (const type of NON_CREATABLE_FIELD_TYPES) {
-      const result = createProjectFieldSchema.safeParse({
-        projectId: "PVT_kwDOLhQ7gc4AOEbH",
-        name: "A field",
-        type,
-      });
-      expect(result.success, `type "${type}" must be rejected`).toBe(false);
-    }
-  });
-
   it("are the only types the compound manage_project schema accepts", () => {
     for (const type of NON_CREATABLE_FIELD_TYPES) {
       const result = manageProjectSchema.safeParse({
@@ -154,14 +129,16 @@ describe("creatable field types", () => {
 describe("view layouts", () => {
   it("are exactly the three layouts GitHub's ProjectV2ViewLayout knows", () => {
     for (const layout of VIEW_LAYOUTS) {
-      const created = createProjectViewSchema.safeParse({
+      const created = manageProjectSchema.safeParse({
+        action: "create_view",
         projectId: "PVT_kwDOLhQ7gc4AOEbH",
         name: "A view",
         layout,
       });
       expect(created.success, `layout "${layout}" must be accepted`).toBe(true);
 
-      const updated = updateProjectViewSchema.safeParse({
+      const updated = manageProjectSchema.safeParse({
+        action: "update_view",
         projectId: "PVT_kwDOLhQ7gc4AOEbH",
         viewId: "PVV_lADOLhQ7gc4AOEbHzM4AOAL9",
         layout,
@@ -172,14 +149,8 @@ describe("view layouts", () => {
 
   it("are rejected when GitHub has no such layout", () => {
     for (const layout of NON_EXISTENT_LAYOUTS) {
-      const created = createProjectViewSchema.safeParse({
-        projectId: "PVT_kwDOLhQ7gc4AOEbH",
-        name: "A view",
-        layout,
-      });
-      expect(created.success, `layout "${layout}" must be rejected`).toBe(false);
-
-      const updated = updateProjectViewSchema.safeParse({
+      const updated = manageProjectSchema.safeParse({
+        action: "update_view",
         projectId: "PVT_kwDOLhQ7gc4AOEbH",
         viewId: "PVV_lADOLhQ7gc4AOEbHzM4AOAL9",
         layout,

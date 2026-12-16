@@ -1,22 +1,29 @@
 /**
  * Where each retired granular tool name went.
  *
- * The granular tools stay registered as internal implementation contracts but
- * MCP clients can only call the compound tools. A client (or an agent trained
- * on an older release) that still calls `list_projects` must be told to call
- * `manage_project` with `{"action": "list"}` instead of getting a bare
- * "not found". There are no aliases: the legacy name never executes.
+ * The granular tool layer no longer exists: MCP clients can only call the
+ * compound tools. A client (or an agent trained on an older release) that still
+ * calls `list_projects` must be told to call `manage_project` with
+ * `{"action": "list"}` instead of getting a bare "not found". There are no
+ * aliases: the legacy name never executes.
  *
- * `legacy-tool-replacements.test.ts` pins that every granular tool registered
- * in `ToolRegistry` has an entry here and that every entry points at an action
- * the compound tool really declares, so a new granular tool or a renamed
- * action cannot leave this table stale.
+ * This is a static table of retired names. `unknown-tool.test.ts` pins that
+ * every entry points at a compound tool and action that really exist, so a
+ * renamed action cannot leave it stale.
  */
 
 export interface ToolReplacement {
   replacementTool: string;
   replacementAction: string;
+  /** Extra guidance when the replacement does not do what the retired tool did. */
+  note?: string;
 }
+
+/** Retired names whose replacement is not a like-for-like swap. */
+const REPLACEMENT_NOTES: Record<string, string> = {
+  create_roadmap:
+    "plan_project_roadmap only plans: it returns a roadmap and creates no milestones or issues. Create those with manage_milestones and manage_issues.",
+};
 
 /** compound tool -> { legacy granular name -> compound action } */
 const REPLACEMENTS_BY_COMPOUND: Record<string, Record<string, string>> = {
@@ -163,6 +170,7 @@ const REPLACEMENTS_BY_COMPOUND: Record<string, Record<string, string>> = {
     agent_heartbeat: "heartbeat",
     check_work_status: "check_work_status",
     get_task_context: "get_task_context",
+    submit_work_product: "submit_work_product",
     submit_for_review: "submit_for_review",
     approve_task: "approve_task",
     reject_task: "reject_task",
@@ -171,7 +179,6 @@ const REPLACEMENTS_BY_COMPOUND: Record<string, Record<string, string>> = {
     list_agents: "list",
     deregister_agent: "deregister",
     get_agent_activity: "get_activity",
-    submit_work_product: "submit_work_product",
     get_budget_status: "get_budget",
     set_agent_budget: "set_budget",
     reclaim_stale_tasks: "reclaim_stale",
@@ -188,7 +195,11 @@ const REPLACEMENTS = new Map<string, ToolReplacement>(
   Object.entries(REPLACEMENTS_BY_COMPOUND).flatMap(([replacementTool, actions]) =>
     Object.entries(actions).map(([legacyName, replacementAction]): [string, ToolReplacement] => [
       legacyName,
-      { replacementTool, replacementAction },
+      {
+        replacementTool,
+        replacementAction,
+        ...(REPLACEMENT_NOTES[legacyName] ? { note: REPLACEMENT_NOTES[legacyName] } : {}),
+      },
     ])
   )
 );

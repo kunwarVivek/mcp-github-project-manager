@@ -1,6 +1,6 @@
 import nock from "nock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RepoNotAllowedError } from "../../../../../../infrastructure/github/GitHubRepositoryFactory";
+import { RepoNotAllowedError } from "../../../../../../infrastructure/github/RepoNotAllowedError";
 import {
   getPMS,
   getRepoFactory,

@@ -1,5 +1,10 @@
 import { z } from "zod";
 import type { ActionEffect } from "./contract/actions";
+import {
+  InsightThresholdOverridesSchema,
+  InsightThresholdPatchSchema,
+  patchInsightThresholds,
+} from "./insights/thresholds";
 
 /** `tool.action` or `tool.*`. */
 const DenyPatternSchema = z
@@ -67,13 +72,29 @@ export function staleMinutesFor(policy: StalePolicy, role: string | undefined): 
 export const WorkLoopPolicySchema = z.object({
   requireReview: z.boolean().default(true),
   requireLinkedPr: z.boolean().default(true),
+  /** When true, approve/reject by an agent whose role is not `reviewer` is refused `NOT_A_REVIEWER`. */
+  reviewerRoleRequired: z.boolean().default(false),
 });
 export type WorkLoopPolicy = z.infer<typeof WorkLoopPolicySchema>;
 
 export const DEFAULT_WORK_LOOP_POLICY: WorkLoopPolicy = {
   requireReview: true,
   requireLinkedPr: true,
+  reviewerRoleRequired: false,
 };
+
+/**
+ * Insight handling. `ackTtlHours`: how long an acknowledgement hides an insight when the caller
+ * names no ttl. `thresholds`: the team's overrides of DEFAULT_INSIGHT_THRESHOLDS (only the keys
+ * it changed; the rest stay at the defaults).
+ */
+export const InsightsPolicySchema = z.object({
+  ackTtlHours: z.number().positive().default(168),
+  thresholds: InsightThresholdOverridesSchema.default({}),
+});
+export type InsightsPolicy = z.infer<typeof InsightsPolicySchema>;
+
+export const DEFAULT_INSIGHTS_POLICY: InsightsPolicy = { ackTtlHours: 168, thresholds: {} };
 
 /**
  * Team process policy, persisted as JSON on the `agent-registry` orphan branch
@@ -86,6 +107,7 @@ export const OpsPolicyDocumentSchema = z.object({
   updatedAt: z.iso.datetime({ offset: true }),
   stale: StalePolicySchema,
   workLoop: WorkLoopPolicySchema.default(DEFAULT_WORK_LOOP_POLICY),
+  insights: InsightsPolicySchema.default(DEFAULT_INSIGHTS_POLICY),
 });
 export type OpsPolicyDocument = z.infer<typeof OpsPolicyDocumentSchema>;
 
@@ -95,6 +117,7 @@ export function defaultOpsPolicyDocument(now: Date): OpsPolicyDocument {
     updatedAt: now.toISOString(),
     stale: { ...DEFAULT_STALE_POLICY },
     workLoop: { ...DEFAULT_WORK_LOOP_POLICY },
+    insights: { ...DEFAULT_INSIGHTS_POLICY, thresholds: {} },
   };
 }
 
@@ -115,19 +138,29 @@ export const StalePolicyPatchSchema = z.strictObject({
 export const WorkLoopPolicyPatchSchema = z.strictObject({
   requireReview: z.boolean().optional(),
   requireLinkedPr: z.boolean().optional(),
+  reviewerRoleRequired: z.boolean().optional(),
+});
+export const InsightsPolicyPatchSchema = z.strictObject({
+  ackTtlHours: z.number().positive().optional(),
+  /** Per key: a number sets the override, `null` drops it; an unknown key is refused. */
+  thresholds: InsightThresholdPatchSchema.optional(),
 });
 export const OpsPolicyPatchSchema = z
   .strictObject({
     stale: StalePolicyPatchSchema.optional(),
     workLoop: WorkLoopPolicyPatchSchema.optional(),
+    insights: InsightsPolicyPatchSchema.optional(),
   })
   .refine(
     (patch) =>
       patch.stale?.defaultMinutes !== undefined ||
       Object.keys(patch.stale?.perRole ?? {}).length > 0 ||
       patch.workLoop?.requireReview !== undefined ||
-      patch.workLoop?.requireLinkedPr !== undefined,
-    { message: "the patch changes nothing: set at least one of stale.* or workLoop.*" }
+      patch.workLoop?.requireLinkedPr !== undefined ||
+      patch.workLoop?.reviewerRoleRequired !== undefined ||
+      patch.insights?.ackTtlHours !== undefined ||
+      Object.values(patch.insights?.thresholds ?? {}).some((value) => value !== undefined),
+    { message: "the patch changes nothing: set at least one of stale.*, workLoop.* or insights.*" }
   );
 export type OpsPolicyPatch = z.infer<typeof OpsPolicyPatchSchema>;
 
@@ -152,6 +185,12 @@ export function applyOpsPolicyPatch(
     workLoop: {
       requireReview: patch.workLoop?.requireReview ?? document.workLoop.requireReview,
       requireLinkedPr: patch.workLoop?.requireLinkedPr ?? document.workLoop.requireLinkedPr,
+      reviewerRoleRequired:
+        patch.workLoop?.reviewerRoleRequired ?? document.workLoop.reviewerRoleRequired,
+    },
+    insights: {
+      ackTtlHours: patch.insights?.ackTtlHours ?? document.insights.ackTtlHours,
+      thresholds: patchInsightThresholds(document.insights.thresholds, patch.insights?.thresholds),
     },
   };
   const changed =

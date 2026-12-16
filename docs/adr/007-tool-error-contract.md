@@ -1,6 +1,6 @@
 # ADR-007: Tool error contract
 
-**Status:** Accepted
+**Status:** Accepted; amended by [ADR-013](013-response-contract-v2.md) (typed `code`s and `nextActions` for expected business outcomes)
 **Date:** 2026-11-02
 **Deciders:** Vivek
 

@@ -6,13 +6,14 @@ import {
   listAll,
   listPage,
   outcome,
+  parseNextActions,
   rec,
   send,
 } from "../journeys/support";
 import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
-import { pollUntil, tagged } from "../runtime/util";
+import { pollUntil } from "../runtime/util";
 import { maybe, need } from "../state";
 
 /**
@@ -119,6 +120,9 @@ async function milestoneSection(ctx: SeedContext) {
   if (refs.length === 0)
     fail('seed state "milestones.mvp"/"milestones.ga" missing: labels-milestones did not run');
 
+  // The slip fixtures are milestones too: their numbers must agree with the issues behind them.
+  refs.push(need(ctx.shared, "slip.overdue").milestone, need(ctx.shared, "slip.tight").milestone);
+
   for (const ref of refs) {
     const m = await entity(ctx, "manage_milestones", {
       action: "get_metrics",
@@ -144,23 +148,16 @@ async function milestoneSection(ctx: SeedContext) {
     }
   }
 
-  // Both lists are ListResults; more than `limit` would say so (truncated, total) instead of dropping milestones.
-  const upcomingPage = listPage(
-    (
-      await ctx.client.call("manage_milestones", {
-        action: "get_upcoming",
-        daysAhead: 365,
-        limit: 50,
-      })
-    ).data,
-    "get_upcoming"
-  );
-  const overduePage = listPage(
-    (await ctx.client.call("manage_milestones", { action: "get_overdue", limit: 50 })).data,
-    "get_overdue"
-  );
-  const upcoming = upcomingPage.items;
-  const overdue = overduePage.items;
+  // Walk every page: the repository holds milestones of earlier runs, so one page can miss ours.
+  const { items: upcoming } = await listAll(ctx, "manage_milestones", {
+    action: "get_upcoming",
+    daysAhead: 365,
+    limit: 50,
+  });
+  const { items: overdue } = await listAll(ctx, "manage_milestones", {
+    action: "get_overdue",
+    limit: 50,
+  });
   for (const m of upcoming) {
     if (m.isOverdue === true) fail(`get_upcoming returned overdue milestone ${String(m.title)}`);
   }
@@ -172,29 +169,46 @@ async function milestoneSection(ctx: SeedContext) {
     if (Number.isNaN(due)) continue;
     const inUpcoming = upcoming.some((m) => m.title === ref.title);
     const inOverdue = overdue.some((m) => m.title === ref.title);
-    if (due > Date.now() && due < Date.now() + 365 * 86_400_000 && !inUpcoming && !inOverdue) {
-      // Closed or fully-complete milestones may legitimately drop out of upcoming.
-      ctx.log(`milestone ${ref.title} (due ${ref.dueOn}) absent from get_upcoming`);
+    // Every milestone of the run holds open issues, so each is either upcoming or overdue.
+    if (due > Date.now() && !inUpcoming) {
+      fail(`milestone ${ref.title} (due ${ref.dueOn}) is open and in the future but not upcoming`);
+    }
+    if (due < Date.now() && !inOverdue) {
+      fail(`milestone ${ref.title} (due ${ref.dueOn}) is past due with open work but not overdue`);
     }
     if (inUpcoming && inOverdue) fail(`milestone ${ref.title} is both upcoming and overdue`);
   }
 }
 
+/**
+ * The status the PM publishes is the one the product recommends: the draft is judged against
+ * the known fixture (an overdue milestone with open issues cannot be ON_TRACK), and that very
+ * draft is what gets posted and read back.
+ */
 async function statusUpdateSection(ctx: SeedContext, projectId: string, full: boolean) {
-  const body = tagged(ctx, "Instant Refunds weekly status: on track");
-  const c = dataOf(
-    await act(ctx, "manage_status_updates", {
-      action: "create",
-      projectId,
-      body,
-      status: "ON_TRACK",
-    }),
-    "status update create"
-  );
+  const overdue = need(ctx.shared, "slip.overdue");
+  const brief = await analytics(ctx, projectId, { action: "status_draft" });
+  const draft = rec(brief.draft, "status_draft.draft");
+  if (draft.suggestedStatus !== "OFF_TRACK") {
+    fail(
+      `status_draft suggests ${String(draft.suggestedStatus)} although "${overdue.milestone.title}" is past due with ${overdue.issues.length} open issues; expected OFF_TRACK`
+    );
+  }
+  const post = parseNextActions(brief.nextActions, "status_draft nextActions")[0];
+  if (post?.tool !== "manage_status_updates" || post.args.action !== "create") {
+    fail(`status_draft's first next call must post the draft, got ${JSON.stringify(post)}`);
+  }
+  const body = post.args.body;
+  if (typeof body !== "string" || body === "") fail("status_draft's create call has no body");
+  const c = dataOf(await act(ctx, post.tool, post.args), "status update create");
   const id = c.id;
   if (typeof id !== "string" || id === "") fail("status update create returned no id");
-  if (c.status !== "ON_TRACK")
-    fail(`status update created with status ${String(c.status)}, expected ON_TRACK`);
+  if (c.status !== draft.suggestedStatus) {
+    fail(
+      `posted status ${String(c.status)} differs from the draft's ${String(draft.suggestedStatus)}`
+    );
+  }
+  // GitHub offers no delete mutation for status updates; they go with the project.
   ctx.manifest.record({ domain: "insight", kind: "status-update", id });
   if (!full) return;
 
@@ -216,18 +230,30 @@ async function statusUpdateSection(ctx: SeedContext, projectId: string, full: bo
     await act(ctx, "manage_status_updates", { action: "get", statusUpdateId: id }),
     "status update get"
   );
-  if (g.id !== id || g.body !== body || g.status !== "ON_TRACK") {
+  if (g.id !== id || g.body !== body || g.status !== "OFF_TRACK") {
     fail(
-      `status update get mismatch: expected ${id}/ON_TRACK/"${body}", got ${JSON.stringify(g).slice(0, 300)}`
+      `status update get mismatch: expected ${id}/OFF_TRACK/"${body}", got ${JSON.stringify(g).slice(0, 300)}`
     );
   }
 }
 
+/** Every successful write announces itself on the event stream (`mutation.completed`). */
 async function eventsSection(ctx: SeedContext) {
-  const { data } = await ctx.client.call("manage_events", { action: "get_recent", limit: 5 });
-  const page = listPage(data, "get_recent");
+  // The status update just posted is a mutation: the stream must hold at least that announcement.
+  const page = await pollUntil(
+    "mutation.completed events on the stream",
+    async () => {
+      const { data } = await ctx.client.call("manage_events", {
+        action: "get_recent",
+        kind: "mutation.completed",
+        limit: 5,
+      });
+      return listPage(data, "get_recent");
+    },
+    (p) => p.items.length >= 1,
+    { timeoutMs: 15_000, everyMs: 1_000 }
+  );
   if (page.items.length > 5) fail(`get_recent returned ${page.items.length} events for limit 5`);
-  // Empty is allowed: the stream only holds events the server published or received.
   for (const e of page.items) {
     if (typeof e.id !== "string" || typeof e.type !== "string" || typeof e.time !== "string") {
       fail(`event summary lacks id/type/time: ${JSON.stringify(e).slice(0, 200)}`);
@@ -361,7 +387,7 @@ export const domain = defineDomain({
   name: "insight",
   dependsOn: ["agents", "sprints"],
   tiers: ["smoke", "full"],
-  estimatePoints: { smoke: 30, full: 120 },
+  estimatePoints: { smoke: 10, full: 10 },
   async run(ctx) {
     const full = ctx.tier === "full";
     const projectId = need(ctx.shared, "project.id");

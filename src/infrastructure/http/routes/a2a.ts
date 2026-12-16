@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type * as http from "node:http";
 import { AgentCard, formatSSEErrorEvent, formatSSEEvent, SSE_HEADERS } from "@a2a-js/sdk";
 import { A2A_ERROR_CODE } from "@a2a-js/sdk/errors";
@@ -65,6 +66,8 @@ export function a2aRoutes(deps: HttpRouteDeps): HttpRoute[] {
   if (!a2a) return [];
   const transport = new JsonRpcTransportHandler(a2a.requestHandler);
   const cardJson = AgentCard.toJSON(a2a.agentCard);
+  // Open streams, so a stop can abort their generators as well as end their responses.
+  const openStreams = new Set<AbortController>();
 
   const serveStream = async (
     _req: http.IncomingMessage,
@@ -88,6 +91,15 @@ export function a2aRoutes(deps: HttpRouteDeps): HttpRoute[] {
     // A stream is long-lived: lift the socket timeout, end it when the client leaves, and do
     // not let it outlive the credential that opened it.
     ctx.keepOpen();
+    // Joins the shared hub: `SseHub.closeAll()` ends it at shutdown with the other streams.
+    const connectionId = `a2a-${randomUUID()}`;
+    deps.sse.add({
+      id: connectionId,
+      response: res,
+      clientId: connectionId,
+      createdAt: new Date().toISOString(),
+    });
+    openStreams.add(abort);
     let expiryTimer: NodeJS.Timeout | undefined;
     const expiresAt = ctx.auth?.expiresAt;
     if (expiresAt !== undefined) {
@@ -97,6 +109,8 @@ export function a2aRoutes(deps: HttpRouteDeps): HttpRoute[] {
     }
     res.on("close", () => {
       clearTimeout(expiryTimer);
+      openStreams.delete(abort);
+      deps.sse.remove(connectionId);
       abort.abort();
       void iterator.return?.();
     });
@@ -113,6 +127,8 @@ export function a2aRoutes(deps: HttpRouteDeps): HttpRoute[] {
       if (!res.writableEnded) res.write(formatSSEErrorEvent(rpcError(rpcId, error)));
     } finally {
       clearTimeout(expiryTimer);
+      openStreams.delete(abort);
+      deps.sse.remove(connectionId);
       if (!res.writableEnded) res.end();
     }
   };
@@ -131,6 +147,10 @@ export function a2aRoutes(deps: HttpRouteDeps): HttpRoute[] {
       method: "POST",
       path: A2A_RPC_PATH,
       auth: "inbound",
+      onStop() {
+        for (const abort of openStreams) abort.abort();
+        openStreams.clear();
+      },
       async handle(req, res, ctx) {
         req.socket.setTimeout(RPC_SOCKET_TIMEOUT_MS);
         const body = await ctx.readBody();

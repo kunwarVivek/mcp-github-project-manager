@@ -25,6 +25,70 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Process basics every CLI needs to start, resolve its config dir and reach the network. */
+const BASE_ENV_NAMES = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "TERM",
+  "TZ",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  // Windows equivalents of HOME / PATH resolution.
+  "SYSTEMROOT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PATHEXT",
+  "COMSPEC",
+] as const;
+
+/**
+ * The environment a CLI child gets: process basics plus the CLI's own credentials,
+ * nothing else. Issue and PRD text is untrusted prompt input and the child (codex
+ * has a shell tool) can read its environment, so GITHUB_TOKEN, other providers' keys
+ * and SECRETS_DIR must never reach it. `credentials` are resolved through
+ * `getOptionalConfigValue`, so a value kept in SECRETS_DIR is passed without the
+ * directory itself being exposed. `LC_*` and `credentialPrefixes` match by prefix.
+ */
+function scrubbedEnv(
+  credentials: readonly string[],
+  credentialPrefixes: readonly string[] = []
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (
+      (BASE_ENV_NAMES as readonly string[]).includes(name) ||
+      name.startsWith("LC_") ||
+      credentialPrefixes.some((prefix) => name.startsWith(prefix))
+    ) {
+      env[name] = value;
+    }
+  }
+  for (const name of credentials) {
+    const value = getOptionalConfigValue(name, "");
+    if (value) env[name] = value;
+  }
+  return env;
+}
+
 function num(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
@@ -101,10 +165,12 @@ export const claudeBackend: CliBackend = {
   },
 
   childEnv(): NodeJS.ProcessEnv {
-    // Pass the long-lived subscription token through (also from SECRETS_DIR).
-    // It is handed to the child only: never logged, never stored.
-    const token = getOptionalConfigValue("CLAUDE_CODE_OAUTH_TOKEN", "");
-    return token ? { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token } : process.env;
+    // The long-lived subscription token (also from SECRETS_DIR) or Claude's own API
+    // key; handed to the child only: never logged, never stored.
+    return scrubbedEnv(
+      ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+      ["CLAUDE_", "ANTHROPIC_BASE_URL"]
+    );
   },
 };
 
@@ -210,7 +276,7 @@ export const codexBackend: CliBackend = {
   },
 
   childEnv(): NodeJS.ProcessEnv {
-    return process.env;
+    return scrubbedEnv(["OPENAI_API_KEY"], ["CODEX_", "OPENAI_BASE_URL"]);
   },
 };
 

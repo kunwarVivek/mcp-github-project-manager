@@ -2,6 +2,7 @@ import type { Agent } from "../../domain/agent-orchestration-types";
 import type {
   ProjectSnapshot,
   SnapshotAgent,
+  SnapshotItem,
   SnapshotPlatform,
   SnapshotPrd,
 } from "../../domain/insights/snapshot";
@@ -13,6 +14,8 @@ import type {
 import { getLogger } from "../../infrastructure/logger";
 import { isExternalWorker } from "../agent/AgentStaleness";
 import type { UnpaidDebitLedger } from "../agent/UnpaidDebitLedger";
+import { isInReview } from "../briefs/helpers";
+import type { ReworkScanResult } from "./ReworkScanner";
 
 /** Detectors and briefs of one request share a snapshot for this long. */
 export const SNAPSHOT_DEFAULT_TTL_MS = 30_000;
@@ -33,6 +36,13 @@ export interface ProjectSnapshotServiceOptions {
   prds?: PrdSource;
   /** Clock, injectable for tests. */
   now?: () => Date;
+  /** Exact rejection counts for in-review items (`ReworkScanner` satisfies it); absent = the snapshot's lower bound stands. */
+  rework?: ReworkSource;
+}
+
+/** Where exact rejection counts of in-review items come from. */
+export interface ReworkSource {
+  scan(items: readonly SnapshotItem[]): Promise<ReworkScanResult>;
 }
 
 interface MemoEntry {
@@ -97,6 +107,7 @@ export class ProjectSnapshotService {
   private readonly ttlMs: number;
   private readonly now: () => Date;
   private readonly prds: PrdSource | undefined;
+  private readonly rework: ReworkSource | undefined;
   private readonly logger = getLogger("ProjectSnapshotService");
 
   constructor(
@@ -108,6 +119,7 @@ export class ProjectSnapshotService {
     this.ttlMs = options.ttlMs ?? SNAPSHOT_DEFAULT_TTL_MS;
     this.now = options.now ?? (() => new Date());
     this.prds = options.prds;
+    this.rework = options.rework;
   }
 
   take(projectId: string, options: SnapshotTakeOptions = {}): Promise<ProjectSnapshot> {
@@ -157,6 +169,7 @@ export class ProjectSnapshotService {
 
     const agents = "agents" in registry ? registry.agents : [];
     const byId = new Map(agents.map((a) => [a.id, a]));
+    const { items, truncation } = await this.withExactRework(data.items, data.truncation);
 
     return {
       meta: {
@@ -169,10 +182,10 @@ export class ProjectSnapshotService {
         rateLimitLimit: data.rateLimitLimit,
         rateLimitResetAt: data.rateLimitResetAt,
         pages: data.pages,
-        truncation: data.truncation,
+        truncation,
         totals: data.totals,
       },
-      items: data.items,
+      items,
       milestones: data.milestones,
       iterations: data.iterations,
       pullRequests: data.pullRequests,
@@ -191,6 +204,49 @@ export class ProjectSnapshotService {
         registryError: "error" in registry ? registry.error : undefined,
       },
       ...(prds === undefined ? {} : { prds }),
+    };
+  }
+
+  /**
+   * Replace the snapshot's lower-bound rejection count of in-review items whose thread outgrew
+   * the snapshot's comment window with the scan's exact one. A scan the budget (or an error)
+   * cut leaves those items as they were and says so in `truncation`.
+   */
+  private async withExactRework(
+    items: SnapshotItem[],
+    truncation: ProjectSnapshot["meta"]["truncation"]
+  ): Promise<{ items: SnapshotItem[]; truncation: ProjectSnapshot["meta"]["truncation"] }> {
+    if (this.rework === undefined) return { items, truncation };
+    const overflowed = items.filter(
+      (i) => i.state === "open" && isInReview(i) && i.rejectionsPartial === true
+    );
+    if (overflowed.length === 0) return { items, truncation };
+
+    let result: ReworkScanResult;
+    try {
+      result = await this.rework.scan(overflowed);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Rework scan failed: ${message}`);
+      result = { counts: new Map(), skipped: overflowed.length };
+    }
+    const exact = items.map((item) => {
+      const count = result.counts.get(item.number);
+      if (count === undefined) return item;
+      const { rejectionsPartial: _partial, ...counted } = item;
+      return { ...counted, rejectionCount: count };
+    });
+    if (result.skipped === 0) return { items: exact, truncation };
+    return {
+      items: exact,
+      truncation: {
+        ...truncation,
+        rework: true,
+        notes: [
+          ...truncation.notes,
+          `Rework scan hit its budget: ${result.skipped} in-review item(s) show a lower-bound rejection count (10 most recent comments).`,
+        ],
+      },
     };
   }
 

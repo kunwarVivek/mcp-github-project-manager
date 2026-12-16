@@ -544,7 +544,8 @@ export async function createIssue(
   step: string,
   title: string,
   body: string,
-  labels: string[]
+  labels: string[],
+  extra: Json = {}
 ): Promise<{ number: number; nodeId: string; title: string }> {
   const created = dataOf(
     await act(ctx, "manage_issues", {
@@ -553,6 +554,7 @@ export async function createIssue(
       description: `${body}\n\nSeed run: ${ctx.runId} (journey ${journey})`,
       labels: [need(ctx.shared, "labels.runTag"), ...labels],
       idempotencyKey: stepKey(ctx, `${journey}-${step}`),
+      ...extra,
     }),
     `create ${step}`
   );
@@ -740,7 +742,7 @@ export function submitWorkProductRaw(
 ): Promise<RawReply> {
   const passed = options.testsPassed ?? 6;
   const failed = options.testsFailed ?? 0;
-  return send(ctx, "agent_manage", {
+  return send(ctx, "agent_work", {
     action: "submit_work_product",
     agentId: who.agentId,
     taskId: String(issueNumber),

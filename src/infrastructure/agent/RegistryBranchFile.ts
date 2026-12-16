@@ -26,6 +26,11 @@ export interface RegistryBranchFileOptions<T> {
   empty: () => T;
   /** Validates and narrows parsed JSON; throw to reject a corrupt file. */
   parse: (value: unknown) => T;
+  /**
+   * Text codec of the file; JSON (pretty-printed) when omitted. A line-oriented
+   * file (JSONL) supplies its own: `decode` returns what `parse` validates.
+   */
+  codec?: { decode: (text: string) => unknown; encode: (value: T) => string };
   /** Commit message of a write. */
   message: string;
   /** Creates the registry branch when it is missing (the agent store bootstraps it). */
@@ -98,7 +103,7 @@ export class RegistryBranchFile<T> {
     return {
       path: this.options.path,
       readAt: (commitSha) => this.readAt(commitSha),
-      serialize: (value) => JSON.stringify(value, null, 2),
+      serialize: (value) => this.encode(value),
     };
   }
 
@@ -157,10 +162,14 @@ export class RegistryBranchFile<T> {
     }
   }
 
+  private encode(value: T): string {
+    return this.options.codec?.encode(value) ?? JSON.stringify(value, null, 2);
+  }
+
   private parseText(text: string, sha: string): FileState<T> {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = this.options.codec?.decode(text) ?? JSON.parse(text);
     } catch (error) {
       throw new Error(
         `${AGENT_REGISTRY_BRANCH}:${this.options.path} contains malformed JSON: ${errorMessage(error)}`
@@ -173,7 +182,7 @@ export class RegistryBranchFile<T> {
   private async write(value: T, sha: string | undefined): Promise<boolean> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
-    const text = JSON.stringify(value, null, 2);
+    const text = this.encode(value);
     const request = {
       owner,
       repo,

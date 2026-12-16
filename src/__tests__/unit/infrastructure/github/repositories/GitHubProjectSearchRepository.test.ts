@@ -41,7 +41,11 @@ describe("GitHubProjectSearchRepository", () => {
 
       expect(graphql).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ query: "is:issue AND label:bug", first: 10, after: "cursor_1" })
+        expect.objectContaining({
+          searchQuery: "is:issue AND label:bug",
+          first: 10,
+          after: "cursor_1",
+        })
       );
     });
 

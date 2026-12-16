@@ -28,16 +28,6 @@ describe("config-schema boolean flags", () => {
     expect(cfg.webhook?.WEBHOOK_ALLOW_UNSIGNED).toBe(false);
   });
 
-  it("SYNC_ENABLED=false disables sync", () => {
-    const cfg = validateConfig({ ...requiredGithub, SYNC_ENABLED: "false" });
-    expect(cfg.sync?.SYNC_ENABLED).toBe(false);
-  });
-
-  it("SYNC_ENABLED defaults to true when unset", () => {
-    const cfg = validateConfig({ ...requiredGithub });
-    expect(cfg.sync?.SYNC_ENABLED).toBe(true);
-  });
-
   it("does not require a GitHub token (App, OAuth login and gh CLI are valid credentials)", () => {
     const cfg = validateConfig({ GITHUB_OWNER: "o", GITHUB_REPO: "r" });
     expect(cfg.github).toEqual({ GITHUB_OWNER: "o", GITHUB_REPO: "r" });
@@ -78,13 +68,13 @@ describe("config-schema boolean flags", () => {
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318",
       RATE_LIMIT_FLOOR: 250,
     });
-    expect(cfg.sync?.EVENT_RETENTION_DAYS).toBe(14);
+    expect(cfg.storage?.EVENT_RETENTION_DAYS).toBe(14);
     expect(cfg.agent?.AGENT_RECLAIM_INTERVAL_MS).toBe(0);
   });
 
   it("treats empty-string values as unset", () => {
     const cfg = validateConfig({ ...requiredGithub, EVENT_RETENTION_DAYS: "", HTTP_HOST: "" });
-    expect(cfg.sync?.EVENT_RETENTION_DAYS).toBe(7);
+    expect(cfg.storage?.EVENT_RETENTION_DAYS).toBe(7);
     expect(cfg.webhook?.HTTP_HOST).toBe("127.0.0.1");
   });
 });

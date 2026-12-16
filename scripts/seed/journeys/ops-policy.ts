@@ -59,6 +59,8 @@ export const journey = defineJourney({
   name: JOURNEY,
   role: "em",
   needsDomains: ["labels-milestones", "project"],
+  // update_policy changes the team-wide policy every lane's stale and budget views read.
+  serial: true,
   tiers: ["full"],
   async run(ctx: SeedContext, j: JourneyRunner) {
     const projectId = need(ctx.shared, "project.id");
@@ -290,7 +292,7 @@ export const journey = defineJourney({
 
           await expectRefusal(
             ctx,
-            "agent_manage",
+            "agent_work",
             {
               action: "submit_work_product",
               agentId: live.agentId,

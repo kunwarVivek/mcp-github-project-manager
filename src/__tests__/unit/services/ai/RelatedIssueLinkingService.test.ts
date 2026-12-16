@@ -9,6 +9,7 @@ import { type MockedFunction, vi } from "vitest";
 
 import { cosineSimilarity, embed, embedMany, generateText } from "ai";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
+import { sharedEmbeddingCache } from "../../../../services/ai/EmbeddingSupport";
 import { RelatedIssueLinkingService } from "../../../../services/ai/RelatedIssueLinkingService";
 import {
   embedManyResult,
@@ -103,6 +104,7 @@ describe("RelatedIssueLinkingService", () => {
   ];
 
   beforeEach(() => {
+    sharedEmbeddingCache.clear();
     vi.clearAllMocks();
 
     vi.mocked(AIServiceFactory.getInstance).mockReturnValue(

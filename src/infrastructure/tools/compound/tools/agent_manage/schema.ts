@@ -41,6 +41,27 @@ const dryRun = (what: string) => z.boolean().optional().describe(`Preview ${what
 /** The `data` of an action whose payload is a loose record (report, status, counts). */
 const payload = z.record(z.string(), z.unknown());
 
+/** What a reclaim sweep reports (`ReclaimResult`): on a dry run `reclaimed` is 0 and `details` lists the candidates. */
+const reclaimResultSchema = z.object({
+  reclaimed: z.number().int(),
+  dryRun: z.boolean(),
+  details: z.array(
+    z.object({
+      agentId: z.string(),
+      taskId: z.string(),
+      title: z.string().optional(),
+      heartbeatAgeMinutes: z.number(),
+      staleAfterMinutes: z.number(),
+      lastProgress: z.number().optional(),
+    })
+  ),
+  orphanClaimsFreed: z
+    .number()
+    .int()
+    .describe("Claims whose holder no longer held them, freed (would be, on a dry run)"),
+  failures: z.array(z.object({ agentId: z.string(), taskId: z.string(), reason: z.string() })),
+});
+
 const agentSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -132,31 +153,6 @@ const listWorkProducts = defineAction({
   output: listResultSchema(z.union([workProductSummarySchema, WorkProductSchema])),
 });
 
-const submitWorkProduct = defineAction({
-  name: "submit_work_product",
-  effect: "write",
-  summary:
-    "Record a work product (branch, PR, files, test results) on a task's issue for review; only the agent holding the task may submit, and when the work-loop policy requires a linked PR it must name a PR that exists and closes the issue",
-  input: z.strictObject({
-    agentId: agentIdSchema,
-    taskId: taskIdSchema,
-    branch: z.string().optional(),
-    prNumber: positiveIntSchema.optional(),
-    noPrReason: z
-      .string()
-      .min(1)
-      .optional()
-      .describe("Why there is no PR; accepted only when the policy does not require a linked PR"),
-    commitShas: z.array(z.string()).default([]),
-    filesChanged: z.array(z.string()).default([]),
-    testsPassed: z.number().nonnegative().optional(),
-    testsFailed: z.number().nonnegative().optional(),
-    testsTotal: z.number().nonnegative().optional(),
-    summary: z.string().min(1),
-  }),
-  output: actionOutcomeSchema(WorkProductSchema),
-});
-
 const getBudget = defineAction({
   name: "get_budget",
   effect: "read",
@@ -190,7 +186,7 @@ const reclaimStale = defineAction({
   name: "reclaim_stale",
   effect: "write",
   summary:
-    "Free the task claims of agents silent past their stale limit (each role's limit in the team policy unless a flat staleAfterMinutes is given; agentIds narrows the sweep; dryRun lists them first)",
+    "Free the task claims of agents silent past their stale limit (each role's limit in the team policy unless a flat staleAfterMinutes is given; agentIds and namePattern narrow the sweep; dryRun lists them first)",
   input: z.strictObject({
     staleAfterMinutes: roleAwareStaleAfterMinutes,
     agentIds: z
@@ -198,9 +194,14 @@ const reclaimStale = defineAction({
       .min(1)
       .optional()
       .describe("Reclaim only from these agents"),
+    namePattern: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Reclaim only from agents whose name contains this text (case-insensitive)"),
     dryRun: dryRun("the reclaim"),
   }),
-  output: actionOutcomeSchema(payload),
+  output: actionOutcomeSchema(reclaimResultSchema),
 });
 
 const recordUsage = defineAction({
@@ -447,7 +448,6 @@ export const agentManageTool = defineSpecTool("agent_manage", [
   deregister,
   getActivity,
   listWorkProducts,
-  submitWorkProduct,
   getBudget,
   setBudget,
   reclaimStale,

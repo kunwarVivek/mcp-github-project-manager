@@ -4,7 +4,11 @@ import {
   type DetectedDependency,
   type GraphAnalysisResult,
 } from "../analysis/DependencyGraph";
-import { type EffortEstimate, EstimationCalibrator } from "../analysis/EstimationCalibrator";
+import {
+  type CalibrationReport,
+  type EffortEstimate,
+  EstimationCalibrator,
+} from "../analysis/EstimationCalibrator";
 import type {
   EnhancedAITask,
   EnhancedTaskGenerationConfig,
@@ -15,7 +19,6 @@ import {
   type AITask,
   type ConfidenceConfig,
   DEFAULT_CONFIDENCE_CONFIG,
-  type EnhancedAcceptanceCriteria,
   type PRDDocument,
   type PRDSummary,
   type SectionConfidence,
@@ -25,10 +28,10 @@ import {
   TaskStatus,
   type TraceabilityMatrix,
 } from "../domain/ai-types";
+import type { EnhancedAcceptanceCriteria } from "../domain/task-context-schemas";
 import {
   AUTO_CREATE_LIFECYCLE,
   AUTO_CREATE_TRACEABILITY,
-  AUTO_DEPENDENCY_DETECTION,
   AUTO_EFFORT_ESTIMATION,
   AUTO_GENERATE_USE_CASES,
   ENHANCED_CONTEXT_LEVEL,
@@ -42,7 +45,9 @@ import {
 import { getLogger, type ILogger } from "../infrastructure/logger";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
 import { AITaskProcessor } from "./ai/AITaskProcessor";
+import type { CalibrationSource } from "./ai/CalibrationLedger";
 import { ConfidenceScorer } from "./ai/ConfidenceScorer";
+import { markDegraded } from "./ai/context/response-meta";
 import {
   tokenBudgetManager as sharedTokenBudgetManager,
   TokenBudgetExceededError,
@@ -78,6 +83,8 @@ export interface TaskGenerationResult {
     totalPoints: number;
     averageConfidence: number;
     calibrated: boolean;
+    /** The calibration behind the estimates: the factor and samples, or the caveat */
+    calibration: CalibrationReport;
   };
 }
 
@@ -89,7 +96,7 @@ export class TaskGenerationService {
   private traceabilityService: RequirementsTraceabilityService;
   private contextGenerationService: TaskContextGenerationService;
   private dependencyGraph: DependencyGraph;
-  private estimationCalibrator: EstimationCalibrator;
+  private readonly calibration: CalibrationSource | undefined;
   private readonly logger: ILogger;
   private readonly tokenBudget: TokenBudgetManager;
 
@@ -100,8 +107,15 @@ export class TaskGenerationService {
    * @param logger - Logger instance for diagnostics. When omitted, defaults to
    *   a prefixed console logger via `getLogger()`.
    * @param tokenBudget - Per-session AI token budget (default: process-wide manager).
+   * @param calibration - The repository's estimate-vs-actual history; estimates are
+   *   uncalibrated (and say so) without it.
    */
-  constructor(aiFactory?: AIServiceFactory, logger?: ILogger, tokenBudget?: TokenBudgetManager) {
+  constructor(
+    aiFactory?: AIServiceFactory,
+    logger?: ILogger,
+    tokenBudget?: TokenBudgetManager,
+    calibration?: CalibrationSource
+  ) {
     this.aiProcessor = new AITaskProcessor(aiFactory);
     this.traceabilityService = new RequirementsTraceabilityService();
     this.contextGenerationService = new TaskContextGenerationService(
@@ -111,7 +125,7 @@ export class TaskGenerationService {
       tokenBudget
     );
     this.dependencyGraph = new DependencyGraph();
-    this.estimationCalibrator = new EstimationCalibrator();
+    this.calibration = calibration;
     this.logger = logger ?? getLogger("TaskGenerationService");
     this.tokenBudget = tokenBudget ?? sharedTokenBudgetManager;
   }
@@ -249,6 +263,10 @@ export class TaskGenerationService {
     includeSubtasks?: boolean;
     autoEstimate?: boolean;
     autoPrioritize?: boolean;
+    /** Skills the team has; reaches the generation prompt. */
+    teamSkills?: string[];
+    /** Maximum complexity (1-10) of one task: in the prompt, and tasks above it are dropped. */
+    targetComplexity?: number;
   }): Promise<AITask[]> {
     // Check if enhanced generation is enabled by default
     if (ENHANCED_TASK_GENERATION) {
@@ -273,6 +291,10 @@ export class TaskGenerationService {
     includeSubtasks?: boolean;
     autoEstimate?: boolean;
     autoPrioritize?: boolean;
+    /** Skills the team has; reaches the generation prompt. */
+    teamSkills?: string[];
+    /** Maximum complexity (1-10) of one task: in the prompt, and tasks above it are dropped. */
+    targetComplexity?: number;
   }): Promise<AITask[]> {
     return safeCall(async () => {
       let prdContent =
@@ -286,8 +308,21 @@ export class TaskGenerationService {
           maxTasks: params.maxTasks || MAX_TASKS_PER_PRD,
           includeSubtasks: params.includeSubtasks ?? true,
           autoEstimate: params.autoEstimate ?? AUTO_EFFORT_ESTIMATION,
+          teamSkills: params.teamSkills,
+          targetComplexity: params.targetComplexity,
         })
       );
+
+      const target = params.targetComplexity;
+      if (target !== undefined) {
+        const within = tasks.filter((task) => task.complexity <= target);
+        if (within.length < tasks.length) {
+          this.logger.warn(
+            `Dropped ${tasks.length - within.length} generated task(s) above target complexity ${target}`
+          );
+        }
+        tasks = within;
+      }
 
       // Auto-prioritize if requested
       if (params.autoPrioritize) {
@@ -298,10 +333,8 @@ export class TaskGenerationService {
         });
       }
 
-      // Auto-detect dependencies if enabled
-      if (AUTO_DEPENDENCY_DETECTION) {
-        tasks = await this.detectTaskDependencies(tasks);
-      }
+      // The model's dependencies are kept; only edges that cannot hold are dropped.
+      tasks = await this.validateTaskDependencies(tasks);
 
       // Ensure all tasks have required metadata
       return tasks.map((task) => this.enrichTaskMetadata(task, params.prd));
@@ -337,13 +370,10 @@ export class TaskGenerationService {
         // Add execution context to the task
         enhancedTask.executionContext = executionContext;
 
-        // Generate implementation guidance if enabled
-        if (config.includeImplementationGuidance) {
-          const implementationGuidance =
-            await this.contextGenerationService.generateImplementationGuidance(task);
-          if (implementationGuidance) {
-            enhancedTask.implementationGuidance = implementationGuidance;
-          }
+        // Implementation guidance was already generated (once) inside the context
+        // when enabled; reuse it rather than paying for a second call.
+        if (config.includeImplementationGuidance && executionContext.implementationGuidance) {
+          enhancedTask.implementationGuidance = executionContext.implementationGuidance;
         }
 
         // Enhance acceptance criteria
@@ -366,16 +396,18 @@ export class TaskGenerationService {
    */
   private enhanceAcceptanceCriteria(
     basicCriteria: AcceptanceCriteria[]
-  ): EnhancedAcceptanceCriteria[] {
-    return basicCriteria.map((criterion, index) => ({
-      id: criterion.id || `ac-${index + 1}`,
-      description: criterion.description,
-      category: "functional" as const,
-      verificationMethod: "manual_test" as const,
-      verificationDetails: `Verify that: ${criterion.description}`,
-      priority: "must_have" as const,
-      completed: criterion.completed || false,
-    }));
+  ): EnhancedAcceptanceCriteria {
+    return {
+      criteria: basicCriteria.map((criterion, index) => ({
+        id: criterion.id || `ac-${index + 1}`,
+        category: "functional" as const,
+        description: criterion.description,
+        verificationMethod: "manual_test" as const,
+        verificationDetails: `Verify that: ${criterion.description}`,
+        priority: "must_have" as const,
+        acceptanceThreshold: `Passes: ${criterion.description}`,
+      })),
+    };
   }
 
   /**
@@ -508,51 +540,61 @@ export class TaskGenerationService {
   }
 
   /**
-   * Detect dependencies between tasks
+   * Validate the dependency graph the model produced for a task set.
+   *
+   * The model's `dependencies` are kept, except edges that point at an id that
+   * is not in the set (a hallucinated or truncated task), at the task itself,
+   * or that close a cycle (a cycle makes every task in it unclaimable). Each
+   * dropped edge is logged and noted on the response as a caveat.
    */
-  async detectTaskDependencies(tasks: AITask[]): Promise<AITask[]> {
-    try {
-      // For now, implement basic dependency detection logic
-      // In a full implementation, you'd use AI to analyze dependencies
+  async validateTaskDependencies(tasks: AITask[]): Promise<AITask[]> {
+    const ids = new Set(tasks.map((t) => t.id));
+    const dropped: string[] = [];
 
-      const tasksWithDependencies = tasks.map((task) => {
-        const dependencies: TaskDependency[] = [];
-
-        // Simple heuristic: setup/infrastructure tasks should be dependencies for feature tasks
-        if (
-          task.title.toLowerCase().includes("setup") ||
-          task.title.toLowerCase().includes("infrastructure") ||
-          task.title.toLowerCase().includes("configuration")
-        ) {
-          // This is a setup task - other tasks might depend on it
-          return { ...task, dependencies };
+    // Pass 1: unknown / self / duplicate targets.
+    const edges = new Map<string, TaskDependency[]>();
+    for (const task of tasks) {
+      const seen = new Set<string>();
+      const kept: TaskDependency[] = [];
+      for (const dep of task.dependencies ?? []) {
+        if (dep.id === task.id) dropped.push(`${task.id}->${dep.id} (self-reference)`);
+        else if (!ids.has(dep.id)) dropped.push(`${task.id}->${dep.id} (unknown task)`);
+        else if (!seen.has(dep.id)) {
+          seen.add(dep.id);
+          kept.push(dep);
         }
-
-        // Feature tasks might depend on setup tasks
-        const setupTasks = tasks.filter(
-          (t) =>
-            t.id !== task.id &&
-            (t.title.toLowerCase().includes("setup") ||
-              t.title.toLowerCase().includes("infrastructure") ||
-              t.title.toLowerCase().includes("database"))
-        );
-
-        setupTasks.forEach((setupTask) => {
-          dependencies.push({
-            id: setupTask.id,
-            type: "depends_on",
-            description: `Requires ${setupTask.title} to be completed first`,
-          });
-        });
-
-        return { ...task, dependencies };
-      });
-
-      return tasksWithDependencies;
-    } catch (error) {
-      this.logger.error("Dependency detection failed, returning original tasks", error);
-      return tasks;
+      }
+      edges.set(task.id, kept);
     }
+
+    // Pass 2: drop the edge that closes each cycle (DFS back edges).
+    const WHITE = 0;
+    const GREY = 1;
+    const BLACK = 2;
+    const color = new Map<string, number>(tasks.map((t) => [t.id, WHITE]));
+    const visit = (id: string): void => {
+      color.set(id, GREY);
+      const kept: TaskDependency[] = [];
+      for (const dep of edges.get(id) ?? []) {
+        const c = color.get(dep.id);
+        if (c === GREY) {
+          dropped.push(`${id}->${dep.id} (cycle)`);
+          continue;
+        }
+        kept.push(dep);
+        if (c === WHITE) visit(dep.id);
+      }
+      edges.set(id, kept);
+      color.set(id, BLACK);
+    };
+    for (const task of tasks) if (color.get(task.id) === WHITE) visit(task.id);
+
+    if (dropped.length > 0) {
+      const note = `dropped ${dropped.length} invalid task dependency edge(s): ${dropped.join(", ")}`;
+      this.logger.warn(`[TaskGeneration] ${note}`);
+      markDegraded(note);
+    }
+    return tasks.map((task) => ({ ...task, dependencies: edges.get(task.id) ?? [] }));
   }
 
   /**
@@ -646,59 +688,6 @@ export class TaskGenerationService {
   }
 
   /**
-   * Get recommended next tasks based on current project state
-   */
-  async getRecommendedNextTasks(params: {
-    allTasks: AITask[];
-    completedTaskIds: string[];
-    currentSprintCapacity?: number;
-    teamSkills?: string[];
-  }): Promise<AITask[]> {
-    return safeCall(async () => {
-      const availableTasks = params.allTasks.filter(
-        (task) =>
-          !params.completedTaskIds.includes(task.id) &&
-          task.status !== TaskStatus.DONE &&
-          this.areTaskDependenciesMet(task, params.completedTaskIds)
-      );
-
-      // Sort by priority and complexity
-      const sortedTasks = availableTasks.sort((a, b) => {
-        const priorityOrder = { critical: 4, high: 3, medium: 2, low: 1 };
-        const priorityDiff = priorityOrder[b.priority] - priorityOrder[a.priority];
-
-        if (priorityDiff !== 0) return priorityDiff;
-
-        // If same priority, prefer lower complexity (easier to complete)
-        return a.complexity - b.complexity;
-      });
-
-      // Return top tasks that fit within sprint capacity
-      const capacity = params.currentSprintCapacity || 40; // Default 40 hours
-      const recommendedTasks: AITask[] = [];
-      let totalHours = 0;
-
-      for (const task of sortedTasks) {
-        if (totalHours + task.estimatedHours <= capacity) {
-          recommendedTasks.push(task);
-          totalHours += task.estimatedHours;
-        }
-      }
-
-      return recommendedTasks;
-    });
-  }
-
-  /**
-   * Check if task dependencies are met
-   */
-  private areTaskDependenciesMet(task: AITask, completedTaskIds: string[]): boolean {
-    return task.dependencies
-      .filter((dep) => dep.type === "depends_on" || dep.type === "blocks")
-      .every((dep) => completedTaskIds.includes(dep.id));
-  }
-
-  /**
    * Enrich task with additional metadata
    */
   private enrichTaskMetadata(task: AITask, prd: PRDDocument | string): AITask {
@@ -756,6 +745,11 @@ export class TaskGenerationService {
     // Reset graph for new analysis
     this.dependencyGraph = new DependencyGraph();
 
+    // Estimates use the repository's calibration when it has one; a source that cannot be
+    // read leaves them uncalibrated, with the reason in the report.
+    const calibrator = await this.loadCalibrator();
+    const calibration = await this.calibrationReport(calibrator);
+
     // Process each task with effort estimation and confidence
     const tasksWithEstimates: EnhancedTaskWithEstimate[] = [];
 
@@ -764,19 +758,10 @@ export class TaskGenerationService {
       this.dependencyGraph.addTask(task);
 
       // Generate effort estimate
-      const effortEstimate = this.estimationCalibrator.estimate({
+      const effortEstimate = calibrator.estimate({
         complexity: task.complexity,
         title: task.title,
         description: task.description,
-        tags: task.tags,
-      });
-
-      // Record for future calibration
-      this.estimationCalibrator.recordEstimate({
-        taskId: task.id,
-        title: task.title,
-        estimatedPoints: effortEstimate.points,
-        complexity: task.complexity,
         tags: task.tags,
       });
 
@@ -844,8 +829,23 @@ export class TaskGenerationService {
         totalPoints,
         averageConfidence,
         calibrated,
+        calibration,
       },
     };
+  }
+
+  private async loadCalibrator(): Promise<EstimationCalibrator> {
+    if (!this.calibration) return new EstimationCalibrator();
+    try {
+      return await this.calibration.calibrator();
+    } catch {
+      return new EstimationCalibrator();
+    }
+  }
+
+  private async calibrationReport(calibrator: EstimationCalibrator): Promise<CalibrationReport> {
+    // The source's own report names why it was unreadable; an absent source is plainly uncalibrated.
+    return this.calibration ? this.calibration.report() : calibrator.getCalibrationReport();
   }
 
   /**
@@ -869,35 +869,5 @@ export class TaskGenerationService {
     if (task.tags.length > 0) score += 0.05;
 
     return Math.min(1, score);
-  }
-
-  /**
-   * Record actual effort for a completed task (for calibration)
-   */
-  recordActualEffort(taskId: string, actualPoints: number): boolean {
-    return this.estimationCalibrator.recordActual(taskId, actualPoints);
-  }
-
-  /**
-   * Get estimation accuracy statistics
-   */
-  getEstimationStats(): ReturnType<typeof EstimationCalibrator.prototype.getAccuracyStats> {
-    return this.estimationCalibrator.getAccuracyStats();
-  }
-
-  /**
-   * Export estimation records for persistence
-   */
-  exportEstimationRecords(): ReturnType<typeof EstimationCalibrator.prototype.exportRecords> {
-    return this.estimationCalibrator.exportRecords();
-  }
-
-  /**
-   * Import estimation records from persistence
-   */
-  importEstimationRecords(
-    records: Parameters<typeof EstimationCalibrator.prototype.importRecords>[0]
-  ): void {
-    this.estimationCalibrator.importRecords(records);
   }
 }

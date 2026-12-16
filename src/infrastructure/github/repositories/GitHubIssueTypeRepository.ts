@@ -5,37 +5,32 @@ import { BaseGitHubRepository } from "./BaseRepository";
 // GraphQL Queries and Mutations
 //
 // GitHub's native issue types. The schema was verified against the live
-// API (2026-10-21):
+// API (2026-10-21, catalogue field 2026-12-16):
 //
 //   Issue.issueType: IssueType
 //   IssueType { id: ID!, name: String!, color: IssueTypeColor!,
 //                description: String, isEnabled: Boolean! }
-//   Organization.issueTypes(first, after, ...): IssueTypeConnection
+//   Repository.issueTypes(first, after, ...): IssueTypeConnection
 //   Mutation.updateIssueIssueType(input: UpdateIssueIssueTypeInput!)
 //     : UpdateIssueIssueTypePayload
 //
 //   UpdateIssueIssueTypeInput { issueId: ID!, issueTypeId: ID }
 //
-// The issue type catalogue belongs to the organization — it is read from
-// `Organization.issueTypes`, the same place the platform reads the rest of
-// the organization-level metadata from.
+// The catalogue is read from the repository (`Repository.issueTypes`), which
+// resolves the owner's types for organization and user-owned repositories
+// alike (verified on a user-owned repository: Task, Bug, Feature).
 // ============================================================================
 
 const LIST_ISSUE_TYPES_QUERY = `
   query ListIssueTypes($owner: String!, $repo: String!, $first: Int!) {
     repository(owner: $owner, name: $repo) {
-      owner {
-        ... on Organization {
-          login
-          issueTypes(first: $first) {
-            nodes {
-              id
-              name
-              color
-              description
-              isEnabled
-            }
-          }
+      issueTypes(first: $first) {
+        nodes {
+          id
+          name
+          color
+          description
+          isEnabled
         }
       }
     }
@@ -48,11 +43,6 @@ const GET_ISSUE_TYPE_QUERY = `
       ... on Issue {
         id
         number
-        labels(first: 100) {
-          nodes {
-            name
-          }
-        }
         issueType {
           id
           name
@@ -97,10 +87,7 @@ interface GitHubIssueType {
 
 interface ListIssueTypesResponse {
   repository: {
-    owner: {
-      login?: string;
-      issueTypes?: { nodes: GitHubIssueType[] } | null;
-    } | null;
+    issueTypes: { nodes: GitHubIssueType[] } | null;
   } | null;
 }
 
@@ -108,7 +95,6 @@ interface GetIssueTypeResponse {
   node: {
     id: string;
     number: number;
-    labels: { nodes: Array<{ name: string }> };
     issueType: GitHubIssueType | null;
   } | null;
 }
@@ -130,16 +116,11 @@ interface UpdateIssueTypeResponse {
 /**
  * Repository for GitHub's native issue types.
  *
- * Native issue types replace the platform's `type:bug` label emulation. The
- * repository only speaks the native API; the decision to fall back to the
- * label emulation lives in `GitHubIssueRepository`, which owns the labels.
+ * Issue types are native-only: there is no label emulation.
  */
 export class GitHubIssueTypeRepository extends BaseGitHubRepository {
   /**
-   * The issue type catalogue of the organization that owns the repository.
-   *
-   * Issue types are an organization-level feature, so a repository owned by
-   * a user account has no catalogue.
+   * The issue type catalogue of the repository's owner (organization or user).
    */
   async listIssueTypes(): Promise<IssueTypeDefinition[]> {
     const response = await this.graphql<ListIssueTypesResponse>(LIST_ISSUE_TYPES_QUERY, {
@@ -148,20 +129,12 @@ export class GitHubIssueTypeRepository extends BaseGitHubRepository {
       first: 100,
     });
 
-    const nodes = response.repository?.owner?.issueTypes?.nodes ?? [];
+    const nodes = response.repository?.issueTypes?.nodes ?? [];
     return nodes.map((node) => this.mapIssueType(node));
   }
 
-  /**
-   * The native issue type of an issue.
-   *
-   * The issue's labels come back with the type so the caller can fall back
-   * to the `type:` label emulation.
-   */
-  async getIssueType(issueNodeId: string): Promise<{
-    type: IssueTypeDefinition | null;
-    labels: string[];
-  }> {
+  /** The native issue type of an issue; `null` when it has none. */
+  async getIssueType(issueNodeId: string): Promise<IssueTypeDefinition | null> {
     const response = await this.graphql<GetIssueTypeResponse>(GET_ISSUE_TYPE_QUERY, {
       issueId: issueNodeId,
     });
@@ -170,10 +143,7 @@ export class GitHubIssueTypeRepository extends BaseGitHubRepository {
       throw new Error(`Issue with ID ${issueNodeId} not found`);
     }
 
-    return {
-      type: response.node.issueType ? this.mapIssueType(response.node.issueType) : null,
-      labels: response.node.labels?.nodes?.map((node) => node.name) ?? [],
-    };
+    return response.node.issueType ? this.mapIssueType(response.node.issueType) : null;
   }
 
   /**
@@ -209,7 +179,6 @@ export class GitHubIssueTypeRepository extends BaseGitHubRepository {
       color: githubType.color,
       description: githubType.description ?? undefined,
       isEnabled: githubType.isEnabled,
-      source: "native",
     };
   }
 }

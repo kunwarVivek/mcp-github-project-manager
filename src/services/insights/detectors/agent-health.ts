@@ -194,6 +194,17 @@ function agentsOnBudget(snapshot: ProjectSnapshot, ownerId: string): string[] {
     .map((a) => a.id);
 }
 
+/** Whether any of these agents holds an open item that belongs to a milestone (release-bound work). */
+function holdsMilestoneWork(snapshot: ProjectSnapshot, agentIds: readonly string[]): boolean {
+  return snapshot.items.some(
+    (i) =>
+      i.state === "open" &&
+      i.milestoneNumber !== undefined &&
+      i.claimedBy !== undefined &&
+      agentIds.includes(i.claimedBy)
+  );
+}
+
 /** Budget close to its limit (at its own warning fraction) but not yet exhausted. */
 export const detectBudgetBurnRisk: Detector = (snapshot, policy, now) => {
   const out: Insight[] = [];
@@ -225,7 +236,18 @@ export const detectBudgetBurnRisk: Detector = (snapshot, policy, now) => {
             { metric: "used_fraction", value: round(used), threshold: warn },
             { metric: "tokens_used", value: budget.used, threshold: budget.total },
           ],
-          roles: ["orchestrator", "em", "worker"],
+          roles: ["worker", "orchestrator", "em"],
+          // A worker cannot raise a budget and has no agent_manage; its own state shows what is left.
+          nextByRole: {
+            worker: [
+              toolCall(
+                "agent_work",
+                { action: "get_my_state", agentId: agent.id },
+                "read",
+                "See how much of your token budget is left and wrap up or hand off before it runs out"
+              ),
+            ],
+          },
           next: [
             toolCall(
               "agent_manage",
@@ -268,6 +290,7 @@ export const detectBudgetExhausted: Detector = (snapshot, policy, now) => {
     ) {
       continue;
     }
+    const drawing = agentsOnBudget(snapshot, agent.id);
     out.push(
       buildInsight(
         {
@@ -277,7 +300,7 @@ export const detectBudgetExhausted: Detector = (snapshot, policy, now) => {
           urgency: 1,
           confidence: 0.95,
           headline: `Agent ${agent.id} has exhausted its token budget`,
-          agentIds: agentsOnBudget(snapshot, agent.id),
+          agentIds: drawing,
           evidence: [
             { metric: "tokens_used", value: budget.used, threshold: budget.total },
             {
@@ -286,7 +309,21 @@ export const detectBudgetExhausted: Detector = (snapshot, policy, now) => {
               threshold: 1,
             },
           ],
-          roles: ["orchestrator", "em", "pm"],
+          // Release-bound work stalling on an empty budget is the exec's burn question too.
+          roles: holdsMilestoneWork(snapshot, drawing)
+            ? ["orchestrator", "em", "pm", "exec"]
+            : ["orchestrator", "em", "pm"],
+          // The exec preset has no agent_manage: the spend against the release is in exec_summary.
+          nextByRole: {
+            exec: [
+              toolCall(
+                "analytics",
+                { action: "exec_summary", projectId: snapshot.meta.projectId },
+                "read",
+                "See what the fleet spends against the release and when the budget runs out"
+              ),
+            ],
+          },
           next: [
             toolCall(
               "agent_manage",
@@ -336,10 +373,10 @@ export const detectAgentBlocked: Detector = (snapshot, policy, now) => {
           ]
         : [
             toolCall(
-              "agent_work",
-              { action: "get_task_context", taskId: String(task) },
+              "manage_issues",
+              { action: "get", issueId: String(task) },
               "read",
-              "Read the task context to find what the agent is blocked on"
+              "Read the claimed issue and its comments to find what the agent is blocked on"
             ),
             toolCall(
               "manage_issues",

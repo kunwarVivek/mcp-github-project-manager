@@ -174,3 +174,118 @@ export function collapseSimilar(
 ): Insight[] {
   return foldSimilar(insights, min).map((g) => g.insight);
 }
+
+const REPO_PREFIX = /^(.+)#\d+$/;
+const REPO_URL = /github\.com\/([^/\s]+\/[^/\s]+)/i;
+
+/** The repo an insight belongs to when its subject ref (`owner/repo#12`) or url says so; `""` = not stated. */
+function projectKeyOf(insight: Insight): string {
+  const fromRef = REPO_PREFIX.exec(insight.subject.ref)?.[1];
+  const fromUrl =
+    insight.subject.url === undefined ? undefined : REPO_URL.exec(insight.subject.url)?.[1];
+  return (fromRef ?? fromUrl ?? "").toLowerCase();
+}
+
+function sameProject(a: Insight, b: Insight): boolean {
+  const ka = projectKeyOf(a);
+  const kb = projectKeyOf(b);
+  return ka === "" || kb === "" || ka === kb;
+}
+
+function agentRefsOf(insight: Insight): Set<string> {
+  const ids = new Set<string>(insight.agentIds ?? []);
+  if (insight.subject.kind === "agent") ids.add(insight.subject.ref);
+  for (const action of insight.next) {
+    const agentId = action.args.agentId;
+    if (typeof agentId === "string") ids.add(agentId);
+  }
+  return ids;
+}
+
+/** Whether `insight` is a symptom of `root`'s cause (root is `budget_exhausted` or `blocked_chain`). */
+function isSymptomOf(root: Insight, insight: Insight): boolean {
+  if (root.id === insight.id || !sameProject(root, insight)) return false;
+  if (root.type === "budget_exhausted" && root.subject.kind === "agent") {
+    if (insight.type === "agent_blocked") {
+      return insight.subject.kind === "agent" && sameSubject(insight.subject, root.subject);
+    }
+    if (insight.type === "claim_without_progress") {
+      return agentRefsOf(insight).has(root.subject.ref);
+    }
+    return false;
+  }
+  if (root.type === "blocked_chain" && insight.type === "milestone_at_risk") {
+    return (
+      insight.evidence.some(
+        (e) =>
+          e.metric === "root_cause" &&
+          String(e.value).toLowerCase() === root.subject.ref.toLowerCase()
+      ) || insight.relatedSubjects.some((s) => sameSubject(s, root.subject))
+    );
+  }
+  return false;
+}
+
+/**
+ * Folds insights that share a root cause ACROSS types into the root insight: a
+ * `budget_exhausted` agent absorbs its `agent_blocked` / `claim_without_progress`; a
+ * `blocked_chain` root absorbs the `milestone_at_risk` evidencing it (evidence
+ * `root_cause` = the root's ref, or the root among its related subjects). Nothing is
+ * dropped: the root lists every folded id in `foldedIds` and their subjects in
+ * `relatedSubjects`, takes the maximum score/severity and the union of roles, so the
+ * folded insight's audience still sees the cause. Never folds across known-different
+ * repos. Pure, deterministic (member order by id) and idempotent; output keeps input order.
+ */
+export function collapseByCause(insights: readonly Insight[]): Insight[] {
+  const roots = insights
+    .filter((i) => i.type === "budget_exhausted" || i.type === "blocked_chain")
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const absorbedBy = new Map<string, Insight[]>();
+  for (const insight of insights) {
+    const root = roots.find((r) => isSymptomOf(r, insight));
+    if (root === undefined) continue;
+    const list = absorbedBy.get(root.id) ?? [];
+    list.push(insight);
+    absorbedBy.set(root.id, list);
+  }
+  if (absorbedBy.size === 0) return [...insights];
+
+  const absorbed = new Set<string>();
+  for (const list of absorbedBy.values()) for (const m of list) absorbed.add(m.id);
+
+  const rank = { critical: 3, high: 2, medium: 1, low: 0 } as const;
+  return insights
+    .filter((i) => !absorbed.has(i.id))
+    .map((insight) => {
+      const members = absorbedBy.get(insight.id)?.sort((a, b) => a.id.localeCompare(b.id));
+      if (members === undefined) return insight;
+      const related: InsightSubject[] = [...insight.relatedSubjects];
+      const ids = new Set(insight.foldedIds ?? []);
+      let score = insight.score;
+      let severity = insight.severity;
+      const roles = new Set(insight.roles);
+      for (const member of members) {
+        ids.add(member.id);
+        for (const id of member.foldedIds ?? []) ids.add(id);
+        for (const subject of [member.subject, ...member.relatedSubjects]) {
+          if (
+            !sameSubject(subject, insight.subject) &&
+            !related.some((r) => sameSubject(r, subject))
+          ) {
+            related.push(subject);
+          }
+        }
+        score = Math.max(score, member.score);
+        if (rank[member.severity] > rank[severity]) severity = member.severity;
+        for (const role of member.roles) roles.add(role);
+      }
+      return {
+        ...insight,
+        score,
+        severity,
+        roles: insight.roles.concat([...roles].filter((r) => !insight.roles.includes(r))),
+        relatedSubjects: related,
+        foldedIds: [...ids].sort(),
+      };
+    });
+}

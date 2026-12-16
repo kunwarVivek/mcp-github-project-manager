@@ -22,8 +22,8 @@ MCP GitHub Project Manager follows Clean Architecture principles with clear sepa
 ├──────────────────────────────────────────────────────────────────┤
 │                    Infrastructure Layer                           │
 │  ┌────────────┐ ┌────────┐ ┌────────────┐ ┌──────────┐          │
-│  │ GitHub API │ │ Cache  │ │ Resilience │ │ Rate     │          │
-│  │ Repos      │ │ & Pers.│ │ (CB/Retry) │ │ Limiting │          │
+│  │ GitHub API │ │ Event  │ │ Resilience │ │ Rate     │          │
+│  │ Repos      │ │ Store  │ │ (CB/Retry) │ │ Limiting │          │
 │  ├────────────┤ ├────────┤ ├────────────┤ ├──────────┤          │
 │  │ Events/SSE │ │ Health │ │ Lifecycle  │ │ Agent    │          │
 │  │ & Webhooks │ │        │ │ & Shutdown │ │ Storage  │          │
@@ -49,7 +49,7 @@ Core business entities, type definitions, validation schemas, and repository int
 |------|---------|
 | `types.ts` | Core entities (Issue, Milestone, Sprint, Project) and repository interfaces (`IssueRepository`, `MilestoneRepository`, `SprintRepository`, `ProjectRepository`) |
 | `errors.ts` | Domain-specific error types (`DomainError`, `ValidationError`, `ResourceNotFoundError`, `UnauthorizedError`, `GitHubApiError`, `RateLimitError`, `ConfigurationError`, …) |
-| `resource-types.ts` | Cached-resource metadata, staleness, and sync-state types |
+| `resource-types.ts` | Resource type, status and event-type enums and the base resource types |
 | `mcp-types.ts` | MCP tool/resource descriptor types and request/response shapes |
 
 **Rich Domain Entities** (`entities/`)
@@ -82,7 +82,6 @@ Core business entities, type definitions, validation schemas, and repository int
 | `roadmap-planning-types.ts` | Roadmap themes, milestones, and AI planning types |
 | `issue-intelligence-types.ts` | Issue triage, enrichment, label suggestions, and duplicate detection types |
 | `automation-types.ts` | Project automation workflow definitions (GitHub `ProjectV2Workflow`) |
-| `template-types.ts` | Project template descriptors and field/view definitions |
 | `task-context-schemas.ts` | Zod schemas for rich task-context payloads (business, technical, implementation) |
 
 **Agent orchestration**
@@ -105,64 +104,36 @@ Core business entities, type definitions, validation schemas, and repository int
 |------------------|---------|
 | `events/` | `DomainEvent`, `AgentEvents`, `DomainEventBus` — in-process domain event plumbing |
 | `value-objects/` | `SprintMetrics`, `MilestoneMetrics` — computed metric value objects |
-| `entities/` | Rich domain entities (see below) |
+| `pull-requests/` | `mergeability.ts` — the one merge predicate |
 
-### Domain Entities Layer (`src/domain/entities/`)
+### Domain rules
 
-Rich domain models with behavior and business logic. Each entity implements the matching plain interface (`IssueEntity implements Issue`, etc.), so it can be handed anywhere the plain shape is expected, while adding computed properties and invariant enforcement. The domain layer holds types, zod schemas, errors, and this entity/value-object behavior; it imports nothing from `services/` or `infrastructure/`. See [ADR-005](adr/005-rich-domain-entities.md).
-
-**Design Principles:**
-- **Interface conformity**: All entities implement the plain interfaces (`IssueEntity implements Issue`, etc.)
-- **Factory Methods**: `fromData()` for creating from existing data, `create()` for new instances
-- **Computed Properties**: Derived values calculated from entity state (e.g., `isOpen`, `isOverdue`)
-- **Business Logic**: Methods that enforce invariants and encapsulate domain rules
-- **Serialization**: `toData()` for converting back to plain objects
-- **Deep Copy**: `clone()` for creating independent copies
-
-**Usage Pattern:**
-```typescript
-import { IssueEntity, MilestoneEntity, SprintEntity, ProjectEntity } from '../domain/entities';
-
-// Create from existing data
-const issue = IssueEntity.fromData(githubIssueData);
-
-// Use business logic
-issue.addLabel('bug');
-issue.assignTo('user1');
-console.log(issue.priority); // 'high'
-console.log(issue.isStale); // true if no update in 14+ days
-
-// Convert back to plain object
-const plainIssue = issue.toData();
-```
-
-**Entity Relationships:**
-- Issues can be linked to Milestones via `assignToMilestone()`
-- Issues can be added to Sprints via `sprint.addIssue(issueId)`
-- Sprints can move issues between each other via `moveIssueTo()`
-- Milestones track issue progress via `addIssue()` and `completeIssue()`
+There are no entity classes (ADR-005, superseded 2026-12-17). Business rules are pure functions over the plain interfaces, for example `src/domain/pull-requests/mergeability.ts` (the one merge predicate), and computed metrics are value objects. The domain layer imports nothing from `services/` or `infrastructure/`. See [ADR-005](adr/005-rich-domain-entities.md).
 
 ### Infrastructure Layer (`src/infrastructure/`)
 
-External integrations and technical concerns. 15 subdirectories:
+External integrations and technical concerns. 18 subdirectories:
 
 | Directory | Purpose |
 |-----------|---------|
 | `github/` | GitHub REST/GraphQL API integration — repositories, `GitHubRepositoryFactory` (`fromAuth`), `auth/` (`GitHubAuth`, `resolveGitHubAuth`: six-tier chain, App outranks tokens; OAuth device flow), `GitHubRequestExecutor` (the one retry + rate-limit path), `RateLimitManager` (proactive budgeting against `RATE_LIMIT_FLOOR`), error handling |
-| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->195<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; the granular per-operation tools (`*-tools.ts`, `schemas/`) stay registered in `ToolRegistry` as internal implementation contracts and are not listed over MCP. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
-| `cache/` | In-memory caching with TTL and LRU eviction (`ResourceCache`), persistence adapter |
+| `tools/` | MCP tool definitions: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) exposed to MCP clients. `compound/` holds one module per tool (`tools/<tool>/schema.ts` and `tools/<tool>/executor.ts`, aggregated by `tools/index.ts`), helpers shared by several executors (`shared/`), tool definitions, per-tool `_meta.schemaVersion` (`schema-version.ts`) and `register-executors.ts`; retired granular names are answered by the static table in `legacy-tool-replacements.ts`. `ToolRegistry`, `ToolValidator`, `tool-factory.ts` (`createGitHubFactory`) and `shared-services.ts` |
 | `resilience/` | `CircuitBreakerService` and `AIResiliencePolicy` (circuit breaker, timeout and retry around AI provider calls) — GitHub calls are retried by `GitHubRequestExecutor`, not here |
 | `events/` | Webhook handling (`GitHubWebhookHandler`), `EventStore` with persistence, `EventSubscriptionManager` |
 | `health/` | Health check endpoints (`HealthService`) |
 | `lifecycle/` | `GracefulShutdown` — tracks in-flight requests, drains on SIGTERM/SIGINT, force-exits after timeout |
 | `logger/` | `ConsoleLogger` / `Logger` (text or JSON lines to stderr; honors `LOG_LEVEL` and `LOG_FORMAT`, carries the active correlation id), `redactSecrets()` |
-| `persistence/` | `FilePersistenceAdapter` for durable cache/event state |
 | `secrets/` | `SecretProvider` — layered secret resolution (file-mounted → env var); Vault/AWS SM extension point |
 | `mcp/` | `ToolDispatcher` (argument validation → budget gate → audited execution in an OTel span → budget debit → result formatting), `MCPResponseFormatter`, `resources.ts`, `prompts.ts`, budget-debit metadata |
 | `observability/` | `CorrelationContext` (AsyncLocalStorage trace context), `MutationAuditLog` (append-only redacted JSONL of state-changing calls), `SecurityAuditLog`, `otel.ts` (opt-in OTLP tracing) |
 | `http/` | `HttpServer` — the one HTTP listener (shared auth, CORS, rate limit, 404/405); features mount as route modules in `http/routes/` (`webhooks`, `events`, `health`, `oauth-metadata`) |
 | `agent/` | `AgentStore` (agent registry: `registry.json` on the `agent-registry` branch, Contents API with sha compare-and-swap), `LegacyAgentRegistry` (one-time import of the old registry issue), `OpsPolicyStore` (team process policy: `ops/policy.json` on the `agent-registry` branch, sha CAS, short read cache; ADR-021), `WorkProductStore` (structured issue comments), `ProjectFieldSetup` (custom field provisioning for agent claims) |
 | `idempotency/` | `IdempotencyStore` — `idempotencyKey` replay for create actions (24 h TTL, request fingerprint, audit-log recovery) |
+| `history/` | Registry-branch series: `RegistryHistoryStore` (daily project digests behind trends and deltas) and `RegistryCalibrationStore` + `calibrationLedgers` (estimate-vs-actual records behind calibrated capacity) |
+| `insights/` | `InsightStateStore` (acks and snoozes) and `InsightPushBaselineStore` (what the preventive push last announced), both on the `agent-registry` branch; `PrdIssueReader` (one bounded page of open PRD issues for the PRD detectors) |
+| `dashboard/` | `DashboardApi` / `createDashboardApi` — the read-mostly JSON API behind `/api/v1` and the UI; its only writes are insight ack and snooze (ADR-019) |
+| `a2a/` | A2A adapter: agent card and `PoolRequestHandler`, which maps A2A tasks onto the task pool (ADR-017) |
+| `ops/` | `createOpsServices` — builds the setup-readiness, audit-summary and doctor services for `system` and the CLI |
 
 ### Service Layer (`src/services/`)
 
@@ -247,12 +218,6 @@ console.log(issue.labels);       // string[]
 | `FeatureManagementService` | Feature lifecycle tracking and management |
 | `RequirementsTraceabilityService` | Requirements traceability matrices and coverage analysis |
 
-**Sync**
-
-| Service | Responsibility |
-|---------|----------------|
-| `GitHubStateSyncService` | Background state synchronisation with GitHub |
-
 **Agent orchestration** (`services/agent/`)
 
 | Service | Responsibility |
@@ -272,7 +237,6 @@ console.log(issue.labels);       // string[]
 | `context/` | `DependencyContextGenerator`, `CodeExampleGenerator`, `ContextualReferenceGenerator` |
 | `feature/` | `FeatureAnalysisService`, `FeaturePRDService`, `FeatureExpansionService`, `TaskLifecycleService` |
 | `validation/` | `ContextQualityValidator` |
-| `templates/` | `TemplateEngine`, `TemplateParser`, `TemplateValidator` |
 | `utils/` | `InputSanitizer`, `ErrorMapper`, `safeCall` |
 
 ### MCP Layer (`src/index.ts`)
@@ -280,8 +244,8 @@ console.log(issue.labels);       // string[]
 Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 (2026-07-28 spec):
 
-- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->195<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
-- **Progressive disclosure** — `discover_tools` meta-tool lets agents explore available actions and schemas at runtime
+- **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
+- **Progressive disclosure** — `discover_tools` meta-tool lets agents explore available actions and schemas at runtime; `tools/list` carries only a compact result-envelope `outputSchema` per tool, the full per-action output schema comes from `discover_tools` and is enforced on every result
 - **Capability profiles** — the `MCP_TOOL_GROUPS` env var selects which compound tool **groups** are exposed (default: `all`); only `discover_tools` is always exposed
 - **Resources** — 6 registered resources (github://config, github://projects, github://sprints/current, github://milestones, github://agents, github://tools)
 - **Prompts** — 6 registered prompts for consistent AI interaction templates
@@ -296,7 +260,7 @@ Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 | File | Role |
 |------|------|
 | `src/index.ts` | Entry point — boots the `McpServer` and serves it over stdio via `serveStdio`, which negotiates the protocol revision per connection |
-| `src/container.ts` | tsyringe DI container — `configureContainer(auth, owner, repo)` registers the repository factory (`GitHubRepositoryFactory.fromAuth`), the services, and the components `index.ts` owns (`ResourceCache`, `FilePersistenceAdapter`, `GitHubWebhookHandler`, `EventStore`, `EventSubscriptionManager`, `GracefulShutdown`, `MutationAuditLog`, `TelemetryConfig`); `index.ts` resolves them and constructs none by hand. Tool executors are a documented exception (below) |
+| `src/container.ts` | tsyringe DI container — `configureContainer(auth, owner, repo)` registers the repository factory (`GitHubRepositoryFactory.fromAuth`), the services, and the components `index.ts` owns (`GitHubWebhookHandler`, `EventStore`, `EventSubscriptionManager`, `GracefulShutdown`, `MutationAuditLog`, `TelemetryConfig`); `index.ts` resolves them and constructs none by hand. Tool executors are a documented exception (below) |
 | `src/env.ts` | Configuration resolution, secret chain, and startup validation against the *resolved* config |
 | `src/cli.ts` | Command-line flag parsing (`--token`, `--owner`, `--repo`, `--env-file`, `--verbose`); CLI flags override env vars |
 
@@ -653,15 +617,11 @@ Each role also accepts `AI_<ROLE>_PROVIDER`, `AI_<ROLE>_API_KEY` and
 | `AI_BATCH_SIZE` | `10` | Batch size for parallel AI operations |
 | `AI_SESSION_TOKEN_LIMIT` | `0` | Per-session token budget for AI task generation (0 = unlimited) |
 
-**Sync / Cache**
+**Event store**
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `SYNC_ENABLED` | `true` | Enable background state sync |
-| `SYNC_TIMEOUT_MS` | `30000` | Sync operation timeout |
-| `SYNC_INTERVAL_MS` | `0` | Sync interval (0 = disabled) |
-| `CACHE_DIRECTORY` | `.mcp-cache` | Directory for persistent cache/events |
-| `MAX_CACHE_ENTRIES` | `10000` | In-memory cache cap before LRU eviction |
+| `CACHE_DIRECTORY` | `.mcp-cache` | Directory for the event store (`<dir>/events`) |
 
 **Events / Webhooks**
 
@@ -716,7 +676,7 @@ See [CONFIGURATION.md](CONFIGURATION.md) for full details.
 ## Compound Tool Architecture
 
 The MCP server uses progressive disclosure to reduce tool-selection overhead
-for AI agents: <!-- count:actions -->195<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
+for AI agents: <!-- count:actions -->210<!-- /count --> actions are grouped into <!-- count:tools -->21<!-- /count --> compound tools, each accepting
 an `action` parameter.
 
 ```
@@ -827,19 +787,22 @@ GitHub project without human dispatch. All state is stored natively in GitHub
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│              MCP Compound Tool Layer (2 tools)                      │
-│  agent_work:   register · checkout_task · release_task ·            │
-│                complete_task · heartbeat · check_work_status ·      │
-│                get_task_context · submit_for_review ·               │
-│                approve_task · reject_task ·                         │
+│              MCP Compound Tool Layer (agent_work, agent_manage)     │
+│  agent_work:   register · get_my_state · checkout_task ·            │
+│                release_task · complete_task · heartbeat ·           │
+│                check_work_status · get_task_context ·               │
+│                submit_work_product · submit_for_review ·            │
+│                withdraw_submission · approve_task · reject_task ·   │
 │                validate_work_product · get_handoff_context          │
 │  agent_manage: list · deregister · get_activity ·                   │
-│                submit_work_product · get_budget · set_budget ·      │
+│                list_work_products · get_budget · set_budget ·       │
 │                reclaim_stale · record_usage · get_metrics ·         │
 │                setup_fields · assign_task · get_swarm_status ·      │
-│                rebalance_workload · decompose_task · smart_assign · │
-│                converge_project · converge_until_done ·              │
-│                cleanup_registry                                     │
+│                rebalance_workload · decompose_task ·                │
+│                smart_assign · converge_project ·                    │
+│                converge_until_done · cleanup_registry ·             │
+│                release_claim · attention · fleet_budget ·           │
+│                delegate_to_copilot · copilot_status                 │
 └───────────────────────────┬─────────────────────────────────────────┘
                             │
 ┌───────────────────────────▼─────────────────────────────────────────┐
@@ -964,9 +927,8 @@ label; a task's board membership is `Issue.projectItems(includeArchived: true)`,
 which is how a task that is already claimed on another board is recognised; a
 project's access is `updateProjectV2Collaborators`; and a claiming pool is a
 project view (`ProjectV2View.filter` / `sortByFields`), whose order the claim
-path follows. The label emulations remain the fallback for a deployment whose
-schema does not know the native field, so a board wired up before the native
-API existed keeps working.
+path follows. There is no label fallback: the platform targets github.com only
+and a GraphQL schema error surfaces ([ADR-023](adr/023-github-com-native-only.md)).
 
 ### Autonomous Loop
 

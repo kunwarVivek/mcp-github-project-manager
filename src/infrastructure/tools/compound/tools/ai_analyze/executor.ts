@@ -1,7 +1,15 @@
 import type { ActionOutcome } from "../../../../../domain/contract";
+import type { IssueInput } from "../../../../../domain/issue-intelligence-types";
+import { ResourceStatus } from "../../../../../domain/resource-types";
 import { countOf } from "../../../../../domain/text";
+import type { Issue } from "../../../../../domain/types";
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
+import { AIContextLoader } from "../../../../../services/ai/context/AIContextLoader";
 import type { ChangeSet } from "../../../../../services/ai/context/change-set";
+import type {
+  AIResponseMeta,
+  GroundingSource,
+} from "../../../../../services/ai/context/response-meta";
 import { DuplicateDetectionService } from "../../../../../services/ai/DuplicateDetectionService";
 import { IssueEnrichmentAIService } from "../../../../../services/ai/IssueEnrichmentAIService";
 import { LabelSuggestionService } from "../../../../../services/ai/LabelSuggestionService";
@@ -12,8 +20,8 @@ import { guarded, requireAIModel, writeOutcome } from "../../shared/ai";
 import { nextAction } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { repoScopeOf } from "../../shared/repo-scope";
-import { memoOnPMS } from "../../shared/services";
-import { type AiAnalyzeArgs, aiAnalyzeTool } from "./schema";
+import { getPMS, memoOnPMS } from "../../shared/services";
+import { type AiAnalyzeArgs, aiAnalyzeTool, MAX_CANDIDATE_ISSUES } from "./schema";
 
 const getEnrichmentService = memoOnPMS(
   (pms) => new IssueEnrichmentService(AIServiceFactory.getInstance(), pms)
@@ -28,6 +36,55 @@ const anySucceeded = (sets: ChangeSet[]): boolean =>
   sets.some((set) => set.failures.length === 0 || set.applied.length > 0);
 
 const hasProposals = (sets: ChangeSet[]): boolean => sets.some((set) => set.proposed.length > 0);
+
+const toIssueInput = (issue: Issue): IssueInput => ({
+  id: String(issue.id),
+  number: issue.number,
+  title: issue.title,
+  body: issue.description ?? "",
+  labels: issue.labels,
+  state:
+    issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
+      ? "closed"
+      : "open",
+  createdAt: issue.createdAt,
+  updatedAt: issue.updatedAt,
+});
+
+/**
+ * The issues to compare against: the caller's, or (when it passes none) the
+ * repository's most recent {@link MAX_CANDIDATE_ISSUES}, real labels and
+ * timestamps included. `grounding` says what was loaded, so the result's
+ * `meta.groundedOn` is exact.
+ */
+async function candidateIssues(
+  scope: ReturnType<typeof repoScopeOf>,
+  supplied: IssueInput[] | undefined
+): Promise<{ issues: IssueInput[]; grounding?: GroundingSource }> {
+  if (supplied) return { issues: supplied };
+  const page = await getPMS(scope).issues.listIssuesPage({
+    status: "all",
+    limit: MAX_CANDIDATE_ISSUES,
+  });
+  return {
+    issues: page.issues.map(toIssueInput),
+    grounding: {
+      source: "issues",
+      ref: `repository issues (newest ${MAX_CANDIDATE_ISSUES})`,
+      items: page.issues.length,
+      truncated: page.truncated,
+    },
+  };
+}
+
+function withGrounding<T extends { meta: AIResponseMeta }>(
+  result: T,
+  grounding: GroundingSource | undefined
+): T {
+  return grounding
+    ? { ...result, meta: { ...result.meta, groundedOn: [...result.meta.groundedOn, grounding] } }
+    : result;
+}
 
 export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
   switch (args.action) {
@@ -64,7 +121,11 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
 
     case "enrich_issue_sections":
       return guarded(args.action, () =>
-        new IssueEnrichmentAIService().enrichIssue({
+        new IssueEnrichmentAIService(
+          undefined,
+          undefined,
+          new AIContextLoader(getPMS(repoScopeOf(args)))
+        ).enrichIssue({
           issueTitle: args.issueTitle,
           issueDescription: args.issueDescription ?? "",
           projectContext: args.projectContext,
@@ -166,7 +227,11 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
 
     case "suggest_labels":
       return guarded(args.action, () =>
-        new LabelSuggestionService(undefined, args.config).suggestLabels({
+        new LabelSuggestionService(
+          undefined,
+          args.config,
+          new AIContextLoader(getPMS(repoScopeOf(args)))
+        ).suggestLabels({
           issueTitle: args.issueTitle,
           issueDescription: args.issueDescription ?? "",
           existingLabels: args.existingLabels,
@@ -175,32 +240,43 @@ export async function executeAiAnalyze(args: AiAnalyzeArgs): Promise<unknown> {
       );
 
     case "detect_duplicates":
-      return guarded(args.action, () =>
-        new DuplicateDetectionService(args.thresholds).detectDuplicates({
-          issueTitle: args.issueTitle,
-          issueDescription: args.issueDescription ?? "",
-          existingIssues: args.existingIssues.map((issue) => ({
+      return guarded(args.action, async () => {
+        const { issues, grounding } = await candidateIssues(
+          repoScopeOf(args),
+          args.existingIssues?.map((issue) => ({
             ...issue,
-            labels: [],
-            createdAt: new Date().toISOString(),
-          })),
-          maxResults: args.maxResults,
-        })
-      );
+            labels: issue.labels ?? [],
+            createdAt: issue.createdAt ?? "",
+          }))
+        );
+        return withGrounding(
+          await new DuplicateDetectionService(args.thresholds).detectDuplicates({
+            issueTitle: args.issueTitle,
+            issueDescription: args.issueDescription ?? "",
+            existingIssues: issues,
+            maxResults: args.maxResults,
+          }),
+          grounding
+        );
+      });
 
     case "find_related":
-      return guarded(args.action, () =>
-        new RelatedIssueLinkingService(undefined, args.relationConfig).findRelatedIssues({
-          issueId: args.issueId,
-          issueTitle: args.issueTitle,
-          issueDescription: args.issueDescription ?? "",
-          issueLabels: args.issueLabels,
-          repositoryIssues: args.repositoryIssues.map((issue) => ({
-            ...issue,
-            createdAt: new Date().toISOString(),
-          })),
-        })
-      );
+      return guarded(args.action, async () => {
+        const { issues, grounding } = await candidateIssues(
+          repoScopeOf(args),
+          args.repositoryIssues?.map((issue) => ({ ...issue, createdAt: issue.createdAt ?? "" }))
+        );
+        return withGrounding(
+          await new RelatedIssueLinkingService(undefined, args.relationConfig).findRelatedIssues({
+            issueId: args.issueId,
+            issueTitle: args.issueTitle,
+            issueDescription: args.issueDescription ?? "",
+            issueLabels: args.issueLabels,
+            repositoryIssues: issues,
+          }),
+          grounding
+        );
+      });
 
     default:
       return unknownAction("ai_analyze", (args as { action: string }).action);

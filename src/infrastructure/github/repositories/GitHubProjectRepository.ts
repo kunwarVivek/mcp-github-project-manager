@@ -3,6 +3,7 @@ import { ResourceStatus, ResourceType } from "../../../domain/resource-types";
 import type {
   CreateProject,
   CustomField,
+  OwnerProjects,
   Project,
   ProjectCollaborator,
   ProjectCollaboratorGrant,
@@ -74,9 +75,17 @@ interface GitHubProject {
 }
 
 interface ProjectsByOwnerResponse {
-  user?: { projectsV2?: { nodes?: GitHubProject[] } } | null;
-  organization?: { projectsV2?: { nodes?: GitHubProject[] } } | null;
+  repositoryOwner?: {
+    projectsV2?: {
+      totalCount: number;
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: GitHubProject[];
+    };
+  } | null;
 }
+
+/** How many projects `findByOwner` returns by default. */
+const DEFAULT_OWNER_PROJECT_LIMIT = 20;
 interface CreateProjectResponse {
   createProjectV2: {
     projectV2: GitHubProject;
@@ -664,69 +673,67 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
     };
   }
 
-  async findByOwner(owner: string): Promise<Project[]> {
+  /**
+   * The Projects v2 of a user or an organization, most recently updated first.
+   *
+   * Uses `repositoryOwner(login)`: one lookup that resolves to either owner
+   * kind (`user(login)` answers null for an organization, `organization(login)`
+   * a NOT_FOUND error for a user). An unknown login yields no projects.
+   * Open projects only unless `includeClosed`; at most `limit` (default 20)
+   * projects are returned, with the owner's total so callers can say "N of M".
+   */
+  async findByOwner(
+    owner: string,
+    options: { limit?: number; includeClosed?: boolean } = {}
+  ): Promise<OwnerProjects> {
+    const limit = Math.max(1, options.limit ?? DEFAULT_OWNER_PROJECT_LIMIT);
     const query = `
-      query($owner: String!) {
-        user(login: $owner) {
-          projectsV2(first: 100) {
-            nodes {
-              id
-              title
-              shortDescription
-              number
-              url
-              closed
-              createdAt
-              updatedAt
-            }
-          }
-        }
-        organization(login: $owner) {
-          projectsV2(first: 100) {
-            nodes {
-              id
-              title
-              shortDescription
-              number
-              url
-              closed
-              createdAt
-              updatedAt
+      query($owner: String!, $first: Int!, $after: String, $search: String) {
+        repositoryOwner(login: $owner) {
+          ... on ProjectV2Owner {
+            projectsV2(first: $first, after: $after, query: $search, orderBy: { field: UPDATED_AT, direction: DESC }) {
+              totalCount
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
+              nodes {
+                id
+                title
+                shortDescription
+                number
+                url
+                closed
+                createdAt
+                updatedAt
+              }
             }
           }
         }
       }
     `;
 
-    try {
-      const response = await this.graphql<ProjectsByOwnerResponse>(query, { owner });
-
-      // Combine projects from both user and organization contexts
-      const userProjects = response.user?.projectsV2?.nodes || [];
-      const orgProjects = response.organization?.projectsV2?.nodes || [];
-
-      const projects = [...userProjects, ...orgProjects].map((project: GitHubProject) => ({
-        id: project.id,
-        type: ResourceType.PROJECT,
-        title: project.title,
-        description: project.shortDescription || "",
-        owner: owner,
-        number: project.number,
-        url: project.url,
-        status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
-        visibility: "private",
-        views: [],
-        fields: [],
-        createdAt: project.createdAt,
-        updatedAt: project.updatedAt,
-        closed: project.closed,
-      }));
-
-      return projects;
-    } catch (error) {
-      this.logger.error(`Failed to fetch projects for owner ${owner}`, error);
-      throw this.handleGraphQLError(error);
+    const projects: Project[] = [];
+    let totalCount = 0;
+    let after: string | null = null;
+    for (let page = 0; page < MAX_CONNECTION_PAGES && projects.length < limit; page++) {
+      const response: ProjectsByOwnerResponse = await this.graphql<ProjectsByOwnerResponse>(query, {
+        owner,
+        first: Math.min(100, limit - projects.length),
+        after,
+        search: options.includeClosed ? null : "is:open",
+      });
+      const connection = response.repositoryOwner?.projectsV2;
+      if (!connection) break;
+      totalCount = connection.totalCount;
+      for (const node of connection.nodes) {
+        projects.push({ ...this.mapListedProject(node), owner });
+      }
+      if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) break;
+      after = connection.pageInfo.endCursor;
     }
+
+    return { projects, totalCount };
   }
 
   async createView(
@@ -746,37 +753,32 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      const graphqlLayout = mapToGraphQLViewLayout(layout);
+    const graphqlLayout = mapToGraphQLViewLayout(layout);
 
-      const variables = {
-        input: {
-          projectId,
-          name,
-          layout: graphqlLayout,
-        },
-      };
+    const variables = {
+      input: {
+        projectId,
+        name,
+        layout: graphqlLayout,
+      },
+    };
 
-      const response = await this.graphql<CreateProjectV2ViewResponse>(mutation, variables);
+    const response = await this.graphql<CreateProjectV2ViewResponse>(mutation, variables);
 
-      if (!response.createProjectV2View?.projectV2View) {
-        throw new Error("Failed to create project view: Invalid response from GitHub API");
-      }
-
-      const view = response.createProjectV2View.projectV2View;
-
-      return {
-        id: view.id,
-        name: view.name,
-        layout: fromGraphQLViewLayout(view.layout),
-        fields: [],
-        sortBy: [],
-        filters: [],
-      };
-    } catch (error) {
-      this.logger.error(`Failed to create project view for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
+    if (!response.createProjectV2View?.projectV2View) {
+      throw new Error("Failed to create project view: Invalid response from GitHub API");
     }
+
+    const view = response.createProjectV2View.projectV2View;
+
+    return {
+      id: view.id,
+      name: view.name,
+      layout: fromGraphQLViewLayout(view.layout),
+      fields: [],
+      sortBy: [],
+      filters: [],
+    };
   }
 
   /**
@@ -818,26 +820,21 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       } | null;
     }
 
-    try {
-      const views = await collectConnection(
-        async (after) => {
-          const response = await this.graphql<ListViewsResponse>(query, { projectId, after });
-          return response.node?.views;
-        },
-        this.logger,
-        `Views of project ${projectId}`
-      );
-      return views
-        .filter(
-          (view) =>
-            (options.name === undefined || view.name === options.name) &&
-            (options.viewId === undefined || view.id === options.viewId)
-        )
-        .map(mapViewNode);
-    } catch (error) {
-      this.logger.error(`Failed to list views for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    const views = await collectConnection(
+      async (after) => {
+        const response = await this.graphql<ListViewsResponse>(query, { projectId, after });
+        return response.node?.views;
+      },
+      this.logger,
+      `Views of project ${projectId}`
+    );
+    return views
+      .filter(
+        (view) =>
+          (options.name === undefined || view.name === options.name) &&
+          (options.viewId === undefined || view.id === options.viewId)
+      )
+      .map(mapViewNode);
   }
 
   /**
@@ -852,23 +849,18 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
    */
   async listFields(projectId: ProjectId): Promise<CustomField[]> {
     let projectFound = true;
-    let fields: ListedProjectField[];
-    try {
-      fields = await collectConnection(
-        async (after) => {
-          const response = await this.graphql<{
-            node?: { fields?: ConnectionPage<ListedProjectField> } | null;
-          }>(LIST_PROJECT_FIELDS_DETAIL_QUERY, { projectId, after });
-          if (!response.node) projectFound = false;
-          return response.node?.fields;
-        },
-        this.logger,
-        `Fields of project ${projectId}`
-      );
-    } catch (error) {
-      this.logger.error(`Failed to list fields for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    const fields: ListedProjectField[] = await collectConnection(
+      async (after) => {
+        const response = await this.graphql<{
+          node?: { fields?: ConnectionPage<ListedProjectField> } | null;
+        }>(LIST_PROJECT_FIELDS_DETAIL_QUERY, { projectId, after });
+        if (!response.node) projectFound = false;
+        return response.node?.fields;
+      },
+      this.logger,
+      `Fields of project ${projectId}`
+    );
+
     if (!projectFound) throw new ResourceNotFoundError(ResourceType.PROJECT, projectId);
     return mapListedFields(fields);
   }
@@ -890,44 +882,39 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      // UpdateProjectV2ViewInput carries the view id only — the project is
-      // implied by the view. Sending `projectId` is a schema error
-      // ("Field 'projectId' is not defined by type 'UpdateProjectV2ViewInput'").
-      const input: Record<string, unknown> = {
-        viewId,
-      };
+    // UpdateProjectV2ViewInput carries the view id only — the project is
+    // implied by the view. Sending `projectId` is a schema error
+    // ("Field 'projectId' is not defined by type 'UpdateProjectV2ViewInput'").
+    const input: Record<string, unknown> = {
+      viewId,
+    };
 
-      if (data.name !== undefined) {
-        input.name = data.name;
-      }
-
-      if (data.layout !== undefined) {
-        input.layout = mapToGraphQLViewLayout(data.layout);
-      }
-
-      const response = await this.graphql<UpdateProjectV2ViewResponse>(mutation, {
-        input,
-      });
-
-      if (!response.updateProjectV2View?.projectV2View) {
-        throw new Error("Failed to update project view: Invalid response from GitHub API");
-      }
-
-      const view = response.updateProjectV2View.projectV2View;
-
-      return {
-        id: view.id,
-        name: view.name,
-        layout: fromGraphQLViewLayout(view.layout),
-        fields: [],
-        sortBy: [],
-        filters: [],
-      };
-    } catch (error) {
-      this.logger.error(`Failed to update project view ${viewId}`, error);
-      throw this.handleGraphQLError(error);
+    if (data.name !== undefined) {
+      input.name = data.name;
     }
+
+    if (data.layout !== undefined) {
+      input.layout = mapToGraphQLViewLayout(data.layout);
+    }
+
+    const response = await this.graphql<UpdateProjectV2ViewResponse>(mutation, {
+      input,
+    });
+
+    if (!response.updateProjectV2View?.projectV2View) {
+      throw new Error("Failed to update project view: Invalid response from GitHub API");
+    }
+
+    const view = response.updateProjectV2View.projectV2View;
+
+    return {
+      id: view.id,
+      name: view.name,
+      layout: fromGraphQLViewLayout(view.layout),
+      fields: [],
+      sortBy: [],
+      filters: [],
+    };
   }
 
   async deleteView(projectId: ProjectId, viewId: string): Promise<void> {
@@ -941,19 +928,14 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      await this.graphql(mutation, {
-        input: {
-          // DeleteProjectV2ViewInput carries the view id only.
-          viewId,
-        },
-      });
+    await this.graphql(mutation, {
+      input: {
+        // DeleteProjectV2ViewInput carries the view id only.
+        viewId,
+      },
+    });
 
-      this.logger.info(`Deleted project view ${viewId} from project ${projectId}`);
-    } catch (error) {
-      this.logger.error(`Failed to delete project view ${viewId}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    this.logger.info(`Deleted project view ${viewId} from project ${projectId}`);
   }
 
   /**
@@ -1020,26 +1002,21 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      const response = await this.graphql<UpdateProjectV2CollaboratorsResponse>(mutation, {
-        input: { projectId, collaborators },
-      });
+    const response = await this.graphql<UpdateProjectV2CollaboratorsResponse>(mutation, {
+      input: { projectId, collaborators },
+    });
 
-      const actors = response.updateProjectV2Collaborators?.collaborators?.nodes ?? [];
+    const actors = response.updateProjectV2Collaborators?.collaborators?.nodes ?? [];
 
-      return actors.map((actor) => {
-        const isTeam = actor.__typename === "Team";
-        return {
-          id: actor.id,
-          login: isTeam ? (actor.slug ?? "") : (actor.login ?? ""),
-          type: isTeam ? "team" : "user",
-          role: grantedRoles.get(actor.id),
-        };
-      });
-    } catch (error) {
-      this.logger.error(`Failed to update collaborators of project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    return actors.map((actor) => {
+      const isTeam = actor.__typename === "Team";
+      return {
+        id: actor.id,
+        login: isTeam ? (actor.slug ?? "") : (actor.login ?? ""),
+        type: isTeam ? "team" : "user",
+        role: grantedRoles.get(actor.id),
+      };
+    });
   }
 
   /**
@@ -1099,61 +1076,56 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      const githubFieldType = mapToGraphQLFieldType(field.type);
+    const githubFieldType = mapToGraphQLFieldType(field.type);
 
-      const variables: CreateProjectV2FieldVariables = {
-        input: {
-          projectId,
-          dataType: githubFieldType,
-          name: field.name,
-        },
-      };
+    const variables: CreateProjectV2FieldVariables = {
+      input: {
+        projectId,
+        dataType: githubFieldType,
+        name: field.name,
+      },
+    };
 
-      if (field.type === "single_select" && field.options && field.options.length > 0) {
-        // `ProjectV2SingleSelectFieldOptionInput` requires a description and a
-        // color — sending null for either is a schema error.
-        variables.input.singleSelectOptions = buildFieldOptions([], field.options);
-      }
-
-      if (field.type === "multi_select" && field.options && field.options.length > 0) {
-        // A multi-select field carries its options in `multiSelectOptions`; the
-        // payload shape is the same as the single-select one.
-        variables.input.multiSelectOptions = buildFieldOptions([], field.options);
-      }
-
-      if (field.type === "iteration" && field.config) {
-        // The iteration setup lives in `iterationConfiguration`; there are no
-        // top-level `iterationDuration` / `iterationStartDate` input fields.
-        variables.input.iterationConfiguration = {
-          startDate: toGraphQLDate(field.config.iterationStart ?? new Date()),
-          duration: field.config.iterationDuration ?? 14,
-          iterations: [],
-        };
-      }
-
-      const response = await this.graphql<CreateProjectV2FieldResponse>(mutation, variables);
-      const createdField = response.createProjectV2Field.projectV2Field;
-
-      // Since the createdField object doesn't have a dataType property, we need
-      // to fetch it (getField resolves id → name internally)
-      const fieldDetails = await this.getField(projectId, createdField.id);
-
-      return {
-        id: createdField.id,
-        name: createdField.name,
-        type: fieldDetails?.type || field.type, // Use fetched type or fallback to original
-        options: field.options || [],
-        description: field.description,
-        required: field.required || false,
-        defaultValue: field.defaultValue,
-        validation: field.validation,
-        config: field.config,
-      };
-    } catch (error) {
-      this.logger.error(`Failed to create field ${field.name} for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
+    if (field.type === "single_select" && field.options && field.options.length > 0) {
+      // `ProjectV2SingleSelectFieldOptionInput` requires a description and a
+      // color — sending null for either is a schema error.
+      variables.input.singleSelectOptions = buildFieldOptions([], field.options);
     }
+
+    if (field.type === "multi_select" && field.options && field.options.length > 0) {
+      // A multi-select field carries its options in `multiSelectOptions`; the
+      // payload shape is the same as the single-select one.
+      variables.input.multiSelectOptions = buildFieldOptions([], field.options);
+    }
+
+    if (field.type === "iteration" && field.config) {
+      // The iteration setup lives in `iterationConfiguration`; there are no
+      // top-level `iterationDuration` / `iterationStartDate` input fields.
+      variables.input.iterationConfiguration = {
+        startDate: toGraphQLDate(field.config.iterationStart ?? new Date()),
+        duration: field.config.iterationDuration ?? 14,
+        iterations: [],
+      };
+    }
+
+    const response = await this.graphql<CreateProjectV2FieldResponse>(mutation, variables);
+    const createdField = response.createProjectV2Field.projectV2Field;
+
+    // Since the createdField object doesn't have a dataType property, we need
+    // to fetch it (getField resolves id → name internally)
+    const fieldDetails = await this.getField(projectId, createdField.id);
+
+    return {
+      id: createdField.id,
+      name: createdField.name,
+      type: fieldDetails?.type || field.type, // Use fetched type or fallback to original
+      options: field.options || [],
+      description: field.description,
+      required: field.required || false,
+      defaultValue: field.defaultValue,
+      validation: field.validation,
+      config: field.config,
+    };
   }
 
   async updateField(
@@ -1174,55 +1146,50 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      const variables: UpdateProjectV2FieldVariables = {
-        input: {
-          // UpdateProjectV2FieldInput carries the field id only — the project
-          // is implied by the field.
-          fieldId,
-        },
-      };
+    const variables: UpdateProjectV2FieldVariables = {
+      input: {
+        // UpdateProjectV2FieldInput carries the field id only — the project
+        // is implied by the field.
+        fieldId,
+      },
+    };
 
-      if (updates.name !== undefined) {
-        variables.input.name = updates.name;
-      }
-
-      // Select-option changes (single-select and multi-select).
-      //
-      // GitHub has no "add / update / delete option" mutation: the option set
-      // of a select field is REPLACED by the list sent with
-      // `updateProjectV2Field`, and an option sent without its `id` is a new
-      // one while an option sent with its `id` keeps its identity. The whole
-      // list is therefore sent — the existing options with their ids plus the
-      // ones that are missing — which adds what is missing, keeps the identity
-      // (and the item values pointing at it) of what is already there, and
-      // drops what was removed.
-      if (updates.options) {
-        const currentField = await this.getField(projectId, fieldId);
-        if (currentField?.type === "single_select") {
-          variables.input.singleSelectOptions = buildFieldOptions(
-            currentField.options ?? [],
-            updates.options
-          );
-        } else if (currentField?.type === "multi_select") {
-          variables.input.multiSelectOptions = buildFieldOptions(
-            currentField.options ?? [],
-            updates.options
-          );
-        }
-      }
-
-      const response = await this.graphql<UpdateProjectV2FieldResponse>(mutation, variables);
-      const updatedField = response.updateProjectV2Field.projectV2Field;
-
-      return (await this.getField(projectId, updatedField.id ?? fieldId)) as CustomField;
-    } catch (error) {
-      this.logger.error(`Failed to update field ${fieldId} for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
+    if (updates.name !== undefined) {
+      variables.input.name = updates.name;
     }
+
+    // Select-option changes (single-select and multi-select).
+    //
+    // GitHub has no "add / update / delete option" mutation: the option set
+    // of a select field is REPLACED by the list sent with
+    // `updateProjectV2Field`, and an option sent without its `id` is a new
+    // one while an option sent with its `id` keeps its identity. The whole
+    // list is therefore sent — the existing options with their ids plus the
+    // ones that are missing — which adds what is missing, keeps the identity
+    // (and the item values pointing at it) of what is already there, and
+    // drops what was removed.
+    if (updates.options) {
+      const currentField = await this.getField(projectId, fieldId);
+      if (currentField?.type === "single_select") {
+        variables.input.singleSelectOptions = buildFieldOptions(
+          currentField.options ?? [],
+          updates.options
+        );
+      } else if (currentField?.type === "multi_select") {
+        variables.input.multiSelectOptions = buildFieldOptions(
+          currentField.options ?? [],
+          updates.options
+        );
+      }
+    }
+
+    const response = await this.graphql<UpdateProjectV2FieldResponse>(mutation, variables);
+    const updatedField = response.updateProjectV2Field.projectV2Field;
+
+    return (await this.getField(projectId, updatedField.id ?? fieldId)) as CustomField;
   }
 
-  async deleteField(projectId: ProjectId, fieldId: string): Promise<void> {
+  async deleteField(_projectId: ProjectId, fieldId: string): Promise<void> {
     const mutation = `
       mutation($input: DeleteProjectV2FieldInput!) {
         deleteProjectV2Field(input: $input) {
@@ -1231,17 +1198,12 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      await this.graphql(mutation, {
-        input: {
-          // DeleteProjectV2FieldInput carries the field id only.
-          fieldId,
-        },
-      });
-    } catch (error) {
-      this.logger.error(`Failed to delete field ${fieldId} from project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
-    }
+    await this.graphql(mutation, {
+      input: {
+        // DeleteProjectV2FieldInput carries the field id only.
+        fieldId,
+      },
+    });
   }
 
   /**
@@ -1308,51 +1270,46 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       }
     `;
 
-    try {
-      const response = await this.graphql<ProjectFieldResponse>(query, { projectId, fieldName });
-      const fieldData = response.node?.field;
+    const response = await this.graphql<ProjectFieldResponse>(query, { projectId, fieldName });
+    const fieldData = response.node?.field;
 
-      if (!fieldData) return null;
+    if (!fieldData) return null;
 
-      const customField: CustomField = {
-        id: fieldData.id,
-        name: fieldData.name,
-        // A built-in project field (Assignees, Labels, Milestone, …) has no
-        // domain field type — the mapping refuses it with a message that says
-        // so instead of reporting it as some other kind of field.
-        type: mapFromGraphQLFieldType(fieldData.dataType),
-        description: "",
-      };
+    const customField: CustomField = {
+      id: fieldData.id,
+      name: fieldData.name,
+      // A built-in project field (Assignees, Labels, Milestone, …) has no
+      // domain field type — the mapping refuses it with a message that says
+      // so instead of reporting it as some other kind of field.
+      type: mapFromGraphQLFieldType(fieldData.dataType),
+      description: "",
+    };
 
-      if (fieldData.dataType === "SINGLE_SELECT" && fieldData.options) {
-        customField.options = fieldData.options.map((opt) => ({
-          id: opt.id,
-          name: opt.name,
-          description: opt.description,
-          color: opt.color,
-        }));
-      }
-
-      if (fieldData.dataType === "MULTI_SELECT" && fieldData.multiSelectOptions) {
-        customField.options = fieldData.multiSelectOptions.map((opt) => ({
-          id: opt.id,
-          name: opt.name,
-          description: opt.description,
-          color: opt.color,
-        }));
-      }
-
-      if (fieldData.dataType === "ITERATION" && fieldData.configuration) {
-        customField.config = {
-          iterationDuration: fieldData.configuration.duration,
-          iterationStart: fieldData.configuration.iterations[0]?.startDate,
-        };
-      }
-
-      return customField;
-    } catch (error) {
-      this.logger.error(`Failed to fetch field ${fieldName} for project ${projectId}`, error);
-      throw this.handleGraphQLError(error);
+    if (fieldData.dataType === "SINGLE_SELECT" && fieldData.options) {
+      customField.options = fieldData.options.map((opt) => ({
+        id: opt.id,
+        name: opt.name,
+        description: opt.description,
+        color: opt.color,
+      }));
     }
+
+    if (fieldData.dataType === "MULTI_SELECT" && fieldData.multiSelectOptions) {
+      customField.options = fieldData.multiSelectOptions.map((opt) => ({
+        id: opt.id,
+        name: opt.name,
+        description: opt.description,
+        color: opt.color,
+      }));
+    }
+
+    if (fieldData.dataType === "ITERATION" && fieldData.configuration) {
+      customField.config = {
+        iterationDuration: fieldData.configuration.duration,
+        iterationStart: fieldData.configuration.iterations[0]?.startDate,
+      };
+    }
+
+    return customField;
   }
 }

@@ -89,7 +89,7 @@ describe("WorkProductService", () => {
     vi.clearAllMocks();
     itemFieldValues = [];
     // Gates off here: these tests cover storage; the "work-loop policy" group covers the gates.
-    workLoop = { requireReview: false, requireLinkedPr: false };
+    workLoop = { requireReview: false, requireLinkedPr: false, reviewerRoleRequired: false };
     pullRequest = { body: "", linked: [] };
     agents = new InMemoryAgentStore([
       makeAgent("agent-1", { currentTaskId: "42" }),
@@ -124,7 +124,7 @@ describe("WorkProductService", () => {
         };
       }
       if (vars.projectId) return LIST_FIELDS_RESPONSE;
-      if (vars.issueNumber != null) {
+      if (vars.number != null) {
         return {
           repository: {
             issue: {
@@ -173,7 +173,11 @@ describe("WorkProductService", () => {
     // Branch and PR number land on the board; the status is not touched: submit_for_review moves it.
     const writes = graphqlMock.mock.calls
       .filter(([q]) => String(q).includes("updateProjectV2ItemFieldValue"))
-      .map(([, vars]) => (vars as { fieldId: string }).fieldId);
+      .flatMap(([, vars]) =>
+        Object.entries(vars as Record<string, string>)
+          .filter(([key]) => /^f\d+$/.test(key))
+          .map(([, fieldId]) => fieldId)
+      );
     expect(writes.sort()).toEqual(["f-branch", "f-pr"]);
   });
 
@@ -237,7 +241,7 @@ describe("WorkProductService", () => {
   });
   describe("work-loop policy", () => {
     beforeEach(() => {
-      workLoop = { requireReview: true, requireLinkedPr: true };
+      workLoop = { requireReview: true, requireLinkedPr: true, reviewerRoleRequired: false };
     });
 
     it("refuses an agent that does not hold the task and stores nothing", async () => {
@@ -325,7 +329,7 @@ describe("WorkProductService", () => {
     });
 
     it("accepts a product without a PR, with its reason, once the policy turns the PR requirement off", async () => {
-      workLoop = { requireReview: true, requireLinkedPr: false };
+      workLoop = { requireReview: true, requireLinkedPr: false, reviewerRoleRequired: false };
 
       const result = await service.submitWorkProduct(
         makeProduct({ prNumber: undefined, noPrReason: "docs only, pushed to main" })

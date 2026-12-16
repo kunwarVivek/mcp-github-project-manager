@@ -101,10 +101,10 @@ describe("checkout claim pool", () => {
     expect(third).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
   });
 
-  it("treats the PRD type and an epic/prd label as containers too", async () => {
+  it("treats the PRD type and the prd label as containers too", async () => {
     const w = world(
       [worker("a")],
-      [onProject(20, { issueType: "PRD" }), onProject(21, { labels: ["type:epic"] }), onProject(22)]
+      [onProject(20, { issueType: "PRD" }), onProject(21, { labels: ["prd"] }), onProject(22)]
     );
 
     const result = await w.service.checkoutTask("a", { projectId: PROJECT });

@@ -247,14 +247,14 @@ describe("BriefService.sprintHealth", () => {
     );
     const withGoal = await service(sprintSnap(6), { sprintGoal: goal }).sprintHealth("PVT_1");
     expect(goal).toHaveBeenCalledWith("IT_1", "PVT_1");
-    expect(withGoal.goal).toBe("Ship checkout");
+    expect(withGoal.health.goal).toBe("Ship checkout");
 
     const broken = await service(sprintSnap(6), {
       sprintGoal: async () => {
         throw new Error("rate limited");
       },
     }).sprintHealth("PVT_1");
-    expect(broken.goal).toBeUndefined();
+    expect(broken.health.goal).toBeUndefined();
     expect(broken.caveats.join(" ")).toContain("sprint goal could not be read");
   });
 

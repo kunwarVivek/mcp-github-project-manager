@@ -11,6 +11,8 @@ import {
   dataOf,
   entity,
   expectRefusal,
+  insightAbout,
+  insightItems,
   listAll,
   listPage,
   parseNextActions,
@@ -55,6 +57,9 @@ export const journey = defineJourney({
     const chain = need(ctx.shared, "work.blockedChain");
     const mvp = need(ctx.shared, "milestones.mvp");
     const ga = need(ctx.shared, "milestones.ga");
+    const overdue = need(ctx.shared, "slip.overdue");
+    const tight = need(ctx.shared, "slip.tight");
+    const judged = [mvp, ga, overdue.milestone, tight.milestone];
     const projectId = need(ctx.shared, "project.id");
     const runTag = need(ctx.shared, "labels.runTag");
     const now = new Date();
@@ -292,22 +297,19 @@ export const journey = defineJourney({
     await j.step(
       "Decision: which milestone to escalate - overdue / at-risk is flagged consistently",
       async () => {
-        const overdue = listPage(
-          (await ctx.client.call("manage_milestones", { action: "get_overdue", limit: 50 })).data,
-          "overdue milestones"
+        // Every page: the repository holds milestones of earlier runs, so one page can miss ours.
+        const overdueList = (
+          await listAll(ctx, "manage_milestones", { action: "get_overdue", limit: 50 })
         ).items.map((m) => m.title);
-        const upcoming = listPage(
-          (
-            await ctx.client.call("manage_milestones", {
-              action: "get_upcoming",
-              daysAhead: 30,
-              limit: 50,
-            })
-          ).data,
-          "upcoming milestones"
+        const upcoming = (
+          await listAll(ctx, "manage_milestones", {
+            action: "get_upcoming",
+            daysAhead: 30,
+            limit: 50,
+          })
         ).items.map((m) => m.title);
 
-        for (const ref of [mvp, ga]) {
+        for (const ref of judged) {
           const m = await entity(ctx, "manage_milestones", {
             action: "get_metrics",
             milestoneId: String(ref.number),
@@ -328,8 +330,8 @@ export const journey = defineJourney({
               `${ref.title} is past its due date with open work but isOverdue=${String(m.isOverdue)}`
             );
             j.expect(
-              overdue.includes(ref.title),
-              `${ref.title} is overdue yet absent from get_overdue [${overdue.join(", ")}]`
+              overdueList.includes(ref.title),
+              `${ref.title} is overdue yet absent from get_overdue [${overdueList.join(", ")}]`
             );
             overdueWithWork.push(ref.title);
           }
@@ -340,19 +342,73 @@ export const journey = defineJourney({
             );
           if (m.isAtRisk === true) {
             j.expect(
-              overdue.includes(ref.title) || upcoming.includes(ref.title),
+              overdueList.includes(ref.title) || upcoming.includes(ref.title),
               `${ref.title} is at risk but neither overdue nor upcoming lists it`
             );
           }
         }
+
+        // The fixtures decide: the overdue milestone must be found overdue with work, the tight
+        // one upcoming and not overdue. Nothing here passes on an empty world.
+        j.expect(
+          overdueWithWork.includes(overdue.milestone.title),
+          `the milestone due ${overdue.milestone.dueOn} with ${overdue.issues.length} open issues must be flagged overdue-with-work, flagged: [${overdueWithWork.join(", ")}]`
+        );
+        j.expect(
+          !overdueWithWork.includes(tight.milestone.title) &&
+            !overdueList.includes(tight.milestone.title),
+          `${tight.milestone.title} is due in the future and must not be listed overdue`
+        );
+        j.expect(
+          upcoming.includes(tight.milestone.title),
+          `${tight.milestone.title} is due within 30 days and must be listed upcoming`
+        );
+
+        // Escalation: the PM's digest raises the overdue milestone, names it in the first call.
+        const raised = await pollUntil(
+          "pm digest raises the overdue milestone",
+          () => insightItems(ctx, projectId, { role: "pm", types: ["milestone_at_risk"] }),
+          (found) =>
+            insightAbout(found, "milestone_at_risk", String(overdue.milestone.number)) !==
+            undefined,
+          { timeoutMs: 30_000 }
+        );
+        const escalate = rec(
+          insightAbout(raised, "milestone_at_risk", String(overdue.milestone.number)),
+          "escalation insight"
+        );
+        const first = parseNextActions(escalate.next, "escalation next")[0];
+        j.equal(
+          first?.tool,
+          "manage_milestones",
+          "the escalation's first call inspects the milestone"
+        );
+        j.equal(
+          first?.args.milestoneId,
+          String(overdue.milestone.number),
+          "the escalation's first call names the overdue milestone"
+        );
       }
     );
 
     await j.step(
       "Decision: will the milestones land - the health forecast agrees with the counts",
       async () => {
-        const brief = await entity(ctx, "analytics", { action: "milestone_health", projectId });
+        const brief = await pollUntil(
+          "milestone_health sees the tight milestone's throughput",
+          () => entity(ctx, "analytics", { action: "milestone_health", projectId }),
+          (b) =>
+            arr(b.milestones, "milestones").some((m) => {
+              const h = rec(m, "health");
+              return (
+                rec(h.milestone, "milestone").number === tight.milestone.number &&
+                h.throughputPerDay !== undefined
+              );
+            }),
+          { timeoutMs: 45_000 }
+        );
         j.expect(typeof brief.generatedAt === "string", "the brief says when it was made");
+        // The milestone's throughput comes from its board items, which lag the fixture's writes.
         const snapshot = rec(brief.snapshot, "brief.snapshot");
         j.equal(
           typeof snapshot.complete,
@@ -362,7 +418,7 @@ export const journey = defineJourney({
         const milestones = arr(brief.milestones, "milestones").map((m, i) =>
           rec(m, `milestones[${i}]`)
         );
-        for (const ref of [mvp, ga]) {
+        for (const ref of judged) {
           const health = milestones.find((m) => rec(m.milestone, "milestone").title === ref.title);
           j.expect(health !== undefined, `${ref.title} is open but missing from milestone_health`);
           if (!health) continue;
@@ -371,6 +427,26 @@ export const journey = defineJourney({
             `${ref.title}: unknown verdict ${String(health.verdict)}`
           );
           j.expect(String(health.rationale).length > 0, `${ref.title}: a verdict always says why`);
+          // The fixtures' truth, not just "some verdict": both slipping milestones are off_track.
+          if (ref.number === overdue.milestone.number) {
+            j.equal(health.verdict, "off_track", `${ref.title} is past due with open issues`);
+            j.expect(
+              typeof health.daysOverdue === "number" && health.daysOverdue >= 3,
+              `${ref.title}: daysOverdue >= 3, got ${String(health.daysOverdue)}`
+            );
+          }
+          if (ref.number === tight.milestone.number) {
+            j.equal(
+              health.verdict,
+              "off_track",
+              `${ref.title}: ${tight.open.length} open at the board's pace cannot finish by ${ref.dueOn}`
+            );
+            j.expect(
+              typeof health.projectedFinish === "string" &&
+                Date.parse(health.projectedFinish) > Date.parse(ref.dueOn),
+              `${ref.title}: the projected finish ${String(health.projectedFinish)} must lie past the due date`
+            );
+          }
           const metrics = await entity(ctx, "manage_milestones", {
             action: "get_metrics",
             milestoneId: String(ref.number),
@@ -405,6 +481,10 @@ export const journey = defineJourney({
         num(s, "openItems", "summary") + num(s, "closedItems", "summary"),
         num(s, "itemCount", "summary"),
         "summary: open + closed items must equal itemCount"
+      );
+      j.expect(
+        overdueWithWork.length >= 1,
+        "the escalation step found no overdue milestone with work: the fixture is missing"
       );
       if (s.truncated !== true) {
         const flagged = arr(s.overdueMilestones, "overdueMilestones").map(

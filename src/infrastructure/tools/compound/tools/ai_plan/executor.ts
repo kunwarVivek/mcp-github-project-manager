@@ -2,11 +2,18 @@ import type { ActionOutcome } from "../../../../../domain/contract";
 import type { TeamMember } from "../../../../../domain/sprint-planning-types";
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
 import { BacklogPrioritizer } from "../../../../../services/ai/BacklogPrioritizer";
+import {
+  type CalibrationSource,
+  lazyCalibration,
+} from "../../../../../services/ai/CalibrationLedger";
 import { RoadmapAIService } from "../../../../../services/ai/RoadmapAIService";
 import { SprintCapacityAnalyzer } from "../../../../../services/ai/SprintCapacityAnalyzer";
 import { SprintRiskAssessor } from "../../../../../services/ai/SprintRiskAssessor";
 import { SprintSuggestionService } from "../../../../../services/ai/SprintSuggestionService";
 import { RoadmapPlanningService } from "../../../../../services/RoadmapPlanningService";
+import { calibrationLedgerFor } from "../../../../history/calibrationLedgers";
+import { getSharedAgentStore } from "../../../shared-services";
+import { createGitHubFactory } from "../../../tool-factory";
 import { guarded, requireAIModel, withMeta, writeOutcome } from "../../shared/ai";
 import { nextAction } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
@@ -16,6 +23,13 @@ import { type AiPlanArgs, aiPlanTool } from "./schema";
 const getRoadmapPlanningService = memoOnPMS(
   (pms) => new RoadmapPlanningService(AIServiceFactory.getInstance(), pms)
 );
+
+/** The repository's estimate-vs-actual history, resolved on first use (planning still answers without it). */
+function planningCalibration(): CalibrationSource {
+  return lazyCalibration(() =>
+    calibrationLedgerFor(createGitHubFactory(), () => getSharedAgentStore().listAgents())
+  );
+}
 
 const DAY_MS = 86_400_000;
 
@@ -43,7 +57,7 @@ export async function executeAiPlan(args: AiPlanArgs): Promise<unknown> {
     case "calculate_capacity":
       return guarded(args.action, () =>
         withMeta(() =>
-          new SprintCapacityAnalyzer().calculateCapacity({
+          new SprintCapacityAnalyzer(planningCalibration()).calculateCapacity({
             velocity: args.velocity,
             sprintDurationDays: args.sprintDurationDays,
             teamMembers: args.teamMembers.map(toTeamMember),
@@ -88,7 +102,7 @@ export async function executeAiPlan(args: AiPlanArgs): Promise<unknown> {
 
     case "suggest_composition":
       return guarded(args.action, () =>
-        new SprintSuggestionService().suggestSprintComposition({
+        new SprintSuggestionService(undefined, planningCalibration()).suggestSprintComposition({
           backlogItems: args.backlogItems,
           velocity: args.velocity,
           sprintDurationDays: args.sprintDurationDays,

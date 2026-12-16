@@ -9,6 +9,8 @@ import {
   checkNextActions,
   dataOf,
   entity,
+  insightAbout,
+  insightItems,
   listPage,
   parseNextActions,
   rec,
@@ -21,6 +23,10 @@ const SEVERITIES = ["critical", "high", "medium", "low"];
  * Engineering manager reporting up: "is the status update I publish true, and
  * are the milestone percentages behind it right?" The executive reads what
  * needs a decision, not a dashboard.
+ *
+ * The seed holds two schedules that are already slipping (labels-milestones): a milestone three
+ * days past due with open issues, and one due in five days whose open scope cannot finish at the
+ * pace the board shows. Every decision below is judged against that known truth.
  */
 export const journey = defineJourney({
   name: "exec-status",
@@ -29,9 +35,14 @@ export const journey = defineJourney({
   tiers: ["smoke", "full"],
   async run(ctx: SeedContext, j: JourneyRunner) {
     const projectId = need(ctx.shared, "project.id");
-    const milestones = [need(ctx.shared, "milestones.mvp"), need(ctx.shared, "milestones.ga")];
-    const chain = need(ctx.shared, "work.blockedChain");
-    const now = Date.now();
+    const overdue = need(ctx.shared, "slip.overdue");
+    const tight = need(ctx.shared, "slip.tight");
+    const milestones = [
+      need(ctx.shared, "milestones.mvp"),
+      need(ctx.shared, "milestones.ga"),
+      overdue.milestone,
+      tight.milestone,
+    ];
 
     await j.step(
       "Decision: what needs an executive - only high and critical items, each with evidence and a call",
@@ -84,9 +95,35 @@ export const journey = defineJourney({
       }
     );
 
+    await j.step(
+      "Decision: which milestone needs the executive - the overdue one is raised with its slip, the executive can escalate it",
+      async () => {
+        const ref = String(overdue.milestone.number);
+        const items = await pollUntil(
+          "exec digest raises the overdue milestone",
+          () => insightItems(ctx, projectId, { role: "exec", types: ["milestone_at_risk"] }),
+          (found) => insightAbout(found, "milestone_at_risk", ref) !== undefined,
+          { timeoutMs: 30_000 }
+        );
+        const hit = rec(insightAbout(items, "milestone_at_risk", ref), "overdue insight");
+        j.expect(
+          arr(hit.roles, "roles").includes("exec"),
+          "an overdue milestone is addressed to the executive"
+        );
+        const slip = arr(hit.evidence, "evidence")
+          .map((e) => rec(e, "evidence"))
+          .find((e) => e.metric === "slip_days");
+        j.expect(
+          typeof slip?.value === "number" && slip.value >= 3,
+          `the insight must carry the days overdue (>= 3), carries ${JSON.stringify(slip)}`
+        );
+        const first = parseNextActions(hit.next, "milestone_at_risk next")[0];
+        j.equal(first?.tool, "manage_milestones", "the first call inspects the milestone");
+        j.equal(first?.args.milestoneId, ref, "the first call names the overdue milestone");
+      }
+    );
+
     const lines: string[] = [];
-    let anyOverdue = false;
-    let anyAtRisk = false;
     await j.step("Decision: what progress to report - milestone % matches the issues", async () => {
       for (const ref of milestones) {
         const m = await entity(ctx, "manage_milestones", {
@@ -127,11 +164,71 @@ export const journey = defineJourney({
           `${ref.title}: completionPercentage ${pct} != expected ${expected}`
         );
         lines.push(`${ref.title}: ${pct}% (${num(m, "closedIssues", ref.title)}/${total} closed)`);
-        const pastDue = now > new Date(ref.dueOn).getTime() && num(m, "openIssues", ref.title) > 0;
-        if (pastDue || m.isOverdue === true) anyOverdue = true;
-        if (m.isAtRisk === true) anyAtRisk = true;
+
+        // The fixtures' truth: the overdue milestone is overdue with all its work open; the tight
+        // one is not overdue yet and has made the progress the seed gave it.
+        if (ref.number === overdue.milestone.number) {
+          j.equal(m.isOverdue, true, `${ref.title} is past due with open work: isOverdue`);
+          j.equal(
+            num(m, "openIssues", ref.title),
+            overdue.issues.length,
+            `${ref.title}: open issues`
+          );
+          j.expect(num(m, "daysOverdue", ref.title) >= 3, `${ref.title}: daysOverdue >= 3`);
+        }
+        if (ref.number === tight.milestone.number) {
+          j.expect(m.isOverdue !== true, `${ref.title} is due in the future, not overdue`);
+          j.equal(num(m, "openIssues", ref.title), tight.open.length, `${ref.title}: open issues`);
+          j.equal(
+            num(m, "closedIssues", ref.title),
+            tight.closed.length,
+            `${ref.title}: closed issues`
+          );
+        }
       }
     });
+
+    await j.step(
+      "Decision: will the schedules hold - the overdue and the tight milestone are both off track, the tight one with a finish beyond its date",
+      async () => {
+        const brief = await pollUntil(
+          "milestone_health sees the tight milestone's throughput",
+          () => entity(ctx, "analytics", { action: "milestone_health", projectId }),
+          (b) =>
+            arr(b.milestones, "milestones").some((m) => {
+              const health = rec(m, "health");
+              return (
+                rec(health.milestone, "milestone").number === tight.milestone.number &&
+                health.throughputPerDay !== undefined
+              );
+            }),
+          { timeoutMs: 45_000 }
+        );
+        const health = new Map(
+          arr(brief.milestones, "milestones").map((m) => {
+            const h = rec(m, "health");
+            return [rec(h.milestone, "milestone").number, h] as const;
+          })
+        );
+        const late = rec(health.get(overdue.milestone.number), "overdue milestone health");
+        j.equal(late.verdict, "off_track", "a milestone past due with open issues is off_track");
+        j.expect(
+          typeof late.daysOverdue === "number" && late.daysOverdue >= 3,
+          "the brief says how many days overdue"
+        );
+        const squeezed = rec(health.get(tight.milestone.number), "tight milestone health");
+        j.equal(
+          squeezed.verdict,
+          "off_track",
+          `${tight.open.length} open at 1 closed per window cannot finish in five days`
+        );
+        j.expect(
+          typeof squeezed.projectedFinish === "string" &&
+            Date.parse(squeezed.projectedFinish) > Date.parse(tight.milestone.dueOn),
+          `the projected finish ${String(squeezed.projectedFinish)} must lie beyond the due date ${tight.milestone.dueOn}`
+        );
+      }
+    );
 
     await j.step(
       "Decision: can we ship the MVP - release readiness names what blocks it",
@@ -180,83 +277,11 @@ export const journey = defineJourney({
       }
     );
 
-    const expectedStatus = (): "AT_RISK" | "ON_TRACK" =>
-      anyOverdue || anyAtRisk ? "AT_RISK" : "ON_TRACK";
-    let created: { id: string; status: string } | undefined;
-    await j.step("Decision: what status to publish - the update states reality", async () => {
-      const rootIssue = await entity(ctx, "manage_issues", {
-        action: "get",
-        issueId: String(chain[0]),
-      });
-      const rootOpen = !isClosedStatus(rootIssue.status);
-      const status = rootOpen && chain.length > 1 ? "AT_RISK" : expectedStatus();
-      const latestDue = milestones
-        .map((m) => m.dueOn)
-        .sort()
-        .at(-1);
-      const body = [
-        `Seed status ${ctx.runId}`,
-        ...lines,
-        rootOpen
-          ? `Blocked: #${chain[0]} holds up ${chain.length - 1} downstream issue(s).`
-          : "No blockers.",
-      ].join("\n");
-      const update = dataOf(
-        await act(ctx, "manage_status_updates", {
-          action: "create",
-          projectId,
-          status,
-          body,
-          ...(latestDue ? { targetDate: latestDue.slice(0, 10) } : {}),
-        }),
-        "created status update"
-      );
-      created = { id: text(update.id, "status update id"), status };
-      j.equal(update.status, status, "created status update status");
-      j.expect(String(update.body).includes(ctx.runId), "created body lost the run id");
-      // GitHub offers no delete mutation for status updates: record it without cleanup.
-      ctx.manifest.record({ domain: "journeys", kind: "status-update", id: created.id });
-    });
-
+    // The status is the product's, not ours: ask for the draft, judge it against the fixtures,
+    // then publish THAT draft.
+    let published: { id: string; status: string; body: string } | undefined;
     await j.step(
-      "Decision: can stakeholders read it back - newest first, same content",
-      async () => {
-        j.expect(created !== undefined, "no status update was created");
-        if (!created) return;
-        const { id, status } = created;
-        const listed = await pollUntil(
-          "status update visible in list",
-          async () =>
-            listPage(
-              (
-                await ctx.client.call("manage_status_updates", {
-                  action: "list",
-                  projectId,
-                  limit: 5,
-                })
-              ).data,
-              "status updates"
-            ),
-          (page) => page.items.some((u) => u.id === id)
-        );
-        j.equal(listed.items[0]?.id, id, "the update just published must be listed first");
-        const got = dataOf(
-          await act(ctx, "manage_status_updates", { action: "get", statusUpdateId: id }),
-          "status update"
-        );
-        j.equal(got.status, status, "status after read-back");
-        for (const line of lines)
-          j.expect(String(got.body).includes(line), `body lost the line "${line}"`);
-        const unknown = await ctx.client.invoke("manage_status_updates", {
-          action: "get",
-          statusUpdateId: "PVTSU_does_not_exist",
-        });
-        j.expect(unknown.isError, "an unknown status update id is an error, not an empty success");
-      }
-    );
-
-    await j.step(
-      "Decision: save me the writing - the draft is honest, posts nothing, and its call posts it",
+      "Decision: what status to publish - the draft is not ON_TRACK with an overdue milestone, posts nothing, and its call is the one I send",
       async () => {
         const before = listPage(
           (await ctx.client.call("manage_status_updates", { action: "list", projectId, limit: 5 }))
@@ -267,19 +292,29 @@ export const journey = defineJourney({
         const draft = rec(brief.draft, "draft");
         const suggested = str(draft, "suggestedStatus", "draft");
         j.expect(
-          ["ON_TRACK", "AT_RISK", "OFF_TRACK", "COMPLETE", "INACTIVE"].includes(suggested),
-          `unknown suggested status ${suggested}`
+          suggested !== "ON_TRACK",
+          `"${overdue.milestone.title}" is overdue with open issues but the draft suggests ON_TRACK`
+        );
+        j.equal(
+          suggested,
+          "OFF_TRACK",
+          "an overdue milestone is the worst verdict: the draft says OFF_TRACK"
         );
         j.expect(
           arr(draft.rationale, "draft.rationale").length >= 1,
           "the draft says why it suggests that status"
         );
-        if (anyOverdue) {
-          j.expect(
-            suggested !== "ON_TRACK",
-            "an overdue milestone exists but the draft suggests ON_TRACK"
-          );
-        }
+        j.expect(
+          String(draft.body).length > 0 && /risk/i.test(String(draft.body)),
+          "an off-track draft names its risks"
+        );
+        const components = arr(brief.components, "components").map((c) => rec(c, "component"));
+        const judged = components.find((c) => c.subject === `milestone ${overdue.milestone.title}`);
+        j.expect(
+          judged !== undefined,
+          `the status rests on the overdue milestone, components: ${JSON.stringify(components.map((c) => c.subject))}`
+        );
+        j.equal(judged?.verdict, "off_track", "the overdue milestone is judged off_track");
 
         // A draft is a preview: reading it posted nothing.
         const after = listPage(
@@ -301,14 +336,27 @@ export const journey = defineJourney({
         j.equal(post.tool, "manage_status_updates", "the first recommendation posts the draft");
         j.equal(post.args.action, "create", "the first recommendation is a create");
         j.equal(post.effect, "write", "posting is a write");
-        // The body travels once, inside the create call.
+        j.equal(post.args.status, suggested, "the call carries the drafted status");
         const draftBody = str(post.args, "body", "status_draft create call");
         await checkNextActions(ctx, [post], "status_draft", { execute: false });
         const posted = dataOf(await act(ctx, post.tool, post.args), "posted draft");
         const postedId = text(posted.id, "posted status update id");
+        // GitHub offers no delete mutation for status updates: record it without cleanup.
         ctx.manifest.record({ domain: "journeys", kind: "status-update", id: postedId });
-        const visible = await pollUntil(
-          "posted draft visible in list",
+        j.equal(posted.status, suggested, "the posted update carries the drafted status");
+        published = { id: postedId, status: suggested, body: draftBody };
+        await checkNextActions(ctx, actions.slice(1), "rest of status_draft nextActions");
+      }
+    );
+
+    await j.step(
+      "Decision: can stakeholders read it back - newest first, same status and body",
+      async () => {
+        j.expect(published !== undefined, "no status update was published");
+        if (!published) return;
+        const { id, status, body } = published;
+        const listed = await pollUntil(
+          "status update visible in list",
           async () =>
             listPage(
               (
@@ -321,33 +369,42 @@ export const journey = defineJourney({
               ).data,
               "status updates"
             ),
-          (page) => page.items.some((u) => u.id === postedId)
+          (page) => page.items.some((u) => u.id === id)
         );
-        const mine = visible.items.find((u) => u.id === postedId);
-        j.equal(
-          rec(mine, "posted update").status,
-          suggested,
-          "the posted update carries the drafted status"
+        j.equal(listed.items[0]?.id, id, "the update just published must be listed first");
+        const got = dataOf(
+          await act(ctx, "manage_status_updates", { action: "get", statusUpdateId: id }),
+          "status update"
         );
-        j.equal(
-          rec(mine, "posted update").body,
-          draftBody,
-          "the posted update carries the drafted body"
-        );
-        await checkNextActions(ctx, actions.slice(1), "rest of status_draft nextActions");
+        j.equal(got.status, status, "status after read-back");
+        j.equal(got.body, body, "the published body is the drafted body");
+        const unknown = await ctx.client.invoke("manage_status_updates", {
+          action: "get",
+          statusUpdateId: "PVTSU_does_not_exist",
+        });
+        j.expect(unknown.isError, "an unknown status update id is an error, not an empty success");
       }
     );
 
     await j.step(
-      "Decision: is the report honest - never ON_TRACK with an overdue milestone",
+      "Decision: is the report honest - the published update is never ON_TRACK and the board lists the overdue milestone it rests on",
       async () => {
-        j.expect(created !== undefined, "no status update was created");
-        if (!created) return;
-        if (anyOverdue)
-          j.expect(
-            created.status !== "ON_TRACK",
-            "an overdue milestone exists but the update says ON_TRACK"
+        j.expect(published !== undefined, "no status update was published");
+        if (!published) return;
+        j.expect(
+          published.status !== "ON_TRACK",
+          "an overdue milestone exists but the published update says ON_TRACK"
+        );
+        const summary = await entity(ctx, "analytics", { action: "project_summary", projectId });
+        if (summary.truncated !== true) {
+          const flagged = arr(summary.overdueMilestones, "overdueMilestones").map(
+            (m) => rec(m, "milestone").title
           );
+          j.expect(
+            flagged.includes(overdue.milestone.title),
+            `project_summary must list the overdue milestone, lists [${flagged.join(", ")}]`
+          );
+        }
       }
     );
   },

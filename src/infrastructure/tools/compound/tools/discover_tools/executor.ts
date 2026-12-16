@@ -1,10 +1,12 @@
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
 import { AI_SPENDING_TOOL_NAMES } from "../../../ai-spending-tools";
+import { toOutputJsonSchema } from "../../shared/output-schema";
 import {
   type ActionDescription,
   actionsOf,
   describeActions,
   type SpecTool,
+  specOf,
 } from "../../shared/spec";
 import { agentManageTool } from "../agent_manage/schema";
 import { agentWorkTool } from "../agent_work/schema";
@@ -104,19 +106,19 @@ const TOOL_CATALOG: Record<string, CatalogEntry> = {
   ),
   agents: fromSpecsOf(
     [agentWorkTool, agentManageTool],
-    "Agent orchestration — task lifecycle and own state (agent_work), fleet administration, attention, budgets and PM coordination (agent_manage)"
+    "Agent orchestration — task lifecycle, work products, submissions and own state (agent_work), fleet administration, attention, budgets and PM coordination (agent_manage)"
   ),
   system: fromSpecs(
     systemTool,
-    "System operations — health check, doctor, audit query, policy, project field setup"
+    "System operations — health check, doctor, setup readiness, audit query and summary, policy"
   ),
   insights: fromSpecs(
     insightsTool,
-    "Insights — what needs attention for your role (list), the full feed (list_all), acknowledge or snooze an insight"
+    "Insights — what needs attention for your role (list), the full feed (list_all), acknowledge (optionally for a set number of hours) or snooze an insight"
   ),
   analytics: fromSpecs(
     analyticsTool,
-    "Analytics and role briefs — read-only velocity, burndown, cycle time, throughput, project summary; milestone / sprint health, release readiness, status draft, sprint plan preview"
+    "Analytics and role briefs — read-only velocity, burndown, cycle time, throughput, project summary; milestone / sprint health, release readiness, status draft, sprint plan preview; exec summary, standup, capacity, assignment plan, agent scorecards, trends, backlog health, PRD funnel, critical path, bottlenecks, in-flight ETAs, policy against actual"
   ),
   branches: fromSpecs(
     manageBranchesTool,
@@ -186,6 +188,15 @@ const overviewOf = ({ tool, actions, description }: CatalogEntry) => ({
   actions,
 });
 
+/**
+ * The full JSON Schema of what one action returns on success. Any action may instead answer a
+ * refusal: `{ok: false, code, state?, failures?, nextActions}`.
+ */
+const outputOf = (tool: SpecTool, action: string) => {
+  const output = specOf(tool, action)?.output;
+  return output ? toOutputJsonSchema(output) : undefined;
+};
+
 const withAiStatus = (result: Record<string, unknown>, domains: string[]) =>
   domains.some((d) => d in AI_DOMAINS) ? { ...result, aiStatus: buildAiStatus() } : result;
 
@@ -215,7 +226,10 @@ export async function executeDiscoverTools(args: DiscoverToolsArgs): Promise<unk
               ...entry,
               tool: spec.name,
               actions: actionsOf(spec),
-              actionDetails: describeActions(spec),
+              actionDetails: describeActions(spec).map((d) => ({
+                ...d,
+                output: outputOf(spec, d.action),
+              })),
             },
           ])
       : [];
@@ -232,7 +246,16 @@ export async function executeDiscoverTools(args: DiscoverToolsArgs): Promise<unk
     const matches = scope.flatMap(([name, entry]) =>
       (entry.actionDetails ?? [])
         .filter((d) => d.action === action)
-        .map((detail) => ({ domain: name, tool: toolOfAction(entry, tool, action), ...detail }))
+        .map((detail) => {
+          const owner = toolOfAction(entry, tool, action);
+          const spec = SPEC_TOOLS.find((t) => t.name === owner);
+          return {
+            domain: name,
+            tool: owner,
+            ...detail,
+            output: spec ? outputOf(spec, action) : undefined,
+          };
+        })
     );
     if (matches.length === 0) {
       return {

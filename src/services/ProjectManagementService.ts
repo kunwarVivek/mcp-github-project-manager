@@ -1,7 +1,7 @@
 /**
  * ProjectManagementService - Composition facade for the per-feature services.
  *
- * It holds the 14 feature services and exposes each through a typed getter
+ * It holds the 12 feature services and exposes each through a typed getter
  * (e.g. `pms.issues.createIssue(...)`, `pms.sprints.planSprint(...)`). It adds
  * no behavior of its own: callers go straight to the owning service, so the
  * facade is not a fan-in node for every operation.
@@ -15,7 +15,6 @@
  * | projects | ProjectStatusService |
  * | templates | ProjectTemplateService |
  * | linking | ProjectLinkingService |
- * | roadmap | RoadmapService |
  * | automation | ProjectAutomationService |
  * | pullRequests | PullRequestService |
  * | fieldValues | FieldValueService |
@@ -33,7 +32,6 @@ import type { ProjectLinkingService } from "./ProjectLinkingService";
 import type { ProjectStatusService } from "./ProjectStatusService";
 import type { ProjectTemplateService } from "./ProjectTemplateService";
 import type { PullRequestService } from "./PullRequestService";
-import type { RoadmapService } from "./RoadmapService";
 import type { SprintPlanningService } from "./SprintPlanningService";
 import type { SubIssueService } from "./SubIssueService";
 
@@ -46,7 +44,6 @@ export class ProjectManagementService {
     private readonly templateService: ProjectTemplateService,
     private readonly linkingService: ProjectLinkingService,
     private readonly issueService: IssueService,
-    private readonly roadmapService: RoadmapService,
     private readonly automationService: ProjectAutomationService,
     private readonly pullRequestService: PullRequestService,
     private readonly fieldValueService: FieldValueService,
@@ -87,11 +84,6 @@ export class ProjectManagementService {
   /** Project linking operations (add/remove/archive items). */
   get linking(): ProjectLinkingService {
     return this.linkingService;
-  }
-
-  /** Roadmap operations. */
-  get roadmap(): RoadmapService {
-    return this.roadmapService;
   }
 
   /** Automation workflow operations. */

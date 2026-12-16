@@ -1,10 +1,4 @@
-import type { RestEndpointMethodTypes } from "@octokit/rest";
-import {
-  blockerLabelName,
-  ISSUE_TYPE_LABEL_PREFIX,
-  parseBlockerLabelNumbers,
-  parseIssueTypeLabel,
-} from "../../../domain/entities/IssueEntity";
+import { UnknownIssueTypeError } from "../../../domain/errors";
 import { ResourceStatus } from "../../../domain/resource-types";
 import type {
   CreateIssue,
@@ -18,7 +12,6 @@ import type {
   IssueTypeDefinition,
 } from "../../../domain/types";
 import { parseResourceStatus, toStatusString } from "../../../domain/utils/StatusParser";
-import { isMissingNativeCapability } from "../native-capability";
 import { type ConnectionPage, collectConnection } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
 import {
@@ -67,9 +60,8 @@ const ISSUE_CORE_FIELDS = `
  * `Issue.blocking: IssueConnection!` and
  * `Issue.projectItems(includeArchived: Boolean, ...): ProjectV2ItemConnection`.
  *
- * Not every deployment knows these fields, so they are only selected when
- * the caller asks for them — a deployment that lacks them falls back to the
- * plain issue fields.
+ * github.com only (ADR 023): the fields are always selected, and a schema
+ * error surfaces instead of degrading the read.
  */
 const ISSUE_NATIVE_FIELDS = `
   issueType {
@@ -137,7 +129,7 @@ interface GitHubIssue {
   milestone: {
     id: string;
   } | null;
-  /** Native issue capabilities — absent on deployments without them. */
+  /** Native issue capabilities. */
   issueType?: {
     id: string;
     name: string;
@@ -242,83 +234,11 @@ interface GetProjectMembershipResponse {
   } | null;
 }
 
-/** The labels of an issue. */
-const GET_ISSUE_LABELS_QUERY = `
-  query GetIssueLabels($issueId: ID!, $after: String) {
-    node(id: $issueId) {
-      ... on Issue {
-        id
-        labels(first: 100, after: $after) {
-          nodes {
-            name
-          }
-          pageInfo {
-            hasNextPage
-            endCursor
-          }
-        }
-      }
-    }
-  }
-`;
-
-interface GetIssueLabelsResponse {
-  node: {
-    id: string;
-    labels: ConnectionPage<{ name: string }>;
-  } | null;
-}
-
-/** The labels of the repository. */
-const GET_REPOSITORY_LABELS_QUERY = `
-  query GetRepositoryLabels($owner: String!, $repo: String!, $first: Int!, $after: String) {
-    repository(owner: $owner, name: $repo) {
-      labels(first: $first, after: $after) {
-        nodes {
-          id
-          name
-        }
-        pageInfo {
-          hasNextPage
-          endCursor
-        }
-      }
-    }
-  }
-`;
-
-interface GetRepositoryLabelsResponse {
-  repository: {
-    labels: ConnectionPage<{ id: string; name: string }>;
-  } | null;
-}
-
-/** Replace the labels of an issue. */
-const UPDATE_ISSUE_LABELS_MUTATION = `
-  mutation UpdateIssueLabels($input: UpdateIssueInput!) {
-    updateIssue(input: $input) {
-      issue {
-        id
-        number
-      }
-    }
-  }
-`;
-
-interface UpdateIssueLabelsResponse {
-  updateIssue: {
-    issue: { id: string; number: number } | null;
-  } | null;
-}
-
 /** An issue, addressed by its node id and its number. */
 interface IssueRef {
   nodeId: string;
   number: number;
 }
-
-/** The requested issue type is not in the organization's catalogue. */
-class UnknownIssueTypeError extends Error {}
 
 export class GitHubIssueRepository extends BaseGitHubRepository implements IssueRepository {
   private readonly dependencies = new GitHubIssueDependencyRepository(this.octokit, this.config);
@@ -422,12 +342,12 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
 
     // The native issue fields come back with the updated issue, so the
     // caller sees the same view as after a read.
-    const mutation = (withNative: boolean) => `
+    const mutation = `
       mutation($input: UpdateIssueInput!) {
         updateIssue(input: $input) {
           issue {
             ${ISSUE_CORE_FIELDS}
-            ${withNative ? ISSUE_NATIVE_FIELDS : ""}
+            ${ISSUE_NATIVE_FIELDS}
           }
         }
       }
@@ -439,7 +359,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     // Undefined must stay undefined: an empty list would clear all assignees.
     const assigneeIds = data.assignees ? await this.resolveUserNodeIds(data.assignees) : undefined;
 
-    const response = await this.withNativeFallback<UpdateIssueResponse>(mutation, {
+    const response = await this.graphql<UpdateIssueResponse>(mutation, {
       input: {
         id: nodeId,
         title: data.title,
@@ -463,7 +383,11 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   /** Resolve any issue ID format to its GraphQL node ID. */
   private async resolveNodeId(id: IssueId): Promise<string> {
     const parsed = parseInt(id, 10);
-    if (Number.isNaN(parsed) || String(parsed) !== id) return id; // already a node ID
+    if (Number.isNaN(parsed) || String(parsed) !== id) {
+      // Already a node ID: it names its repository implicitly, so check the allow-list.
+      await this.assertNodesInAllowedRepos([id]);
+      return id;
+    }
     // Numeric — look up the issue to get the node ID
     const issue = await this.findByNumber(parsed);
     if (!issue) throw new Error(`Issue not found: ${id}`);
@@ -482,13 +406,13 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   }
 
   private async findByNumber(number: number): Promise<Issue | null> {
-    const response = await this.withNativeFallback<GetIssueResponse>(
-      (withNative) => `
+    const response = await this.graphql<GetIssueResponse>(
+      `
       query($owner: String!, $repo: String!, $number: Int!) {
         repository(owner: $owner, name: $repo) {
           issue(number: $number) {
             ${ISSUE_CORE_FIELDS}
-            ${withNative ? ISSUE_NATIVE_FIELDS : ""}
+            ${ISSUE_NATIVE_FIELDS}
           }
         }
       }
@@ -507,13 +431,13 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   }
 
   private async findByNodeId(nodeId: string): Promise<Issue | null> {
-    const response = await this.withNativeFallback<{ node: GitHubIssue | null }>(
-      (withNative) => `
+    const response = await this.graphql<{ node: GitHubIssue | null }>(
+      `
       query($id: ID!) {
         node(id: $id) {
           ... on Issue {
             ${ISSUE_CORE_FIELDS}
-            ${withNative ? ISSUE_NATIVE_FIELDS : ""}
+            ${ISSUE_NATIVE_FIELDS}
           }
         }
       }
@@ -523,28 +447,6 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     if (!response.node) return null;
 
     return this.mapGitHubIssueToIssue(response.node);
-  }
-
-  /**
-   * Run an issue query, retrying without the native issue fields when the
-   * deployment does not know them.
-   *
-   * GitHub answers a query for an unknown field with a validation error, so
-   * the plain issue fields are the safe fallback.
-   */
-  private async withNativeFallback<T>(
-    buildQuery: (withNative: boolean) => string,
-    variables: Record<string, unknown>
-  ): Promise<T> {
-    try {
-      return await this.graphql<T>(buildQuery(true), variables);
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native issue fields - reading the plain issue fields"
-      );
-      return this.graphql<T>(buildQuery(false), variables);
-    }
   }
 
   async findAll(): Promise<Issue[]> {
@@ -760,244 +662,83 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   // Native issue dependencies — GitHub's "blocked by" edges
   // =========================================================================
 
-  /**
-   * The issues that block the given issue.
-   *
-   * GitHub's native `blockedBy` edges are the source of truth. The
-   * `blocked-by:#123` label emulation stays visible for edges that were
-   * wired up before the native edges existed, and is the only source when
-   * the deployment does not expose the native field at all.
-   */
+  /** The issues that block the given issue (GitHub's native `blockedBy` edges). */
   async listBlockers(id: IssueId): Promise<IssueDependency[]> {
     const issue = await this.resolveIssueRef(id);
-
-    try {
-      const { edges, labels } = await this.dependencies.listBlockers(issue.nodeId);
-      const dependencies: IssueDependency[] = edges.map((edge) => ({
-        issueId: issue.nodeId,
-        issueNumber: issue.number,
-        blockingIssueId: edge.id,
-        blockingIssueNumber: edge.number,
-        title: edge.title,
-        state: edge.state,
-        source: "native",
-      }));
-
-      for (const number of parseBlockerLabelNumbers(labels)) {
-        if (dependencies.some((dependency) => dependency.blockingIssueNumber === number)) continue;
-        dependencies.push({
-          issueId: issue.nodeId,
-          issueNumber: issue.number,
-          blockingIssueId: null,
-          blockingIssueNumber: number,
-          source: "label",
-        });
-      }
-
-      return dependencies;
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native 'blockedBy' edges - falling back to the blocked-by label"
-      );
-      return this.labelBlockers(issue, await this.readIssueLabels(issue.nodeId));
-    }
+    const edges = await this.dependencies.listBlockers(issue.nodeId);
+    return edges.map((edge) => ({
+      issueId: issue.nodeId,
+      issueNumber: issue.number,
+      blockingIssueId: edge.id,
+      blockingIssueNumber: edge.number,
+      title: edge.title,
+      state: edge.state,
+    }));
   }
 
-  /**
-   * The issues the given issue blocks.
-   *
-   * The native `blocking` edges only exist in GitHub's own direction; the
-   * label emulation lives on the blocked issue, so the fallback looks for
-   * the issues that declare "blocked-by:#<this issue>".
-   */
+  /** The issues the given issue blocks (GitHub's native `blocking` edges). */
   async listBlocking(id: IssueId): Promise<IssueDependency[]> {
     const issue = await this.resolveIssueRef(id);
-
-    try {
-      const edges = await this.dependencies.listBlocking(issue.nodeId);
-      return edges.map((edge) => ({
-        issueId: edge.id,
-        issueNumber: edge.number,
-        blockingIssueId: issue.nodeId,
-        blockingIssueNumber: issue.number,
-        title: edge.title,
-        state: edge.state,
-        source: "native" as const,
-      }));
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native 'blocking' edges - falling back to the blocked-by label"
-      );
-
-      const issues = await this.findAll();
-      return issues
-        .filter((candidate) => parseBlockerLabelNumbers(candidate.labels).includes(issue.number))
-        .map((candidate) => ({
-          issueId: candidate.id,
-          issueNumber: candidate.number,
-          blockingIssueId: issue.nodeId,
-          blockingIssueNumber: issue.number,
-          source: "label" as const,
-        }));
-    }
+    const edges = await this.dependencies.listBlocking(issue.nodeId);
+    return edges.map((edge) => ({
+      issueId: edge.id,
+      issueNumber: edge.number,
+      blockingIssueId: issue.nodeId,
+      blockingIssueNumber: issue.number,
+      title: edge.title,
+      state: edge.state,
+    }));
   }
 
-  /**
-   * Makes the given issue blocked by another one.
-   *
-   * Uses GitHub's native `addBlockedBy` mutation; falls back to the
-   * `blocked-by:#123` label when the deployment does not know the mutation.
-   */
+  /** Makes the given issue blocked by another one (native `addBlockedBy`). */
   async addBlocker(id: IssueId, blockingIssueId: IssueId): Promise<IssueDependency> {
     const issue = await this.resolveIssueRef(id);
     const blocker = await this.resolveIssueRef(blockingIssueId);
-
-    try {
-      const edge = await this.dependencies.addBlocker(issue.nodeId, blocker.nodeId);
-      return {
-        issueId: issue.nodeId,
-        issueNumber: issue.number,
-        blockingIssueId: edge.id,
-        blockingIssueNumber: edge.number,
-        title: edge.title,
-        state: edge.state,
-        source: "native",
-      };
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native 'addBlockedBy' mutation - falling back to the blocked-by label"
-      );
-
-      const labelName = blockerLabelName(blocker.number);
-      const labels = await this.readIssueLabels(issue.nodeId);
-      if (!labels.includes(labelName)) {
-        await this.applyLabels(issue.nodeId, [...labels, labelName]);
-      }
-
-      return {
-        issueId: issue.nodeId,
-        issueNumber: issue.number,
-        blockingIssueId: blocker.nodeId,
-        blockingIssueNumber: blocker.number,
-        source: "label",
-      };
-    }
+    const edge = await this.dependencies.addBlocker(issue.nodeId, blocker.nodeId);
+    return {
+      issueId: issue.nodeId,
+      issueNumber: issue.number,
+      blockingIssueId: edge.id,
+      blockingIssueNumber: edge.number,
+      title: edge.title,
+      state: edge.state,
+    };
   }
 
-  /**
-   * Removes a "blocked by" edge.
-   *
-   * Uses GitHub's native `removeBlockedBy` mutation; falls back to removing
-   * the `blocked-by:#123` label when the deployment does not know the
-   * mutation.
-   */
+  /** Removes a "blocked by" edge (native `removeBlockedBy`). */
   async removeBlocker(id: IssueId, blockingIssueId: IssueId): Promise<void> {
     const issue = await this.resolveIssueRef(id);
     const blocker = await this.resolveIssueRef(blockingIssueId);
-
-    try {
-      await this.dependencies.removeBlocker(issue.nodeId, blocker.nodeId);
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native 'removeBlockedBy' mutation - falling back to the blocked-by label"
-      );
-
-      const labelName = blockerLabelName(blocker.number);
-      const labels = await this.readIssueLabels(issue.nodeId);
-      if (labels.includes(labelName)) {
-        await this.applyLabels(
-          issue.nodeId,
-          labels.filter((label) => label !== labelName)
-        );
-      }
-    }
+    await this.dependencies.removeBlocker(issue.nodeId, blocker.nodeId);
   }
 
   // =========================================================================
   // Native issue types
   // =========================================================================
 
-  /**
-   * The issue type catalogue of the organization the configured owner belongs
-   * to.
-   *
-   * Empty when the owner is a user account — issue types are an
-   * organization-level feature.
-   */
+  /** The issue type catalogue of the repository's owner (organization or user). */
   async listIssueTypes(): Promise<IssueTypeDefinition[]> {
     return this.issueTypes.listIssueTypes();
   }
 
-  /**
-   * The native issue type of an issue.
-   *
-   * Falls back to the `type:` label emulation when the issue has no native
-   * type, or when the deployment does not expose the native field.
-   */
+  /** The native issue type of an issue; `null` when it has none. */
   async getIssueType(id: IssueId): Promise<IssueTypeDefinition | null> {
     const issue = await this.resolveIssueRef(id);
-
-    try {
-      const { type, labels } = await this.issueTypes.getIssueType(issue.nodeId);
-      if (type) return type;
-
-      const labelType = parseIssueTypeLabel(labels);
-      return labelType ? { name: labelType, source: "label" } : null;
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native issue types - falling back to the type label"
-      );
-
-      const labelType = parseIssueTypeLabel(await this.readIssueLabels(issue.nodeId));
-      return labelType ? { name: labelType, source: "label" } : null;
-    }
+    return this.issueTypes.getIssueType(issue.nodeId);
   }
 
   /**
    * Sets the native issue type of an issue.
    *
+   * Native-only: an unknown type throws `UnknownIssueTypeError` (carrying the
+   * available types) before anything is written; no label is ever created.
+   *
    * @param issueType - An issue type node id (`IT_...`) or a type name.
    */
   async setIssueType(id: IssueId, issueType: string): Promise<IssueTypeDefinition | null> {
     const issue = await this.resolveIssueRef(id);
-
-    let resolved: { id: string; name: string };
-    try {
-      resolved = await this.resolveIssueType(issueType);
-    } catch (error) {
-      if (!(error instanceof UnknownIssueTypeError)) throw error;
-      // The type is not in the organization's catalogue. The platform's own
-      // `type:<name>` label is written instead of failing the call, and the
-      // result reports `source: "label"`.
-      await this.writeTypeLabel(issue.nodeId, issueType);
-      return { name: issueType, source: "label" };
-    }
-
-    try {
-      return await this.issueTypes.setIssueType(issue.nodeId, resolved.id);
-    } catch (error) {
-      if (!isMissingNativeCapability(error)) throw error;
-      this.logger.warn(
-        "This deployment does not expose GitHub's native issue types - falling back to the type label"
-      );
-
-      await this.writeTypeLabel(issue.nodeId, resolved.name);
-
-      return { name: resolved.name, source: "label" };
-    }
-  }
-
-  /** Replace the `type:` label of an issue with the given type name. */
-  private async writeTypeLabel(issueNodeId: string, typeName: string): Promise<void> {
-    const labels = await this.readIssueLabels(issueNodeId);
-    const next = labels.filter((label) => !label.startsWith(ISSUE_TYPE_LABEL_PREFIX));
-    next.push(`${ISSUE_TYPE_LABEL_PREFIX}${typeName.toLowerCase()}`);
-    await this.applyLabels(issueNodeId, next);
+    const resolved = await this.resolveIssueType(issueType);
+    return this.issueTypes.setIssueType(issue.nodeId, resolved.id);
   }
 
   // =========================================================================
@@ -1067,106 +808,11 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
 
     if (issue) return { nodeId: issue.id, number: issue.number };
 
+    await this.assertNodesInAllowedRepos([id]);
     const byNodeId = await this.findByNodeId(id);
     if (!byNodeId) throw new Error(`Issue not found: ${id}`);
 
     return { nodeId: byNodeId.id, number: byNodeId.number };
-  }
-
-  /** The blockers an issue declares through the label emulation. */
-  private labelBlockers(issue: IssueRef, labels: string[]): IssueDependency[] {
-    return parseBlockerLabelNumbers(labels).map((number) => ({
-      issueId: issue.nodeId,
-      issueNumber: issue.number,
-      blockingIssueId: null,
-      blockingIssueNumber: number,
-      source: "label" as const,
-    }));
-  }
-
-  /** The labels of an issue. */
-  private async readIssueLabels(issueNodeId: string): Promise<string[]> {
-    let found = false;
-    const labels = await collectConnection(
-      async (after) => {
-        const response = await this.graphql<GetIssueLabelsResponse>(GET_ISSUE_LABELS_QUERY, {
-          issueId: issueNodeId,
-          after,
-        });
-        if (!response.node) return null;
-        found = true;
-        return response.node.labels;
-      },
-      this.logger,
-      `Labels of issue ${issueNodeId}`
-    );
-
-    if (!found) {
-      throw new Error(`Issue with ID ${issueNodeId} not found`);
-    }
-
-    return labels.map((node) => node.name);
-  }
-
-  /**
-   * Replace the labels of an issue.
-   *
-   * Labels that do not exist in the repository yet are created first —
-   * `updateIssue` silently drops unknown labels.
-   */
-  private async applyLabels(issueNodeId: string, labels: string[]): Promise<void> {
-    const labelIds = await this.resolveOrCreateLabelIds(labels);
-
-    await this.graphql<UpdateIssueLabelsResponse>(UPDATE_ISSUE_LABELS_MUTATION, {
-      input: {
-        id: issueNodeId,
-        labelIds,
-      },
-    });
-  }
-
-  /** Resolve label names to ids, creating the labels that do not exist. */
-  private async resolveOrCreateLabelIds(names: string[]): Promise<string[]> {
-    if (names.length === 0) return [];
-
-    // Every page: a repository with more than 100 labels would otherwise look
-    // like it lacks the later ones, and createLabel would then fail on them.
-    const labels = await collectConnection(
-      async (after) => {
-        const response = await this.graphql<GetRepositoryLabelsResponse>(
-          GET_REPOSITORY_LABELS_QUERY,
-          { owner: this.owner, repo: this.repo, first: 100, after }
-        );
-        return response.repository?.labels;
-      },
-      this.logger,
-      "Repository labels"
-    );
-
-    const existing = new Map(labels.map((label) => [label.name.toLowerCase(), label.id]));
-
-    const ids: string[] = [];
-    for (const name of names) {
-      const known = existing.get(name.toLowerCase());
-      if (known) {
-        ids.push(known);
-        continue;
-      }
-      ids.push(await this.createLabel(name));
-    }
-
-    return ids;
-  }
-
-  /** Create a repository label and return its GraphQL node id. */
-  private async createLabel(name: string): Promise<string> {
-    const created = await this.rest(
-      (params: RestEndpointMethodTypes["issues"]["createLabel"]["parameters"]) =>
-        this.octokit.rest.issues.createLabel(params),
-      { name, color: "ededed" }
-    );
-
-    return created.node_id;
   }
 
   /**
@@ -1186,9 +832,9 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
       return { id: reference, name: reference };
     }
 
-    const available = catalogue.map((type) => type.name).join(", ");
     throw new UnknownIssueTypeError(
-      `Unknown issue type "${issueType}". Available issue types: ${available || "none"}`
+      issueType,
+      catalogue.map((type) => type.name)
     );
   }
 }

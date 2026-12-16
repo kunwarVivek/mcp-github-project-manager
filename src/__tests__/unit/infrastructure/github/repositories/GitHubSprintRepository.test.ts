@@ -118,7 +118,7 @@ describe("GitHubSprintRepository", () => {
    */
   function makeGitHub(
     projects: Record<string, { iterations: Iter[]; items: FakeItem[] }>,
-    options: { pageSize?: number } = {}
+    options: { pageSize?: number; issueRead?: () => Promise<unknown> } = {}
   ) {
     const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
     const issueNodes: Record<number, string> = { 7: "I_7", 8: "I_8", 9: "I_9" };
@@ -130,6 +130,17 @@ describe("GitHubSprintRepository", () => {
         calls.push({ query, variables });
         const input = variables.input as Record<string, unknown> | undefined;
 
+        if (query.includes("NodeRepositories")) {
+          return {
+            nodes: (variables.ids as string[]).map((id) => ({
+              id,
+              repository: { nameWithOwner: "test-owner/test-repo" },
+            })),
+          };
+        }
+        if (query.includes("issue(number: $number)") && options.issueRead) {
+          return options.issueRead();
+        }
         if (query.includes("GetIssueNodeId")) {
           const id = issueNodes[variables.number as number];
           return { repository: { issue: id ? { id } : null } };
@@ -301,12 +312,78 @@ describe("GitHubSprintRepository", () => {
         },
       });
 
-      const items = await repository.getSprintItems("a1", "PVT_1");
+      const { items } = await repository.getSprintItems("a1", "PVT_1");
 
       expect(items.map((i) => [i.issueNumber, i.state])).toEqual([
         [1, "CLOSED"],
         [2, "OPEN"],
       ]);
+    });
+  });
+
+  describe("board scan cap", () => {
+    const bigBoard = () =>
+      Array.from({ length: 2100 }, (_, n) => item(n + 1, n % 2 === 0 ? "a1" : null));
+
+    it("stops reading the board at the cap and says so instead of scanning unbounded", async () => {
+      const { repository, calls } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: bigBoard() },
+      });
+
+      const result = await repository.getSprintItems("a1", "PVT_1");
+
+      expect(result.truncated).toBe(true);
+      expect(calls.filter((c) => c.query.includes("sprintValue"))).toHaveLength(20);
+      expect(result.items.every((i) => i.issueNumber <= 2000)).toBe(true);
+    });
+
+    it("explains a removal that cannot be found because the board was truncated", async () => {
+      const { repository } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: bigBoard() },
+      });
+
+      const outcome = await repository.removeIssues("a1", ["2100"], "PVT_1");
+
+      expect(outcome.truncated).toBe(true);
+      expect(outcome.failed[0].reason).toMatch(/board is larger/);
+    });
+
+    it("does not flag a board under the cap", async () => {
+      const { repository } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [item(1, "a1")] },
+      });
+
+      expect((await repository.getSprintItems("a1", "PVT_1")).truncated).toBe(false);
+    });
+  });
+
+  describe("getIssues", () => {
+    it("reads sprint issues with bounded concurrency", async () => {
+      let inFlight = 0;
+      let peak = 0;
+      const { repository } = makeGitHub(
+        {
+          PVT_1: {
+            iterations: [iter("a1", "2026-10-01")],
+            items: Array.from({ length: 20 }, (_, n) => item(n + 1, "a1")),
+          },
+        },
+        {
+          issueRead: async () => {
+            inFlight++;
+            peak = Math.max(peak, inFlight);
+            await Promise.resolve();
+            await Promise.resolve();
+            inFlight--;
+            return { repository: { issue: null } };
+          },
+        }
+      );
+
+      await repository.getIssues("a1", "PVT_1");
+
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(5);
     });
   });
 
@@ -334,6 +411,43 @@ describe("GitHubSprintRepository", () => {
         [7, "a1"],
         [8, "a1"],
       ]);
+    });
+
+    it("loads the board once for a single add and answers from that scan", async () => {
+      const { repository, calls } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [item(1, "a1")] },
+      });
+
+      const sprint = await repository.addIssue("a1", "7", "PVT_1");
+
+      expect(calls.filter((c) => c.query.includes("sprintValue"))).toHaveLength(1);
+      expect(sprint.issues).toEqual(["1", "7"]);
+    });
+
+    it("loads the board once for a single removal too", async () => {
+      const { repository, calls } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [item(1, "a1"), item(2, "a1")] },
+      });
+
+      const sprint = await repository.removeIssue("a1", "1", "PVT_1");
+
+      expect(calls.filter((c) => c.query.includes("sprintValue"))).toHaveLength(1);
+      expect(sprint.issues).toEqual(["2"]);
+    });
+
+    it("refuses a node id of a repository outside the allow-list before adding it", async () => {
+      const { repository, calls, graphql } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [] },
+      });
+      const base = graphql.getMockImplementation();
+      graphql.mockImplementation(async (query: string, variables?: Record<string, unknown>) =>
+        query.includes("NodeRepositories")
+          ? { nodes: [{ id: "I_evil", repository: { nameWithOwner: "evil/secrets" } }] }
+          : base?.(query, variables)
+      );
+
+      await expect(repository.addIssues("a1", ["I_evil"], "PVT_1")).rejects.toThrow(/not allowed/);
+      expect(calls.filter((c) => c.query.includes("addProjectV2ItemById"))).toHaveLength(0);
     });
 
     it("reports a per-issue failure and still assigns the others", async () => {

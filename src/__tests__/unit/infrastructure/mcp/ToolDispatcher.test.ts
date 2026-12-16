@@ -58,7 +58,7 @@ interface Harness {
   dispatcher: ToolDispatcher;
   sink: ReturnType<typeof memorySink>;
   execute: ExecuteMock;
-  assertCanSpend: Mock<(agentId: string) => Promise<void>>;
+  assertCanSpend: Mock<(agentId: string) => Promise<{ release: () => void }>>;
   debitMeteredWithRetry: Mock<(agentId: string, tokens: number) => Promise<MeteredDebitOutcome>>;
 }
 
@@ -78,14 +78,16 @@ function harness(
   execute: ExecuteMock = vi.fn(async () => ({ ok: true }))
 ): Harness {
   const sink = memorySink();
-  const assertCanSpend: Harness["assertCanSpend"] = vi.fn(async () => undefined);
+  const assertCanSpend: Harness["assertCanSpend"] = vi.fn(async () => ({
+    release: () => undefined,
+  }));
   const debitMeteredWithRetry: Harness["debitMeteredWithRetry"] = vi.fn();
   const dispatcher = new ToolDispatcher({
     registry: {
       getTool: <T>(name: string) => tools[name] as ToolDefinition<T> | undefined,
       execute,
     },
-    budget: () => ({ assertCanSpend, debitMeteredWithRetry }),
+    budget: () => ({ reserveSpend: assertCanSpend, debitMeteredWithRetry }),
     audit: createMutationAuditLog({ enabled: true, path: "unused" }, sink),
     logger,
   });
@@ -308,7 +310,7 @@ describe("ToolDispatcher", () => {
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("held as an unpaid debit"));
     });
 
-    it("lets the call proceed when the budget registry cannot be read", async () => {
+    it("fails closed when the budget registry cannot be read", async () => {
       const { dispatcher, execute, assertCanSpend } = harness({
         ai_generate: { schema: manageSchema },
       });
@@ -319,9 +321,9 @@ describe("ToolDispatcher", () => {
         agentId: "agent-1",
       });
 
-      expect(execute).toHaveBeenCalledOnce();
-      expect(result.isError).toBeUndefined();
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("proceeding"));
+      expect(execute).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(result._meta).toMatchObject({ error: { code: "BudgetUnverified" } });
     });
   });
 

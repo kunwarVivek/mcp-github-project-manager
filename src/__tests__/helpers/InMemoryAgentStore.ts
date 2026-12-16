@@ -1,7 +1,18 @@
 import { vi } from "vitest";
 import type { Agent } from "../../domain/agent-orchestration-types";
 import { AgentAlreadyExistsError, AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
-import type { ClaimAcquisition, IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
+import {
+  type AtomicAcquisition,
+  applyAtomicAcquire,
+  applyAtomicEnd,
+  type ClaimEnd,
+  type Refuse,
+} from "../../infrastructure/agent/ClaimTransitions";
+import type {
+  ClaimAcquisition,
+  ClaimsDocument,
+  IssueClaim,
+} from "../../infrastructure/agent/IssueClaimStore";
 
 /**
  * A stateful stand-in for `AgentStore` with the same field-level contract:
@@ -35,6 +46,22 @@ export class InMemoryAgentStore {
   );
 
   readonly removeAgent = vi.fn(async (id: string): Promise<boolean> => this.agents.delete(id));
+
+  readonly removeSubagents = vi.fn(async (parentId: string): Promise<number> => {
+    const doomed = new Set<string>();
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const a of this.agents.values()) {
+        const parent = a.parentAgentId;
+        if (parent && (parent === parentId || doomed.has(parent)) && !doomed.has(a.id)) {
+          doomed.add(a.id);
+          grew = true;
+        }
+      }
+    }
+    for (const id of doomed) this.agents.delete(id);
+    return doomed.size;
+  });
 
   /** Issue-level claims, keyed by issue number (the registry's `claims.json`). */
   readonly claims = new Map<number, IssueClaim>();
@@ -87,20 +114,52 @@ export class InMemoryAgentStore {
     }
   );
 
+  /** The claims and agents as the pure atomic transitions see them. */
+  private async snapshot(
+    ids: readonly string[]
+  ): Promise<{ doc: ClaimsDocument; agents: Agent[] }> {
+    for (const id of ids) {
+      // A test may pin an agent with `getAgent.mockResolvedValue(...)` without registering it.
+      if (!this.agents.has(id)) {
+        const pinned = await this.getAgent(id);
+        if (pinned) this.agents.set(id, structuredClone(pinned));
+      }
+    }
+    return {
+      doc: {
+        version: 1,
+        claims: Object.fromEntries(
+          [...this.claims].map(([issue, claim]) => [String(issue), structuredClone(claim)])
+        ),
+      },
+      agents: structuredClone([...this.agents.values()]),
+    };
+  }
+
+  /** Commit the transition's result: claim table and every agent record it changed. */
+  private commit(doc: ClaimsDocument, agents: Agent[]): void {
+    this.claims.clear();
+    for (const claim of Object.values(doc.claims)) this.claims.set(claim.issueNumber, claim);
+    for (const next of agents) {
+      const before = this.agents.get(next.id);
+      if (JSON.stringify(before) === JSON.stringify(next)) continue;
+      this.agents.set(next.id, structuredClone(next));
+      this.writes.push(structuredClone(next));
+    }
+  }
+
   /** Like the real store: claim and agent record change together, or neither does. */
   readonly acquireIssueClaimWithAgent = vi.fn(
-    async (claim: IssueClaim, mutateAgent: (fresh: Agent) => Agent): Promise<ClaimAcquisition> => {
-      if (!(this.agents.get(claim.agentId) ?? (await this.getAgent(claim.agentId)))) {
+    async (
+      claim: IssueClaim,
+      mutateAgent: (fresh: Agent) => Agent | Refuse
+    ): Promise<AtomicAcquisition> => {
+      const { doc, agents } = await this.snapshot([claim.agentId]);
+      const outcome = applyAtomicAcquire(doc, agents, claim, mutateAgent, () => {
         throw new AgentNotFoundError(claim.agentId);
-      }
-      const existing = this.claims.get(claim.issueNumber);
-      const holderGone = existing !== undefined && !this.agents.has(existing.agentId);
-      if (existing && existing.agentId !== claim.agentId && !holderGone) {
-        return { acquired: false, holder: structuredClone(existing) };
-      }
-      this.claims.set(claim.issueNumber, structuredClone(claim));
-      await this.updateAgent(claim.agentId, mutateAgent);
-      return { acquired: true, claim };
+      });
+      if (outcome.acquired) this.commit(doc, agents);
+      return outcome;
     }
   );
 
@@ -108,14 +167,13 @@ export class InMemoryAgentStore {
     async (
       issueNumber: number,
       holders: readonly string[],
-      agentId: string,
-      mutateAgent: (fresh: Agent) => Agent
-    ): Promise<IssueClaim | undefined> => {
-      const removed = await this.releaseIssueClaim(issueNumber, holders);
-      if (this.agents.get(agentId) ?? (await this.getAgent(agentId))) {
-        await this.updateAgent(agentId, mutateAgent);
-      }
-      return removed;
+      agentIds: readonly string[],
+      mutateAgent: (fresh: Agent, held: IssueClaim | undefined) => Agent | undefined
+    ): Promise<ClaimEnd> => {
+      const { doc, agents } = await this.snapshot(agentIds);
+      const end = applyAtomicEnd(doc, agents, issueNumber, holders, agentIds, mutateAgent);
+      if (end.ended) this.commit(doc, agents);
+      return end;
     }
   );
 }

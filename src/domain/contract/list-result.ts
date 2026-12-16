@@ -46,9 +46,18 @@ export function listResultViolations<T>(r: ListResult<T>): string[] {
   return out;
 }
 
-export function listResultSchema<T extends z.ZodType>(item: T) {
+/**
+ * The envelope as a schema. `extra` declares the fields an action adds beside the envelope (a
+ * list that also reports counts): the published schema forbids undeclared properties, so an
+ * action that returns more than the envelope must say so here.
+ */
+export function listResultSchema<
+  T extends z.ZodType,
+  X extends z.ZodRawShape = Record<never, never>,
+>(item: T, extra?: X) {
   return z
     .object({
+      ...extra,
       items: z.array(item),
       total: z.number().int().nonnegative().optional(),
       pageInfo: PageInfoSchema,

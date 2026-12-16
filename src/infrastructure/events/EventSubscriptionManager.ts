@@ -33,6 +33,33 @@ export interface SubscriptionStats {
   subscriptionsByResourceType: Record<string, number>;
 }
 
+/** Subscriptions one client may hold at once; each `/mcp` call that subscribes adds one. */
+export const MAX_SUBSCRIPTIONS_PER_CLIENT = 50;
+
+/** How often expired subscriptions are swept while the manager runs. */
+const EXPIRY_SWEEP_INTERVAL_MS = 60_000;
+
+/** Raised by `subscribe` when a client already holds {@link MAX_SUBSCRIPTIONS_PER_CLIENT} live subscriptions. */
+export class SubscriptionLimitError extends Error {
+  readonly code = "SUBSCRIPTION_LIMIT";
+  constructor(
+    readonly clientId: string,
+    readonly limit: number
+  ) {
+    super(
+      `Client ${clientId} already holds ${limit} subscriptions: unsubscribe one or let it expire`
+    );
+    this.name = "SubscriptionLimitError";
+  }
+}
+
+/** True when the subscription's `expiresAt` (any ISO-8601 offset form) is at or before `nowMs`. */
+function hasExpired(subscription: EventSubscription, nowMs: number): boolean {
+  if (!subscription.expiresAt) return false;
+  const end = Date.parse(subscription.expiresAt);
+  return Number.isFinite(end) && end <= nowMs;
+}
+
 function addToSetIndex<K>(index: Map<K, Set<string>>, key: K, id: string): void {
   const ids = index.get(key);
   if (ids) {
@@ -50,6 +77,7 @@ export class EventSubscriptionManager extends EventEmitter {
   private eventTypeIndex = new Map<ResourceEvent["type"], Set<string>>();
   /** Subscriptions with a filter the type indices cannot narrow (kind/id/source/tag only, or none). */
   private unindexedSubscriptions = new Set<string>();
+  private expiryTimer?: NodeJS.Timeout;
 
   constructor(logger?: ILogger) {
     super();
@@ -57,10 +85,25 @@ export class EventSubscriptionManager extends EventEmitter {
     this.logger = logger ?? Logger.getInstance();
   }
 
+  /** Sweeps expired subscriptions periodically (unref'd, idempotent); stop with {@link stopExpirySweep}. */
+  startExpirySweep(intervalMs: number = EXPIRY_SWEEP_INTERVAL_MS): void {
+    this.stopExpirySweep();
+    this.expiryTimer = setInterval(() => this.cleanupExpiredSubscriptions(), intervalMs);
+    this.expiryTimer.unref();
+  }
+
+  stopExpirySweep(): void {
+    if (this.expiryTimer) {
+      clearInterval(this.expiryTimer);
+      this.expiryTimer = undefined;
+    }
+  }
+
   /**
    * Create a new event subscription
    */
   subscribe(subscription: Omit<EventSubscription, "id" | "createdAt" | "active">): string {
+    this.assertWithinClientLimit(subscription.clientId);
     const subscriptionId = this.generateSubscriptionId();
 
     const fullSubscription: EventSubscription = {
@@ -197,6 +240,7 @@ export class EventSubscriptionManager extends EventEmitter {
    */
   getSubscriptionsForEvent(event: ResourceEvent): EventSubscription[] {
     const matchingSubscriptions: EventSubscription[] = [];
+    const nowMs = Date.now();
 
     // Get potential matches from indices
     const potentialMatches = new Set<string>();
@@ -232,7 +276,11 @@ export class EventSubscriptionManager extends EventEmitter {
     // Filter potential matches
     for (const subscriptionId of potentialMatches) {
       const subscription = this.subscriptions.get(subscriptionId);
-      if (subscription?.active && this.eventMatchesSubscription(event, subscription)) {
+      if (
+        subscription?.active &&
+        !hasExpired(subscription, nowMs) &&
+        this.eventMatchesSubscription(event, subscription)
+      ) {
         matchingSubscriptions.push(subscription);
       }
     }
@@ -255,11 +303,11 @@ export class EventSubscriptionManager extends EventEmitter {
    * Deactivate expired subscriptions
    */
   cleanupExpiredSubscriptions(): number {
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
     const expiredSubscriptions: string[] = [];
 
     for (const [id, subscription] of this.subscriptions.entries()) {
-      if (subscription.expiresAt && subscription.expiresAt < now) {
+      if (hasExpired(subscription, nowMs)) {
         expiredSubscriptions.push(id);
       }
     }
@@ -310,6 +358,20 @@ export class EventSubscriptionManager extends EventEmitter {
     }
 
     return stats;
+  }
+
+  /** Refuses a new subscription from a client at its cap; its own expired ones are dropped first. */
+  private assertWithinClientLimit(clientId: string): void {
+    const held = this.clientSubscriptions.get(clientId);
+    if (!held || held.size < MAX_SUBSCRIPTIONS_PER_CLIENT) return;
+    const nowMs = Date.now();
+    for (const id of Array.from(held)) {
+      const existing = this.subscriptions.get(id);
+      if (existing && hasExpired(existing, nowMs)) this.unsubscribe(id);
+    }
+    if ((this.clientSubscriptions.get(clientId)?.size ?? 0) >= MAX_SUBSCRIPTIONS_PER_CLIENT) {
+      throw new SubscriptionLimitError(clientId, MAX_SUBSCRIPTIONS_PER_CLIENT);
+    }
   }
 
   /**

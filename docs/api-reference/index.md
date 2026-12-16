@@ -1,18 +1,10 @@
 # GitHub Project Manager MCP API Reference
 
-> **Scope note.** The public MCP surface is **<!-- count:tools -->21<!-- /count --> compound tools covering <!-- count:actions -->191<!-- /count -->
-> actions** — see [TOOLS.md](../TOOLS.md). The pages in this folder document
-> individual *operations* (the granularity used inside the service layer), not
-> tool names a client can call. Use `discover_tools` at runtime to list the
-> tools, their actions, and their parameter schemas.
-
-## Operation Reference
-
-| Operation | Description | Documentation |
-|-----------|-------------|---------------|
-| `create_roadmap` | Create a project roadmap with milestones and issues | [Documentation](create-roadmap.md) |
-| `plan_sprint` | Plan a new sprint with selected issues | [Documentation](plan-sprint.md) |
-| `get_milestone_metrics` | Get progress metrics for a specific milestone | [Documentation](get-milestone-metrics.md) |
+> **Scope note.** The public MCP surface is the compound tools listed in
+> [TOOLS.md](../TOOLS.md); every tool takes an `action`. Use `discover_tools`
+> at runtime to list the tools, their actions, and their parameter schemas.
+> [`openapi.json`](openapi.json) is generated from the advertised tools
+> (`scripts/generate-openapi.ts`).
 
 ## Enhanced Features
 

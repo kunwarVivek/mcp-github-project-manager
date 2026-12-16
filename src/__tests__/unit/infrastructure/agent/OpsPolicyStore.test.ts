@@ -23,7 +23,12 @@ describe("OpsPolicyStore", () => {
     const fake = seeded();
     const policy = await store(fake).get();
     expect(policy.stale).toEqual({ defaultMinutes: 30, perRole: {} });
-    expect(policy.workLoop).toEqual({ requireReview: true, requireLinkedPr: true });
+    expect(policy.workLoop).toEqual({
+      requireReview: true,
+      requireLinkedPr: true,
+      reviewerRoleRequired: false,
+    });
+    expect(policy.insights).toEqual({ ackTtlHours: 168, thresholds: {} });
     expect(fake.contentWrites).toEqual([]);
   });
 
@@ -107,7 +112,11 @@ describe("OpsPolicyStore", () => {
 
     const final = await store(fake).get();
     expect(final.stale).toEqual({ defaultMinutes: 45, perRole: { reviewer: 120 } });
-    expect(final.workLoop).toEqual({ requireReview: true, requireLinkedPr: false });
+    expect(final.workLoop).toEqual({
+      requireReview: true,
+      requireLinkedPr: false,
+      reviewerRoleRequired: false,
+    });
   });
 
   it("a patch that changes nothing writes nothing", async () => {

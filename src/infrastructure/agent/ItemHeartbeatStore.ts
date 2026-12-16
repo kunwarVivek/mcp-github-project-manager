@@ -1,6 +1,11 @@
 import { AGENT_FIELDS } from "../../domain/agent-orchestration-types.js";
+import {
+  type BoardItemFieldsNode,
+  namedFieldsSelection,
+  readNamedField,
+} from "../github/board-item-fields.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
-import { projectFieldUnionSelection } from "../github/project-field-fragments.js";
+import { BoardGateway, type FieldWrite, MissingAgentFieldError } from "./BoardGateway.js";
 
 /**
  * Hot per-task agent state, stored on the claimed project item.
@@ -31,23 +36,6 @@ export interface ItemClaim {
   claimantIds: string[];
 }
 
-/** The project lacks a field the heartbeat has to write. */
-export class MissingAgentFieldError extends Error {
-  readonly missing: string[];
-  readonly projectId: string;
-
-  constructor(projectId: string, missing: string[]) {
-    super(
-      `Project ${projectId} is missing the field${missing.length > 1 ? "s" : ""} ${missing.join(", ")}. ` +
-        `Run agent_manage with action "setup_fields" and projectId "${projectId}" to provision ` +
-        `${missing.length > 1 ? "them" : "it"} (additive: existing fields are untouched), then retry.`
-    );
-    this.name = "MissingAgentFieldError";
-    this.missing = missing;
-    this.projectId = projectId;
-  }
-}
-
 /** The task's board item is not claimed by the heartbeating agent (any more). */
 export class ClaimNotHeldError extends Error {
   readonly issueNumber: number;
@@ -72,43 +60,21 @@ interface ItemTarget {
   expiresAt: number;
 }
 
-interface ItemNode {
-  id: string;
-  project: { id: string };
-  fieldValues: {
-    nodes: Array<{ field?: { name: string }; text?: string; number?: number }>;
-  };
-}
+type ItemNode = BoardItemFieldsNode & { id: string; project: { id: string } };
 
 interface IssueItemsNode {
   projectItems: { nodes: ItemNode[] };
 }
 
-const ITEM_FIELD_VALUES = `
-  fieldValues(first: 30) {
-    nodes {
-      ... on ProjectV2ItemFieldTextValue { field { ... on ProjectV2Field { name } } text }
-      ... on ProjectV2ItemFieldNumberValue { field { ... on ProjectV2Field { name } } number }
-    }
-  }`;
-
+/** Read by name: no page of field values can drop the claimant or a heartbeat. */
 const ISSUE_ITEMS_SELECTION = `projectItems(first: 20, includeArchived: true) {
-    nodes { id project { id } ${ITEM_FIELD_VALUES} }
+    nodes { id project { id } ${namedFieldsSelection([
+      AGENT_FIELDS.CLAIMED_BY,
+      AGENT_FIELDS.HEARTBEAT_AT,
+      AGENT_FIELDS.PROGRESS,
+      AGENT_FIELDS.WORK_BRANCH,
+    ])} }
   }`;
-
-const LIST_FIELDS_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        fields(first: 50) {
-          nodes {
-            ${projectFieldUnionSelection({ singleSelect: "options { id name }" })}
-          }
-        }
-      }
-    }
-  }
-`;
 
 /** Issues read per GraphQL request when batching. */
 const READ_BATCH_SIZE = 25;
@@ -128,11 +94,11 @@ export function clearItemHeartbeatTargets(): void {
 }
 
 function textOf(node: ItemNode, fieldName: string): string | undefined {
-  return node.fieldValues.nodes.find((v) => v.field?.name === fieldName)?.text;
+  return readNamedField(node, fieldName)?.text ?? undefined;
 }
 
 function numberOf(node: ItemNode, fieldName: string): number | undefined {
-  return node.fieldValues.nodes.find((v) => v.field?.name === fieldName)?.number;
+  return readNamedField(node, fieldName)?.number ?? undefined;
 }
 
 function assertIssueNumber(issueNumber: number): void {
@@ -143,10 +109,12 @@ function assertIssueNumber(issueNumber: number): void {
 
 export class ItemHeartbeatStore {
   private readonly factory: GitHubRepositoryFactory;
+  private readonly board: BoardGateway;
   private readonly now: () => number;
 
   constructor(factory: GitHubRepositoryFactory, options: { now?: () => number } = {}) {
     this.factory = factory;
+    this.board = new BoardGateway(factory);
     this.now = options.now ?? Date.now;
   }
 
@@ -315,16 +283,11 @@ export class ItemHeartbeatStore {
     });
     if (!item) throw new ClaimNotHeldError(issueNumber, claimantIds);
 
-    const fields = await this.factory.graphql<{
-      node: {
-        fields: {
-          nodes: Array<{ id: string; name: string; options?: Array<{ id: string; name: string }> }>;
-        };
-      } | null;
-    }>(LIST_FIELDS_QUERY, { projectId: item.project.id });
+    // Read fresh: a missing field may have been provisioned since the map was cached.
+    const fields = await this.board.loadFieldMap(item.project.id, true);
     const fieldIds = new Map<string, string>();
     const statusOptionIds = new Map<string, string>();
-    for (const field of fields.node?.fields.nodes ?? []) {
+    for (const field of fields.values()) {
       fieldIds.set(field.name, field.id);
       if (field.name === AGENT_FIELDS.STATUS) {
         for (const option of field.options ?? []) statusOptionIds.set(option.name, option.id);
@@ -379,31 +342,26 @@ export class ItemHeartbeatStore {
         value: optionId ?? params.boardStatus,
         select: true,
       });
+      // The transition time rides in the same write; a project without the field is not an error.
+      if (target.fieldIds.has(AGENT_FIELDS.STATUS_ENTERED_AT)) {
+        updates.push({
+          field: AGENT_FIELDS.STATUS_ENTERED_AT,
+          type: "String",
+          value: params.timestamp,
+        });
+      }
     }
 
     const missing = updates.filter((u) => !target.fieldIds.has(u.field)).map((u) => u.field);
     if (missing.length > 0) throw new MissingAgentFieldError(target.projectId, missing);
 
-    const declarations = updates.map((u, i) => `$f${i}: ID!, $v${i}: ${u.type}!`).join(", ");
-    const mutations = updates
-      .map((u, i) => {
-        const key = u.select ? "singleSelectOptionId" : u.type === "Float" ? "number" : "text";
-        return `u${i}: updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $f${i}, value: { ${key}: $v${i} } }) { projectV2Item { id } }`;
-      })
-      .join("\n");
-
-    const variables: Record<string, string | number> = {
-      projectId: target.projectId,
-      itemId: target.itemId,
-    };
-    updates.forEach((u, i) => {
-      variables[`f${i}`] = target.fieldIds.get(u.field) as string;
-      variables[`v${i}`] = u.value;
+    const writes: FieldWrite[] = updates.map((u) => {
+      const fieldId = target.fieldIds.get(u.field) as string;
+      if (u.select) return { fieldId, optionId: String(u.value) };
+      return u.type === "Float"
+        ? { fieldId, number: Number(u.value) }
+        : { fieldId, text: String(u.value) };
     });
-
-    await this.factory.graphql(
-      `mutation($projectId: ID!, $itemId: ID!, ${declarations}) {\n${mutations}\n}`,
-      variables
-    );
+    await this.board.writeItemFields(target.projectId, target.itemId, writes, "u");
   }
 }

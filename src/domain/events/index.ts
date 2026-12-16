@@ -1,7 +1,7 @@
 /**
  * Domain Events Module
  *
- * Provides domain events for entity state change notifications.
+ * Domain events (agent lifecycle, Copilot pull requests, pool webhook signals) and the bus that carries them.
  */
 
 // Type-only re-exports. Required by `isolatedModules`: these are types, and a
@@ -31,38 +31,7 @@ export {
   TaskReleasedEvent,
   TaskSubmittedForReviewEvent,
 } from "./AgentEvents";
-export type {
-  IssueAssignedEventData,
-  IssueCreatedEventData,
-  IssueLabelChangedEventData,
-  IssueStatusChangedEventData,
-  MilestoneCreatedEventData,
-  MilestoneStatusChangedEventData,
-  ProjectCreatedEventData,
-  ProjectStatusChangedEventData,
-  SprintCreatedEventData,
-  SprintIssuesChangedEventData,
-  SprintStatusChangedEventData,
-} from "./DomainEvent";
-export {
-  // Base class
-  DomainEvent,
-  IssueAssignedEvent,
-  // Issue events
-  IssueCreatedEvent,
-  IssueLabelChangedEvent,
-  IssueStatusChangedEvent,
-  // Milestone events
-  MilestoneCreatedEvent,
-  MilestoneStatusChangedEvent,
-  // Project events
-  ProjectCreatedEvent,
-  ProjectStatusChangedEvent,
-  // Sprint events
-  SprintCreatedEvent,
-  SprintIssuesChangedEvent,
-  SprintStatusChangedEvent,
-} from "./DomainEvent";
+export { DomainEvent } from "./DomainEvent";
 export type {
   AsyncEventHandler,
   EventHandler,

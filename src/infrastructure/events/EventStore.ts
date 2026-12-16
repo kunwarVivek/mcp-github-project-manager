@@ -105,6 +105,23 @@ function matchesQuery(event: ResourceEvent, query: EventQuery): boolean {
   return true;
 }
 
+/** How often retention runs while the store is serving. */
+const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
+/** The date part (`YYYY-MM-DD`) of an event file name, or undefined for a foreign name. */
+function fileDateOf(file: string): string | undefined {
+  return EVENT_FILE_PATTERN.exec(file)?.[1];
+}
+
+/**
+ * The latest instant an event stored in the day-`date` file can carry: events are stamped
+ * at or before the moment they are appended, so nothing in a file is newer than its day's end.
+ * This is what lets a time-bounded read skip whole files.
+ */
+function endOfFileDay(date: string): string {
+  return `${date}T23:59:59.999Z`;
+}
+
 export interface EventStoreStats {
   totalEvents: number;
   eventsInMemory: number;
@@ -124,6 +141,11 @@ export class EventStore {
   private memoryBuffer: ResourceEvent[] = [];
   private eventIndex = new Map<string, number>(); // eventId -> buffer index
 
+  // Ids of every stored event inside the retention window, loaded from disk on the first write
+  // after a start: a redelivery after a restart (or after the buffer rolled over) is still a duplicate.
+  private knownIds?: Set<string>;
+  private retentionTimer?: NodeJS.Timeout;
+
   // All writes run one at a time: concurrent appenders cannot interleave or lose events.
   private writeChain: Promise<unknown> = Promise.resolve();
 
@@ -142,37 +164,63 @@ export class EventStore {
   /**
    * Store a new event
    */
-  async storeEvent(event: ResourceEvent): Promise<void> {
-    await this.storeEvents([event]);
+  async storeEvent(event: ResourceEvent): Promise<number> {
+    return this.storeEvents([event]);
+  }
+
+  /**
+   * Prunes events past `retentionDays` now and then every `intervalMs` while the process
+   * serves (the timer is unref'd and never keeps it alive). Idempotent; stop with
+   * {@link stopRetention}.
+   */
+  startRetention(intervalMs: number = RETENTION_SWEEP_INTERVAL_MS): void {
+    this.stopRetention();
+    this.retentionTimer = setInterval(() => void this.cleanup(), intervalMs);
+    this.retentionTimer.unref();
+    void this.cleanup();
+  }
+
+  stopRetention(): void {
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = undefined;
+    }
   }
 
   /**
    * Store events as one serialized batch. Persisted first, then buffered: a failed
    * write leaves nothing in memory, so a retry of the same event stores it again.
-   * An event id already stored is a redelivery and is ignored.
+   * An event id already stored is a redelivery and is ignored. Resolves with how many
+   * events were new (0 = every one was already stored).
    */
-  async storeEvents(events: ResourceEvent[]): Promise<void> {
+  async storeEvents(events: ResourceEvent[]): Promise<number> {
     if (events.length === 0) {
-      return;
+      return 0;
     }
 
     try {
-      await this.enqueue(async () => {
+      return await this.enqueue(async () => {
         await this.ensureDirectoryExists();
+        const known = await this.loadKnownIds();
 
-        const seen = new Set<string>();
         const fresh = events.filter((event) => {
-          if (this.eventIndex.has(event.id) || seen.has(event.id)) return false;
-          seen.add(event.id);
+          if (known.has(event.id)) return false;
+          known.add(event.id);
           return true;
         });
-        if (fresh.length === 0) return;
+        if (fresh.length === 0) return 0;
 
-        await this.appendToDisk(fresh);
+        try {
+          await this.appendToDisk(fresh);
+        } catch (error) {
+          for (const event of fresh) known.delete(event.id);
+          throw error;
+        }
         for (const event of fresh) {
           this.addToMemoryBuffer(event);
         }
         this.logger.debug(`Stored ${countOf(fresh.length, "event")}`);
+        return fresh.length;
       });
     } catch (error) {
       this.logger.error(`Failed to store ${countOf(events.length, "event")}:`, error);
@@ -247,7 +295,8 @@ export class EventStore {
     // Fetch one extra to know whether another page exists.
     let candidates = this.queryMemoryBuffer(filter).filter(afterCursor);
     if (candidates.length <= limit) {
-      const disk = (await this.queryDiskEvents(filter)).filter(afterCursor);
+      // Disk is read newest file first and stops once older files cannot reach the page.
+      const disk = (await this.queryDiskEvents(filter, limit + 1)).filter(afterCursor);
       candidates = this.mergeAndDeduplicateEvents(candidates, disk);
     }
     candidates.sort(compareNewestFirst);
@@ -266,12 +315,14 @@ export class EventStore {
    * nothing rather than guessing a time.
    */
   async getEventsSince(lastEventId: string, limit = 100): Promise<ResourceEvent[]> {
-    const all = this.mergeAndDeduplicateEvents(
-      this.queryMemoryBuffer({}),
-      await this.queryDiskEvents({})
-    );
-    const anchor = all.find((e) => e.id === lastEventId);
+    const anchor =
+      this.memoryBuffer.find((e) => e.id === lastEventId) ?? (await this.findOnDisk(lastEventId));
     if (!anchor) return [];
+    // Only files that can hold an event at or after the anchor are read.
+    const all = this.mergeAndDeduplicateEvents(
+      this.queryMemoryBuffer({ fromTimestamp: anchor.timestamp }),
+      await this.queryDiskEvents({ fromTimestamp: anchor.timestamp })
+    );
     return all
       .filter((e) => compareNewestFirst(e, anchor) < 0)
       .sort((a, b) => compareNewestFirst(b, a))
@@ -298,17 +349,23 @@ export class EventStore {
       cutoffDate.setDate(cutoffDate.getDate() - this.options.retentionDays);
       const cutoffTimestamp = cutoffDate.toISOString();
 
-      // Clean memory buffer
-      const initialMemorySize = this.memoryBuffer.length;
-      this.memoryBuffer = this.memoryBuffer.filter((event) => event.timestamp >= cutoffTimestamp);
-      this.rebuildEventIndex();
+      // Serialized with writes so the known-id set is never rebuilt mid-append.
+      await this.enqueue(async () => {
+        // Clean memory buffer
+        const initialMemorySize = this.memoryBuffer.length;
+        this.memoryBuffer = this.memoryBuffer.filter((event) => event.timestamp >= cutoffTimestamp);
+        this.rebuildEventIndex();
 
-      // Clean disk files
-      const deletedFiles = await this.cleanupDiskFiles(cutoffDate);
+        // Clean disk files
+        const deletedFiles = await this.cleanupDiskFiles(cutoffDate);
+        if (deletedFiles > 0) this.knownIds = undefined;
 
-      this.logger.info(
-        `Cleanup completed: removed ${initialMemorySize - this.memoryBuffer.length} events from memory, ${deletedFiles} files from disk`
-      );
+        if (deletedFiles > 0 || initialMemorySize !== this.memoryBuffer.length) {
+          this.logger.info(
+            `Cleanup completed: removed ${initialMemorySize - this.memoryBuffer.length} events from memory, ${deletedFiles} files from disk`
+          );
+        }
+      });
     } catch (error) {
       this.logger.error("Failed to cleanup events:", error);
     }
@@ -407,6 +464,44 @@ export class EventStore {
     return files.filter((f) => EVENT_FILE_PATTERN.test(f)).sort();
   }
 
+  /** Ids of all stored events still inside retention; read from disk once, then kept current by writes. */
+  private async loadKnownIds(): Promise<Set<string>> {
+    if (this.knownIds) return this.knownIds;
+    const ids = new Set<string>(this.memoryBuffer.map((event) => event.id));
+    try {
+      for (const file of await this.listEventFiles()) {
+        try {
+          for (const event of await this.readEventFile(file)) ids.add(event.id);
+        } catch (error) {
+          this.logger.warn(`Failed to read event file ${file}:`, error);
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    this.knownIds = ids;
+    return ids;
+  }
+
+  /** The stored event with `id`, searching the newest file first. */
+  private async findOnDisk(id: string): Promise<ResourceEvent | undefined> {
+    try {
+      for (const file of (await this.listEventFiles()).reverse()) {
+        try {
+          const found = (await this.readEventFile(file)).find((event) => event.id === id);
+          if (found) return found;
+        } catch (error) {
+          this.logger.warn(`Failed to read event file ${file}:`, error);
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.logger.error("Failed to search disk events:", error);
+      }
+    }
+    return undefined;
+  }
+
   /** Every event in one file. A malformed JSONL line (torn write) is skipped, not fatal. */
   private async readEventFile(file: string): Promise<ResourceEvent[]> {
     const content = await fs.readFile(path.join(this.eventsDirectory, file), "utf8");
@@ -435,16 +530,31 @@ export class EventStore {
   /**
    * Query events from disk files
    */
-  private async queryDiskEvents(query: EventQuery): Promise<ResourceEvent[]> {
+  private async queryDiskEvents(query: EventQuery, newest?: number): Promise<ResourceEvent[]> {
     const events: ResourceEvent[] = [];
 
     try {
-      for (const file of await this.listEventFiles()) {
+      // Files that end before `fromTimestamp` cannot hold a match: never read them.
+      let files = (await this.listEventFiles()).filter((file) => {
+        const date = fileDateOf(file);
+        return !query.fromTimestamp || !date || endOfFileDay(date) >= query.fromTimestamp;
+      });
+      // Asked for only the newest N: read newest file first and stop once the Nth newest
+      // match is later than anything an older file can hold.
+      if (newest !== undefined) files = files.reverse();
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
         try {
           const fileEvents = await this.readEventFile(file);
           events.push(...fileEvents.filter((event) => matchesQuery(event, query)));
         } catch (error) {
           this.logger.warn(`Failed to read event file ${file}:`, error);
+        }
+        const nextDate =
+          newest !== undefined && i + 1 < files.length ? fileDateOf(files[i + 1]) : undefined;
+        if (nextDate && events.length >= (newest as number)) {
+          const nth = [...events].sort(compareNewestFirst)[(newest as number) - 1];
+          if (nth.timestamp > endOfFileDay(nextDate)) break;
         }
       }
     } catch (error) {

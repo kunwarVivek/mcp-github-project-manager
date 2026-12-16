@@ -49,6 +49,7 @@ export async function executeInsights(args: InsightsArgs): Promise<unknown> {
         role: args.role,
         by: callerIdentity(args.agentId),
         note: args.note,
+        ttlHours: args.ttlHours,
       });
 
     case "snooze": {

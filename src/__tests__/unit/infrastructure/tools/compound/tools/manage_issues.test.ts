@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
+import { UnknownIssueTypeError } from "../../../../../../domain/errors";
 import { ResourceStatus } from "../../../../../../domain/resource-types";
 import type { Issue, IssueDependency } from "../../../../../../domain/types";
 import type { IssueComment } from "../../../../../../infrastructure/github/repositories/GitHubIssueCommentRepository";
@@ -45,7 +46,7 @@ function fakeIssueRepo() {
     create: vi.fn(async (data: { title: string }) => issue(42, { title: data.title })),
     update: vi.fn(async (id: string, data: Partial<Issue>) => issue(Number(id), { ...data })),
     findById: vi.fn(async (id: string) => issues.find((i) => String(i.number) === id) ?? null),
-    setIssueType: vi.fn(async () => ({ name: "Bug", id: "IT_1", source: "native" as const })),
+    setIssueType: vi.fn(async () => ({ name: "Bug", id: "IT_1" })),
     findIssuePage: vi.fn(
       async (options: { limit: number; after?: string } & Record<string, unknown>) => {
         filters.push(options);
@@ -71,7 +72,6 @@ function fakeIssueRepo() {
           blockingIssueNumber: 2,
           title: "Blocker",
           state: "OPEN",
-          source: "native",
         },
       ]
     ),
@@ -81,7 +81,6 @@ function fakeIssueRepo() {
         issueNumber: 1,
         blockingIssueId: "I_2",
         blockingIssueNumber: 2,
-        source: "native",
       })
     ),
     removeBlocker: vi.fn(async () => undefined),
@@ -299,6 +298,74 @@ describe("manage_issues", () => {
 
       expect(outcome).toMatchObject({ ok: false, code: "NOTHING_TO_UPDATE" });
       expect(issueRepo.update).not.toHaveBeenCalled();
+    });
+
+    it("update with an unknown type is refused with the available types, before anything is written", async () => {
+      issueRepo.setIssueType.mockRejectedValueOnce(
+        new UnknownIssueTypeError("Chore", ["Task", "Bug", "Feature"])
+      );
+
+      const outcome = (await executeManageIssues({
+        action: "update",
+        issueId: "3",
+        title: "Renamed",
+        type: "Chore",
+      })) as {
+        ok: boolean;
+        code: string;
+        state: { requested: string; available: string[] };
+        nextActions: Array<{ tool: string; args: Record<string, unknown> }>;
+      };
+
+      expect(outcome).toMatchObject({ ok: false, code: "UNKNOWN_ISSUE_TYPE" });
+      expect(outcome.state).toEqual({ requested: "Chore", available: ["Task", "Bug", "Feature"] });
+      expect(outcome.nextActions[0]).toMatchObject({
+        tool: "manage_issues",
+        args: { action: "list_issue_types" },
+      });
+      expect(issueRepo.update).not.toHaveBeenCalled();
+    });
+
+    it("update reports a label GitHub dropped, with the issue and a create-label next action", async () => {
+      issueRepo.update.mockResolvedValueOnce(issue(3, { labels: ["bug"] }));
+
+      const outcome = (await executeManageIssues({
+        action: "update",
+        issueId: "3",
+        labels: ["Bug", "ghost"],
+      })) as {
+        ok: boolean;
+        code: string;
+        data: { labels: string[] };
+        failures: Array<{ target: string }>;
+        nextActions: Array<{ tool: string; args: Record<string, unknown> }>;
+      };
+
+      expect(outcome).toMatchObject({ ok: false, code: "LABEL_NOT_FOUND" });
+      expect(outcome.data.labels).toEqual(["bug"]);
+      expect(outcome.failures.map((f) => f.target)).toEqual(["ghost"]);
+      expect(outcome.nextActions[0]).toMatchObject({
+        tool: "manage_labels",
+        args: { action: "create", name: "ghost" },
+      });
+    });
+
+    it("create reports a dropped label and succeeds when every label was applied", async () => {
+      issueRepo.create.mockResolvedValueOnce(issue(42, { labels: ["bug"] }));
+      const partial = await executeManageIssues({
+        action: "create",
+        title: "T",
+        labels: ["bug", "ghost"],
+      });
+      expect(partial).toMatchObject({
+        ok: false,
+        code: "LABEL_NOT_FOUND",
+        failures: [{ target: "ghost" }],
+      });
+
+      issueRepo.create.mockResolvedValueOnce(issue(43, { labels: ["bug"] }));
+      const clean = await executeManageIssues({ action: "create", title: "T", labels: ["bug"] });
+      expect(clean).toMatchObject({ ok: true });
     });
 
     it("update changes only what was given", async () => {

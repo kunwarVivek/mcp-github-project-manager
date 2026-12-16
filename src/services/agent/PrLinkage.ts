@@ -7,6 +7,7 @@ const PULL_REQUEST_LINKS_QUERY = `
       pullRequest(number: $number) {
         number
         url
+        state
         body
         closingIssuesReferences(first: 50) { nodes { number } }
       }
@@ -19,6 +20,7 @@ interface PullRequestLinksResponse {
     pullRequest: {
       number: number;
       url: string;
+      state?: string;
       body: string | null;
       closingIssuesReferences: { nodes: Array<{ number: number }> };
     } | null;
@@ -29,7 +31,7 @@ export type PrLinkCheck =
   | { ok: true; prUrl: string }
   | {
       ok: false;
-      code: Extract<TaskRefusalCode, "PR_NOT_FOUND" | "PR_NOT_LINKED">;
+      code: Extract<TaskRefusalCode, "PR_NOT_FOUND" | "PR_NOT_LINKED" | "PR_CLOSED">;
       message: string;
     };
 
@@ -51,7 +53,9 @@ function hasClosingKeyword(body: string, issueNumber: number): boolean {
 export async function checkPrLinksIssue(
   factory: GitHubRepositoryFactory,
   issueNumber: number,
-  prNumber: number
+  prNumber: number,
+  /** `verdict`: the PR must still be open or merged (a PR closed without merging is not evidence). */
+  options: { verdict?: boolean } = {}
 ): Promise<PrLinkCheck> {
   const { owner, repo } = factory.getConfig();
   let pr: PullRequestLinksResponse["repository"]["pullRequest"];
@@ -90,6 +94,15 @@ export async function checkPrLinksIssue(
       message:
         `Pull request #${prNumber} does not reference issue #${issueNumber}. ` +
         `Add "Closes #${issueNumber}" to the PR description, then submit again.`,
+    };
+  }
+  if (options.verdict && pr.state === "CLOSED") {
+    return {
+      ok: false,
+      code: "PR_CLOSED",
+      message:
+        `Pull request #${prNumber} was closed without merging: it is no longer evidence for issue #${issueNumber}. ` +
+        `Reopen it or open a new PR that closes the issue, record it with submit_work_product, and submit again.`,
     };
   }
   return { ok: true, prUrl: pr.url };

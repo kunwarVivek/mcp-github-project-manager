@@ -63,7 +63,8 @@ export class GitHubBranchProtectionRepository extends BaseGitHubRepository {
     const response = await this.executor.run(
       "rest",
       () => this.octokit.rest.repos.getBranchProtection(this.scope(branch)),
-      `getting protection of branch ${branch}`
+      `getting protection of branch ${branch}`,
+      { idempotent: true }
     );
     return response.data as RawBranchProtection;
   }
@@ -80,7 +81,8 @@ export class GitHubBranchProtectionRepository extends BaseGitHubRepository {
           ...this.scope(branch),
           ...rules,
         } as unknown as UpdateParams),
-      `updating protection of branch ${branch}`
+      `updating protection of branch ${branch}`,
+      { idempotent: true }
     );
     return response.data as RawBranchProtection;
   }
@@ -89,7 +91,8 @@ export class GitHubBranchProtectionRepository extends BaseGitHubRepository {
     await this.executor.run(
       "rest",
       () => this.octokit.rest.repos.deleteBranchProtection(this.scope(branch)),
-      `removing protection of branch ${branch}`
+      `removing protection of branch ${branch}`,
+      { idempotent: false }
     );
   }
 
@@ -108,7 +111,8 @@ export class GitHubBranchProtectionRepository extends BaseGitHubRepository {
           per_page: options.perPage,
           page: options.page,
         }),
-      "listing branches"
+      "listing branches",
+      { idempotent: true }
     );
     return {
       items: response.data.map((b) => ({

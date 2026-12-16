@@ -59,7 +59,7 @@ vi.mock("ai", () => ({
 const mockGenerateText = generateText as MockedFunction<typeof generateText>;
 const mockGetMainModel = vi.fn();
 const mockGetBestAvailableModel = vi.fn();
-const mockDetectTaskDependencies = vi.fn();
+const mockValidateTaskDependencies = vi.fn();
 
 describe("FeatureExpansionService", () => {
   let service: FeatureExpansionService;
@@ -121,7 +121,7 @@ describe("FeatureExpansionService", () => {
     );
 
     mockTaskService = partialFake<Mocked<TaskGenerationService>>({
-      detectTaskDependencies: mockDetectTaskDependencies,
+      validateTaskDependencies: mockValidateTaskDependencies,
     });
 
     service = new FeatureExpansionService(undefined, mockTaskService);
@@ -143,7 +143,7 @@ describe("FeatureExpansionService", () => {
       beforeEach(() => {
         mockGetMainModel.mockReturnValue({ id: "test-model" });
         mockGenerateText.mockResolvedValue(structuredOutputResult(mockAITasks));
-        mockDetectTaskDependencies.mockImplementation((tasks) => Promise.resolve(tasks));
+        mockValidateTaskDependencies.mockImplementation((tasks) => Promise.resolve(tasks));
       });
 
       it("should return expansion result with all required fields", async () => {
@@ -190,7 +190,7 @@ describe("FeatureExpansionService", () => {
           feature: mockFeature,
         });
 
-        expect(mockDetectTaskDependencies).toHaveBeenCalledWith(
+        expect(mockValidateTaskDependencies).toHaveBeenCalledWith(
           expect.arrayContaining([
             expect.objectContaining({ id: "task-1" }),
             expect.objectContaining({ id: "task-2" }),
@@ -255,7 +255,7 @@ describe("FeatureExpansionService", () => {
         mockGetMainModel.mockReturnValue(null);
         mockGetBestAvailableModel.mockReturnValue({ id: "backup-model" });
         mockGenerateText.mockResolvedValue(structuredOutputResult(mockAITasks));
-        mockDetectTaskDependencies.mockImplementation((tasks) => Promise.resolve(tasks));
+        mockValidateTaskDependencies.mockImplementation((tasks) => Promise.resolve(tasks));
 
         const result = await service.expandFeatureToTasks({
           feature: mockFeature,
@@ -283,7 +283,7 @@ describe("FeatureExpansionService", () => {
 
       it("should handle task dependency detection errors", async () => {
         mockGenerateText.mockResolvedValue(structuredOutputResult(mockAITasks));
-        mockDetectTaskDependencies.mockRejectedValue(new Error("Detection failed"));
+        mockValidateTaskDependencies.mockRejectedValue(new Error("Detection failed"));
 
         await expect(
           service.expandFeatureToTasks({

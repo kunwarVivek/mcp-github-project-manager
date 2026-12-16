@@ -1,4 +1,5 @@
-import { okOutcome } from "../../../../../domain/contract";
+import { failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { INSIGHT_THRESHOLD_KEYS } from "../../../../../domain/insights/thresholds";
 import { type OpsPolicyDocument, OpsPolicyPatchSchema } from "../../../../../domain/policy";
 import {
   AGENT_RECLAIM_ENABLED,
@@ -13,7 +14,13 @@ import type { MutationAuditRecord } from "../../../../observability/MutationAudi
 import { executeHealthCheck } from "../../../health-tools";
 import { projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
-import { getAuditLog, getDoctorService, getOpsPolicyProvider } from "../../shared/runtime";
+import {
+  getAuditLog,
+  getAuditSummaryService,
+  getDoctorService,
+  getOpsPolicyProvider,
+  getSetupReadinessService,
+} from "../../shared/runtime";
 import type { SystemArgs } from "./schema";
 
 const toAuditSummary = ({
@@ -74,6 +81,22 @@ export async function executeSystem(args: SystemArgs): Promise<unknown> {
       return projectList(page, args.view, toAuditSummary);
     }
 
+    case "setup_readiness":
+      return getSetupReadinessService().evaluate();
+
+    case "audit_summary": {
+      if (!getAuditLog().enabled) {
+        throw new Error(
+          "The mutation audit log is disabled, so there is nothing to summarize. Set AUDIT_LOG_ENABLED=true (the default) and restart the server."
+        );
+      }
+      return getAuditSummaryService().summarize({
+        since: args.since,
+        until: args.until,
+        limit: args.limit,
+      });
+    }
+
     case "policy":
       return effectivePolicy(await getOpsPolicyProvider().get());
 
@@ -81,12 +104,18 @@ export async function executeSystem(args: SystemArgs): Promise<unknown> {
       const patch = OpsPolicyPatchSchema.safeParse({
         ...(args.stale === undefined ? {} : { stale: args.stale }),
         ...(args.workLoop === undefined ? {} : { workLoop: args.workLoop }),
+        ...(args.insights === undefined ? {} : { insights: args.insights }),
       });
       if (!patch.success) {
         const details = patch.error.issues
           .map((i) => `${i.path.join(".") || "policy"}: ${i.message}`)
           .join("; ");
-        throw new Error(`update_policy refused, nothing was changed: ${details}`);
+        return failedOutcome("POLICY_INVALID", {
+          state: {
+            message: `update_policy refused, nothing was changed: ${details}`,
+            hint: `Pass at least one of stale, workLoop, insights with valid values; insights.thresholds keys: ${INSIGHT_THRESHOLD_KEYS.join(", ")}. system policy shows the current ones.`,
+          },
+        });
       }
       return okOutcome(effectivePolicy(await getOpsPolicyProvider().update(patch.data)));
     }

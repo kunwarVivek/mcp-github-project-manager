@@ -55,6 +55,17 @@ export interface TeamAvailability {
  * Represents the calculated capacity for a sprint based on velocity,
  * team availability, and configured buffer.
  */
+/**
+ * How estimate calibration entered a plan: `factor` is actual / estimated effort (median of
+ * `samples` completed tasks). Uncalibrated (fewer samples than needed): factor 1 and a `caveat`.
+ */
+export interface CalibrationReport {
+  calibrated: boolean;
+  factor: number;
+  samples: number;
+  caveat?: string;
+}
+
 export interface SprintCapacity {
   /** Total story points calculated from velocity */
   totalPoints: number;
@@ -71,6 +82,8 @@ export interface SprintCapacity {
   };
   /** Confidence scoring for the capacity calculation */
   confidence: SectionConfidence;
+  /** The estimate calibration applied to `totalPoints`, or why none was */
+  calibration?: CalibrationReport;
 }
 
 // ============================================================================
@@ -283,6 +296,8 @@ export interface SprintSuggestion {
   risks: SprintRisk[];
   /** Confidence scoring for the suggestion */
   confidence: SectionConfidence;
+  /** The estimate calibration applied to the sprint's capacity, or why none was */
+  calibration?: CalibrationReport;
 }
 
 // ============================================================================

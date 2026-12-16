@@ -1,24 +1,25 @@
-import { hashFor, ROLE_VIEWS, type UiRole } from "../lib/roles";
+import { VIEWS, type ViewId } from "../lib/roles";
+import { hrefForView } from "../lib/routes";
 
-/** Role views as links (state lives in the URL hash), the current one marked for assistive tech. */
+/** Views as links (state lives in the URL hash), the current one marked for assistive tech. */
 export function RoleNav({
-  roles,
+  views,
   current,
 }: {
-  roles: readonly UiRole[];
-  current: UiRole | undefined;
+  views: readonly ViewId[];
+  current: ViewId | undefined;
 }) {
   return (
-    <nav className="rolenav" aria-label="Role views">
+    <nav className="rolenav" aria-label="Views">
       <ul className="rolenav__list">
-        {roles.map((role) => (
-          <li key={role}>
+        {views.map((view) => (
+          <li key={view}>
             <a
               className="rolenav__link"
-              href={hashFor(role)}
-              aria-current={role === current ? "page" : undefined}
+              href={hrefForView(view)}
+              aria-current={view === current ? "page" : undefined}
             >
-              {ROLE_VIEWS[role].label}
+              {VIEWS[view].label}
             </a>
           </li>
         ))}

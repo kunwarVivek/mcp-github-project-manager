@@ -12,7 +12,6 @@ This document provides API reference documentation for the key services and infr
    - [CircuitBreakerService](#circuitbreakerservice)
    - [AIResiliencePolicy](#airesiliencepolicy)
    - [CorrelationContext](#correlationcontext)
-   - [ResourceCache](#resourcecache)
    - [ConsoleLogger](#consolelogger)
    - [GitHubRequestExecutor](#githubrequestexecutor)
    - [IdempotencyStore](#idempotencystore)
@@ -375,8 +374,7 @@ constructor(deps?: HealthServiceDependencies)
 ```typescript
 interface HealthServiceDependencies {
   aiFactory?: AIServiceFactory;
-  aiResilience?: AIResiliencePolicy;
-  cache?: ResourceCache;
+  githubFactory?: GitHubRepositoryFactory;
 }
 ```
 
@@ -407,11 +405,6 @@ interface HealthStatus {
       circuitState: 'closed' | 'open' | 'half-open' | 'disabled';
       models: { available: string[]; unavailable: string[]; };
     };
-    cache: {
-      entries: number;
-      persistenceEnabled: boolean;
-      lastPersist?: string;
-    };
   };
 }
 ```
@@ -424,8 +417,7 @@ interface HealthStatus {
 **Example:**
 ```typescript
 const healthService = new HealthService({
-  aiFactory: AIServiceFactory.getInstance(),
-  cache: ResourceCache.getInstance()
+  aiFactory: AIServiceFactory.getInstance()
 });
 
 const status = await healthService.check();
@@ -654,133 +646,6 @@ await startTrace('processRequest', async () => {
 
 ---
 
-### ResourceCache
-
-In-memory cache with optional persistence.
-
-**Location:** `src/infrastructure/cache/ResourceCache.ts`
-
-#### Static Methods
-
-##### getInstance()
-
-Get the singleton cache instance.
-
-```typescript
-static getInstance(): ResourceCache
-```
-
-#### Instance Methods
-
-##### set(type, id, value, options?)
-
-Cache a resource.
-
-```typescript
-async set<T>(
-  type: ResourceType,
-  id: string,
-  value: T,
-  options?: ResourceCacheOptions
-): Promise<void>
-```
-
-**Options:**
-```typescript
-interface ResourceCacheOptions {
-  ttl?: number;           // Time-to-live in ms (default: 1 hour)
-  tags?: string[];        // Tags for filtering
-  namespaces?: string[];  // Namespaces for grouping
-}
-```
-
-##### get(type, id, options?)
-
-Get a cached resource.
-
-```typescript
-async get<T extends Resource>(
-  type: ResourceType,
-  id: string,
-  options?: ResourceCacheOptions
-): Promise<T | null>
-```
-
-##### getByType(type, options?)
-
-Get all resources of a type.
-
-```typescript
-async getByType<T extends Resource>(
-  type: ResourceType,
-  options?: ResourceCacheOptions
-): Promise<T[]>
-```
-
-##### getByTag(tag, type?, options?)
-
-Get resources by tag.
-
-```typescript
-async getByTag<T extends Resource>(
-  tag: string,
-  type?: ResourceType,
-  options?: ResourceCacheOptions
-): Promise<T[]>
-```
-
-##### enablePersistence(filePath?)
-
-Enable cache persistence to disk.
-
-```typescript
-enablePersistence(filePath?: string): void
-```
-
-**Default path:** `~/.cache/mcp-github-pm/resource-cache.json`
-
-##### persist()
-
-Manually trigger cache persistence.
-
-```typescript
-async persist(): Promise<void>
-```
-
-##### getStats()
-
-Get cache statistics.
-
-```typescript
-getStats(): CacheStats
-```
-
-```typescript
-interface CacheStats {
-  size: number;
-  tagCount: number;
-  typeCount: number;
-  namespaceCount: number;
-  persistenceEnabled: boolean;
-  lastPersist?: string;
-}
-```
-
-**Example:**
-```typescript
-const cache = ResourceCache.getInstance();
-cache.enablePersistence();
-
-await cache.set('project', 'proj_123', projectData, {
-  ttl: 3600000,
-  tags: ['active']
-});
-
-const project = await cache.get('project', 'proj_123');
-const activeProjects = await cache.getByTag('active', 'project');
-```
-
----
 
 ### ConsoleLogger
 
@@ -966,7 +831,6 @@ AI_FALLBACK_MODEL=gpt-4o-mini
 | CircuitBreakerService | `src/infrastructure/resilience/CircuitBreakerService.ts` |
 | AIResiliencePolicy | `src/infrastructure/resilience/AIResiliencePolicy.ts` |
 | CorrelationContext | `src/infrastructure/observability/CorrelationContext.ts` |
-| ResourceCache | `src/infrastructure/cache/ResourceCache.ts` |
 | ConsoleLogger | `src/infrastructure/logger/index.ts` |
 | GitHubRequestExecutor | `src/infrastructure/github/GitHubRequestExecutor.ts` |
 | IdempotencyStore | `src/infrastructure/idempotency/IdempotencyStore.ts` |

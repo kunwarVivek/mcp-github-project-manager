@@ -42,15 +42,9 @@ export const AIConfigSchema = z.object({
   PERPLEXITY_API_KEY: z.string().default(""),
 });
 
-/** Sync/cache configuration. */
-export const SyncConfigSchema = z.object({
-  SYNC_ENABLED: booleanFlag(true),
-  SYNC_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
-  SYNC_INTERVAL_MS: z.coerce.number().int().nonnegative().default(0),
-  SYNC_RESOURCES: z.string().default("PROJECT,MILESTONE,ISSUE,SPRINT"),
+/** Event-store storage configuration. */
+export const StorageConfigSchema = z.object({
   CACHE_DIRECTORY: z.string().default(".mcp-cache"),
-  // Consumed by infrastructure/cache/ResourceCache (read from process.env there).
-  MAX_CACHE_ENTRIES: z.coerce.number().int().positive().default(10000),
   EVENT_RETENTION_DAYS: z.coerce.number().int().positive().default(7),
   MAX_EVENTS_IN_MEMORY: z.coerce.number().int().positive().default(1000),
 });
@@ -126,7 +120,7 @@ export const AITaskConfigSchema = z.object({
 export const ServerConfigSchema = z.object({
   github: GitHubConfigSchema,
   ai: AIConfigSchema.optional(),
-  sync: SyncConfigSchema.optional(),
+  storage: StorageConfigSchema.optional(),
   webhook: WebhookConfigSchema.optional(),
   agent: AgentConfigSchema.optional(),
   logging: LoggingConfigSchema.optional(),
@@ -159,13 +153,8 @@ export function validateConfig(rawEnv: Record<string, string | undefined>): Serv
       GOOGLE_API_KEY: env.GOOGLE_API_KEY ?? "",
       PERPLEXITY_API_KEY: env.PERPLEXITY_API_KEY ?? "",
     },
-    sync: {
-      SYNC_ENABLED: env.SYNC_ENABLED,
-      SYNC_TIMEOUT_MS: env.SYNC_TIMEOUT_MS,
-      SYNC_INTERVAL_MS: env.SYNC_INTERVAL_MS,
-      SYNC_RESOURCES: env.SYNC_RESOURCES,
+    storage: {
       CACHE_DIRECTORY: env.CACHE_DIRECTORY,
-      MAX_CACHE_ENTRIES: env.MAX_CACHE_ENTRIES,
       EVENT_RETENTION_DAYS: env.EVENT_RETENTION_DAYS,
       MAX_EVENTS_IN_MEMORY: env.MAX_EVENTS_IN_MEMORY,
     },

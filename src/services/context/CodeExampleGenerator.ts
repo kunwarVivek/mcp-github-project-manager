@@ -1,10 +1,12 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import type { AITask } from "../../domain/ai-types";
 import type { CodeExample } from "../../domain/task-context-schemas";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { InputSanitizer } from "../utils/InputSanitizer";
+import { type AICacheStats, BudgetedAI } from "./BudgetedAI";
 
 /**
  * Schema for AI-generated code examples
@@ -38,10 +40,12 @@ export class CodeExampleGenerator {
   private aiFactory: AIServiceFactory;
   private exampleTemplates: Map<string, CodeExample[]>;
   private readonly logger: ILogger;
+  private readonly budgeted: BudgetedAI;
 
-  constructor(aiFactory?: AIServiceFactory, logger?: ILogger) {
+  constructor(aiFactory?: AIServiceFactory, logger?: ILogger, budgeted?: BudgetedAI) {
     this.aiFactory = aiFactory ?? AIServiceFactory.getInstance();
     this.logger = logger ?? getLogger("CodeExampleGenerator");
+    this.budgeted = budgeted ?? new BudgetedAI(this.logger);
     this.exampleTemplates = this.initializeTemplates();
   }
 
@@ -51,7 +55,8 @@ export class CodeExampleGenerator {
   async generateExamples(
     task: AITask,
     technicalContext?: Record<string, unknown>,
-    maxExamples: number = 3
+    maxExamples: number = 3,
+    stats?: AICacheStats
   ): Promise<CodeExample[]> {
     try {
       const model = this.aiFactory.getBestAvailableModel();
@@ -62,16 +67,28 @@ export class CodeExampleGenerator {
 
       const prompt = this.buildCodeExamplePrompt(task, technicalContext);
 
-      const result = await generateText({
+      const system = this.getSystemPrompt();
+      const generated = await this.budgeted.run<CodeExample[]>(
+        { kind: "codeExamples", system, prompt, maxOutputTokens: 2000, temperature: 0.4 },
         model,
-        instructions: this.getSystemPrompt(),
-        prompt,
-        output: Output.object({ schema: CodeExamplesSchema }),
-        maxOutputTokens: 2000,
-        temperature: 0.4,
-      });
+        stats,
+        async () => {
+          const result = await trackedGenerateText({
+            model,
+            instructions: system,
+            prompt,
+            output: Output.object({ schema: CodeExamplesSchema }),
+            maxOutputTokens: 2000,
+            temperature: 0.4,
+          });
+          return { value: result.output.examples as CodeExample[], usage: result.usage };
+        }
+      );
 
-      return result.output.examples.slice(0, maxExamples) as CodeExample[];
+      // Session budget exhausted: same fallback as an unavailable model.
+      return generated
+        ? generated.slice(0, maxExamples)
+        : this.generateTemplateExamples(task, maxExamples);
     } catch (error) {
       this.logger.error("Error generating code examples", error);
       // Fallback to templates

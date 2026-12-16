@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActionOutcome } from "../../../../../../domain/contract";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
-import { executeAgentManage } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/executor";
+import { executeAgentManage as executeAgentManageRaw } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/executor";
 import { agentManageTool } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/schema";
+import { conforming } from "../../../../../helpers/conformingExecutor";
 import { InMemoryAgentStore } from "../../../../../helpers/InMemoryAgentStore";
+
+const executeAgentManage = conforming(agentManageTool, executeAgentManageRaw);
 
 const holder = vi.hoisted(() => ({
   enabled: false,

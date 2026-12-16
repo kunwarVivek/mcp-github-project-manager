@@ -1,4 +1,4 @@
-import { generateText, Output } from "ai";
+import { Output } from "ai";
 import { z } from "zod";
 import type { AITask } from "../../domain/ai-types";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../../domain/feature-lifecycle-types";
 import { getLogger, type ILogger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
+import { trackedGenerateText } from "../ai/context/response-meta";
 import { defaultPromptRegistry } from "../ai/prompts";
 import { FEATURE_PROMPT_CONFIGS } from "../ai/prompts/FeatureAdditionPrompts";
 import { InputSanitizer } from "../utils/InputSanitizer";
@@ -162,7 +163,7 @@ export class TaskLifecycleService {
         recommendations: z.array(z.string()).describe("Strategic recommendations"),
       });
 
-      const result = await generateText({
+      const result = await trackedGenerateText({
         model,
         instructions: defaultPromptRegistry.render(config.systemPromptId),
         prompt,

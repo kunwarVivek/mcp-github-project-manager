@@ -1,3 +1,4 @@
+import type { SprintLoad } from "../../../../../domain/briefs";
 import {
   type ActionFailure,
   type ActionOutcome,
@@ -5,14 +6,15 @@ import {
   failedOutcome,
   okOutcome,
 } from "../../../../../domain/contract";
+import type { NextAction } from "../../../../../domain/contract/actions";
 import { ResourceStatus } from "../../../../../domain/resource-types";
 import { countOf } from "../../../../../domain/text";
 import type { Sprint, SprintIssueFailure, SprintItem } from "../../../../../domain/types";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusable, unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
 import { type RepoScope, repoScopeArgs, repoScopeOf } from "../../shared/repo-scope";
-import { getPMS } from "../../shared/services";
+import { getBriefService, getPMS } from "../../shared/services";
 import { type ManageSprintsArgs, manageSprintsTool, sprintMetricsNextAction } from "./schema";
 
 type Args<A extends ManageSprintsArgs["action"]> = Extract<ManageSprintsArgs, { action: A }>;
@@ -67,7 +69,12 @@ async function dispatchManageSprints(args: ManageSprintsArgs): Promise<unknown> 
     case "plan":
       return planSprint(args);
     case "delete":
-      return deleteSprint(args);
+      return refusable(() => deleteSprint(args), {
+        NOT_FOUND: {
+          code: "SPRINT_NOT_FOUND",
+          hint: "The sprint does not exist (already deleted?): manage_sprints list shows the current sprints.",
+        },
+      });
     case "list_items": {
       const page = await svc.listSprintItemsPage({
         projectId: args.projectId,
@@ -265,19 +272,58 @@ async function assignIssues(
     ? svc.addIssuesToSprint(request)
     : svc.removeIssuesFromSprint(request));
   const failedRefs = new Set(failed.map((f) => f.issue));
-  return batchOutcome(
-    args.issueIds.filter((id) => !failedRefs.has(id)),
-    toFailures(failed),
-    "PARTIAL_FAILURE",
-    [
-      sprintMetricsNextAction(
-        args.projectId,
-        args.sprintId,
-        mode === "add" ? "See the sprint's new totals" : "See the sprint's remaining scope",
-        repoScopeOf(args)
+  const succeeded = args.issueIds.filter((id) => !failedRefs.has(id));
+  const outcome = batchOutcome(succeeded, toFailures(failed), "PARTIAL_FAILURE", [
+    sprintMetricsNextAction(
+      args.projectId,
+      args.sprintId,
+      mode === "add" ? "See the sprint's new totals" : "See the sprint's remaining scope",
+      repoScopeOf(args)
+    ),
+  ]);
+  if (mode !== "add" || succeeded.length === 0) return outcome;
+  const warning = await overcommitWarning(args, { issueNumbers: succeeded.map(Number) });
+  return warning === undefined
+    ? outcome
+    : {
+        ...outcome,
+        state: { ...outcome.state, caveats: [warning.caveat], load: warning.load },
+        nextActions: [...warning.nextActions, ...outcome.nextActions],
+      };
+}
+
+/**
+ * Warns (never refuses) when the sprint now holds more than its capacity: the same rule as the
+ * plan preview. A load that cannot be read is no reason to fail a write that already happened.
+ */
+async function overcommitWarning(
+  args: { projectId: string; sprintId: string } & RepoScope,
+  moved: { issueNumbers?: readonly number[]; itemIds?: readonly string[] }
+): Promise<{ caveat: string; load: SprintLoad; nextActions: NextAction[] } | undefined> {
+  let load: SprintLoad;
+  try {
+    load = await getBriefService().sprintLoad(args.projectId, args.sprintId, moved);
+  } catch {
+    return undefined;
+  }
+  if (!load.isOvercommitted || load.capacity === null) return undefined;
+  const scope = repoScopeArgs(repoScopeOf(args));
+  return {
+    load,
+    caveat: `Sprint is overcommitted: ${load.committed} ${load.unit} committed against a capacity of ${Math.round(load.capacity * 100) / 100} ${load.unit} (over by ${Math.round(load.by * 100) / 100}).`,
+    nextActions: [
+      nextAction(
+        manageSprintsTool,
+        { action: "get_metrics", projectId: args.projectId, sprintId: args.sprintId, ...scope },
+        "Check the sprint's progress and what it holds"
       ),
-    ]
-  );
+      nextAction(
+        manageSprintsTool,
+        { action: "list_items", projectId: args.projectId, sprintId: args.sprintId, ...scope },
+        "Pick items to take out with remove_issues until the sprint fits its capacity"
+      ),
+    ],
+  };
 }
 
 async function deleteSprint(args: Args<"delete">) {
@@ -347,7 +393,7 @@ async function assignItems(args: Args<"assign_items">) {
     iterationId: args.sprintId,
     fieldName: args.fieldName,
   });
-  return batchOutcome(
+  const outcome = batchOutcome(
     result.assignedItemIds,
     result.failed.map(({ itemId, reason }) => ({ target: itemId, reason })),
     "PARTIAL_FAILURE",
@@ -359,4 +405,13 @@ async function assignItems(args: Args<"assign_items">) {
       ),
     ]
   );
+  if (result.assignedItemIds.length === 0) return outcome;
+  const warning = await overcommitWarning(args, { itemIds: result.assignedItemIds });
+  return warning === undefined
+    ? outcome
+    : {
+        ...outcome,
+        state: { ...outcome.state, caveats: [warning.caveat], load: warning.load },
+        nextActions: [...warning.nextActions, ...outcome.nextActions],
+      };
 }

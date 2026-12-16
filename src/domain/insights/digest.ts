@@ -12,6 +12,13 @@ import type {
 
 export const DEFAULT_DIGEST_LIMIT = 10;
 
+/** `insight` as `role` reads it: that role's own calls in place of `next`, and no `nextByRole`. */
+export function insightForRole(insight: Insight, role: InsightRole): Insight {
+  const { nextByRole, ...rest } = insight;
+  const own = nextByRole?.[role];
+  return own === undefined ? rest : { ...rest, next: own };
+}
+
 /** Highest score first; ties by age (longest-standing first), then id so ordering is deterministic. */
 export function compareInsights(a: Insight, b: Insight): number {
   return (
@@ -49,11 +56,13 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
   const limit = options.limit ?? DEFAULT_DIGEST_LIMIT;
   const state = options.state ?? emptyInsightState(now);
   const scopeToAgent = role === "worker" ? options.agentId : undefined;
-  const forRole = options.insights.filter(
-    (i) =>
-      i.roles.includes(role) &&
-      (scopeToAgent === undefined || (i.agentIds?.includes(scopeToAgent) ?? false))
-  );
+  const forRole = options.insights
+    .filter(
+      (i) =>
+        i.roles.includes(role) &&
+        (scopeToAgent === undefined || (i.agentIds?.includes(scopeToAgent) ?? false))
+    )
+    .map((i) => insightForRole(i, role));
 
   const visible: Insight[] = [];
   const dropped: Insight[] = [];
@@ -88,7 +97,7 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
     role,
     generatedAt: now.toISOString(),
     items: kept.map((row) => {
-      const annotated = annotateInsight(row, state, role);
+      const annotated = annotateInsight(row, state, role, now);
       const members = row.group === undefined ? undefined : membersOf.get(row.id);
       if (members === undefined) return annotated;
       const seen = members

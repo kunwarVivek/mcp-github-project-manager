@@ -66,6 +66,17 @@ const draftPrd = defineAction({
     timeline: z.string().optional().describe('Expected timeline, e.g. "3 months"'),
     complexity: z.enum(["low", "medium", "high"]).optional(),
     stakeholders: z.array(z.string()).optional(),
+    industryContext: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Industry or domain the project belongs to; the PRD is written for it"),
+    includeResearch: z
+      .boolean()
+      .optional()
+      .describe(
+        "Add market and competitive research (uses the research model role, else the prd role); without a configured research or prd model the PRD is drafted without it and says so"
+      ),
     ...applyInput,
     ...agentIdInput,
   }),
@@ -102,9 +113,27 @@ const generateTasks = defineAction({
   name: "generate_tasks",
   effect: "read",
   summary:
-    "Break a stored PRD into a task plan with dependencies and estimates (nothing is written; the result's nextActions carry the materialize_tasks call that creates the issues)",
+    "Break a PRD into a task plan with dependencies and estimates: a stored PRD (prd) or PRD text (prdContent), exactly one (nothing is written; the result's nextActions carry the materialize_tasks call that creates the issues)",
   input: z.strictObject({
-    prd: prdReference,
+    prd: prdReference.optional().describe("Stored PRD issue number; give this or prdContent"),
+    prdContent: z
+      .string()
+      .min(100)
+      .optional()
+      .describe("PRD text (markdown, text or JSON) to plan from; give this or prd"),
+    teamSkills: z
+      .array(z.string())
+      .optional()
+      .describe("Skills the team has; the plan is written for a team that can staff them"),
+    targetComplexity: z
+      .number()
+      .int()
+      .min(1)
+      .max(10)
+      .optional()
+      .describe(
+        "Maximum complexity (1-10) of any one task; larger work is split, tasks above it are dropped"
+      ),
     maxTasks: z.number().int().min(1).max(50).optional().describe("Upper bound on the task count"),
     includeSubtasks: z.boolean().optional(),
     projectId: z
@@ -144,6 +173,10 @@ const taskRecommendationSchema = z.looseObject({
   title: z.string(),
   status: z.string(),
   reason: z.string(),
+  sprintFit: z
+    .boolean()
+    .optional()
+    .describe("Only with capacity: the task fits in the capacity left when its turn came"),
 });
 
 const getNextTask = defineAction({
@@ -167,11 +200,29 @@ const getNextTask = defineAction({
     excludeBlocked: z.boolean().default(true),
     maxComplexity: z.number().int().min(1).max(10).optional(),
     limit: z.number().int().min(1).max(20).default(5).describe("Tasks to return (1-20)"),
+    capacity: z
+      .number()
+      .positive()
+      .optional()
+      .describe(
+        "Capacity in HOURS (not points): the returned tasks are packed greedily in rank order against their hour estimates and each gets sprintFit; tasks with no hour estimate never fit. The packed total is in `capacity`"
+      ),
     view: ListViewSchema.default("summary").describe(
       "summary: id, title, priority, status, reason (default); detail: every field"
     ),
   }),
-  output: listResultSchema(taskRecommendationSchema),
+  output: listResultSchema(taskRecommendationSchema, {
+    candidateCount: z
+      .number()
+      .int()
+      .describe("Open candidates matching the filters, before blocker exclusion"),
+    blockedCount: z.number().int().describe("Candidates dropped because an open issue blocks them"),
+    source: z.enum(["project", "repository"]),
+    capacity: z
+      .object({ hours: z.number(), packedHours: z.number(), remainingHours: z.number() })
+      .optional()
+      .describe("Only with capacity: how many hours the returned tasks pack"),
+  }),
 });
 
 const analyzeComplexity = defineAction({

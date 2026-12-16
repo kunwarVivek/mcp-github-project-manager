@@ -10,10 +10,8 @@ import {
 import type { MCPResponse } from "../../../domain/mcp-types.js";
 import { RequirementsTraceabilityService } from "../../../services/RequirementsTraceabilityService.js";
 import { logger, redactSecretPatterns } from "../../logger/index.js";
-import { ANNOTATION_PATTERNS } from "../annotations/tool-annotations.js";
-import { TraceabilityMatrixOutputSchema } from "../schemas/ai-schemas.js";
 import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolDefinition, type ToolSchema, ToolValidator } from "../ToolValidator.js";
+import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
 
 // Schema for create_traceability_matrix tool
 const createTraceabilityMatrixSchema = z.object({
@@ -410,61 +408,4 @@ function formatTraceabilityMatrixSummary(
   return sections.join("\n");
 }
 
-// Tool definition
-export const createTraceabilityMatrixTool: ToolDefinition<
-  CreateTraceabilityMatrixArgs,
-  z.infer<typeof TraceabilityMatrixOutputSchema>
-> = {
-  name: "create_traceability_matrix",
-  title: "Create Traceability Matrix",
-  description:
-    "Create a comprehensive requirements traceability matrix linking PRD business requirements → features → use cases → tasks with full bidirectional traceability",
-  schema: createTraceabilityMatrixSchema as unknown as ToolSchema<CreateTraceabilityMatrixArgs>,
-  outputSchema: TraceabilityMatrixOutputSchema,
-  annotations: {
-    ...ANNOTATION_PATTERNS.aiOperation,
-    readOnlyHint: true, // Generates report, doesn't modify
-  },
-  examples: [
-    {
-      name: "Create traceability matrix for project",
-      description: "Create a comprehensive traceability matrix for a project",
-      args: {
-        projectId: "task-management-app",
-        prdContent:
-          "# Task Management App PRD\n\n## Objectives\n- Improve team productivity\n- Streamline task tracking\n\n## Success Metrics\n- User adoption > 80%\n- Task completion rate increase by 25%",
-        features: [
-          {
-            id: "feature-1",
-            title: "Task Creation",
-            description: "Allow users to create and manage tasks",
-            priority: "high",
-            userStories: ["As a user, I want to create tasks so that I can track my work"],
-            acceptanceCriteria: [
-              "User can create task with title and description",
-              "Task is saved to database",
-            ],
-            estimatedComplexity: 5,
-          },
-        ],
-        tasks: [
-          {
-            id: "task-1",
-            title: "Implement task creation API",
-            description: "Create REST API endpoint for task creation",
-            complexity: 4,
-            estimatedHours: 8,
-            priority: "high",
-          },
-        ],
-        includeUseCases: true,
-        includeTraceabilityLinks: true,
-        includeCoverageAnalysis: true,
-        validateCompleteness: true,
-      },
-    },
-  ],
-};
-
-// Export the execution function
 export { executeCreateTraceabilityMatrix };

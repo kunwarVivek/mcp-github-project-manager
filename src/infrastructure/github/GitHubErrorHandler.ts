@@ -27,14 +27,59 @@ export class GitHubErrorHandler {
     "EAI_AGAIN",
   ]);
 
+  /** Failures of the network path itself: GitHub was never reached. */
+  private static readonly unreachableCodes = new Set([
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EPIPE",
+    "UND_ERR_CONNECT_TIMEOUT",
+    "UND_ERR_SOCKET",
+    "SOCKET_TIMEOUT",
+  ]);
+
   private defaultRetryDelay = 1000; // 1 second
   private maxRetryDelay = 30000; // 30 seconds
 
   /**
+   * The network error code (ENOTFOUND, ECONNRESET, …) behind a failure, found on
+   * the error or its `cause` chain (undici nests it two levels deep), or
+   * undefined when the failure is not a network failure.
+   */
+  unreachableCodeOf(error: unknown): string | undefined {
+    let current: unknown = error;
+    for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+      if (
+        "code" in current &&
+        typeof current.code === "string" &&
+        GitHubErrorHandler.unreachableCodes.has(current.code)
+      ) {
+        return current.code;
+      }
+      current = "cause" in current ? current.cause : undefined;
+    }
+    return undefined;
+  }
+
+  /**
    * Determine if an error should be retried
    */
-  isRetryableError(error: unknown): boolean {
+  isRetryableError(error: unknown, idempotent: boolean): boolean {
+    const networkCode = this.unreachableCodeOf(error);
+    if (networkCode) {
+      // A reset or timeout may strike after the server committed a write; only
+      // failures that provably happened before the request was sent are replayable.
+      return idempotent || GitHubErrorHandler.preSendCodes.has(networkCode);
+    }
     if (!this.isGitHubError(error)) return false;
+
+    // A rate-limited request was rejected before it ran, so it is safe to replay.
+    if (this.isRateLimited(error)) return true;
+    if (!idempotent) return false;
 
     // Check HTTP status codes
     const status = error.status || error.response?.status;
@@ -44,11 +89,25 @@ export class GitHubErrorHandler {
     const code = isGitHubErrorWithCode(error) ? error.code : undefined;
     if (code && this.retryableErrorCodes.has(code)) return true;
 
-    // Check rate limit
-    if (this.isRateLimitError(error)) return true;
-
     return false;
   }
+
+  /** The error is GitHub refusing the call because a rate limit was hit. */
+  isRateLimited(error: unknown): boolean {
+    if (!this.isGitHubError(error)) return false;
+    const status = error.status || error.response?.status;
+    return status === 429 || Boolean(this.isRateLimitError(error));
+  }
+
+  /** Failures that happen before a request leaves this machine: safe to replay for any call. */
+  private static readonly preSendCodes = new Set([
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ECONNREFUSED",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "UND_ERR_CONNECT_TIMEOUT",
+  ]);
 
   /**
    * Classify a GraphQL response error (Octokit `GraphqlResponseError`): it has no
@@ -159,6 +218,18 @@ export class GitHubErrorHandler {
    * Handle GitHub API errors by converting them to structured error types
    */
   handleError(error: unknown, context?: string): Error {
+    // Already structured (by the executor or a repository): its code must reach the caller.
+    if (error instanceof GitHubApiError || error instanceof ResourceNotFoundError) return error;
+    const unreachable = this.unreachableCodeOf(error);
+    if (unreachable) {
+      return new GitHubApiError(
+        `GitHub is unreachable${context ? ` while ${context}` : ""} (${unreachable}). The request never reached GitHub: check network and DNS access to api.github.com, then retry.`,
+        undefined,
+        "GITHUB_UNREACHABLE",
+        MCPErrorCode.GITHUB_UNREACHABLE,
+        { networkCode: unreachable }
+      );
+    }
     const graphql = this.handleGraphqlError(error, context);
     if (graphql) return graphql;
     if (this.isGitHubError(error)) {
@@ -223,6 +294,21 @@ export class GitHubErrorHandler {
       if (status === 422) {
         const errors = this.responseDataField(error, "errors", "array") ?? [];
         const details = errors.length > 0 ? { validationErrors: errors } : undefined;
+        const exists = errors.find(
+          (e) => typeof e === "object" && e !== null && "code" in e && e.code === "already_exists"
+        );
+        if (typeof exists === "object" && exists !== null) {
+          const what = Object.entries(exists)
+            .filter(([k, v]) => (k === "resource" || k === "field") && typeof v === "string")
+            .map(([, v]) => v);
+          return new GitHubApiError(
+            `Already exists${contextMessage}: GitHub reports ${what.join(" ")} already exists`,
+            status,
+            "ALREADY_EXISTS",
+            MCPErrorCode.ALREADY_EXISTS,
+            details
+          );
+        }
 
         return new GitHubApiError(
           `Validation error${contextMessage}: ${message}`,
@@ -253,15 +339,31 @@ export class GitHubErrorHandler {
    * Calculate delay for retry based on headers and error type
    */
   calculateRetryDelay(headers: Record<string, string>): number {
+    return Math.min(this.uncappedRetryDelay(headers), this.maxRetryDelay);
+  }
+
+  /** The longest wait a retry is worth; a longer rate-limit window is reported, not slept through. */
+  get maxRetryDelayMs(): number {
+    return this.maxRetryDelay;
+  }
+
+  /** The wait GitHub asked for, before the retry cap is applied. */
+  uncappedRetryDelay(headers: Record<string, string>): number {
     const { jitter, baseDelay } = this.getRetryDelayParams(headers);
-    return Math.min(baseDelay + jitter, this.maxRetryDelay);
+    return baseDelay + jitter;
   }
 
   /**
    * Extract parameters for calculating retry delay
    */
   private getRetryDelayParams(headers: Record<string, string>): RetryDelay {
-    // Use GitHub's rate limit reset if available
+    // `retry-after` is the explicit instruction (secondary limits send it alongside a
+    // reset that may be an hour away); the reset time is the fallback.
+    const retryAfterHeader = headers["retry-after"];
+    if (retryAfterHeader && Number.isFinite(parseInt(retryAfterHeader, 10))) {
+      const baseDelay = parseInt(retryAfterHeader, 10) * 1000;
+      return { baseDelay, jitter: Math.random() * (baseDelay * 0.1) };
+    }
     const resetTimestamp = headers["x-ratelimit-reset"];
     if (resetTimestamp) {
       const resetTime = parseInt(resetTimestamp, 10) * 1000;
@@ -274,14 +376,8 @@ export class GitHubErrorHandler {
       }
     }
 
-    // Use exponential backoff with jitter
-    const retryAfter = headers["retry-after"];
-    const baseDelay = retryAfter ? parseInt(retryAfter, 10) * 1000 : this.defaultRetryDelay;
-
-    return {
-      baseDelay,
-      jitter: Math.random() * (baseDelay * 0.1), // 10% jitter
-    };
+    const baseDelay = this.defaultRetryDelay;
+    return { baseDelay, jitter: Math.random() * (baseDelay * 0.1) };
   }
 
   /**

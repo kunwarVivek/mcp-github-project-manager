@@ -1,14 +1,16 @@
 import type { ReactNode, Ref } from "react";
 import type { LiveStatus as Status } from "../lib/live";
-import type { UiRole } from "../lib/roles";
+import type { ViewId } from "../lib/roles";
 import { LiveStatus, RoleNav } from "../organisms";
 
 interface AppShellProps {
   project: string;
   version: string;
-  roles: readonly UiRole[];
-  current: UiRole | undefined;
+  views: readonly ViewId[];
+  current: ViewId | undefined;
   live: Status;
+  /** The project switcher; the shell only gives it a place. */
+  switcher?: ReactNode;
   mainRef: Ref<HTMLElement>;
   children: ReactNode;
 }
@@ -17,9 +19,10 @@ interface AppShellProps {
 export function AppShell({
   project,
   version,
-  roles,
+  views,
   current,
   live,
+  switcher,
   mainRef,
   children,
 }: AppShellProps) {
@@ -35,10 +38,11 @@ export function AppShell({
             {project}
             <span className="topbar__version">v{version}</span>
           </p>
+          {switcher}
           <LiveStatus status={live} />
         </div>
         <div className="topbar__inner topbar__inner--nav">
-          <RoleNav roles={roles} current={current} />
+          <RoleNav views={views} current={current} />
           <p className="topbar__readonly">Read only: copy a call and send it from your agent.</p>
         </div>
       </header>

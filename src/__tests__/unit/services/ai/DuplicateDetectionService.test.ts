@@ -9,6 +9,7 @@ import { type MockedFunction, vi } from "vitest";
 
 import { cosineSimilarity, embed, embedMany } from "ai";
 import { DuplicateDetectionService } from "../../../../services/ai/DuplicateDetectionService";
+import { sharedEmbeddingCache } from "../../../../services/ai/EmbeddingSupport";
 import { embedManyResult, embedResult } from "../../../helpers/aiFakes";
 
 // Mock dependencies
@@ -72,6 +73,7 @@ describe("DuplicateDetectionService", () => {
   ];
 
   beforeEach(() => {
+    sharedEmbeddingCache.clear();
     vi.clearAllMocks();
     mockGetEmbeddingModel.mockReturnValue({});
     service = new DuplicateDetectionService();
@@ -318,6 +320,56 @@ describe("DuplicateDetectionService", () => {
         result.highConfidence.length + result.mediumConfidence.length + result.lowConfidence.length;
 
       expect(totalCandidates).toBe(0);
+    });
+  });
+
+  describe("embedding reuse and metering", () => {
+    const detect = (svc: DuplicateDetectionService) =>
+      svc.detectDuplicates({
+        issueTitle: "Login broken",
+        issueDescription: "cannot log in",
+        existingIssues: mockExistingIssues,
+      });
+
+    it("reuses embeddings across service instances instead of re-embedding every call", async () => {
+      await detect(new DuplicateDetectionService());
+      await detect(new DuplicateDetectionService());
+
+      expect(mockEmbedMany).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-embeds when the embedding model changes (vectors of another model must never be mixed)", async () => {
+      mockGetEmbeddingModel.mockReturnValue({
+        provider: "openai",
+        modelId: "text-embedding-3-small",
+      });
+      await detect(new DuplicateDetectionService());
+      mockGetEmbeddingModel.mockReturnValue({
+        provider: "openai",
+        modelId: "text-embedding-3-large",
+      });
+      await detect(new DuplicateDetectionService());
+
+      expect(mockEmbedMany).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports the embedding tokens the provider billed in meta.usage", async () => {
+      mockEmbed.mockResolvedValue({ ...embedResult([0.1, 0.2, 0.3]), usage: { tokens: 5 } });
+      mockEmbedMany.mockResolvedValue({
+        ...embedManyResult(mockExistingIssues.map(() => [0.1, 0.2, 0.3])),
+        usage: { tokens: 11 },
+      });
+
+      const result = await detect(new DuplicateDetectionService());
+
+      expect(result.meta.usage.inputTokens).toBe(16);
+    });
+
+    it("turns the SDK's own retry off so the resilience policy is the only retry layer", async () => {
+      await detect(new DuplicateDetectionService());
+
+      expect(mockEmbed).toHaveBeenCalledWith(expect.objectContaining({ maxRetries: 0 }));
+      expect(mockEmbedMany).toHaveBeenCalledWith(expect.objectContaining({ maxRetries: 0 }));
     });
   });
 

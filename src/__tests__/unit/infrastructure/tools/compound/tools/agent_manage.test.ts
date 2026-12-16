@@ -7,12 +7,16 @@ import {
   type NextAction,
 } from "../../../../../../domain/contract";
 import { ProjectSnapshotSchema } from "../../../../../../domain/insights/snapshot";
+import { runAsCaller } from "../../../../../../infrastructure/mcp/caller-context";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
-import { executeAgentManage } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/executor";
+import { executeAgentManage as executeAgentManageRaw } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/executor";
 import { agentManageTool } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/schema";
 import { agentWorkTool } from "../../../../../../infrastructure/tools/compound/tools/agent_work/schema";
 import { BriefService } from "../../../../../../services/briefs/BriefService";
+import { conforming } from "../../../../../helpers/conformingExecutor";
 import { InMemoryAgentStore } from "../../../../../helpers/InMemoryAgentStore";
+
+const executeAgentManage = conforming(agentManageTool, executeAgentManageRaw);
 
 const holder = vi.hoisted(() => ({
   store: undefined as unknown,
@@ -206,6 +210,21 @@ describe("agent_manage budgets", () => {
     );
   });
 
+  it("set_budget is refused for a remote worker principal and changes nothing (AG-08)", async () => {
+    const refused = await runAsCaller("worker-principal", () =>
+      outcomeOf({ action: "set_budget", agentId: "w1", totalTokens: 9_999_999 })
+    );
+
+    expect(refused).toMatchObject({ ok: false, code: "PolicyDenied" });
+    expect(((holder.store as InMemoryAgentStore).agents.get("w1") as Agent).budget).toBeUndefined();
+  });
+
+  it("set_budget is open to stdio (the operator)", async () => {
+    const ok = await outcomeOf({ action: "set_budget", agentId: "w1", totalTokens: 100 });
+
+    expect(ok.ok).toBe(true);
+  });
+
   it("an unknown agent is AGENT_NOT_FOUND for get_budget, set_budget and record_usage", async () => {
     for (const args of [
       { action: "get_budget", agentId: "ghost" },
@@ -302,7 +321,10 @@ describe("agent_manage reclaim_stale and cleanup_registry", () => {
 
     await outcomeOf({ action: "reclaim_stale", agentIds: ["w1"] });
 
-    expect(reclaim).toHaveBeenCalledWith(undefined, { dryRun: undefined, agentIds: ["w1"] });
+    expect(reclaim).toHaveBeenCalledWith(undefined, {
+      dryRun: undefined,
+      scope: { agentIds: ["w1"] },
+    });
   });
 
   it("a reclaim preview of chosen agents recommends the real run for the same agents", async () => {
@@ -319,24 +341,6 @@ describe("agent_manage reclaim_stale and cleanup_registry", () => {
       { action: "reclaim_stale", agentIds: ["w1"] },
     ]);
     expectCallable(outcome.nextActions);
-  });
-
-  it("a work product from an agent that does not hold the task is refused NOT_TASK_OWNER", async () => {
-    holder.store = registry([
-      agent("idler"),
-      agent("w1", { status: "working", currentTaskId: "42" }),
-    ]);
-
-    const outcome = await outcomeOf({
-      action: "submit_work_product",
-      agentId: "idler",
-      taskId: "42",
-      summary: "I did it",
-      commitShas: [],
-      filesChanged: [],
-    });
-
-    expect(outcome).toMatchObject({ ok: false, code: "NOT_TASK_OWNER" });
   });
 
   it("cleanup reports a record it could not remove as a failure and still lists what it removed", async () => {

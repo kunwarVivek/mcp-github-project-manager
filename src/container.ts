@@ -19,8 +19,7 @@
  *
  * ## Components owned by the entry point
  *
- * The singletons `src/index.ts` needs (ResourceCache, FilePersistenceAdapter,
- * GitHubWebhookHandler, EventStore, EventSubscriptionManager,
+ * The singletons `src/index.ts` needs (GitHubWebhookHandler, EventStore, EventSubscriptionManager,
  * GracefulShutdown, MutationAuditLog, TelemetryConfig) are registered here and
  * resolved by `index.ts`; it constructs none of them by hand.
  *
@@ -30,9 +29,9 @@
  *   through the one shared factory (`createGitHubFactory`, `shared-services`);
  *   they are not resolved from this container. See AGENTS.md ("Composition root").
  *
- * - **GitHubStateSyncService** — built by `index.ts` at sync time from the
- *   container's ResourceCache, FilePersistenceAdapter and repository factory
- *   (it only exists when SYNC_ENABLED).
+ * - **AI feature services** (IssueEnrichmentService, IssueTriagingService, RoadmapPlanningService,
+ *   PRDGenerationService, FeatureManagementService, ...) — built per call by the compound
+ *   executors that use them, like the tool executors above.
  *
  * - **RequirementsTraceabilityService** — pure stateless utility with zero constructor
  *   dependencies. No benefit from container management.
@@ -54,6 +53,10 @@
 import "reflect-metadata";
 import { container, type DependencyContainer, instanceCachingFactory } from "tsyringe";
 import { domainEventBus } from "./domain/events/DomainEventBus";
+import {
+  describeInsightThresholds,
+  effectiveInsightThresholds,
+} from "./domain/insights/thresholds";
 import type { OpsPolicyProvider } from "./domain/policy";
 import {
   AGENT_RECLAIM_ENABLED,
@@ -65,15 +68,17 @@ import { AgentStore } from "./infrastructure/agent/AgentStore";
 import { OpsPolicyStore } from "./infrastructure/agent/OpsPolicyStore";
 import { ProjectFieldSetup } from "./infrastructure/agent/ProjectFieldSetup";
 import { WorkProductStore } from "./infrastructure/agent/WorkProductStore";
-import { ResourceCache } from "./infrastructure/cache/ResourceCache";
 import { EventStore } from "./infrastructure/events/EventStore";
 import { EventSubscriptionManager } from "./infrastructure/events/EventSubscriptionManager";
 import { GitHubWebhookHandler } from "./infrastructure/events/GitHubWebhookHandler";
 import type { GitHubAuth } from "./infrastructure/github/auth/GitHubAuth";
 import { GitHubRepositoryFactory } from "./infrastructure/github/GitHubRepositoryFactory";
+import { IssueCommentScanReader } from "./infrastructure/github/IssueCommentScanReader";
 import { GitHubProjectSnapshotRepository } from "./infrastructure/github/repositories/GitHubProjectSnapshotRepository";
 import { createDoctorService } from "./infrastructure/health/createDoctorService";
 import { HealthService } from "./infrastructure/health/HealthService";
+import { calibrationLedgerFor } from "./infrastructure/history/calibrationLedgers";
+import { RegistryHistoryStore } from "./infrastructure/history/RegistryHistoryStore";
 import { InsightPushBaselineStore } from "./infrastructure/insights/InsightPushBaselineStore";
 import { InsightStateStore } from "./infrastructure/insights/InsightStateStore";
 import { PrdIssueReader } from "./infrastructure/insights/PrdIssueReader";
@@ -84,7 +89,11 @@ import {
   createMutationAuditLog,
   telemetryConfigFromEnv,
 } from "./infrastructure/observability";
-import { FilePersistenceAdapter } from "./infrastructure/persistence/FilePersistenceAdapter";
+import {
+  createAuditSummaryService,
+  createSetupReadinessService,
+} from "./infrastructure/ops/createOpsServices";
+import { AgentAssignmentService } from "./services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "./services/agent/AgentBudgetService";
 import { AgentContextService } from "./services/agent/AgentContextService";
 import { AgentMetricsService } from "./services/agent/AgentMetricsService";
@@ -93,34 +102,27 @@ import { TaskCheckoutService } from "./services/agent/TaskCheckoutService";
 import { UnpaidDebitLedger } from "./services/agent/UnpaidDebitLedger";
 import { WorkProductService } from "./services/agent/WorkProductService";
 import { AIServiceFactory } from "./services/ai/AIServiceFactory";
+import { createAssignmentPreview } from "./services/briefs/assignment-preview";
 import { BriefService } from "./services/briefs/BriefService";
-import { FeatureManagementService } from "./services/FeatureManagementService";
+import { createLastStatusUpdateReader } from "./services/briefs/last-status-update";
 import { FieldValueService } from "./services/FieldValueService";
-import { FeatureAnalysisService } from "./services/feature/FeatureAnalysisService";
-import { FeatureExpansionService } from "./services/feature/FeatureExpansionService";
-import { FeaturePRDService } from "./services/feature/FeaturePRDService";
-import { TaskLifecycleService } from "./services/feature/TaskLifecycleService";
-import { IssueEnrichmentService } from "./services/IssueEnrichmentService";
+import { HistoryService } from "./services/history/HistoryService";
 import { IssueService } from "./services/IssueService";
-import { IssueTriagingService } from "./services/IssueTriagingService";
 import { IterationService } from "./services/IterationService";
 import { resolveInsightPolicy } from "./services/insights/detectors/policy";
 import { InsightService } from "./services/insights/InsightService";
 import { ProjectSnapshotService } from "./services/insights/ProjectSnapshotService";
+import { ReworkScanner } from "./services/insights/ReworkScanner";
 import { LabelService } from "./services/LabelService";
 import { MilestoneService } from "./services/MilestoneService";
-import { PRDGenerationService } from "./services/PRDGenerationService";
 import { ProjectAutomationService } from "./services/ProjectAutomationService";
 import { ProjectLinkingService } from "./services/ProjectLinkingService";
 import { ProjectManagementService } from "./services/ProjectManagementService";
 import { ProjectStatusService } from "./services/ProjectStatusService";
 import { ProjectTemplateService } from "./services/ProjectTemplateService";
 import { PullRequestService } from "./services/PullRequestService";
-import { RoadmapPlanningService } from "./services/RoadmapPlanningService";
-import { RoadmapService } from "./services/RoadmapService";
 import { SprintPlanningService } from "./services/SprintPlanningService";
 import { SubIssueService } from "./services/SubIssueService";
-import { TaskContextGenerationService } from "./services/TaskContextGenerationService";
 import { TaskGenerationService } from "./services/TaskGenerationService";
 
 /**
@@ -184,10 +186,6 @@ export function configureContainer(
     useFactory: (c) => new IssueService(c.resolve("GitHubRepositoryFactory")),
   });
 
-  container.register("RoadmapService", {
-    useFactory: (c) => new RoadmapService(c.resolve("GitHubRepositoryFactory")),
-  });
-
   container.register("ProjectAutomationService", {
     useFactory: (c) => {
       const f = c.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
@@ -231,7 +229,6 @@ export function configureContainer(
         c.resolve("ProjectTemplateService"),
         c.resolve("ProjectLinkingService"),
         c.resolve("IssueService"),
-        c.resolve("RoadmapService"),
         c.resolve("ProjectAutomationService"),
         c.resolve("PullRequestService"),
         c.resolve("FieldValueService"),
@@ -244,83 +241,18 @@ export function configureContainer(
   // AIServiceFactory is a singleton — register the existing instance
   container.registerInstance("AIServiceFactory", AIServiceFactory.getInstance(logger));
 
-  container.register("RoadmapPlanningService", {
-    useFactory: (c) =>
-      new RoadmapPlanningService(
-        c.resolve("AIServiceFactory"),
-        c.resolve("ProjectManagementService"),
-        c.resolve<ILogger>("ILogger")
-      ),
-  });
-
-  container.register("IssueEnrichmentService", {
-    useFactory: (c) =>
-      new IssueEnrichmentService(
-        c.resolve("AIServiceFactory"),
-        c.resolve("ProjectManagementService"),
-        c.resolve<ILogger>("ILogger")
-      ),
-  });
-
-  container.register("IssueTriagingService", {
-    useFactory: (c) =>
-      new IssueTriagingService(
-        c.resolve("AIServiceFactory"),
-        c.resolve("ProjectManagementService"),
-        c.resolve<ILogger>("ILogger")
-      ),
-  });
-
   // Register AI task-generation pipeline services
   // These now accept AIServiceFactory via constructor for proper DI.
-  container.register("PRDGenerationService", {
-    useFactory: (c) =>
-      new PRDGenerationService(
-        c.resolve("AIServiceFactory"),
-        c.resolve("ProjectManagementService")
-      ),
-  });
-
-  container.register("TaskContextGenerationService", {
-    useFactory: (c) =>
-      new TaskContextGenerationService(
-        c.resolve("AIServiceFactory"),
-        c.resolve<ILogger>("ILogger")
-      ),
-  });
-
   container.register("TaskGenerationService", {
-    useFactory: (c) =>
-      new TaskGenerationService(c.resolve("AIServiceFactory"), c.resolve<ILogger>("ILogger")),
-  });
-
-  // Register feature management sub-services (SRP decomposition)
-  container.register("FeatureAnalysisService", {
-    useFactory: (c) =>
-      new FeatureAnalysisService(c.resolve("AIServiceFactory"), c.resolve<ILogger>("ILogger")),
-  });
-
-  container.register("FeaturePRDService", {
-    useFactory: (c) =>
-      new FeaturePRDService(c.resolve("FeatureAnalysisService"), c.resolve<ILogger>("ILogger")),
-  });
-
-  container.register("FeatureExpansionService", {
-    useFactory: (c) =>
-      new FeatureExpansionService(
+    useFactory: (c) => {
+      const agentStore = c.resolve<AgentStore>("AgentStore");
+      return new TaskGenerationService(
         c.resolve("AIServiceFactory"),
-        c.resolve("TaskGenerationService"),
-        c.resolve<ILogger>("ILogger")
-      ),
-  });
-
-  container.register("TaskLifecycleService", {
-    useFactory: (c) =>
-      new TaskLifecycleService(c.resolve("AIServiceFactory"), c.resolve<ILogger>("ILogger")),
-  });
-
-  container.register("FeatureManagementService", {
-    useFactory: (c) => new FeatureManagementService(c.resolve("AIServiceFactory")),
+        c.resolve<ILogger>("ILogger"),
+        undefined,
+        calibrationLedgerFor(c.resolve("GitHubRepositoryFactory"), () => agentStore.listAgents())
+      );
+    },
   });
 
   // Register agent orchestration services
@@ -341,7 +273,10 @@ export function configureContainer(
         new GitHubProjectSnapshotRepository(factory.getOctokit(), factory.getConfig()),
         c.resolve("AgentStore"),
         c.resolve("UnpaidDebitLedger"),
-        { prds: new PrdIssueReader(factory) }
+        {
+          prds: new PrdIssueReader(factory),
+          rework: new ReworkScanner(new IssueCommentScanReader(factory)),
+        }
       );
     }),
   });
@@ -354,10 +289,29 @@ export function configureContainer(
       return new BriefService({
         snapshots: c.resolve("ProjectSnapshotService"),
         stalePolicy: async () => (await policy.get()).stale,
+        reviewSlaHours: async () =>
+          effectiveInsightThresholds((await policy.get()).insights.thresholds).reviewQueueHours,
+        thresholds: async () => describeInsightThresholds((await policy.get()).insights.thresholds),
+        lastStatusUpdate: createLastStatusUpdateReader((projectId, first, after) =>
+          c
+            .resolve<ProjectStatusService>("ProjectStatusService")
+            .listStatusUpdates(projectId, first, after)
+        ),
         sprintGoal: (sprintId, projectId) =>
           c
             .resolve<SprintPlanningService>("SprintPlanningService")
             .getSprintGoal(sprintId, projectId),
+        history: c.resolve<HistoryService>("HistoryService"),
+        insights: c.resolve<InsightService>("InsightService"),
+        assignment: createAssignmentPreview(
+          new AgentAssignmentService(
+            c.resolve("GitHubRepositoryFactory"),
+            c.resolve("AgentStore"),
+            c.resolve("AgentBudgetService"),
+            c.resolve("TaskCheckoutService"),
+            policy
+          )
+        ),
       });
     }),
   });
@@ -389,8 +343,29 @@ export function configureContainer(
       const policy = c.resolve<OpsPolicyProvider>("OpsPolicyProvider");
       return new InsightService({
         snapshots: c.resolve("ProjectSnapshotService"),
-        getPolicy: async () => resolveInsightPolicy({ stale: (await policy.get()).stale }),
+        getPolicy: async () => {
+          const document = await policy.get();
+          return resolveInsightPolicy({
+            stale: document.stale,
+            ackTtlHours: document.insights.ackTtlHours,
+            thresholds: document.insights.thresholds,
+          });
+        },
         state: new InsightStateStore(c.resolve("GitHubRepositoryFactory"), {
+          ensureBranch: () => agentStore.listAgents(),
+        }),
+      });
+    }),
+  });
+
+  // The daily project history on the registry branch; the scheduler and the briefs share this one.
+  container.register("HistoryService", {
+    useFactory: instanceCachingFactory((c) => {
+      const agentStore = c.resolve<AgentStore>("AgentStore");
+      return new HistoryService({
+        snapshots: c.resolve("ProjectSnapshotService"),
+        insights: c.resolve("InsightService"),
+        store: new RegistryHistoryStore(c.resolve("GitHubRepositoryFactory"), {
           ensureBranch: () => agentStore.listAgents(),
         }),
       });
@@ -402,7 +377,6 @@ export function configureContainer(
       (c) =>
         new HealthService({
           aiFactory: c.resolve("AIServiceFactory"),
-          cache: c.resolve("ResourceCache"),
           githubFactory: c.resolve("GitHubRepositoryFactory"),
         })
     ),
@@ -411,6 +385,18 @@ export function configureContainer(
   container.register("DoctorService", {
     useFactory: instanceCachingFactory((c) =>
       createDoctorService(c.resolve("HealthService"), c.resolve("GitHubRepositoryFactory"))
+    ),
+  });
+
+  container.register("SetupReadinessService", {
+    useFactory: instanceCachingFactory((c) =>
+      createSetupReadinessService(c.resolve("DoctorService"))
+    ),
+  });
+
+  container.register("AuditSummaryService", {
+    useFactory: instanceCachingFactory((c) =>
+      createAuditSummaryService(c.resolve("MutationAuditLog"))
     ),
   });
 
@@ -476,20 +462,6 @@ export function configureContainer(
   });
 
   // Components owned by the entry point. Singletons per configured container.
-  container.register("ResourceCache", { useFactory: () => ResourceCache.getInstance() });
-
-  container.register("FilePersistenceAdapter", {
-    useFactory: instanceCachingFactory(
-      () =>
-        new FilePersistenceAdapter({
-          cacheDirectory: CACHE_DIRECTORY,
-          enableCompression: true,
-          maxBackups: 5,
-          atomicWrites: true,
-        })
-    ),
-  });
-
   container.register("GitHubWebhookHandler", {
     useFactory: instanceCachingFactory(() => new GitHubWebhookHandler(WEBHOOK_SECRET)),
   });
@@ -551,7 +523,6 @@ export function createProjectManagementService(
     templateService,
     linkingService,
     new IssueService(factory),
-    new RoadmapService(factory),
     new ProjectAutomationService(
       factory.createProjectWorkflowRepository(),
       factory.createProjectRepository(),

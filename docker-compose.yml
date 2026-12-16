@@ -5,6 +5,9 @@
 #   ai       mcp-remote-ai remote MCP on the ai-cli image (Claude Code + Codex CLIs)
 #   seed     seed         seed run against the real GitHub API (scratch repo)
 #   journey  seed-journey role journeys over an existing seed run
+#   platform platform      server with EVERY surface (remote MCP, events/SSE, webhooks,
+#                          dashboard API + UI, AG-UI, A2A) + seed-remote: the seed over
+#                          Streamable HTTP against it, started once platform is healthy
 # SEED_TARGET=seed-ai runs seed / seed-journey on the image with the AI CLIs.
 # See docs/deployment.md#docker-compose.
 
@@ -108,7 +111,6 @@ x-server-env: &server-env
   GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-}
   GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
   SECRETS_DIR: /run/secrets
-  SYNC_ENABLED: ${SYNC_ENABLED:-false}
   CACHE_DIRECTORY: /app/cache
   LOG_FORMAT: ${LOG_FORMAT:-json}
   LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -168,13 +170,18 @@ x-seed: &seed
     - -c
     - '[ -n "$$GITHUB_TOKEN" ] || { echo "GITHUB_TOKEN is required for the seed (e.g. GITHUB_TOKEN=$$(gh auth token) docker compose --profile seed run --rm seed)" >&2; exit 1; }; exec npx tsx scripts/seed/cli.ts "$$@"'
     - --
-  environment:
+  environment: &seed-env
     <<: [*ai-env, *ops-env]
     GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     # CLAUDE_CODE_OAUTH_TOKEN is read from SECRETS_HOST_DIR (mounted below)
     SECRETS_DIR: /run/secrets
     SEED_GITHUB_OWNER: ${SEED_GITHUB_OWNER:-kunwarVivek}
     SEED_GITHUB_REPO: ${SEED_GITHUB_REPO:-mcp-gpm-e2e-scratch}
+    # AI journeys: off | fake | claude-cli | provider (empty: off, or the mode of the run being resumed).
+    # fake runs an in-process OpenAI-compatible stub; no keys needed.
+    SEED_AI: ${SEED_AI:-}
+    # An already running stub (the fake-llm service below); required with SEED_TRANSPORT=http.
+    SEED_FAKE_LLM_URL: ${SEED_FAKE_LLM_URL:-}
   volumes:
     # Run artifacts; the host directory must be writable by uid 10001
     - ./.seed:/app/.seed
@@ -249,6 +256,83 @@ services:
     <<: *seed
     profiles: [journey]
     command: ["journey", "--run-id", "${SEED_RUN_ID:-latest}"]
+
+  # The whole platform in one container: every inbound surface on one listener.
+  # It needs, on top of the remote profile's credential, WEBHOOK_SECRET (webhook
+  # HMAC) and A2A_PROJECT_ID (the Project v2 node id, PVT_..., the A2A task pool
+  # runs over; a missing id aborts startup). The seed-remote service drives it.
+  # AGENT_RECLAIM_ENABLED stays off: the seed stages its own stale-agent checks.
+  platform:
+    <<: [*server, *remote]
+    profiles: [platform]
+    container_name: mcp-github-pm-platform
+    entrypoint:
+      - sh
+      - -c
+      - '{ [ -n "$$EVENTS_AUTH_TOKEN" ] || [ -s /run/secrets/EVENTS_AUTH_TOKEN ] || [ -n "$$OAUTH_ISSUER" ]; } && [ -n "$$WEBHOOK_SECRET" ] && [ -n "$$A2A_PROJECT_ID" ] || { echo "The platform profile needs EVENTS_AUTH_TOKEN (or OAUTH_ISSUER), WEBHOOK_SECRET and A2A_PROJECT_ID (a Project v2 node id, PVT_...)" >&2; exit 1; }; exec node build/bin.js "$$@"'
+      - --
+    environment:
+      <<: [*server-env, *http-env]
+      # The seed target owns the server's repo, so seed-remote and the server agree
+      GITHUB_OWNER: ${GITHUB_OWNER:-${SEED_GITHUB_OWNER:-kunwarVivek}}
+      GITHUB_REPO: ${GITHUB_REPO:-${SEED_GITHUB_REPO:-mcp-gpm-e2e-scratch}}
+      MCP_HTTP_ENABLED: "true"
+      SSE_ENABLED: "true"
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      DASHBOARD_ENABLED: "true"
+      AGUI_ENABLED: "true"
+      A2A_ENABLED: "true"
+      A2A_PROJECT_ID: ${A2A_PROJECT_ID:-${PROJECT_ID:-}}
+      AGENT_RECLAIM_ENABLED: "false"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.HTTP_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
+  # Deterministic OpenAI-compatible stub LLM for the AI journeys (SEED_AI=fake) against `platform`.
+  # Point the platform at it: AI_{MAIN,PRD,RESEARCH,FALLBACK}_PROVIDER=openai-compatible,
+  # AI_*_BASE_URL=http://fake-llm:4010/v1, AI_*_API_KEY=fake-llm-key, AI_*_MODEL=fake-llm-<role>,
+  # AI_EMBEDDING_BASE_URL/API_KEY/MODEL likewise; and give seed-remote SEED_FAKE_LLM_URL=http://fake-llm:4010.
+  fake-llm:
+    build:
+      context: .
+      target: ${SEED_TARGET:-seed}
+    image: gpm-${SEED_TARGET:-seed}
+    profiles: [platform]
+    restart: "no"
+    entrypoint: ["npx", "tsx", "scripts/seed/fake-llm/main.ts", "4010", "0.0.0.0"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4010/__stats').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
+  # The seed over Streamable HTTP against `platform` (SEED_TRANSPORT=http). The
+  # bearer is EVENTS_AUTH_TOKEN from the environment or SECRETS_HOST_DIR.
+  seed-remote:
+    <<: *seed
+    profiles: [platform]
+    depends_on:
+      platform:
+        condition: service_healthy
+    environment:
+      <<: *seed-env
+      SEED_TRANSPORT: http
+      SEED_MCP_URL: http://platform:${HTTP_PORT:-3001}/mcp
+      EVENTS_AUTH_TOKEN: ${EVENTS_AUTH_TOKEN:-}
+      SEED_CONCURRENCY: ${SEED_CONCURRENCY:-3}
+    command: ["run", "--tier", "${SEED_TIER:-smoke}", "--transport", "http"]
 
 volumes:
   mcp-cache:

@@ -87,7 +87,7 @@ describe("TaskGenerationService", () => {
           estimatedHours: 16,
           priority: "critical",
           status: "pending",
-          dependencies: ["task-1"],
+          dependencies: [{ id: "task-1", type: "depends_on", description: "needs the setup" }],
           acceptanceCriteria: ["Users can register with email", "Users can login securely"],
           tags: ["auth", "security"],
           aiGenerated: true,
@@ -412,6 +412,77 @@ describe("TaskGenerationService", () => {
 
       const result = await service.generateTasksFromPRD(emptyInput);
       expect(result).toEqual([]);
+    });
+  });
+
+  describe("validateTaskDependencies", () => {
+    const task = (id: string, title: string, deps: string[] = []) =>
+      ({
+        id,
+        title,
+        dependencies: deps.map((d) => ({ id: d, type: "depends_on" })),
+      }) as unknown as import("../../../../domain/ai-types").AITask;
+    const depIds = (t: { dependencies: Array<{ id: string }> }) => t.dependencies.map((d) => d.id);
+
+    it("keeps the model's dependencies instead of deriving them from title keywords", async () => {
+      // Titles contain "setup"/"database": the old keyword stub made "Render UI" depend on both.
+      const out = await service.validateTaskDependencies([
+        task("a", "Setup tooling"),
+        task("b", "Database schema"),
+        task("c", "Render UI", ["b"]),
+      ]);
+      expect(depIds(out[0])).toEqual([]);
+      expect(depIds(out[1])).toEqual([]);
+      expect(depIds(out[2])).toEqual(["b"]);
+    });
+
+    it("drops edges to ids that are not in the task set, and self edges", async () => {
+      const out = await service.validateTaskDependencies([
+        task("a", "A", ["ghost", "a", "b"]),
+        task("b", "B"),
+      ]);
+      expect(depIds(out[0])).toEqual(["b"]);
+    });
+
+    it("breaks a cycle by dropping the edge that closes it", async () => {
+      const out = await service.validateTaskDependencies([
+        task("a", "A", ["b"]),
+        task("b", "B", ["c"]),
+        task("c", "C", ["a"]),
+      ]);
+      expect(depIds(out[0])).toEqual(["b"]);
+      expect(depIds(out[1])).toEqual(["c"]);
+      expect(depIds(out[2])).toEqual([]);
+    });
+  });
+
+  describe("implementation guidance", () => {
+    it("is generated once per task: the context's guidance is reused, not generated again", async () => {
+      const guidance = { recommendedApproach: "Use bcrypt" };
+      const generateTaskContext = vi
+        .fn()
+        .mockResolvedValue({ context: { implementationGuidance: guidance }, metrics: {} });
+      const generateImplementationGuidance = vi
+        .fn()
+        .mockResolvedValue({ recommendedApproach: "x" });
+      Reflect.set(service, "contextGenerationService", {
+        generateTaskContext,
+        generateImplementationGuidance,
+      });
+      const task = { id: "t1", title: "T", description: "d", acceptanceCriteria: [] };
+
+      const [enhanced] = await (
+        service as unknown as {
+          enhanceTasksWithContext(
+            tasks: unknown[],
+            prd: string,
+            config: object
+          ): Promise<Array<{ implementationGuidance?: unknown }>>;
+        }
+      ).enhanceTasksWithContext([task], "prd", { includeImplementationGuidance: true });
+
+      expect(generateImplementationGuidance).not.toHaveBeenCalled();
+      expect(enhanced.implementationGuidance).toBe(guidance);
     });
   });
 });

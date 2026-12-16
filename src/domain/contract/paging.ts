@@ -99,12 +99,15 @@ export function listFromRestPage<T>(
     perPage: number;
     hasNext?: boolean;
     total?: number;
+    /** The source was cut by a cap (the list is complete only up to it). */
+    capped?: boolean;
     view?: ListView;
   }
 ): ListResult<T> {
   const hasMore = options.hasNext ?? items.length >= options.perPage;
   return makeListResult(items, {
     hasMore,
+    capped: options.capped,
     ...(hasMore ? { nextCursor: encode({ k: "rest", page: options.page + 1 }) } : {}),
     ...(options.page === 1 && options.total !== undefined ? { total: options.total } : {}),
     view: options.view ?? "detail",

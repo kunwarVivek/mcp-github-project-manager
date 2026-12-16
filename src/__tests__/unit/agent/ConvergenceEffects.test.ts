@@ -25,12 +25,16 @@ function repository() {
     issues.unshift(issue);
     return { data: issue };
   });
+  const update = vi.fn();
+  const createComment = vi.fn();
   const factory = {
     getConfig: () => ({ owner: "o", repo: "r" }),
     getOctokit: () => ({
       rest: {
         issues: {
           create,
+          update,
+          createComment,
           listForRepo: async (params: { state: string }) => ({
             data: issues.filter((i) => i.state === params.state),
           }),
@@ -47,7 +51,7 @@ function repository() {
       },
     }),
   } as unknown as GitHubRepositoryFactory;
-  return { factory, issues, edges, create };
+  return { factory, issues, edges, create, update, createComment };
 }
 
 const parent = { number: 7, title: "Login", labels: ["ai-generated"] };
@@ -56,7 +60,6 @@ const findings = ["2 tests failing"];
 function effectsOn(factory: GitHubRepositoryFactory) {
   return createConvergeEffects({
     factory,
-    store: {} as never,
     checkoutService: {} as never,
     addToProject: async () => {},
   });
@@ -95,5 +98,49 @@ describe("converge_project Fix subtask", () => {
     );
 
     expect(other).toMatchObject({ number: 101, reused: false });
+  });
+});
+
+describe("converge_project settle never closes outside the review lifecycle", () => {
+  const approval = { approved: true as const, summary: "ok" };
+
+  function settleWith(checkoutService: unknown, reviewerId?: string) {
+    const repo = repository();
+    const effects = createConvergeEffects({
+      factory: repo.factory,
+      checkoutService: checkoutService as never,
+      reviewerId,
+      addToProject: async () => {},
+    });
+    return { repo, effects };
+  }
+
+  it("without a reviewer an approval closes nothing and is reported as left in review", async () => {
+    const { repo, effects } = settleWith({ approveTask: vi.fn(), rejectTask: vi.fn() });
+
+    await expect(effects.settle(parent, approval)).rejects.toThrow(/Left #7 in review/);
+
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it("a refused approval (e.g. the reviewer is the submitter) closes nothing", async () => {
+    const approveTask = vi.fn(async () => ({
+      success: false,
+      code: "SELF_REVIEW",
+      message: "reviewer is the submitter",
+    }));
+    const { repo, effects } = settleWith({ approveTask, rejectTask: vi.fn() }, "r1");
+
+    await expect(effects.settle(parent, approval)).rejects.toThrow(/reviewer is the submitter/);
+
+    expect(approveTask).toHaveBeenCalledWith("r1", "7", "ok");
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it("an accepted approval goes through approveTask alone", async () => {
+    const approveTask = vi.fn(async () => ({ success: true, message: "ok" }));
+    const { effects } = settleWith({ approveTask, rejectTask: vi.fn() }, "r1");
+
+    await expect(effects.settle(parent, approval)).resolves.toBeUndefined();
   });
 });

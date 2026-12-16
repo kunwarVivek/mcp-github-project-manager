@@ -1,6 +1,8 @@
 import { container } from "../../../../container";
 import type { InsightService } from "../../../../services/insights/InsightService";
+import type { AuditSummaryService } from "../../../../services/ops/AuditSummaryService";
 import type { DoctorService } from "../../../../services/ops/DoctorService";
+import type { SetupReadinessService } from "../../../../services/ops/SetupReadinessService";
 import type { OpsPolicyStore } from "../../../agent/OpsPolicyStore";
 import type { EventStore } from "../../../events/EventStore";
 import type { EventSubscriptionManager } from "../../../events/EventSubscriptionManager";
@@ -42,6 +44,14 @@ export function getOpsPolicyProvider(): OpsPolicyStore {
 
 export function getDoctorService(): DoctorService {
   return container.resolve<DoctorService>("DoctorService");
+}
+
+export function getSetupReadinessService(): SetupReadinessService {
+  return container.resolve<SetupReadinessService>("SetupReadinessService");
+}
+
+export function getAuditSummaryService(): AuditSummaryService {
+  return container.resolve<AuditSummaryService>("AuditSummaryService");
 }
 
 let tokenIdentity: string | undefined;

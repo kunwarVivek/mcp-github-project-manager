@@ -8,6 +8,7 @@ import {
   type DoctorDeps,
   type DoctorHealthSnapshot,
   DoctorService,
+  type ProjectCandidates,
 } from "../../../../services/ops/DoctorService";
 
 const healthy: DoctorHealthSnapshot = {
@@ -195,6 +196,67 @@ describe("DoctorService", () => {
   });
 });
 
+const OWNER_PROJECTS: ProjectCandidates = {
+  totalCount: 12,
+  projects: [
+    {
+      number: 9,
+      title: "Roadmap",
+      id: "PVT_9",
+      url: "https://github.com/orgs/o/projects/9",
+      closed: false,
+    },
+    {
+      number: 4,
+      title: "Backlog",
+      id: "PVT_4",
+      url: "https://github.com/orgs/o/projects/4",
+      closed: false,
+    },
+  ],
+};
+
+describe("DoctorService project id", () => {
+  it("lists the owner's open projects when PROJECT_ID is not set, suggesting the newest", async () => {
+    const report = await doctor({
+      projectFieldNames: async () => Object.values(AGENT_FIELDS),
+      ownerProjects: async () => OWNER_PROJECTS,
+    }).run();
+
+    const finding = report.findings.find((f) => f.id === "project-fields.id-missing");
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.candidates).toEqual(OWNER_PROJECTS.projects);
+    expect(finding?.message).toContain("2 of 12");
+    expect(finding?.fix?.env).toEqual({ name: "PROJECT_ID", value: "PVT_9" });
+    expect(report.checks["project-fields"]).toBe("warn");
+  });
+
+  it("still asks for PROJECT_ID when the owner's projects cannot be listed", async () => {
+    const report = await doctor({
+      projectFieldNames: async () => [],
+      ownerProjects: async () => {
+        throw new Error("boom");
+      },
+    }).run();
+
+    const finding = report.findings.find((f) => f.id === "project-fields.id-missing");
+    expect(finding?.candidates).toBeUndefined();
+    expect(finding?.fix?.env).toEqual({ name: "PROJECT_ID" });
+  });
+
+  it("lists the candidates next to an unreadable PROJECT_ID", async () => {
+    const report = await doctor({
+      projectFieldNames: async () => {
+        throw new Error("Project PVT_bad not found or not accessible.");
+      },
+      ownerProjects: async () => OWNER_PROJECTS,
+    }).run({ projectId: "PVT_bad" });
+
+    const finding = report.findings.find((f) => f.id === "project-fields.unreadable");
+    expect(finding?.candidates?.map((p) => p.id)).toEqual(["PVT_9", "PVT_4"]);
+  });
+});
+
 describe("DoctorService findings always say how to resolve them", () => {
   type Health = DoctorHealthSnapshot["services"];
   const withServices = (over: Partial<Health>): DoctorHealthSnapshot => ({
@@ -250,6 +312,15 @@ describe("DoctorService findings always say how to resolve them", () => {
       },
     ],
     ["fields missing", { projectFieldNames: async () => [] }],
+    [
+      "fields unreadable, owner projects listed",
+      {
+        projectFieldNames: async () => {
+          throw new Error("not found");
+        },
+        ownerProjects: async () => OWNER_PROJECTS,
+      },
+    ],
     ["registry absent", { registryExists: async () => false }],
     [
       "registry unreachable",
@@ -349,6 +420,16 @@ describe("DoctorService findings always say how to resolve them", () => {
 
   async function allFindings() {
     const found = [];
+    // No PROJECT_ID: the doctor lists the owner's projects instead.
+    found.push(
+      ...(
+        await doctor({
+          projectFieldNames: async () => Object.values(AGENT_FIELDS),
+          registryExists: async () => true,
+          ownerProjects: async () => OWNER_PROJECTS,
+        }).run()
+      ).findings
+    );
     for (const [, scenario] of SCENARIOS) {
       const report = await doctor({
         projectFieldNames: async () => Object.values(AGENT_FIELDS),

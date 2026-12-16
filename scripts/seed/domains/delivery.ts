@@ -1,10 +1,11 @@
-import { act, dataOf, entity, listAll, listPage, send } from "../journeys/support";
+import { act, dataOf, entity, listAll, listPage, outcome, send, str } from "../journeys/support";
 import { isRecord } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
 import { gh, githubToken } from "../runtime/github";
-import { tagged } from "../runtime/util";
+import { pollUntil, stepKey, tagged } from "../runtime/util";
 import { need, put } from "../state";
+import { Checks, expectNotFound, expectTyped } from "./project";
 
 function numberOf(data: unknown, key: string, what: string): number {
   if (isRecord(data) && typeof data[key] === "number") return data[key];
@@ -28,7 +29,8 @@ async function repoInfo(token: string, ctx: SeedContext): Promise<RepoInfo> {
   return { defaultBranch: data.default_branch, isPrivate: data.private === true };
 }
 
-async function createBranchWithCommit(
+/** A branch cut from `base`'s head, recorded for cleanup. */
+async function createBranchRef(
   token: string,
   ctx: SeedContext,
   base: string,
@@ -51,6 +53,15 @@ async function createBranchWithCommit(
       path: `/repos/${ctx.owner}/${ctx.repo}/git/refs/heads/${branch}`,
     },
   });
+}
+
+async function createBranchWithCommit(
+  token: string,
+  ctx: SeedContext,
+  base: string,
+  branch: string
+): Promise<void> {
+  await createBranchRef(token, ctx, base, branch);
   await gh(
     token,
     "PUT",
@@ -69,7 +80,7 @@ export const domain = defineDomain({
   name: "delivery",
   dependsOn: ["work-breakdown"],
   tiers: ["smoke", "full"],
-  estimatePoints: { smoke: 2, full: 5 },
+  estimatePoints: { smoke: 20, full: 20 },
   async run(ctx) {
     // Cheap reads (smoke and full): the repo's branches, PRs and releases are reachable
     // and answer with the ListResult envelope.
@@ -260,6 +271,203 @@ export const domain = defineDomain({
     }
     await entity(ctx, "manage_releases", { action: "get", releaseId });
 
+    const checks = new Checks(ctx);
+
+    await checks.run("manage_releases/get_latest never answers a draft or prerelease", async () => {
+      // The seed's own release is an unpublished prerelease, so GitHub's "latest" is not it.
+      const latest = await act(ctx, "manage_releases", { action: "get_latest" });
+      const { items } = await listAll(ctx, "manage_releases", {
+        action: "list",
+        view: "detail",
+        limit: 100,
+      });
+      const published = items.find((r) => r.draft === false && r.prerelease === false);
+      if (latest.state?.hasRelease === false) {
+        if (published) {
+          throw new Error(
+            `get_latest says the repository has no release, list has published ${String(published.tagName)}`
+          );
+        }
+        return;
+      }
+      const data = dataOf(latest, "manage_releases/get_latest");
+      if (data.id === releaseId || data.tagName === tag) {
+        throw new Error(`get_latest returned the seed's unpublished prerelease ${tag}`);
+      }
+      if (data.draft !== false || data.prerelease !== false) {
+        throw new Error(
+          `get_latest returned a draft/prerelease: ${JSON.stringify(data).slice(0, 300)}`
+        );
+      }
+      if (!published || data.tagName !== published.tagName) {
+        throw new Error(
+          `get_latest ${String(data.tagName)} disagrees with the newest published release in list: ${String(published?.tagName)}`
+        );
+      }
+    });
+
+    await checks.run("a second pull request for the same head is a typed refusal", async () => {
+      // GitHub refuses (422) a PR for a head/base pair that already has an open one.
+      const duplicate = await send(ctx, "manage_prs", {
+        action: "create",
+        title: tagged(ctx, "Duplicate refund endpoint"),
+        head: branch,
+        base: info.defaultBranch,
+        body: "must not open",
+      });
+      if (!duplicate.isError) {
+        const dup = dataOf(outcome(duplicate), "duplicate create");
+        const n = numberOf(dup, "number", "duplicate manage_prs/create");
+        await send(ctx, "manage_prs", { action: "update", pullNumber: n, state: "closed" });
+        throw new Error(`a second PR #${n} was opened for ${branch} -> ${info.defaultBranch}`);
+      }
+      expectTyped(duplicate, "VALIDATION_FAILED");
+      const { items } = await listAll(ctx, "manage_prs", {
+        action: "list",
+        state: "open",
+        view: "detail",
+        limit: 100,
+      });
+      const forHead = items.filter((p) => p.head === branch);
+      if (forHead.length !== 1) {
+        throw new Error(`exactly one open PR must exist for ${branch}, found ${forHead.length}`);
+      }
+    });
+
+    await checks.run(
+      "manage_prs unknown pull request is a typed NOT_FOUND [bug 2pt.7]",
+      async () => {
+        for (const action of ["get", "update", "merge"] as const) {
+          expectNotFound(
+            await send(ctx, "manage_prs", {
+              action,
+              pullNumber: 999_999,
+              ...(action === "update" ? { title: "x" } : {}),
+            })
+          );
+        }
+      }
+    );
+
+    await checks.run("manage_prs/merge: real merge into a throwaway base branch", async () => {
+      // The merge target is a branch made for this run, never the default branch.
+      const baseBranch = `seed/${ctx.runId}-merge-base`;
+      const headBranch = `seed/${ctx.runId}-merge-head`;
+      await createBranchRef(token, ctx, info.defaultBranch, baseBranch);
+      await createBranchWithCommit(token, ctx, baseBranch, headBranch);
+
+      // Its own issue: the shared tasks stay open for the other domains.
+      const issueTitle = tagged(ctx, "Refund merge probe");
+      const issue = dataOf(
+        await act(ctx, "manage_issues", {
+          action: "create",
+          title: issueTitle,
+          description: `Seed ${ctx.runId}: closed-by-PR probe`,
+          idempotencyKey: stepKey(ctx, "merge-probe-issue"),
+        }),
+        "manage_issues/create merge probe"
+      );
+      const issueNumber = numberOf(issue, "number", "merge probe issue");
+      ctx.manifest.record({
+        domain: "delivery",
+        kind: "issue",
+        id: str(issue.id, "merge probe issue id"),
+        number: issueNumber,
+        cleanup: {
+          tool: "manage_issues",
+          args: { action: "update", issueId: String(issueNumber), status: "closed" },
+        },
+      });
+
+      const created = dataOf(
+        await act(ctx, "manage_prs", {
+          action: "create",
+          title: tagged(ctx, "Merge probe"),
+          head: headBranch,
+          base: baseBranch,
+          body: `Merge probe.\n\nCloses #${issueNumber}`,
+        }),
+        "manage_prs/create merge probe"
+      );
+      const pull = numberOf(created, "number", "merge probe PR");
+      ctx.manifest.record({
+        domain: "delivery",
+        kind: "pull-request",
+        id: String(pull),
+        number: pull,
+        cleanup: {
+          tool: "manage_prs",
+          args: { action: "update", pullNumber: pull, state: "closed" },
+        },
+      });
+
+      const preview = await pollUntil(
+        "merge preview settles",
+        async () =>
+          dataOf(
+            await act(ctx, "manage_prs", { action: "merge", pullNumber: pull, dryRun: true }),
+            "merge dryRun"
+          ),
+        (p) => p.wouldMerge === true
+      );
+      const headSha = str(preview.headSha, "merge preview headSha");
+
+      // A merge pinned to a head the reviewer never saw is refused and merges nothing.
+      expectTyped(
+        await send(ctx, "manage_prs", {
+          action: "merge",
+          pullNumber: pull,
+          sha: "0".repeat(40),
+          mergeMethod: "squash",
+        }),
+        "HEAD_CHANGED"
+      );
+      const untouched = await entity(ctx, "manage_prs", { action: "get", pullNumber: pull });
+      if (untouched.merged !== false) throw new Error("a HEAD_CHANGED refusal still merged the PR");
+
+      const merged = dataOf(
+        await act(ctx, "manage_prs", {
+          action: "merge",
+          pullNumber: pull,
+          sha: headSha,
+          mergeMethod: "squash",
+        }),
+        "manage_prs/merge"
+      );
+      if (merged.merged !== true || merged.dryRun !== false || typeof merged.sha !== "string") {
+        throw new Error(`merge answered ${JSON.stringify(merged).slice(0, 300)}`);
+      }
+      const after = await entity(ctx, "manage_prs", { action: "get", pullNumber: pull });
+      if (after.merged !== true || after.state !== "closed") {
+        throw new Error(
+          `PR #${pull} should be merged and closed: ${JSON.stringify(after).slice(0, 300)}`
+        );
+      }
+      // The change landed on the throwaway base: GitHub reads the file back there.
+      await gh(
+        token,
+        "GET",
+        `/repos/${ctx.owner}/${ctx.repo}/contents/seed/${ctx.runId}/refund-api.md?ref=${encodeURIComponent(baseBranch)}`
+      );
+
+      // GitHub applies "Closes #N" only to merges into the DEFAULT branch, and the product
+      // does not close issues itself: merging into the throwaway base leaves the issue open.
+      const issueAfter = await entity(ctx, "manage_issues", {
+        action: "get",
+        issueId: String(issueNumber),
+      });
+      if (String(issueAfter.status).toLowerCase() !== "open") {
+        throw new Error(
+          `merging into a non-default base must not close #${issueNumber}, status is ${String(issueAfter.status)}`
+        );
+      }
+      // A merged PR cannot be merged again.
+      expectTyped(
+        await send(ctx, "manage_prs", { action: "merge", pullNumber: pull, mergeMethod: "squash" }),
+        "NOT_MERGEABLE"
+      );
+    });
+
     // --- Branch protection probe -------------------------------------------
     // Private free-plan repos answer ok:false PLAN_REQUIRED; a repository where protection is
     // available answers {protected: boolean}; a missing branch is NOT_FOUND. Never a crash.
@@ -289,5 +497,7 @@ export const domain = defineDomain({
         `delivery: get_protection succeeded on ${info.defaultBranch} (protected=${rules.protected})`
       );
     }
+
+    checks.finish();
   },
 });

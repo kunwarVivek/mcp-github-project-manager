@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { countOf } from "../text";
+import { IssueRefSchema } from "./common";
 
 export const HealthVerdictSchema = z.enum(["on_track", "at_risk", "off_track", "done", "unknown"]);
 export type HealthVerdict = z.infer<typeof HealthVerdictSchema>;
@@ -134,6 +135,73 @@ export function assessMilestoneHealth(input: MilestoneHealthInput): MilestoneHea
 
 // -------------------------------------------------------------------- sprint
 
+const SprintItemSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  owner: z.string().min(1).optional(),
+  ageHours: z.number().nonnegative(),
+  reason: z.string().min(1).optional(),
+});
+export type SprintBriefItem = z.infer<typeof SprintItemSchema>;
+
+/** Every sprint item that needs a look sits in one group; healthy in-flight work is `inProgress`. */
+export const SprintGroupsSchema = z.object({
+  blocked: z.array(SprintItemSchema),
+  unclaimed: z.array(SprintItemSchema),
+  inReview: z.array(SprintItemSchema),
+  idle: z.array(SprintItemSchema),
+  inProgress: z.array(SprintItemSchema),
+});
+export type SprintGroups = z.infer<typeof SprintGroupsSchema>;
+
+export const BlockedCauseSchema = z.enum([
+  "dependency",
+  "review",
+  "ci_red",
+  "agent_blocked",
+  "decision",
+]);
+export type BlockedCause = z.infer<typeof BlockedCauseSchema>;
+
+/** One root cause and everything it holds up. */
+export const BlockedByCauseSchema = z.object({
+  cause: BlockedCauseSchema,
+  /** What to unblock: an issue/PR ref, an agent id, or the pending decision. */
+  root: z.string().min(1),
+  owner: z.string().min(1).optional(),
+  blocked: z.array(IssueRefSchema).min(1),
+});
+export type BlockedByCause = z.infer<typeof BlockedByCauseSchema>;
+
+export interface BlockedEntry {
+  cause: BlockedCause;
+  root: string;
+  owner?: string;
+  blocked: z.infer<typeof IssueRefSchema>;
+}
+
+/** Folds entries sharing a cause and root into one row (blocked issues deduped); the biggest blocker first. */
+export function groupBlockedByCause(entries: readonly BlockedEntry[]): BlockedByCause[] {
+  const rows = new Map<string, BlockedByCause>();
+  for (const e of entries) {
+    const key = `${e.cause}\u0000${e.root}`;
+    const row = rows.get(key);
+    if (row === undefined) {
+      rows.set(key, {
+        cause: e.cause,
+        root: e.root,
+        ...(e.owner !== undefined ? { owner: e.owner } : {}),
+        blocked: [e.blocked],
+      });
+    } else if (!row.blocked.some((b) => b.number === e.blocked.number)) {
+      row.blocked.push(e.blocked);
+    }
+  }
+  return [...rows.values()].sort(
+    (a, b) => b.blocked.length - a.blocked.length || a.root.localeCompare(b.root)
+  );
+}
+
 export const SprintHealthSchema = z.object({
   sprint: z.object({ id: z.string(), title: z.string(), startsAt: iso, endsAt: iso }),
   unit: z.enum(["items", "points"]),
@@ -154,6 +222,10 @@ export const SprintHealthSchema = z.object({
   }),
   daysLeft: z.number().int().nonnegative(),
   projectedSpill: z.number().nonnegative(),
+  /** The sprint's goal; absent when none was set. */
+  goal: z.string().min(1).optional(),
+  groups: SprintGroupsSchema.optional(),
+  blockedByCause: z.array(BlockedByCauseSchema).optional(),
 });
 export type SprintHealth = z.infer<typeof SprintHealthSchema>;
 

@@ -93,54 +93,46 @@ npm run test:e2e        # vitest run e2e
 npm run test:e2e:tools  # vitest run tools
 ```
 
-### Live-API E2E (consumes GitHub rate limit)
+### Live-API regression: the seed
+
+The seed (`scripts/seed/`) is the only suite that runs against the real GitHub
+API. It drives the built server through MCP, asserts the product's intent (the
+roles' journeys and the invariants), uses a scratch repository and cleans up
+after itself. The vitest e2e suites above never touch the network.
 
 ```bash
-E2E_REAL_API=true npm run test:e2e:tools:real
+GITHUB_TOKEN=$(gh auth token) pnpm run seed:smoke            # ~product spine, cheap
+GITHUB_TOKEN=$(gh auth token) pnpm run seed                  # full tier (~4,500 of the 5,000 points/hour)
+SEED_TRANSPORT=http pnpm run seed:smoke                      # against a running server over Streamable HTTP
+GITHUB_TOKEN=$(gh auth token) docker compose --profile seed run --rm seed
 ```
 
-Use a dedicated scratch repository: the live suites create a test project,
-issues, milestones and sprints, and they do NOT clean up afterwards.
+The whole platform in docker (server with remote MCP, events/SSE, webhooks,
+dashboard API and UI, AG-UI and A2A, plus the seed over Streamable HTTP):
 
-#### Live agent-orchestration tiers
+```bash
+export EVENTS_AUTH_TOKEN=$(openssl rand -hex 32) WEBHOOK_SECRET=$(openssl rand -hex 32)
+export A2A_PROJECT_ID=PVT_...        # any Projects v2 node id the token can read
+GITHUB_TOKEN=$(gh auth token) docker compose --profile platform up --build \
+  --abort-on-container-exit --exit-code-from seed-remote seed-remote
+```
 
-One full live agent-orchestration run costs about **~4,500 points (reported, not re-measured here)** of the 5,000
-GraphQL points/hour a token gets, so the suite is tiered by `E2E_TIER`
-(read in `agent-orchestration.e2e.ts`; unset means `full`):
-
-| Tier | Command | GraphQL cost (measured) | Covers |
-| --- | --- | --- | --- |
-| smoke | `pnpm run test:e2e:smoke` | **64-78 points** (measured: `rateLimit.used` across two consecutive runs, ~97 s, 16 tests passed) | the product spine: tool surface/schema, `setup_fields`, register worker + reviewer, the claim pool (an issue outside the project and an epic are never offered), `PROJECT_REQUIRED` and the `PROJECT_ID` default, the review gate (`REVIEW_REQUIRED`, `PR_REQUIRED`, `SELF_REVIEW`), heartbeat, `submit_for_review`, reviewer checkout from the review queue, approve, issue closed + claim cleared, deregister |
-| full | `pnpm run test:e2e:full` | ~4,500 points (reported, not re-measured here) | smoke plus budgets, reclaim, rejection and rework, PM flows, concurrency, convergence, blockers, views |
-
-Both need `GITHUB_TOKEN`, `GITHUB_OWNER` and `GITHUB_REPO` (a scratch repo).
-`pnpm run e2e -- --real-api --tier smoke` runs the same through the runner
-(`--tier` selects the agents suite when no `--suite` is given).
-
-Unlike the other live suites, the agent-orchestration suite cleans up after
-itself: it deregisters every agent it registered, closes the issues it opened
-outside a scenario project, deletes the projects it created, and restores the
-team work-loop policy. It asserts the `PR_REQUIRED` refusals first and then
-runs with `workLoop.requireLinkedPr` off, because a linked PR needs a git
-branch the product cannot create; the review gate stays on.
-
-Run **smoke** on every change to the agent tools, services or registry, and
-as often as you like. Run **full** before a release or after changing a
-lifecycle the smoke tier does not touch, at most about once per hour per
-token. Check the budget first:
-`gh api graphql -f query='{rateLimit{remaining used cost}}'`. The smoke tests
-are self-sufficient: every full-only test is skipped in smoke and no smoke
-test reads state a full-only test produces.
+Journeys run as parallel lanes (`--concurrency N` / `SEED_CONCURRENCY`, default
+3). A journey declares `dependsOn` (other journeys) and `serial: true` when it
+changes global state (the team stale policy, an exact fleet-wide listing); a
+serial journey runs alone. `.github/workflows/seed-nightly.yml` runs the smoke
+tier nightly (and any tier on demand) and uploads the report; its required
+secrets are `SEED_GITHUB_TOKEN`, `SEED_GITHUB_OWNER` and `SEED_GITHUB_REPO`. See
+[scripts/seed/README.md](../scripts/seed/README.md) for tiers, journeys,
+artifacts and `sweep`.
 
 ### The E2E runner
 
 ```bash
 npm run e2e                          # every e2e suite
-npm run e2e -- --suite github        # one suite (github, ai, workflows,
+npm run e2e -- --suite github        # one suite (github, workflows,
                                      # agents, platform, pipeline, basic,
-                                     # protocol, stdio, resources, metrics, server)
-npm run e2e -- --real-api            # against the real GitHub API
-npm run e2e -- --real-api --tier smoke  # agent orchestration, smoke tier only
+                                     # protocol, stdio, server)
 npm run e2e -- --json /tmp/e2e.json  # machine-readable summary
 ```
 
@@ -175,81 +167,29 @@ npm run test:ai:coverage
 npm run test:core
 ```
 
-## Skipped Tests
+## Real credentials
 
-The following tests are intentionally skipped because they need real external
-resources. The skip is by design, not a broken suite.
-
-### E2E Tests Requiring GitHub Credentials
-
-These make real API calls that create/modify resources in the target repository.
-
-| Test suite | Location | Reason |
-|------------|----------|--------|
-| GitHub Project Manager E2E | `src/__tests__/e2e/github-project-manager.e2e.ts` | Creates real roadmaps, milestones, issues, sprints |
-| Resource Management E2E | `src/__tests__/e2e/resource-management.e2e.ts` | Exercises the resource lifecycle against the real GitHub API |
-| Metrics and Reporting E2E | `src/__tests__/e2e/metrics-reporting.e2e.ts` | Creates real milestones and issues for metrics testing |
-
-### Integration Tests with Conditional Skip
-
-| Test suite | Location | Reason |
-|------------|----------|--------|
-| GitHubProjectManager integration | `src/__tests__/integration/GitHubProjectManager.test.ts` | Skipped when `GITHUB_TOKEN` is not set |
-
-## Running Tests with Real Credentials
-
-### 1. Set Environment Variables
-
-```bash
-export GITHUB_TOKEN="your-github-token"
-export GITHUB_OWNER="your-github-username-or-org"
-export GITHUB_REPO="your-test-repository"
-```
-
-### 2. Enable the E2E Tests
-
-The credentialed E2E files use `describe.skip` to skip by default. To run them:
-
-1. Change `describe.skip` to `describe` in the test file.
-2. Run the file:
-   ```bash
-   npm test -- github-project-manager
-   ```
-3. Revert the change afterwards.
-
-**Warning:** these tests create real resources in your GitHub repository. Use a
-dedicated test repository.
-
-### 3. Integration Tests with Credentials
-
-Integration tests run automatically when `GITHUB_TOKEN` is set:
-
-```bash
-GITHUB_TOKEN=your-token npm test -- GitHubProjectManager
-```
+No vitest suite needs credentials: every e2e file runs against nock fakes or a
+spawned server with fake values. Real GitHub behaviour is covered by the seed
+(see "Live-API regression: the seed").
 
 ## Test Structure
 
 ```
 src/__tests__/
 ├── e2e/                           # End-to-end tests
-│   ├── github-project-manager.e2e.ts    # [SKIPPED] Real GitHub API
-│   ├── resource-management.e2e.ts       # [SKIPPED] Real GitHub API
-│   ├── metrics-reporting.e2e.ts         # [SKIPPED] Real GitHub API
 │   ├── mcp-protocol-compliance.e2e.ts   # Spawns a real server process
 │   ├── mcp-server-integration.e2e.ts    # Spawns a real server process
 │   ├── stdio-transport.e2e.ts           # Spawns a real server process
 │   ├── stdout-purity.e2e.ts             # Asserts stdout carries no stray output
 │   └── tools/                           # Tool-level E2E suites
 │       ├── github-project-tools.e2e.ts
-│       ├── ai-task-tools.e2e.ts
 │       ├── tool-integration-workflows.e2e.ts
 │       ├── platform-validation.e2e.ts
 │       ├── agent-orchestration.e2e.ts
 │       ├── basic-validation.e2e.ts
 │       └── full-pipeline.e2e.ts
 ├── integration/                   # Service integration tests
-│   ├── GitHubProjectManager.test.ts     # [CONDITIONAL] Needs GITHUB_TOKEN
 │   ├── facade-wiring.test.ts
 │   ├── facade-domain-entities.integration.test.ts
 │   ├── domain-entities.integration.test.ts
@@ -265,8 +205,7 @@ src/__tests__/
 ├── services/                      # Service-level tests
 ├── tools/                         # Tool-level tests
 ├── helpers/                       # Shared fakes (FakeGitHub, InMemoryAgentStore, aiFakes, …)
-├── setup.ts                       # Global setup
-└── test-utils.ts                  # Shared helpers
+└── e2e/setup.ts                   # Global setup (loaded through setupFiles)
 ```
 
 ## Test Requirements

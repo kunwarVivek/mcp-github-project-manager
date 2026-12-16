@@ -29,6 +29,7 @@ interface MockRequest extends EventEmitter {
   headers: Record<string, string>;
   socket: { remoteAddress: string };
   destroy: () => void;
+  pause: () => void;
   url: string;
   method: string;
 }
@@ -55,6 +56,7 @@ function createMockReq(
   req.headers = headers;
   req.socket = { remoteAddress };
   req.destroy = vi.fn();
+  req.pause = vi.fn();
   req.url = "/webhooks/github";
   req.method = "POST";
   return req;
@@ -128,8 +130,8 @@ interface HttpServerInternals {
   setCORSHeaders(req: MockRequest, res: MockResponse): void;
   resolveAllowedOrigin(req: MockRequest): string | undefined;
   isRateLimited(ip: string): boolean;
-  readRequestBody(req: MockRequest): Promise<string>;
-  setSecurityHeaders(res: MockResponse): void;
+  readRequestBody(req: MockRequest): Promise<Buffer>;
+  setSecurityHeaders(res: MockResponse, pathname: string): void;
   handleRequest(req: MockRequest, res: MockResponse): Promise<void>;
   evictExpiredRateLimits(now?: number): void;
   rateLimitMap: Map<string, unknown>;
@@ -296,10 +298,22 @@ describe("HttpServer", () => {
       req.emit("data", Buffer.from('"world"}'));
       req.emit("end");
 
-      await expect(promise).resolves.toBe('{"hello":"world"}');
+      await expect(promise).resolves.toEqual(Buffer.from('{"hello":"world"}'));
     });
 
-    it("rejects with a 413 and destroys the request when the body exceeds 1MB", async () => {
+    it("keeps a multibyte character split across chunks intact", async () => {
+      const req = createMockReq();
+      const promise = internals(server).readRequestBody(req);
+      const bytes = Buffer.from("ok 🚀");
+
+      req.emit("data", bytes.subarray(0, bytes.length - 2));
+      req.emit("data", bytes.subarray(bytes.length - 2));
+      req.emit("end");
+
+      expect((await promise).toString("utf8")).toBe("ok 🚀");
+    });
+
+    it("rejects with a 413 without destroying the request, so the 413 can be sent, when the body exceeds 1MB", async () => {
       const req = createMockReq();
       const promise = internals(server).readRequestBody(req);
 
@@ -310,19 +324,31 @@ describe("HttpServer", () => {
         statusCode: 413,
         message: "Payload Too Large",
       });
-      expect(req.destroy).toHaveBeenCalledTimes(1);
+      expect(req.destroy).not.toHaveBeenCalled();
     });
   });
 
   describe("setSecurityHeaders", () => {
-    it("sets nosniff, deny-framing, and disabled XSS-auditor headers", () => {
+    it("sets nosniff, deny-framing, disabled XSS-auditor and no-referrer headers", () => {
       const res = createMockRes();
 
-      internals(server).setSecurityHeaders(res);
+      internals(server).setSecurityHeaders(res, "/webhooks/github");
 
       expect(res.headers["X-Content-Type-Options"]).toBe("nosniff");
       expect(res.headers["X-Frame-Options"]).toBe("DENY");
       expect(res.headers["X-XSS-Protection"]).toBe("0");
+      expect(res.headers["Referrer-Policy"]).toBe("no-referrer");
+      expect(res.headers["Cache-Control"]).toBe("no-store");
+      expect(res.headers["Content-Security-Policy"]).toBeUndefined();
+    });
+
+    it("adds a CSP and leaves caching to the static handler on /ui paths", () => {
+      const res = createMockRes();
+
+      internals(server).setSecurityHeaders(res, "/ui/assets/app.js");
+
+      expect(res.headers["Content-Security-Policy"]).toContain("script-src 'self'");
+      expect(res.headers["Cache-Control"]).toBeUndefined();
     });
   });
 

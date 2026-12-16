@@ -14,7 +14,12 @@ afterEach(() => setDomainEventPublisher(undefined));
 describe("DomainEventPublisher", () => {
   it("stores then notifies, producing a mutation.completed CloudEvent", async () => {
     const order: string[] = [];
-    const store = { storeEvent: vi.fn(async () => void order.push("store")) };
+    const store = {
+      storeEvent: vi.fn(async () => {
+        order.push("store");
+        return 1;
+      }),
+    };
     const notifier = { notifySubscribers: vi.fn(async () => void order.push("notify")) };
     const publisher = new DomainEventPublisher(
       store,

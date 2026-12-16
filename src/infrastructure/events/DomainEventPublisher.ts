@@ -13,6 +13,9 @@ export const DOMAIN_EVENT_KINDS = {
   insightWorsened: "insight.worsened",
   insightResolved: "insight.resolved",
   mutationCompleted: "mutation.completed",
+  /** Fleet liveness not caused by a tool call (see `AgentBusBridge`). */
+  agentHeartbeat: "agent.heartbeat",
+  agentDeregistered: "agent.deregistered",
 } as const;
 
 export interface DomainEventInput {

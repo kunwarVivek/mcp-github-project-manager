@@ -29,6 +29,7 @@ import {
   pr,
   snapshot,
 } from "../snapshotFixture";
+import { FIRING, withHealthy } from "./firingScenarios";
 
 function detect(
   snap: ProjectSnapshot,
@@ -39,256 +40,6 @@ function detect(
 }
 
 /** The healthy project with extra / replaced collections. */
-function withHealthy(extra: Partial<ProjectSnapshot>): ProjectSnapshot {
-  const base = healthySnapshot();
-  return { ...base, ...extra };
-}
-
-const sprintRef = { iterationId: "it2", title: "S2", startDate: "2026-03-02", durationDays: 14 };
-
-/** A crafted snapshot that must make exactly this detector fire. */
-const FIRING: Record<InsightType, () => ProjectSnapshot> = {
-  milestone_at_risk: () =>
-    withHealthy({
-      milestones: [
-        {
-          number: 2,
-          title: "v2",
-          dueOn: inFuture(5 * DAY),
-          state: "open",
-          openIssues: 10,
-          closedIssues: 2,
-        },
-      ],
-    }),
-  sprint_off_track: () =>
-    withHealthy({
-      iterations: [
-        { id: "it2", title: "S2", startDate: "2026-03-02", durationDays: 14, done: false },
-      ],
-      items: [
-        ...Array.from({ length: 9 }, (_, i) => item({ number: 300 + i, sprint: sprintRef })),
-        closed(309, 1, 1, { sprint: sprintRef }),
-      ],
-    }),
-  throughput_drop: () =>
-    withHealthy({
-      // 12 items closed in the three weeks before last week, none since
-      items: Array.from({ length: 12 }, (_, i) => closed(400 + i, 9 + i)),
-    }),
-  cycle_time_outlier: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({ number: 410, status: "In Progress", createdAt: ago(20 * DAY), assignees: ["dave"] }),
-      ],
-    }),
-  wip_overload: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        ...Array.from({ length: 6 }, (_, i) =>
-          item({ number: 420 + i, status: "In Progress", assignees: ["bob"] })
-        ),
-      ],
-    }),
-  blocked_chain: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({ number: 100 }),
-        item({ number: 101, blockedBy: [{ number: 100, state: "open" }] }),
-        item({ number: 102, blockedBy: [{ number: 101, state: "open" }] }),
-        item({ number: 103, blockedBy: [{ number: 100, state: "open" }] }),
-      ],
-    }),
-  stalled_item: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({
-          number: 430,
-          status: "In Progress",
-          assignees: ["carol"],
-          updatedAt: ago(10 * DAY),
-        }),
-      ],
-    }),
-  unowned_ready_work: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({ number: 440, status: "Todo" }),
-        item({ number: 441, status: "Todo" }),
-      ],
-      agents: [...healthySnapshot().agents, agent({ id: "a2", status: "idle", role: "engineer" })],
-    }),
-  dependency_cycle: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({ number: 200, blockedBy: [{ number: 201, state: "open" }] }),
-        item({ number: 201, blockedBy: [{ number: 202, state: "open" }] }),
-        item({ number: 202, blockedBy: [{ number: 200, state: "open" }] }),
-      ],
-    }),
-  agent_stale: () =>
-    withHealthy({
-      agents: [
-        agent({
-          id: "a1",
-          role: "engineer",
-          status: "working",
-          currentTaskId: "50",
-          lastHeartbeat: ago(90 * MIN),
-        }),
-      ],
-      items: healthySnapshot().items.map((i) =>
-        i.number === 50 ? { ...i, heartbeat: ago(90 * MIN) } : i
-      ),
-    }),
-  claim_without_progress: () =>
-    withHealthy({
-      pullRequests: [],
-      items: healthySnapshot().items.map((i) =>
-        i.number === 50 ? { ...i, claimedAt: ago(5 * 60 * MIN) } : i
-      ),
-    }),
-  budget_burn_risk: () =>
-    withHealthy({
-      agents: [
-        agent({
-          id: "a1",
-          currentTaskId: "50",
-          lastHeartbeat: ago(5 * MIN),
-          budget: { used: 850, total: 1000, warningFraction: 0.8, ownerId: "a1" },
-        }),
-      ],
-    }),
-  budget_exhausted: () =>
-    withHealthy({
-      agents: [
-        agent({
-          id: "a1",
-          currentTaskId: "50",
-          lastHeartbeat: ago(5 * MIN),
-          budget: { used: 1000, total: 1000, ownerId: "a1" },
-        }),
-      ],
-    }),
-  agent_blocked: () =>
-    withHealthy({
-      agents: [
-        agent({ id: "a1", status: "blocked", currentTaskId: "50", lastHeartbeat: ago(40 * MIN) }),
-      ],
-    }),
-  review_queue_aging: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({
-          number: 450,
-          status: "Review",
-          reviewState: "awaiting_review",
-          updatedAt: ago(3 * DAY),
-        }),
-      ],
-    }),
-  review_pending: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({
-          number: 451,
-          status: "Review",
-          reviewState: "awaiting_review",
-          updatedAt: ago(2 * 60 * MIN),
-        }),
-      ],
-    }),
-  prd_unplanned: () =>
-    withHealthy({
-      prds: [
-        {
-          number: 90,
-          title: "Checkout PRD",
-          url: "https://github.com/o/r/issues/90",
-          createdAt: ago(10 * DAY),
-          subIssueCount: 0,
-          referencingIssueCount: 0,
-        },
-      ],
-    }),
-  pr_ci_red: () =>
-    withHealthy({
-      pullRequests: [pr({ number: 8, ciState: "failure" })],
-    }),
-  pr_stale: () =>
-    withHealthy({
-      pullRequests: [
-        pr({ number: 9, updatedAt: ago(10 * DAY), reviewDecision: "review_required" }),
-      ],
-    }),
-  work_product_failing: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({
-          number: 460,
-          status: "Review",
-          reviewState: "awaiting_review",
-          claimedBy: "a1",
-          updatedAt: ago(2 * 60 * MIN),
-        }),
-      ],
-      pullRequests: [pr({ number: 11, ciState: "failure", linkedIssueNumbers: [460] })],
-    }),
-  rejection_loop: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({ number: 470, rejectionCount: 3, assignees: ["erin"] }),
-      ],
-    }),
-  rate_limit_pressure: () =>
-    withHealthy({
-      meta: { ...healthySnapshot().meta, rateLimitRemaining: 300, rateLimitLimit: 5000 },
-    }),
-  registry_drift: () =>
-    withHealthy({
-      platform: {
-        unpaidDebitCount: 0,
-        claimDrift: {
-          registryClaims: [
-            { agentId: "a1", taskId: "50" },
-            { agentId: "a3", taskId: "77" },
-          ],
-          boardClaims: [{ number: 50, claimedBy: "a1" }],
-        },
-      },
-    }),
-  pr_merged_unsettled: () =>
-    withHealthy({
-      items: [
-        ...healthySnapshot().items,
-        item({ number: 460, status: "In Review", agentStatus: "review", claimedBy: "a1" }),
-      ],
-      pullRequests: [
-        pr({
-          number: 461,
-          state: "merged",
-          linkedIssueNumbers: [460],
-          updatedAt: ago(3 * 60 * MIN),
-        }),
-      ],
-      agents: [
-        ...healthySnapshot().agents,
-        agent({ id: "rev1", role: "reviewer", status: "idle" }),
-      ],
-    }),
-  unpaid_debit_pending: () =>
-    withHealthy({ platform: { ...healthySnapshot().platform, unpaidDebitCount: 3 } }),
-};
 
 describe("detectors", () => {
   it("has a firing scenario for every insight type", () => {
@@ -643,10 +394,30 @@ const RESOLVING_CALL: Record<InsightType, readonly string[] | typeof HUMAN_DECIS
   rate_limit_pressure: HUMAN_DECISION,
   registry_drift: ["agent_manage.release_claim", "agent_work.release_task"],
   unpaid_debit_pending: ["agent_work.checkout_task"],
+  agent_stale_soon: HUMAN_DECISION, // only the agent itself can heartbeat; the calls inform the nudge
+  claim_at_risk: ["agent_work.release_task"],
+  review_sla_forecast: ["agent_work.checkout_task", "agent_work.register"],
+  release_unlikely: HUMAN_DECISION, // the insight carries the decision (cut scope, move the date, add capacity)
+  scope_creep: HUMAN_DECISION,
+  single_point_of_failure: ["agent_manage.smart_assign"],
+  backlog_unprioritized: HUMAN_DECISION, // which priority an item gets is a product call
+  backlog_unestimated: HUMAN_DECISION,
+  backlog_stale: HUMAN_DECISION,
+  backlog_orphaned: HUMAN_DECISION,
 };
 
 /** Scenarios that differ from the generic firing one because the resolving call depends on them. */
 const RESOLVING_SCENARIO: Partial<Record<InsightType, () => ProjectSnapshot>> = {
+  single_point_of_failure: () => {
+    const base = FIRING.single_point_of_failure();
+    return {
+      ...base,
+      agents: [
+        ...base.agents,
+        agent({ id: "a2", role: "engineer", status: "idle", lastHeartbeat: ago(2 * MIN) }),
+      ],
+    };
+  },
   review_pending: () => {
     const base = FIRING.review_pending();
     return {

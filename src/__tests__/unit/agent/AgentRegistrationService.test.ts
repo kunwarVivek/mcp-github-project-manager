@@ -4,6 +4,7 @@ import {
   MAX_AGENT_CHILDREN,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../../domain/agent-orchestration-types";
+import { runAsCaller } from "../../../infrastructure/mcp/caller-context";
 import { AgentRegistrationService } from "../../../services/agent/AgentRegistrationService";
 import { InMemoryAgentStore } from "../../helpers/InMemoryAgentStore";
 
@@ -154,5 +155,60 @@ describe("AgentRegistrationService.deregister", () => {
   it("an unknown agent is AGENT_NOT_FOUND", async () => {
     const result = await new AgentRegistrationService(cascadingStore([])).deregister("ghost");
     expect(result).toMatchObject({ ok: false, code: "AGENT_NOT_FOUND" });
+  });
+});
+
+describe("AgentRegistrationService budgetTokens (AG-08)", () => {
+  const withCaller = <T>(principal: string | undefined, fn: () => Promise<T>) =>
+    principal === undefined ? fn() : runAsCaller(principal, fn);
+  const service = (store: ReturnType<typeof cascadingStore>) =>
+    new AgentRegistrationService(
+      store,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => 1_000,
+      () => ["boss"]
+    );
+
+  it("caps what a remote worker may grant a new identity", async () => {
+    const result = await withCaller("worker", () =>
+      service(cascadingStore([])).register(input({ budgetTokens: 9_000_000 }))
+    );
+
+    expect(result.ok && result.agent.budget?.totalTokens).toBe(1_000);
+  });
+
+  it("leaves orchestrators and stdio uncapped", async () => {
+    const boss = await withCaller("boss", () =>
+      service(cascadingStore([])).register(input({ budgetTokens: 9_000_000 }))
+    );
+    const stdio = await withCaller(undefined, () =>
+      service(cascadingStore([])).register(input({ budgetTokens: 9_000_000 }))
+    );
+
+    expect(boss.ok && boss.agent.budget?.totalTokens).toBe(9_000_000);
+    expect(stdio.ok && stdio.agent.budget?.totalTokens).toBe(9_000_000);
+  });
+
+  it("re-registering keeps the spent budget: budgetTokens never applies to an existing identity", async () => {
+    const store = cascadingStore([]);
+    const first = await withCaller(undefined, () =>
+      service(store).register(input({ budgetTokens: 100 }))
+    );
+    if (!first.ok) throw new Error("register failed");
+    store.agents.set(first.agent.id, {
+      ...first.agent,
+      budget: { ...exhausted, totalTokens: 100 },
+      status: "budget_exhausted",
+    });
+
+    const again = await withCaller(undefined, () =>
+      service(store).register(input({ budgetTokens: 9_000_000 }))
+    );
+
+    expect(again.ok && again.agent.id).toBe(first.agent.id);
+    expect(again.ok && again.agent.budget).toMatchObject({ totalTokens: 100, usedTokens: 100 });
   });
 });

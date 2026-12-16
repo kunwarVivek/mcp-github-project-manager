@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { GitHubRepositoryFactory } from "../../../../infrastructure/github/GitHubRepositoryFactory";
-import { executeCheckWorkStatus } from "../../../../infrastructure/tools/agent-orchestration-tools";
+import { executeCheckWorkStatus } from "../../../../infrastructure/tools/compound/tools/agent_work/check-work-status";
 import { createGitHubFactory } from "../../../../infrastructure/tools/tool-factory";
 
 /**

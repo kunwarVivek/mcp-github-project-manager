@@ -26,6 +26,23 @@
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
+.projectswitch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.projectswitch__select {
+  min-height: var(--control-h);
+  max-width: 20rem;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--color-rule-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font: inherit;
+}
 .topbar__version {
   margin-left: var(--space-xs);
   color: var(--color-muted);

@@ -8,6 +8,8 @@ export const SnapshotTruncationSchema = z.object({
   items: z.boolean().default(false),
   pullRequests: z.boolean().default(false),
   milestones: z.boolean().default(false),
+  /** The rework scan hit its budget: some in-review items keep a lower-bound rejection count. */
+  rework: z.boolean().optional(),
   /** Reasons, e.g. "items capped at 2000 of 2310". Empty when nothing was truncated. */
   notes: z.array(z.string()).default([]),
 });
@@ -78,6 +80,8 @@ export const SnapshotItemSchema = z.object({
   claimedBy: z.string().optional(),
   claimedAt: isoDate.optional(),
   heartbeat: isoDate.optional(),
+  /** When the item last entered its current status (`Status Entered At` project field); absent before the field was written. */
+  statusEnteredAt: isoDate.optional(),
   /** Raw `agent_status` option (unclaimed | in_progress | review | blocked | completed). */
   agentStatus: z.string().optional(),
   /** `awaiting_review` while agent_status is `review`; absent otherwise. */
@@ -88,8 +92,10 @@ export const SnapshotItemSchema = z.object({
    * claimed by a reviewer, and submissions that predate the stamp: fall back to `updatedAt`.
    */
   reviewRequestedAt: isoDate.optional(),
-  /** Rejections found in the item's 10 most recent comments (a lower bound on busy threads). */
+  /** Rejection markers counted on the item's comments; see `rejectionsPartial`. */
   rejectionCount: z.number().int().nonnegative().default(0),
+  /** True when `rejectionCount` only covers the snapshot's 10-comment window of a longer thread (a lower bound); absent = the whole thread was counted. */
+  rejectionsPartial: z.boolean().optional(),
   /** Native issue dependencies (`blockedBy`), with the blocker's own open/closed state. */
   blockedBy: z.array(SnapshotBlockerSchema).default([]),
   parentNumber: z.number().int().positive().optional(),

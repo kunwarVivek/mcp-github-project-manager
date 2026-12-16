@@ -1,4 +1,5 @@
 import { AGENT_FIELDS } from "../../../domain/agent-orchestration-types";
+import { REJECTION_MARKER } from "../../../domain/insights/rework";
 import type {
   SnapshotCiState,
   SnapshotItem,
@@ -7,6 +8,12 @@ import type {
   SnapshotPullRequest,
   SnapshotTruncation,
 } from "../../../domain/insights/snapshot";
+import {
+  BOARD_FIELD_VALUES_PAGE_SIZE,
+  type BoardItemFieldsNode,
+  boardItemFieldsSelection,
+  readBoardClaimFields,
+} from "../board-item-fields";
 import { projectFieldUnionSelection } from "../project-field-fragments";
 import { BaseGitHubRepository } from "./BaseRepository";
 
@@ -18,9 +25,6 @@ export const SNAPSHOT_DEFAULT_MAX_MILESTONES = 200;
 export const SNAPSHOT_DEFAULT_MERGED_PR_DAYS = 7;
 export const SNAPSHOT_DEFAULT_MAX_MERGED_PULL_REQUESTS = 50;
 const PAGE_SIZE = 100;
-
-/** Marker written by `TaskCheckoutService.rejectTask` on the issue. */
-const REJECTION_MARKER = "## Agent Work Rejected";
 
 const RATE_LIMIT = "rateLimit { cost remaining limit resetAt }";
 
@@ -43,6 +47,15 @@ const META_QUERY = `
     }
   }
 `;
+
+/** The generic field values a snapshot item carries (the claim fields are also read by name). */
+const SNAPSHOT_VALUE_FRAGMENTS = `
+                __typename
+                ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { name } } }
+                ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { name } } }
+                ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
+                ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { name } } }
+                ... on ProjectV2ItemFieldIterationValue { iterationId title startDate duration field { ... on ProjectV2FieldCommon { name } } }`;
 
 const ITEMS_QUERY = `
   query SnapshotItems($projectId: ID!, $first: Int!, $after: String) {
@@ -71,19 +84,10 @@ const ITEMS_QUERY = `
                 blockedBy(first: 20) { nodes { number state } }
                 parent { number }
                 issueType { name }
-                comments(last: 10) { nodes { body } }
+                comments(last: 10) { totalCount nodes { body } }
               }
             }
-            fieldValues(first: 30) {
-              nodes {
-                __typename
-                ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { name } } }
-                ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { name } } }
-                ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
-                ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { name } } }
-                ... on ProjectV2ItemFieldIterationValue { iterationId title startDate duration field { ... on ProjectV2FieldCommon { name } } }
-              }
-            }
+            ${boardItemFieldsSelection(SNAPSHOT_VALUE_FRAGMENTS)}
           }
         }
       }
@@ -211,7 +215,7 @@ interface FieldValueNode {
   field?: { name?: string } | null;
 }
 
-interface ItemNode {
+interface ItemNode extends Omit<BoardItemFieldsNode, "fieldValues"> {
   id: string;
   content?: {
     __typename?: string;
@@ -229,9 +233,12 @@ interface ItemNode {
     blockedBy?: { nodes: Array<{ number: number; state: string } | null> };
     parent?: { number: number } | null;
     issueType?: { name: string } | null;
-    comments?: { nodes: Array<{ body?: string } | null> };
+    comments?: { totalCount?: number; nodes: Array<{ body?: string } | null> };
   } | null;
-  fieldValues?: { nodes: Array<FieldValueNode | null> };
+  fieldValues?: {
+    pageInfo?: { hasNextPage?: boolean } | null;
+    nodes: Array<FieldValueNode | null>;
+  };
 }
 
 interface ItemsResponse {
@@ -324,7 +331,7 @@ function pickNumber(numbers: Map<string, number>, names: string[]): number | und
 }
 
 function pickText(fields: Record<string, string | number>, name: string): string | undefined {
-  const key = Object.keys(fields).find((k) => k.toLowerCase() === name);
+  const key = Object.keys(fields).find((k) => k.toLowerCase() === name.toLowerCase());
   const value = key === undefined ? undefined : fields[key];
   return typeof value === "string" ? value : undefined;
 }
@@ -380,10 +387,20 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     }
   }
 
+  // The claim fields are read by name: a page that overflowed never hides who holds the task.
+  const claim = readBoardClaimFields(node);
+  if (claim.claimedBy && fields[AGENT_FIELDS.CLAIMED_BY] === undefined) {
+    fields[AGENT_FIELDS.CLAIMED_BY] = claim.claimedBy;
+  }
+  if (claim.status && fields[AGENT_FIELDS.STATUS] === undefined) {
+    fields[AGENT_FIELDS.STATUS] = claim.status;
+  }
+
   const agentStatus = pickText(fields, AGENT_FIELDS.STATUS);
-  const rejectionCount = (content.comments?.nodes ?? []).filter((c) =>
-    c?.body?.includes(REJECTION_MARKER)
-  ).length;
+  const commentNodes = content.comments?.nodes ?? [];
+  const rejectionCount = commentNodes.filter((c) => c?.body?.includes(REJECTION_MARKER)).length;
+  const rejectionsPartial =
+    (content.comments?.totalCount ?? commentNodes.length) > commentNodes.length;
   const blockedBy = (content.blockedBy?.nodes ?? []).flatMap((b) =>
     b
       ? [
@@ -419,11 +436,13 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     claimedBy,
     claimedAt,
     heartbeat: toIso(pickText(fields, AGENT_FIELDS.HEARTBEAT_AT)),
+    statusEnteredAt: toIso(pickText(fields, AGENT_FIELDS.STATUS_ENTERED_AT)),
     agentStatus,
     reviewState: agentStatus === "review" ? "awaiting_review" : undefined,
     // Submission stamps claimed-at while it clears the claimant; a reviewer's claim overwrites it.
     reviewRequestedAt: agentStatus === "review" && claimedBy === undefined ? claimedAt : undefined,
     rejectionCount,
+    ...(rejectionsPartial ? { rejectionsPartial } : {}),
     blockedBy,
     parentNumber: content.parent?.number,
     issueType: content.issueType?.name,
@@ -487,9 +506,11 @@ export class GitHubProjectSnapshotRepository extends BaseGitHubRepository {
       (r) => r.node?.items,
       note
     );
+    let fieldPagesOverflowed = 0;
     for (const node of items$.nodes) {
       const item = toSnapshotItem(node);
       if (item) items.push(item);
+      if (node.fieldValues?.pageInfo?.hasNextPage) fieldPagesOverflowed++;
     }
 
     const milestonesPage = await this.paginate<MilestoneNode, MilestonesResponse>(
@@ -541,6 +562,12 @@ export class GitHubProjectSnapshotRepository extends BaseGitHubRepository {
     }
     if (milestonesPage.truncated) {
       notes.push(`milestones capped at ${milestonesPage.nodes.length} of ${milestonesPage.total}`);
+    }
+    if (fieldPagesOverflowed > 0) {
+      notes.push(
+        `${fieldPagesOverflowed} items have more field values than one page of ${BOARD_FIELD_VALUES_PAGE_SIZE}: ` +
+          `claim fields are read by name, other custom fields may be missing`
+      );
     }
     if (prPage.truncated) {
       notes.push(`pull requests capped at ${prPage.nodes.length} of ${prPage.total}`);

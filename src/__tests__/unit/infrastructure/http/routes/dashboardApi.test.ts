@@ -16,16 +16,14 @@ import {
 import type { Agent, BudgetStatus } from "../../../../../domain/agent-orchestration-types";
 import { listFromRestPage, restPageFromCursor } from "../../../../../domain/contract/paging";
 import type { DashboardCloudEvent } from "../../../../../domain/dashboard/api";
-import { RateLimitError } from "../../../../../domain/errors";
+import { RateLimitError, ResourceNotFoundError } from "../../../../../domain/errors";
 import type { ProjectSnapshot } from "../../../../../domain/insights/snapshot";
 import { emptyInsightState } from "../../../../../domain/insights/state";
 import type { InsightStateDocument } from "../../../../../domain/insights/types";
-import { ResourceStatus } from "../../../../../domain/resource-types";
-import type { Milestone, Sprint } from "../../../../../domain/types";
-import {
-  DashboardApi,
-  nearestDueMilestone,
-} from "../../../../../infrastructure/dashboard/DashboardApi";
+import { defaultOpsPolicyDocument } from "../../../../../domain/policy";
+import { ResourceStatus, ResourceType } from "../../../../../domain/resource-types";
+import type { Issue, Milestone, Project, Sprint } from "../../../../../domain/types";
+import { DashboardApi } from "../../../../../infrastructure/dashboard/DashboardApi";
 import { EventStore } from "../../../../../infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "../../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../../infrastructure/events/GitHubWebhookHandler";
@@ -43,17 +41,29 @@ import type { SecurityAuditLog } from "../../../../../infrastructure/observabili
 import { AgentQueryService, pageOfArray } from "../../../../../services/agent/AgentQueryService";
 import { BriefService } from "../../../../../services/briefs/BriefService";
 import { InsightService } from "../../../../../services/insights/InsightService";
+import { AuditSummaryService } from "../../../../../services/ops/AuditSummaryService";
+import { SetupReadinessService } from "../../../../../services/ops/SetupReadinessService";
 import { InMemoryAgentStore } from "../../../../helpers/InMemoryAgentStore";
-import { healthySnapshot, item, NOW } from "../../../services/insights/snapshotFixture";
+import {
+  ago,
+  healthySnapshot,
+  item,
+  NOW,
+  agent as snapshotAgent,
+  pr as snapshotPr,
+} from "../../../services/insights/snapshotFixture";
 
 const logger: ILogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 /** A GitHub-PAT-shaped string; the audit view must never show it. */
 const FAKE_PAT = `ghp_${"a1B2".repeat(9)}`;
 const AUTH = { Authorization: "Bearer good" };
+const JSON_AUTH = { ...AUTH, "Content-Type": "application/json" };
 
 class StubAuthenticator implements InboundAuthenticator {
   async authenticate(header: string | undefined): Promise<InboundAuthResult> {
     if (header === "Bearer good") return { ok: true, method: "shared-bearer", subject: "dash" };
+    // A credential that carries no subject: the audit actor falls back to the shared-token principal.
+    if (header === "Bearer nosub") return { ok: true, method: "shared-bearer" };
     return { ok: false, status: 401, reason: "bad_token", error: "invalid_token" };
   }
 }
@@ -148,6 +158,12 @@ describe("dashboard JSON API (/api/v1)", () => {
   let auditEnabled: boolean;
   let auditLog: MutationAuditLog;
   let snapshot: ProjectSnapshot;
+  let readOnly: boolean;
+  let deny: string[];
+  let issues: Map<number, Issue>;
+  let projects: Project[];
+  let comments: Map<number, { body: string; createdAt: string }[]>;
+  let historyDays: unknown[];
 
   beforeAll(() => {
     nock.enableNetConnect((host) => host.startsWith("127.0.0.1:") || host.startsWith("localhost:"));
@@ -177,6 +193,12 @@ describe("dashboard JSON API (/api/v1)", () => {
       findings: [],
     }));
     snapshot = troubledSnapshot();
+    readOnly = false;
+    deny = [];
+    issues = new Map();
+    projects = [];
+    comments = new Map();
+    historyDays = [];
   });
 
   afterEach(async () => {
@@ -186,13 +208,19 @@ describe("dashboard JSON API (/api/v1)", () => {
   });
 
   function buildApi(defaultProjectId: string): DashboardApi {
-    const snapshots = { take: async () => snapshot };
+    const snapshots = {
+      take: async (projectId: string) => ({ ...snapshot, meta: { ...snapshot.meta, projectId } }),
+    };
     const insights = new InsightService({
       snapshots,
       state: new MemoryInsightState(),
       now: () => NOW,
     });
-    const briefs = new BriefService({ snapshots, now: () => NOW });
+    const briefs = new BriefService({
+      snapshots,
+      now: () => NOW,
+      history: { series: async () => historyDays as never },
+    });
     const queries = new AgentQueryService({
       factory: {
         getConfig: () => ({ owner: "o", repo: "r" }) as never,
@@ -227,9 +255,34 @@ describe("dashboard JSON API (/api/v1)", () => {
         version: "9.9.9",
         features: { dashboard: true, sse: false },
       },
+      repoAllowList: () => ["o/other", "acme/*"],
+      snapshots: () => snapshots,
+      auth: () => ({ authMode: "token", actor: "shared-token" }),
+      actionPolicy: () => ({ readOnly, deny }),
+      reclaimEnabled: () => true,
+      opsPolicy: () => ({ get: async () => defaultOpsPolicyDocument(NOW) }),
       briefs: () => briefs,
       insights: () => insights,
       agents: () => queries,
+      issues: () => ({
+        getIssue: async (id: string) => issues.get(Number(id)) ?? null,
+        listIssueCommentsPage: async ({ issueNumber, limit, cursor }) => {
+          const page = restPageFromCursor(cursor);
+          const all = (comments.get(issueNumber) ?? []).map((c, i) => ({
+            id: i,
+            user: "bot",
+            updatedAt: c.createdAt,
+            ...c,
+          }));
+          const start = (page - 1) * limit;
+          return listFromRestPage(all.slice(start, start + limit), {
+            page,
+            perPage: limit,
+            hasNext: start + limit < all.length,
+          });
+        },
+      }),
+      projects: () => ({ listProjectsPage: async (options) => pageOfArray(projects, options) }),
       sprints: () => ({
         listSprintsPage: async ({ cursor, limit }) => {
           if (sprintFailure) throw sprintFailure;
@@ -249,6 +302,21 @@ describe("dashboard JSON API (/api/v1)", () => {
           milestoneStatusSeen = options.status;
           return pageOfArray(milestones, options);
         },
+        getMilestoneMetrics: async (id: string) => {
+          const m = milestones.find((x) => String(x.number) === id);
+          if (!m) throw new ResourceNotFoundError(ResourceType.MILESTONE, id);
+          return {
+            id: m.id,
+            title: m.title,
+            openIssues: 3,
+            closedIssues: 1,
+            totalIssues: 4,
+            completionPercentage: 25,
+            status: m.status,
+            isOverdue: false,
+            isAtRisk: false,
+          };
+        },
       }),
       events: () => events,
       audit: () => ({
@@ -256,7 +324,21 @@ describe("dashboard JSON API (/api/v1)", () => {
           return auditEnabled;
         },
         queryPage: (query) => auditLog.queryPage(query),
+        trackMutation: (meta, fn, failureOf) => auditLog.trackMutation(meta, fn, failureOf),
       }),
+      auditSummary: () => new AuditSummaryService(auditLog, () => NOW),
+      setup: () =>
+        new SetupReadinessService({
+          doctor: { run: doctorRun as never },
+          context: () => ({
+            eventsEnabled: true,
+            dashboardEnabled: true,
+            dashboardUiBuilt: true,
+            mcpHttpEnabled: false,
+            inboundAuth: "token",
+            allowUnauthenticated: false,
+          }),
+        }),
       doctor: () => ({ run: doctorRun as never }),
     });
   }
@@ -318,13 +400,15 @@ describe("dashboard JSON API (/api/v1)", () => {
       expect(agents.listAgents).not.toHaveBeenCalled();
     });
 
-    it("is read-only: a POST is 405 for an authenticated caller and 401 for an anonymous one", async () => {
+    it("answers 405 with Allow: GET to a write on a read-only endpoint, and 401 to an anonymous caller", async () => {
       const base = await start();
-      const authed = await fetch(`${base}/meta`, { method: "POST", headers: AUTH });
+      const authed = await fetch(`${base}/meta`, { method: "POST", headers: JSON_AUTH });
       expect(authed.status).toBe(405);
       expect(authed.headers.get("allow")).toMatch(/GET/);
       const anonymous = await fetch(`${base}/meta`, { method: "POST" });
       expect(anonymous.status).toBe(401);
+      const unknown = await fetch(`${base}/nope`, { method: "POST", headers: JSON_AUTH });
+      expect(unknown.status).toBe(404);
     });
 
     it("never lets a response be cached and answers 404 for unknown routes", async () => {
@@ -350,6 +434,14 @@ describe("dashboard JSON API (/api/v1)", () => {
         features: { dashboard: true, sse: false },
       });
       expect(body.roles).toEqual(["exec", "pm", "em", "orchestrator", "worker", "reviewer"]);
+    });
+
+    it("tells the UI how callers authenticate and how a write is attributed", async () => {
+      const base = await start();
+      expect(await (await get(base, "/meta")).json()).toMatchObject({
+        authMode: "token",
+        actor: "shared-token",
+      });
     });
 
     it("reports a null project when none is configured", async () => {
@@ -378,6 +470,22 @@ describe("dashboard JSON API (/api/v1)", () => {
       const base = await start("");
       const res = await get(base, "/insights?projectId=PVT_x");
       expect(res.status).toBe(200);
+    });
+
+    it("judges the explicit project over the server default on every project-scoped read", async () => {
+      const base = await start();
+      for (const path of [
+        "/attention?role=exec",
+        "/briefs/exec_summary",
+        "/briefs/release_readiness",
+        "/briefs/trends",
+      ]) {
+        const joiner = path.includes("?") ? "&" : "?";
+        const own = await (await get(base, `${path}${joiner}projectId=PVT_other`)).json();
+        expect(own.projectId, path).toBe("PVT_other");
+        const dflt = await (await get(base, path)).json();
+        expect(dflt.projectId, path).toBe("PVT_1");
+      }
     });
 
     it("does not need a project for agents, milestones, events or audit", async () => {
@@ -438,6 +546,21 @@ describe("dashboard JSON API (/api/v1)", () => {
         sprint_plan_preview: "plan",
         swarm_attention: "swarm",
         fleet_budget: "fleet",
+        exec_summary: "verdict",
+        standup: "shipped",
+        capacity: "demand",
+        assignment_plan: "proposals",
+        agent_scorecards: "agents",
+        trends: "series",
+        backlog_health: "counts",
+        prd_funnel: "prds",
+        critical_path: "path",
+        bottlenecks: "stages",
+        inflight_etas: "agents",
+        policy_vs_actual: "rows",
+        velocity_chart: "sprints",
+        burndown_chart: "burndown",
+        cycle_time_chart: "hours",
       };
       for (const [name, key] of Object.entries(expected)) {
         const res = await get(base, `/briefs/${name}`);
@@ -449,65 +572,11 @@ describe("dashboard JSON API (/api/v1)", () => {
       }
     });
 
-    it("judges the nearest-due open milestone when none is named, and says which one", async () => {
-      milestones = [
-        { ...milestone(9), dueDate: "2099-06-01T00:00:00Z" },
-        { ...milestone(1), dueDate: "2099-01-01T00:00:00Z" },
-        { ...milestone(5), dueDate: "2001-01-01T00:00:00Z" },
-      ];
+    it("answers a release readiness with no milestone named, never an error", async () => {
       const base = await start();
       const res = await get(base, "/briefs/release_readiness");
       expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.readiness.milestone).toBe("v1");
-      expect(body.caveats.join(" ")).toContain("#1");
-      expect(milestoneStatusSeen).toBe("open");
-    });
-
-    it("answers an empty readiness, not an error, when no milestone is open", async () => {
-      snapshot = { ...snapshot, milestones: [] };
-      const base = await start();
-      const res = await get(base, "/briefs/release_readiness");
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.readiness).toMatchObject({ ready: true, blocking: [] });
-      expect(body.readiness.milestone).toBeUndefined();
-      expect(body.caveats.join(" ")).toContain("No open milestone");
-    });
-
-    it("picks the next release by due date, then the most overdue, then the most open issues", () => {
-      const m = (n: number, over: Partial<Milestone> = {}) => ({ ...milestone(n), ...over });
-      const now = Date.parse("2026-12-07T00:00:00Z");
-      expect(
-        nearestDueMilestone(
-          [
-            m(1, { dueDate: "2027-03-01T00:00:00Z" }),
-            m(2, { dueDate: "2026-12-20T00:00:00Z" }),
-            m(3, { dueDate: "2026-01-01T00:00:00Z" }),
-          ],
-          now
-        )?.number
-      ).toBe(2);
-      expect(
-        nearestDueMilestone(
-          [
-            m(1, { dueDate: "2026-11-01T00:00:00Z" }),
-            m(3, { dueDate: "2026-01-01T00:00:00Z" }),
-            m(4),
-          ],
-          now
-        )?.number
-      ).toBe(3);
-      expect(
-        nearestDueMilestone(
-          [
-            m(1, { progress: { percent: 90, complete: 9, total: 10 } }),
-            m(2, { progress: { percent: 10, complete: 1, total: 10 } }),
-          ],
-          now
-        )?.number
-      ).toBe(2);
-      expect(nearestDueMilestone([], now)).toBeUndefined();
+      expect(await res.json()).toHaveProperty("readiness");
     });
 
     it("still judges a named milestone by number", async () => {
@@ -521,6 +590,20 @@ describe("dashboard JSON API (/api/v1)", () => {
       const base = await start();
       expect((await get(base, "/briefs/sprint_plan_preview?capacity=-3")).status).toBe(400);
       expect((await get(base, "/briefs/sprint_plan_preview?capacity=5")).status).toBe(200);
+    });
+
+    it("serves the chart briefs with their options and rejects out-of-range ones", async () => {
+      const base = await start();
+      const velocity = await (await get(base, "/briefs/velocity_chart?lastN=2")).json();
+      expect(velocity.sprints.length).toBeLessThanOrEqual(2);
+      const burndown = await (await get(base, "/briefs/burndown_chart")).json();
+      expect(burndown.burndown.sprint.id).toBe("it1");
+      expect(burndown.burndown.days).toHaveLength(14);
+      const cycle = await (await get(base, "/briefs/cycle_time_chart?agentId=a1&days=7")).json();
+      expect(cycle).toMatchObject({ agentId: "a1", windowDays: 7 });
+      expect((await get(base, "/briefs/velocity_chart?lastN=0")).status).toBe(400);
+      expect((await get(base, "/briefs/velocity_chart?lastN=99")).status).toBe(400);
+      expect((await get(base, "/briefs/burndown_chart?sprintId=nope")).status).toBe(404);
     });
   });
 
@@ -735,6 +818,762 @@ describe("dashboard JSON API (/api/v1)", () => {
       const base = await start("");
       expect((await get(base, "/doctor")).status).toBe(200);
       expect(doctorRun).toHaveBeenCalledWith({ projectId: undefined });
+    });
+  });
+
+  describe("attention filters", () => {
+    it("forwards limit, minSeverity, types and cursor to the insight service", async () => {
+      const base = await start();
+      const all = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { type: string; severity: string }[];
+      };
+      expect(all.items.length).toBe(2);
+
+      const one = await (await get(base, "/attention?role=orchestrator&limit=1")).json();
+      expect(one.items).toHaveLength(1);
+      expect(one.pageInfo.hasMore).toBe(true);
+      const next = await (
+        await get(
+          base,
+          `/attention?role=orchestrator&limit=1&cursor=${encodeURIComponent(one.pageInfo.nextCursor)}`
+        )
+      ).json();
+      expect(next.items[0].id).not.toBe(one.items[0].id);
+
+      const onlyLoop = await (
+        await get(base, "/attention?role=orchestrator&types=rejection_loop")
+      ).json();
+      expect(onlyLoop.items.map((i: { type: string }) => i.type)).toEqual(["rejection_loop"]);
+
+      const critical = await (
+        await get(base, "/attention?role=orchestrator&minSeverity=critical")
+      ).json();
+      expect(critical.items).toEqual([]);
+    });
+
+    it("rejects an unknown severity, type or limit with 400", async () => {
+      const base = await start();
+      for (const q of ["minSeverity=urgent", "types=nope", "limit=0", "limit=1000"]) {
+        const res = await get(base, `/attention?role=pm&${q}`);
+        expect(res.status, q).toBe(400);
+      }
+    });
+  });
+
+  describe("detail reads", () => {
+    const issue = (number: number): Issue =>
+      ({
+        id: `I_${number}`,
+        number,
+        title: `Issue ${number}`,
+        description: "",
+        status: ResourceStatus.ACTIVE,
+        assignees: ["alice"],
+        labels: ["bug"],
+        createdAt: NOW.toISOString(),
+        updatedAt: NOW.toISOString(),
+        url: `https://github.com/o/r/issues/${number}`,
+        blockedBy: [7],
+      }) as Issue;
+
+    it("shows a task with who holds it, its blockers and 404 for an unknown one", async () => {
+      issues.set(42, issue(42));
+      agents.agents.set("w1", agent("w1", { status: "working", currentTaskId: "42" }));
+      const base = await start();
+      const res = await get(base, "/tasks/42");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        task: { number: 42, title: "Issue 42", labels: ["bug"], blockedBy: [7], blocking: [] },
+        claim: { agentId: "w1", status: "working" },
+        workProducts: [],
+      });
+
+      issues.set(43, issue(43));
+      const unclaimed = await (await get(base, "/tasks/43")).json();
+      expect(unclaimed.claim).toBeNull();
+
+      const missing = await get(base, "/tasks/999");
+      expect(missing.status).toBe(404);
+      expect((await missing.json()).error).toContain("#999");
+      expect((await get(base, "/tasks/abc")).status).toBe(400);
+      expect((await get(base, "/tasks/0")).status).toBe(400);
+      expect((await get(base, "/tasks")).status).toBe(404);
+    });
+
+    it("shows a milestone's counts with its forecast, and 404 for an unknown one", async () => {
+      milestones = [milestone(1)];
+      const base = await start();
+      const res = await get(base, "/milestones/1");
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.metrics).toMatchObject({ openIssues: 3, closedIssues: 1, totalIssues: 4 });
+      expect(body).toHaveProperty("caveats");
+
+      expect((await get(base, "/milestones/77")).status).toBe(404);
+      expect((await get(base, "/milestones/abc")).status).toBe(400);
+    });
+
+    it("says the forecast is left out when no project is known, instead of failing", async () => {
+      milestones = [milestone(1)];
+      const base = await start("");
+      const body = await (await get(base, "/milestones/1")).json();
+      expect(body.health).toBeUndefined();
+      expect(body.caveats.join(" ")).toContain("PROJECT_ID");
+    });
+
+    it("shows one insight by id and 404 for one that is not raised", async () => {
+      const base = await start();
+      const { items } = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { id: string; type: string }[];
+      };
+      const first = items[0];
+      expect(first).toBeDefined();
+      const res = await get(base, `/insights/${encodeURIComponent((first as { id: string }).id)}`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        projectId: "PVT_1",
+        insight: { id: first?.id, type: first?.type },
+      });
+      const missing = await get(base, "/insights/ins-nope");
+      expect(missing.status).toBe(404);
+      expect((await missing.json()).error).toContain("ins-nope");
+    });
+
+    it("gives an agent's state with its review wait and scorecard row", async () => {
+      agents.agents.set(
+        "w1",
+        agent("w1", {
+          status: "needs_review",
+          currentTaskId: "42",
+          reviewSubmittedAt: new Date(NOW.getTime() - 60 * 60_000).toISOString(),
+        })
+      );
+      snapshot = {
+        ...snapshot,
+        agents: [...snapshot.agents, snapshotAgent({ id: "w1" })],
+        items: [
+          ...snapshot.items,
+          item({
+            number: 500,
+            state: "closed",
+            claimedBy: "w1",
+            closedAt: new Date(NOW.getTime() - 3_600_000).toISOString(),
+          }),
+        ],
+      };
+      const base = await start();
+      const body = await (await get(base, "/agents/w1")).json();
+      expect(body.agent).toMatchObject({ id: "w1", status: "needs_review" });
+      expect(body.review).toMatchObject({ waitingMinutes: 60, overSla: false });
+      expect(body.scorecard).toMatchObject({ agentId: "w1", closed: 1 });
+    });
+
+    it("leaves the scorecard out, saying why, when no project is known", async () => {
+      agents.agents.set("w1", agent("w1"));
+      const base = await start("");
+      const body = await (await get(base, "/agents/w1")).json();
+      expect(body.scorecard).toBeUndefined();
+      expect(body.caveats.join(" ")).toContain("PROJECT_ID");
+    });
+
+    it("pages the repository's projects and filters by status", async () => {
+      projects = [1, 2, 3].map((n) => ({ id: `PVT_${n}`, title: `P${n}` }) as unknown as Project);
+      const base = await start();
+      const { pages, items } = await walk<{ id: string }>(base, "/projects?limit=2");
+      expect(pages).toBe(2);
+      expect(items.map((p) => p.id)).toEqual(["PVT_1", "PVT_2", "PVT_3"]);
+      expect((await get(base, "/projects?status=weird")).status).toBe(400);
+    });
+
+    it("reports the effective policy, read-only mode included", async () => {
+      readOnly = true;
+      deny = ["manage_issues.*"];
+      const base = await start();
+      const body = await (await get(base, "/policy")).json();
+      expect(body.actions).toMatchObject({ readOnly: true, deny: ["manage_issues.*"] });
+      expect(body.stale.reclaim.enabled).toBe(true);
+      expect(body.team.insights.ackTtlHours).toBe(168);
+      expect(body.audit.enabled).toBe(true);
+      expect(body.team.workLoop).toHaveProperty("reviewerRoleRequired");
+      expect(body.review).toEqual({ slaHours: 24 });
+      expect(body.repos).toEqual({ configured: "o/r", allowList: ["o/other", "acme/*"] });
+    });
+
+    it("reports which capabilities work, from the doctor findings", async () => {
+      const base = await start();
+      const body = await (await get(base, "/setup")).json();
+      const names = body.capabilities.map((c: { capability: string }) => c.capability);
+      expect(names).toContain("worker_loop");
+      expect(names).toContain("dashboard");
+      expect(doctorRun).toHaveBeenCalledWith({ projectId: "PVT_1" });
+    });
+
+    it("summarizes the audit log by actor and tool, 400 for a bad time, 503 when off", async () => {
+      auditLog.recordMutation({
+        tool: "manage_issues",
+        action: "create",
+        target: "issue:o/r#1",
+        outcome: "success",
+        durationMs: 1,
+        actor: "agent-1",
+      });
+      auditLog.recordMutation({
+        tool: "manage_issues",
+        action: "update",
+        target: "issue:o/r#1",
+        outcome: "error",
+        durationMs: 1,
+        actor: "agent-1",
+        error: "PolicyDenied: read-only mode: manage_issues.update is a write action",
+      });
+      const base = await start();
+      const res = await get(base, "/audit/summary");
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(JSON.stringify(body.byActor)).toContain("agent-1");
+      expect(JSON.stringify(body.byTool)).toContain("manage_issues");
+      expect(JSON.stringify(body.refusals)).toContain("PolicyDenied");
+      expect((await get(base, "/audit/summary?since=yesterday-ish")).status).toBe(400);
+      expect((await get(base, "/audit/summary/extra")).status).toBe(404);
+
+      auditEnabled = false;
+      const off = await get(base, "/audit/summary");
+      expect(off.status).toBe(503);
+      expect((await off.json()).error).toContain("AUDIT_LOG_ENABLED");
+    });
+
+    it("rejects a bad days value for the scorecards and trends briefs", async () => {
+      const base = await start();
+      for (const name of ["agent_scorecards", "trends"]) {
+        expect((await get(base, `/briefs/${name}?days=0`)).status, name).toBe(400);
+        expect((await get(base, `/briefs/${name}?days=7`)).status, name).toBe(200);
+      }
+    });
+  });
+
+  describe("insight writes", () => {
+    async function firstOrchestratorInsight(base: string): Promise<string> {
+      const body = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { id: string }[];
+      };
+      return (body.items[0] as { id: string }).id;
+    }
+    const post = (base: string, path: string, body: unknown, headers = JSON_AUTH) =>
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers,
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    const auditRows = async (filter: Record<string, string> = {}) => {
+      await auditLog.flush();
+      return (await auditLog.query({ tool: "insights", ...filter })).records;
+    };
+
+    it("acks an insight for a role, hiding it there, and audits the viewer", async () => {
+      const base = await start();
+      const id = await firstOrchestratorInsight(base);
+      const res = await post(base, `/attention/${encodeURIComponent(id)}/ack`, {
+        role: "orchestrator",
+        ttlHours: 2,
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toMatchObject({ ok: true, data: { ack: { insightId: id, by: "dash" } } });
+
+      const after = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { id: string }[];
+      };
+      expect(after.items.map((i) => i.id)).not.toContain(id);
+
+      const [row] = await auditRows({ action: "ack" });
+      expect(row).toMatchObject({
+        tool: "insights",
+        action: "ack",
+        target: `insight:${id}`,
+        actor: "dash",
+        outcome: "success",
+      });
+    });
+
+    it("falls back to the shared-token actor when the credential carries no subject", async () => {
+      const base = await start();
+      const id = await firstOrchestratorInsight(base);
+      const res = await post(
+        base,
+        `/attention/${encodeURIComponent(id)}/ack`,
+        { role: "orchestrator" },
+        { Authorization: "Bearer nosub", "Content-Type": "application/json" }
+      );
+      expect(res.status).toBe(200);
+      const [row] = await auditRows({ action: "ack" });
+      expect(row?.actor).toBe("shared-token");
+    });
+
+    it("snoozes until a future time and undoes it, auditing both", async () => {
+      const base = await start();
+      const id = await firstOrchestratorInsight(base);
+      const until = new Date(NOW.getTime() + 24 * 3_600_000).toISOString();
+      const snoozed = await post(base, `/attention/${encodeURIComponent(id)}/snooze`, {
+        role: "orchestrator",
+        until,
+      });
+      expect(snoozed.status).toBe(200);
+      expect(await snoozed.json()).toMatchObject({ data: { snooze: { insightId: id, until } } });
+      let visible = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { id: string }[];
+      };
+      expect(visible.items.map((i) => i.id)).not.toContain(id);
+
+      const undone = await fetch(
+        `${base}/attention/${encodeURIComponent(id)}/snooze?role=orchestrator`,
+        { method: "DELETE", headers: AUTH }
+      );
+      expect(undone.status).toBe(200);
+      expect(await undone.json()).toMatchObject({ data: { removed: true } });
+      visible = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { id: string }[];
+      };
+      expect(visible.items.map((i) => i.id)).toContain(id);
+
+      const actions = (await auditRows()).map((r) => `${r.action}:${r.actor}:${r.outcome}`).sort();
+      expect(actions).toEqual(["snooze:dash:success", "unsnooze:dash:success"]);
+    });
+
+    it("refuses every write in read-only mode with 403 PolicyDenied, changing nothing and auditing the attempt", async () => {
+      const base = await start();
+      const id = await firstOrchestratorInsight(base);
+      readOnly = true;
+      const ack = await post(base, `/attention/${encodeURIComponent(id)}/ack`, {
+        role: "orchestrator",
+      });
+      expect(ack.status).toBe(403);
+      expect(await ack.json()).toMatchObject({ code: "PolicyDenied" });
+      const snooze = await post(base, `/attention/${encodeURIComponent(id)}/snooze`, {
+        role: "orchestrator",
+        until: new Date(NOW.getTime() + 3_600_000).toISOString(),
+      });
+      expect(snooze.status).toBe(403);
+      const unsnooze = await fetch(
+        `${base}/attention/${encodeURIComponent(id)}/snooze?role=orchestrator`,
+        { method: "DELETE", headers: AUTH }
+      );
+      expect(unsnooze.status).toBe(403);
+
+      readOnly = false;
+      const still = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+        items: { id: string }[];
+      };
+      expect(still.items.map((i) => i.id)).toContain(id);
+      const rows = await auditRows();
+      expect(rows).toHaveLength(3);
+      expect(rows.every((r) => r.outcome === "error" && r.actor === "dash")).toBe(true);
+      expect(rows[0]?.error).toContain("PolicyDenied");
+    });
+
+    it("honours a deny-list entry for one action only", async () => {
+      deny = ["insights.snooze"];
+      const base = await start();
+      const id = await firstOrchestratorInsight(base);
+      const snooze = await post(base, `/attention/${encodeURIComponent(id)}/snooze`, {
+        role: "orchestrator",
+        until: new Date(NOW.getTime() + 3_600_000).toISOString(),
+      });
+      expect(snooze.status).toBe(403);
+      const ack = await post(base, `/attention/${encodeURIComponent(id)}/ack`, {
+        role: "orchestrator",
+      });
+      expect(ack.status).toBe(200);
+    });
+
+    it("answers 400 for a malformed request, with nothing written or audited", async () => {
+      const base = await start();
+      const id = encodeURIComponent(await firstOrchestratorInsight(base));
+      const cases: [string, unknown, number][] = [
+        [`/attention/${id}/ack`, {}, 400],
+        [`/attention/${id}/ack`, { role: "ceo" }, 400],
+        [`/attention/${id}/ack`, { role: "pm", ttlHours: -1 }, 400],
+        [`/attention/${id}/ack`, { role: "pm", extra: true }, 400],
+        [`/attention/${id}/ack`, "not json", 400],
+        [`/attention/${id}/ack`, "", 400],
+        [`/attention/${id}/snooze`, { role: "pm" }, 400],
+        [`/attention/${id}/snooze`, { role: "pm", until: "someday" }, 400],
+      ];
+      for (const [path, body, status] of cases) {
+        const res = await post(base, path, body);
+        expect(res.status, `${path} ${JSON.stringify(body)}`).toBe(status);
+        expect(typeof (await res.json()).error).toBe("string");
+      }
+      const wrongType = await post(
+        base,
+        `/attention/${id}/ack`,
+        { role: "pm" },
+        {
+          ...AUTH,
+          "Content-Type": "text/plain",
+        }
+      );
+      expect(wrongType.status).toBe(415);
+      const noRole = await fetch(`${base}/attention/${id}/snooze`, {
+        method: "DELETE",
+        headers: AUTH,
+      });
+      expect(noRole.status).toBe(400);
+      expect(await auditRows()).toHaveLength(0);
+    });
+
+    it("answers typed refusals: 404 for an insight not raised, 400 for a role it is not for or a past time", async () => {
+      const base = await start();
+      const id = await firstOrchestratorInsight(base);
+      const missing = await post(base, "/attention/ins-nope/ack", { role: "pm" });
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ code: "INSIGHT_NOT_FOUND" });
+
+      const wrongRole = await post(base, `/attention/${encodeURIComponent(id)}/ack`, {
+        role: "worker",
+      });
+      expect(wrongRole.status).toBe(400);
+      expect(await wrongRole.json()).toMatchObject({ code: "INSIGHT_NOT_FOR_ROLE" });
+
+      const past = await post(base, `/attention/${encodeURIComponent(id)}/snooze`, {
+        role: "orchestrator",
+        until: new Date(NOW.getTime() - 3_600_000).toISOString(),
+      });
+      expect(past.status).toBe(400);
+      expect(await past.json()).toMatchObject({ code: "INVALID_SNOOZE_UNTIL" });
+
+      const rows = await auditRows();
+      expect(rows.every((r) => r.outcome === "error")).toBe(true);
+    });
+
+    it("needs the same credential as a read, and a project", async () => {
+      const base = await start("");
+      const anonymous = await fetch(`${base}/attention/x/ack`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "pm" }),
+      });
+      expect(anonymous.status).toBe(401);
+      const noProject = await post(base, "/attention/x/ack", { role: "pm" });
+      expect(noProject.status).toBe(400);
+      expect((await noProject.json()).error).toContain("PROJECT_ID");
+    });
+
+    it("answers 405 naming the right methods to a wrong method on a write path", async () => {
+      const base = await start();
+      const ack = await fetch(`${base}/attention/x/ack`, { method: "DELETE", headers: AUTH });
+      expect(ack.status).toBe(405);
+      expect(ack.headers.get("allow")).toBe("POST");
+      const put = await fetch(`${base}/attention/x/snooze`, { method: "PUT", headers: AUTH });
+      expect(put.status).toBe(405);
+      expect(put.headers.get("allow")).toMatch(/POST.*DELETE/);
+    });
+  });
+
+  describe("task, agent and milestone depth", () => {
+    const task = (number: number): Issue =>
+      ({
+        id: `I_${number}`,
+        number,
+        title: `Issue ${number}`,
+        description: "",
+        status: ResourceStatus.ACTIVE,
+        assignees: [],
+        labels: [],
+        createdAt: NOW.toISOString(),
+        updatedAt: NOW.toISOString(),
+        url: `https://github.com/o/r/issues/${number}`,
+      }) as Issue;
+    const rejection = (reviewer: string, id: string, feedback: string, at: string) => ({
+      body: `## Agent Work Rejected\n\n**Reviewer:** ${reviewer} (\`${id}\`)\n**Feedback:** ${feedback}\n**Rejected at:** ${at}`,
+      createdAt: "2026-03-01T00:00:00.000Z",
+    });
+
+    it("tells how long a task has been in its status, when the project is known", async () => {
+      const entered = new Date(NOW.getTime() - 5 * 3_600_000).toISOString();
+      issues.set(470, task(470));
+      snapshot = {
+        ...snapshot,
+        items: snapshot.items.map((i) =>
+          i.number === 470 ? { ...i, statusEnteredAt: entered } : i
+        ),
+      };
+      const base = await start();
+      expect((await (await get(base, "/tasks/470")).json()).statusEnteredAt).toBe(entered);
+
+      const noProject = await start("");
+      const body = await (await get(noProject, "/tasks/470")).json();
+      expect(body.statusEnteredAt).toBeUndefined();
+      expect(body.caveats.join(" ")).toContain("PROJECT_ID");
+    });
+
+    it("lists review verdicts newest first with reviewer and feedback, and says approvals are not recorded", async () => {
+      issues.set(42, task(42));
+      comments.set(42, [
+        { body: "just a comment", createdAt: "2026-03-01T00:00:00.000Z" },
+        rejection("Rita", "rev-1", "Add a test.\nAnd docs.", "2026-03-02T10:00:00.000Z"),
+        rejection("Sam", "rev-2", "Still failing CI", "2026-03-03T10:00:00.000Z"),
+      ]);
+      const base = await start();
+      const body = await (await get(base, "/tasks/42")).json();
+      expect(body.reviews).toEqual([
+        {
+          verdict: "rejected",
+          reviewer: "Sam",
+          reviewerId: "rev-2",
+          feedback: "Still failing CI",
+          at: "2026-03-03T10:00:00.000Z",
+        },
+        {
+          verdict: "rejected",
+          reviewer: "Rita",
+          reviewerId: "rev-1",
+          feedback: "Add a test.\nAnd docs.",
+          at: "2026-03-02T10:00:00.000Z",
+        },
+      ]);
+      expect(body.caveats.join(" ")).toContain("approval");
+    });
+
+    it("finds rejections beyond the first page of comments", async () => {
+      issues.set(42, task(42));
+      const filler = Array.from({ length: 100 }, () => ({
+        body: "chatter",
+        createdAt: "2026-03-01T00:00:00.000Z",
+      }));
+      comments.set(42, [
+        ...filler,
+        rejection("Rita", "rev-1", "late verdict", "2026-03-02T10:00:00.000Z"),
+      ]);
+      const base = await start();
+      const body = await (await get(base, "/tasks/42")).json();
+      expect(body.reviews.map((r: { feedback: string }) => r.feedback)).toEqual(["late verdict"]);
+    });
+
+    describe("agent activity", () => {
+      const at = (n: number) => new Date(NOW.getTime() + n * 1000).toISOString();
+      const event = (n: number, kind: string, data: unknown, extra: Record<string, unknown> = {}) =>
+        ({
+          id: `${kind}-${n}`,
+          type: "updated" as const,
+          resourceType: "project",
+          resourceId: "w1",
+          timestamp: at(n),
+          data,
+          source: "system" as const,
+          kind,
+          ...extra,
+        }) as never;
+
+      it("shows only what concerns the agent, newest first, following the cursor", async () => {
+        await events.storeEvent(event(1, "agent.heartbeat", { agentId: "w1", progress: 10 }));
+        await events.storeEvent(
+          event(2, "agent.heartbeat", { agentId: "w2" }, { resourceId: "w2" })
+        );
+        await events.storeEvent(
+          event(
+            3,
+            "mutation.completed",
+            { tool: "manage_issues", action: "update" },
+            { resourceId: "42", subject: "o/r#42", metadata: { actor: "w1" } }
+          )
+        );
+        await events.storeEvent(
+          event(
+            4,
+            "mutation.completed",
+            { tool: "manage_issues", action: "create" },
+            { resourceId: "43", metadata: { actor: "w2" } }
+          )
+        );
+        await events.storeEvent(event(5, "agent.deregistered", { agentId: "w1" }));
+        const base = await start();
+
+        const all = await walk<{ id: string; kind: string }>(base, "/agents/w1/activity?limit=2");
+        expect(all.items.map((e) => e.id)).toEqual([
+          "agent.deregistered-5",
+          "mutation.completed-3",
+          "agent.heartbeat-1",
+        ]);
+        const first = await (await get(base, "/agents/w1/activity?limit=2")).json();
+        expect(first.items[1]).toMatchObject({
+          tool: "manage_issues",
+          action: "update",
+          target: "o/r#42",
+        });
+        expect(first.items.at(-1)).toBeDefined();
+        const withProgress = all.items.find((e) => e.id === "agent.heartbeat-1");
+        expect(withProgress).toMatchObject({ progress: 10 });
+      });
+
+      it("is empty, not an error, for an agent with no events, and rejects a bad limit", async () => {
+        const base = await start();
+        const res = await get(base, "/agents/nobody/activity");
+        expect(res.status).toBe(200);
+        expect((await res.json()).items).toEqual([]);
+        expect((await get(base, "/agents/w1/activity?limit=0")).status).toBe(400);
+        expect((await get(base, "/agents/w1/other")).status).toBe(404);
+      });
+    });
+
+    describe("milestone items", () => {
+      it("groups the milestone's open items, folds blocked chains by root and counts exactly", async () => {
+        milestones = [milestone(1)];
+        snapshot = {
+          ...snapshot,
+          items: [
+            ...snapshot.items,
+            item({
+              number: 480,
+              status: "Todo",
+              milestoneNumber: 1,
+              blockedBy: [{ number: 50, state: "open" }] as never,
+            }),
+          ],
+        };
+        const base = await start();
+        const body = await (await get(base, "/milestones/1")).json();
+        const items = body.items;
+        expect(items.milestone).toMatchObject({ number: 1, title: "v1" });
+        expect(items.counts).toEqual({ open: 2, closed: 12, total: 14 });
+        expect(items.groups.blocked.map((i: { number: number }) => i.number)).toEqual([480]);
+        expect(items.groups.inProgress.map((i: { number: number }) => i.number)).toEqual([50]);
+        expect(items.blockedByCause).toMatchObject([
+          { cause: "dependency", root: "#50", blocked: [{ number: 480 }] },
+        ]);
+        expect(items.closed).toHaveLength(12);
+        expect(items.truncated).toBe(false);
+        expect(items.scopeChange).toBeUndefined();
+        expect(items.caveats.join(" ")).toContain("scope change");
+      });
+
+      it("says how much scope was added since the earliest recorded day", async () => {
+        milestones = [milestone(1)];
+        historyDays = [
+          {
+            projectId: "PVT_1",
+            day: "2026-03-01",
+            generatedAt: "2026-03-01T12:00:00.000Z",
+            truncated: false,
+            counts: { open: 5, closed: 9, inProgress: 0, inReview: 0, blocked: 0, ready: 0 },
+            closedToday: 0,
+            mergedPrsToday: 0,
+            milestones: [{ number: 1, title: "v1", open: 3, closed: 9, verdict: "on_track" }],
+            sprint: undefined,
+            budgets: [],
+            insights: [],
+          },
+        ];
+        const base = await start();
+        const { items } = await (await get(base, "/milestones/1")).json();
+        expect(items.scopeChange).toEqual({ sinceDay: "2026-03-01", was: 12, now: 14, added: 2 });
+      });
+
+      it("caps long lists but keeps the counts exact and flags truncation", async () => {
+        milestones = [milestone(1)];
+        const many = Array.from({ length: 30 }, (_, i) =>
+          item({ number: 600 + i, status: "Todo", assignees: ["alice"], milestoneNumber: 1 })
+        );
+        snapshot = { ...snapshot, items: [...snapshot.items, ...many] };
+        const base = await start();
+        const { items } = await (await get(base, "/milestones/1")).json();
+        expect(items.counts.open).toBe(31);
+        const listed = Object.values(items.groups as Record<string, unknown[]>).reduce(
+          (n, g) => n + g.length,
+          0
+        );
+        expect(listed).toBeLessThan(31);
+        expect(items.truncated).toBe(true);
+      });
+    });
+  });
+
+  describe("review queue", () => {
+    const HOUR = 3_600_000;
+    function queueSnapshot(): ProjectSnapshot {
+      return {
+        ...snapshot,
+        items: [
+          ...snapshot.items,
+          item({
+            number: 700,
+            status: "In Review",
+            claimedBy: "w1",
+            reviewRequestedAt: ago(30 * HOUR),
+            rejectionCount: 2,
+          }),
+          item({
+            number: 701,
+            status: "In Review",
+            assignees: ["alice"],
+            reviewRequestedAt: ago(2 * HOUR),
+          }),
+          item({ number: 702, status: "In Review", reviewRequestedAt: ago(5 * HOUR) }),
+        ],
+        pullRequests: [
+          snapshotPr({
+            number: 90,
+            linkedIssueNumbers: [700],
+            ciState: "failure",
+            reviewDecision: "changes_requested",
+          }),
+          snapshotPr({
+            number: 91,
+            linkedIssueNumbers: [701],
+            ciState: "success",
+            reviewDecision: "approved",
+          }),
+        ],
+      };
+    }
+
+    it("orders by wait, flags SLA breaches and carries rework and merge blockers per task", async () => {
+      snapshot = queueSnapshot();
+      const base = await start();
+      const res = await get(base, "/review-queue");
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toMatchObject({ slaHours: 24, slaMinutes: 1440, total: 3, overSla: 1 });
+      expect(body.items.map((i: { task: { number: number } }) => i.task.number)).toEqual([
+        700, 702, 701,
+      ]);
+      const [late, noPr, ready] = body.items;
+      expect(late).toMatchObject({
+        submitter: "w1",
+        waitMinutes: 1800,
+        overSla: true,
+        reworkCount: 2,
+        pr: { number: 90, mergeable: false },
+      });
+      expect(late.pr.blockers.map((b: { code: string }) => b.code)).toEqual([
+        "changes_requested",
+        "ci_failing",
+      ]);
+      expect(noPr.pr).toBeUndefined();
+      expect(noPr.overSla).toBe(false);
+      expect(ready).toMatchObject({
+        submitter: "alice",
+        pr: { number: 91, mergeable: true, blockers: [] },
+      });
+    });
+
+    it("bounds the list but keeps the totals, and rejects a bad limit", async () => {
+      snapshot = queueSnapshot();
+      const base = await start();
+      const body = await (await get(base, "/review-queue?limit=1")).json();
+      expect(body.items).toHaveLength(1);
+      expect(body.total).toBe(3);
+      expect(body.caveats.join(" ")).toContain("longest waits of 3");
+      expect((await get(base, "/review-queue?limit=0")).status).toBe(400);
+      expect((await get(base, "/review-queue/x")).status).toBe(404);
+    });
+
+    it("is an empty queue, not an error, when nothing awaits review", async () => {
+      const base = await start();
+      expect(await (await get(base, "/review-queue")).json()).toMatchObject({
+        total: 0,
+        overSla: 0,
+        items: [],
+      });
     });
   });
 });

@@ -3,6 +3,7 @@
   "compilerOptions": {
     "types": ["node", "vitest/globals"],
     "noEmit": true,
+    "jsx": "react-jsx",
     "declaration": false,
     "sourceMap": false,
     "rootDir": "."

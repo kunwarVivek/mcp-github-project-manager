@@ -408,7 +408,7 @@ export const journey = defineJourney({
           );
           await expectRefusal(
             ctx,
-            "agent_manage",
+            "agent_work",
             {
               action: "submit_work_product",
               agentId: rival.agentId,

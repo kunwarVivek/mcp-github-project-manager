@@ -20,6 +20,19 @@ export class ValidationError extends Error {
 // Re-export ResourceNotFoundError from resource-types.ts
 export { ResourceNotFoundError };
 
+/** The requested issue type is not one of the native issue types of the repository's owner. */
+export class UnknownIssueTypeError extends Error {
+  constructor(
+    public readonly requested: string,
+    public readonly available: string[]
+  ) {
+    super(
+      `Unknown issue type "${requested}". Available issue types: ${available.join(", ") || "none"}`
+    );
+    this.name = "UnknownIssueTypeError";
+  }
+}
+
 export class UnauthorizedError extends Error {
   constructor(message = "Unauthorized access") {
     super(message);

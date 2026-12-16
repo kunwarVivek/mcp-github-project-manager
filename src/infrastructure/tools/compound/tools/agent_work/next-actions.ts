@@ -3,9 +3,7 @@ import type { NextAction } from "../../../../../domain/contract";
 import type { AgentState } from "../../../../../services/agent/AgentQueryService";
 import { defaultProjectId } from "../../../../../services/project/default-project";
 import { nextAction } from "../../shared/contract";
-import { agentManageTool } from "../agent_manage/schema";
-import { manageIssuesTool } from "../manage_issues/schema";
-import { manageProjectTool } from "../manage_project/schema";
+import { insightsTool } from "../insights/schema";
 import { agentWorkTool } from "./schema";
 
 /** The calls that work a freshly claimed task: read its handoff context, then report progress. */
@@ -69,13 +67,25 @@ export function reworkCheckoutActions(
   ];
 }
 
-/** No project is configured or named: list them, then claim from one (`projectId`, or set `PROJECT_ID` on the server). */
+/**
+ * `discover_tools` is in every role preset; the other tools that could answer are not
+ * (`manage_project` belongs to the PM preset, `agent_manage` to the orchestrator's).
+ */
+function discoverAction(query: string, reason: string): NextAction {
+  return { tool: "discover_tools", args: { query }, effect: "read", reason };
+}
+
+/** No project is configured or named: find the tool that lists them, then claim from one (`projectId`, or set `PROJECT_ID` on the server). */
 function chooseProjectAction(): NextAction {
-  return nextAction(
-    manageProjectTool,
-    { action: "list", status: "active" },
-    "No project is named and the server has no PROJECT_ID: pick the project to claim from, then pass its id as projectId"
+  return discoverAction(
+    "list projects",
+    "No project is named and the server has no PROJECT_ID: find the action that lists projects, pick one, then pass its id as projectId"
   );
+}
+
+/** The state of an agent named by its registered name, for a caller that lost its id. */
+export function getMyStateByNameAction(name: string, reason: string): NextAction {
+  return nextAction(agentWorkTool, { action: "get_my_state", name }, reason);
 }
 
 export function getMyStateAction(agentId: string, reason: string): NextAction {
@@ -85,12 +95,18 @@ export function getMyStateAction(agentId: string, reason: string): NextAction {
 /** Refusals of `agent_work` that come from `register` rather than the task lifecycle. */
 type RegisterRefusalCode = "PARENT_NOT_FOUND" | "HIERARCHY_TOO_DEEP" | "TOO_MANY_SUBAGENTS";
 
+/** `get_my_state` was given both or neither of `agentId` and `name`. */
+type StateRefusalCode = "AGENT_REF_INVALID";
+
 /**
  * Every refusal code `agent_work` can answer with. The `Record` makes a new
  * `TaskRefusalCode` fail to compile until it is listed here, and
  * `recoveryActions` answers every listed code with at least one call.
  */
-const REFUSAL_CODE_SET: Record<TaskRefusalCode | RegisterRefusalCode | "REFUSED", true> = {
+const REFUSAL_CODE_SET: Record<
+  TaskRefusalCode | RegisterRefusalCode | StateRefusalCode | "REFUSED",
+  true
+> = {
   INVALID_TASK_ID: true,
   AGENT_NOT_FOUND: true,
   NOT_TASK_OWNER: true,
@@ -118,11 +134,15 @@ const REFUSAL_CODE_SET: Record<TaskRefusalCode | RegisterRefusalCode | "REFUSED"
   PR_REQUIRED: true,
   PR_NOT_FOUND: true,
   PR_NOT_LINKED: true,
+  PR_CLOSED: true,
   FEEDBACK_REQUIRED: true,
   INVALID_HEARTBEAT_STATUS: true,
+  AGENT_KEY_IN_USE: true,
+  NOT_A_REVIEWER: true,
   PARENT_NOT_FOUND: true,
   HIERARCHY_TOO_DEEP: true,
   TOO_MANY_SUBAGENTS: true,
+  AGENT_REF_INVALID: true,
   REFUSED: true,
 };
 
@@ -164,11 +184,12 @@ export function recoveryActions(
     case "PR_REQUIRED":
     case "PR_NOT_FOUND":
     case "PR_NOT_LINKED":
+    case "PR_CLOSED":
       return taskId === undefined
         ? [getMyStateAction(agentId, "See the held task, then record a work product with its PR")]
         : [
             nextAction(
-              agentManageTool,
+              agentWorkTool,
               {
                 action: "submit_work_product",
                 agentId,
@@ -219,10 +240,9 @@ export function recoveryActions(
       return project === undefined
         ? [chooseProjectAction()]
         : [
-            nextAction(
-              agentManageTool,
-              { action: "setup_fields", projectId: project },
-              "Create the agent_* fields the project is missing, then retry"
+            discoverAction(
+              "setup_fields",
+              `The project is missing the agent_* fields: an orchestrator creates them with agent_manage setup_fields (projectId ${project}); then retry`
             ),
           ];
     }
@@ -231,11 +251,6 @@ export function recoveryActions(
         getMyStateAction(
           agentId,
           'A task id is the GitHub issue number as a digit string, e.g. "42": read the id of the held task from the state'
-        ),
-        nextAction(
-          manageIssuesTool,
-          { action: "list", status: "open" },
-          'Or list open issues and use one\'s number as the task id (a digit string, e.g. "42")'
         ),
       ];
     case "AGENT_NOT_FOUND":
@@ -303,6 +318,29 @@ export function recoveryActions(
           "A heartbeat reports working or blocked; hand work over with submit_for_review"
         ),
       ];
+    case "AGENT_KEY_IN_USE":
+      // `agentId` is the registered name here: the live process owns that identity.
+      return [
+        getMyStateByNameAction(
+          agentId,
+          "Another live process holds this agent identity (its heartbeat is fresh): read the agent's state by name, or register under a different name"
+        ),
+      ];
+    case "NOT_A_REVIEWER":
+      return [
+        getMyStateAction(
+          agentId,
+          "The policy reserves approve/reject for agents with the reviewer role: see the agent's role and the review queue, or register a reviewer"
+        ),
+        ...checkoutActions(agentId, "Review queue: tasks awaiting review", projectId, true),
+      ];
+    case "AGENT_REF_INVALID":
+      return [
+        registerAction(
+          agentId,
+          "Name the agent by exactly one of agentId or name: register returns the id (an identity that already has a record is resumed, not duplicated)"
+        ),
+      ];
     case "PARENT_NOT_FOUND":
       return [
         registerAction(
@@ -334,9 +372,9 @@ export function nextActionsForState(state: AgentState): NextAction[] {
     return exhausted
       ? [
           nextAction(
-            agentManageTool,
-            { action: "get_budget", agentId: agent.id },
-            "The budget is exhausted: a human must raise or reset it before the agent can claim work"
+            insightsTool,
+            { action: "list", role: "worker", agentId: agent.id },
+            "The budget is exhausted: a human must raise or reset it before the agent can claim work; the insight names who and how"
           ),
         ]
       : checkoutActions(agent.id, "The agent holds no task: claim the next one", undefined);
@@ -358,12 +396,26 @@ export function nextActionsForState(state: AgentState): NextAction[] {
   }
 
   if (agent.status === "needs_review") {
+    const { review } = state;
+    const waited =
+      review?.waitingMinutes === undefined ? "" : ` (waiting ${review.waitingMinutes} min)`;
     return [
       nextAction(
         agentWorkTool,
         { action: "check_work_status", taskId: task.taskId },
-        `Task ${task.taskId} is awaiting review: check the verdict`
+        review?.overSla === true
+          ? `Task ${task.taskId} has waited past the ${review.slaMinutes}-minute review SLA${waited}: check the PR and review state`
+          : `Task ${task.taskId} is awaiting review${waited}: wait for the verdict, then check it`
       ),
+      ...(review?.overSla === true
+        ? [
+            nextAction(
+              agentWorkTool,
+              { action: "withdraw_submission", agentId: agent.id, taskId: task.taskId },
+              "No reviewer has picked it up: take the submission back to keep working on it, or leave it to be reviewed"
+            ),
+          ]
+        : []),
     ];
   }
 

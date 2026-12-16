@@ -52,6 +52,9 @@ export const ToolResultFormatter = {
     for (const issue of data?.validation ?? []) {
       lines.push(`- ${issue.path ? `${issue.path}: ` : ""}${issue.message}`);
     }
+    if (data?.hint) {
+      lines.push(`Hint: ${data.hint}`);
+    }
     if (data?.github?.documentation_url) {
       lines.push(`See ${data.github.documentation_url}`);
     }

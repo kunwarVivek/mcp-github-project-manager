@@ -1,10 +1,21 @@
+import { z } from "zod";
 import type { Agent } from "../../domain/agent-orchestration-types.js";
 import {
   AGENT_REGISTRY_BRANCH,
   AGENT_REGISTRY_FILE,
+  type AgentBudget,
+  AgentBudgetSchema,
   AgentSchema,
 } from "../../domain/agent-orchestration-types.js";
+import { spentTokens } from "../../domain/claim-state-machine.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
+import {
+  type AtomicAcquisition,
+  applyAtomicAcquire,
+  applyAtomicEnd,
+  type ClaimEnd,
+  type Refuse,
+} from "./ClaimTransitions.js";
 import {
   type ClaimAcquisition,
   type ClaimsDocument,
@@ -481,49 +492,43 @@ export class AgentStore {
   /**
    * Take an issue for an agent AND record it as the agent's current task in
    * ONE commit: no state exists in which only one of the two is written. The
-   * claim is arbitrated exactly as in {@link acquireIssueClaim}; a claim held
-   * by a deregistered agent is taken over. `mutateAgent` runs on the agent's
-   * fresh record on every attempt (pure function of its argument).
+   * claim is arbitrated exactly as in {@link acquireIssueClaim}; a claim whose
+   * holder no longer holds it (deregistered, or pointing at another task) is
+   * taken over. `mutateAgent` runs on the agent's fresh record on every attempt
+   * (pure function of its argument) and may refuse with `{ refuse }`: the commit
+   * then changes nothing, so a guard on the FRESH record (a task already held, a
+   * budget spent since the gate) is decided inside the atomic write.
    *
    * @returns the acquisition; when it is not `acquired`, nothing was written.
    * @throws {AgentNotFoundError} when `claim.agentId` is not registered (nothing written).
    */
   async acquireIssueClaimWithAgent(
     claim: IssueClaim,
-    mutateAgent: (fresh: Agent) => Agent
-  ): Promise<ClaimAcquisition> {
-    return this.commitClaimsAndRegistry("Claim issue and update agent", (doc, agents) => {
-      const idx = agents.findIndex((a) => a.id === claim.agentId);
-      const current = agents[idx];
-      if (!current) throw new AgentNotFoundError(claim.agentId);
-      const holder = doc.claims[String(claim.issueNumber)]?.agentId;
-      const holderGone = holder !== undefined && !agents.some((a) => a.id === holder);
-      const outcome = IssueClaimStore.applyAcquire(doc, claim, holderGone);
-      if (outcome.acquired) agents[idx] = mutateAgent(structuredClone(current));
-      return outcome;
-    });
+    mutateAgent: (fresh: Agent) => Agent | Refuse
+  ): Promise<AtomicAcquisition> {
+    return this.commitClaimsAndRegistry("Claim issue and update agent", (doc, agents) =>
+      applyAtomicAcquire(doc, agents, claim, mutateAgent, () => {
+        throw new AgentNotFoundError(claim.agentId);
+      })
+    );
   }
 
   /**
    * Drop an issue claim (only when one of `holders` holds it) AND update the
-   * releasing agent's record in ONE commit. An agent that is no longer
-   * registered is skipped. `mutateAgent` is a pure function of the fresh record.
-   *
-   * @returns the claim that was dropped, or `undefined` when none was.
+   * records of `agentIds` (the ending agent, or every agent a verdict releases) in
+   * ONE commit. An agent that is no longer registered is skipped. `mutateAgent` is
+   * a pure function of the fresh record; returning `undefined` for any agent refuses
+   * the transition and nothing is written (`ended: false`).
    */
   async releaseIssueClaimWithAgent(
     issueNumber: number,
     holders: readonly string[],
-    agentId: string,
-    mutateAgent: (fresh: Agent) => Agent
-  ): Promise<IssueClaim | undefined> {
-    return this.commitClaimsAndRegistry("Release issue and update agent", (doc, agents) => {
-      const removed = IssueClaimStore.applyRelease(doc, issueNumber, holders);
-      const idx = agents.findIndex((a) => a.id === agentId);
-      const current = agents[idx];
-      if (current) agents[idx] = mutateAgent(structuredClone(current));
-      return removed;
-    });
+    agentIds: readonly string[],
+    mutateAgent: (fresh: Agent, held: IssueClaim | undefined) => Agent | undefined
+  ): Promise<ClaimEnd> {
+    return this.commitClaimsAndRegistry("Release issue and update agent", (doc, agents) =>
+      applyAtomicEnd(doc, agents, issueNumber, holders, agentIds, mutateAgent)
+    );
   }
 
   /**
@@ -532,11 +537,15 @@ export class AgentStore {
    * @throws {AgentAlreadyExistsError} when an agent with this id is registered.
    */
   async createAgent(agent: Agent): Promise<void> {
+    // An identity that was deregistered with spend on its budget gets that budget back: removal
+    // and re-registration must not reset a hard stop.
+    const remembered = agent.agentKey ? (await this.spendFile().read())[agent.agentKey] : undefined;
+    const record = remembered ? { ...agent, budget: remembered } : agent;
     await this.mutateAgents((agents) => {
-      if (agents.some((a) => a.id === agent.id)) {
-        throw new AgentAlreadyExistsError(agent.id);
+      if (agents.some((a) => a.id === record.id)) {
+        throw new AgentAlreadyExistsError(record.id);
       }
-      agents.push(agent);
+      agents.push(record);
       return agents;
     });
   }
@@ -579,8 +588,29 @@ export class AgentStore {
     return removed;
   }
 
+  private spend?: RegistryBranchFile<Record<string, AgentBudget>>;
+
+  /** Budgets of deregistered identities that had spend, by agent key (`agent-budgets.json`). */
+  private spendFile(): RegistryBranchFile<Record<string, AgentBudget>> {
+    this.spend ??= this.branchFile<Record<string, AgentBudget>>({
+      path: "agent-budgets.json",
+      empty: () => ({}),
+      parse: (value) => z.record(z.string(), AgentBudgetSchema).parse(value),
+      message: "Remember agent budget spend",
+      maxWriteAttempts: this.maxWriteAttempts,
+    });
+    return this.spend;
+  }
+
   /** Remove an agent and all its descendants. Returns count of removed agents. */
   async removeAgentCascade(agentId: string): Promise<number> {
+    // The spend of a budget owner outlives its record (see `createAgent`).
+    const target = await this.getAgent(agentId);
+    const budget = target?.budget;
+    if (target?.agentKey && budget && !target.parentAgentId && spentTokens(budget) > 0) {
+      const key = target.agentKey;
+      await this.spendFile().update((current) => ({ ...current, [key]: budget }));
+    }
     let removedCount = 0;
     await this.mutateAgents((agents) => {
       removedCount = 0;
@@ -603,6 +633,29 @@ export class AgentStore {
         removedCount++;
         return false;
       });
+    });
+    return removedCount;
+  }
+
+  /** Remove every descendant of an agent (not the agent itself) in ONE commit. Returns how many were removed. */
+  async removeSubagents(agentId: string): Promise<number> {
+    let removedCount = 0;
+    await this.mutateAgents((agents) => {
+      removedCount = 0;
+      const doomed = new Set<string>();
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const a of agents) {
+          const parent = a.parentAgentId;
+          if (parent && (parent === agentId || doomed.has(parent)) && !doomed.has(a.id)) {
+            doomed.add(a.id);
+            grew = true;
+          }
+        }
+      }
+      removedCount = doomed.size;
+      return agents.filter((a) => !doomed.has(a.id));
     });
     return removedCount;
   }

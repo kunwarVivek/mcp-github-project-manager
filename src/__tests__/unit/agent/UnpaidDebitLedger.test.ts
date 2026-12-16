@@ -32,24 +32,35 @@ describe("UnpaidDebitLedger bounds", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it("drops the oldest entry over the cap and logs at error level once", () => {
+  it("folds the oldest entry over the cap into a standing debit and logs once", () => {
     const ledger = create({ maxEntries: 2 });
     ledger.record(debit("a"));
     ledger.record(debit("b"));
     ledger.record(debit("c"));
 
-    expect(ledger.pending().map((d) => d.agentId)).toEqual(["b", "c"]);
+    expect(ledger.pending().map((d) => d.agentId)).toEqual(["b", "c", "a"]);
+    expect(ledger.pending().find((d) => d.agentId === "a")?.tokens).toBe(10);
     expect(logger.error).toHaveBeenCalledTimes(1);
   });
 
-  it("drops entries older than the TTL in one logged batch", () => {
+  it("keeps an evicted debit owed: repeated eviction sums into one never-evicted entry", () => {
+    const ledger = create({ maxEntries: 1 });
+    for (let i = 0; i < 5; i++) ledger.record(debit("a"));
+
+    const owed = ledger.pending().filter((d) => d.agentId === "a");
+    expect(owed.reduce((sum, d) => sum + d.tokens, 0)).toBe(50);
+    expect(ledger.pending().filter((d) => d.id.startsWith("consolidated:"))).toHaveLength(1);
+  });
+
+  it("folds entries older than the TTL in one logged batch", () => {
     const ledger = create({ maxEntries: 100, ttlMs: 1000 });
     ledger.record(debit("a"));
     ledger.record(debit("b"));
     vi.advanceTimersByTime(1500);
     ledger.record(debit("c"));
 
-    expect(ledger.pending().map((d) => d.agentId)).toEqual(["c"]);
+    expect(ledger.pending().map((d) => d.agentId)).toEqual(["c", "a", "b"]);
+    expect(ledger.pending().reduce((sum, d) => sum + d.tokens, 0)).toBe(30);
     expect(logger.error).toHaveBeenCalledTimes(1);
   });
 

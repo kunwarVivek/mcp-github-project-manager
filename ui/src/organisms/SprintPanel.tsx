@@ -2,11 +2,21 @@ import { useSprintHealth } from "../app/data";
 import { Figure, Meter } from "../atoms";
 import { toolCallModel } from "../lib/digest";
 import { formatCount, formatDate, pluralize } from "../lib/format";
+import { blockedCauseViews, sprintGroupViews } from "../lib/pm";
 import type { UiRole } from "../lib/roles";
-import { Caveats, PanelHeader, RegionState, ToolCallBlock, VerdictBadge } from "../molecules";
+import {
+  Caveats,
+  GroupedList,
+  PanelHeader,
+  RegionState,
+  TaskLink,
+  ToolCallBlock,
+  VerdictBadge,
+} from "../molecules";
+import { BurndownBlock } from "./ChartPanels";
 
-export function SprintPanel({ role }: { role: UiRole }) {
-  const resource = useSprintHealth(role);
+export function SprintPanel({ audience }: { audience: UiRole }) {
+  const resource = useSprintHealth(audience);
   return (
     <section aria-labelledby="sprint-title" className="panel">
       <PanelHeader
@@ -46,6 +56,11 @@ export function SprintPanel({ role }: { role: UiRole }) {
                 {pluralize(health.daysLeft, "day")} left
               </p>
               <p>{health.rationale}</p>
+              {health.goal !== undefined ? (
+                <p className="sprint__goal">
+                  <span className="sprint__goal-label">Goal</span> {health.goal}
+                </p>
+              ) : null}
               <div className="sprint__meters">
                 <Meter
                   percent={done}
@@ -60,6 +75,7 @@ export function SprintPanel({ role }: { role: UiRole }) {
                   tone="neutral"
                 />
               </div>
+              <BurndownBlock />
               <Caveats items={model.caveats} />
               <dl className="figures">
                 <Figure value={formatCount(health.scope)} label={`Scope (${health.unit})`} />
@@ -67,12 +83,60 @@ export function SprintPanel({ role }: { role: UiRole }) {
                 <Figure value={formatCount(health.remaining)} label="Remaining" />
                 <Figure value={formatCount(health.projectedSpill)} label="Projected to spill" />
                 {health.scopeAdded !== undefined ? (
-                  <Figure
-                    value={`+${formatCount(health.scopeAdded)}`}
-                    label="Created mid-sprint"
-                  />
+                  <Figure value={`+${formatCount(health.scopeAdded)}`} label="Created mid-sprint" />
                 ) : null}
               </dl>
+              {health.blockedByCause !== undefined && health.blockedByCause.length > 0 ? (
+                <section aria-labelledby="sprint-causes-title" className="sprint__block">
+                  <h3 className="blockers__title" id="sprint-causes-title">
+                    Blocked, by cause
+                  </h3>
+                  <ul className="causes">
+                    {blockedCauseViews(health.blockedByCause).map((cause) => (
+                      <li className="causes__item" key={cause.key}>
+                        <p className="causes__head">
+                          <strong>{cause.cause}</strong>: {cause.root}
+                          {cause.owner !== undefined ? (
+                            <span className="item-meta"> held by {cause.owner}</span>
+                          ) : null}
+                        </p>
+                        <p className="causes__blocked">
+                          Holds up{" "}
+                          {cause.blocked.map((ref, index) => (
+                            <span key={ref.number}>
+                              {index > 0 ? ", " : ""}
+                              <TaskLink number={ref.number} title={ref.title} />
+                            </span>
+                          ))}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              {health.groups !== undefined ? (
+                <section aria-labelledby="sprint-groups-title" className="sprint__block">
+                  <h3 className="blockers__title" id="sprint-groups-title">
+                    Open work by state
+                  </h3>
+                  <GroupedList
+                    groups={sprintGroupViews(health.groups)}
+                    itemKey={(item) => String(item.number)}
+                    limit={4}
+                    renderItem={(item) => (
+                      <>
+                        <TaskLink number={item.number} title={item.title} />
+                        <span className="item-meta">
+                          {" "}
+                          {item.owner !== undefined ? `${item.owner}, ` : "unclaimed, "}
+                          {item.age}
+                          {item.reason !== undefined ? `, ${item.reason}` : ""}
+                        </span>
+                      </>
+                    )}
+                  />
+                </section>
+              ) : null}
               {health.verdict !== "on_track" &&
               health.verdict !== "done" &&
               health.nextActions.length > 0 ? (

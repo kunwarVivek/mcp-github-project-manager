@@ -30,6 +30,30 @@ export async function executeAnalytics(args: AnalyticsArgs): Promise<unknown> {
         capacity: args.capacity,
         sprintId: args.sprintId,
       });
+    case "exec_summary":
+      return getBriefService().execSummary(args.projectId);
+    case "standup":
+      return getBriefService().standup(args.projectId);
+    case "capacity":
+      return getBriefService().capacity(args.projectId);
+    case "assignment_plan":
+      return getBriefService().assignmentPlan(args.projectId, { agentIds: args.agentIds });
+    case "agent_scorecards":
+      return getBriefService().agentScorecards(args.projectId, { days: args.days });
+    case "trends":
+      return getBriefService().trends(args.projectId, { periodDays: args.periodDays });
+    case "backlog_health":
+      return getBriefService().backlogHealth(args.projectId);
+    case "prd_funnel":
+      return getBriefService().prdFunnel(args.projectId);
+    case "critical_path":
+      return getBriefService().criticalPath(args.projectId);
+    case "bottlenecks":
+      return getBriefService().bottlenecks(args.projectId);
+    case "inflight_etas":
+      return getBriefService().inflightEtas(args.projectId);
+    case "policy_vs_actual":
+      return getBriefService().policyVsActual(args.projectId);
     default:
       return unknownAction("analytics", (args as { action: string }).action);
   }

@@ -4,7 +4,11 @@ import {
   type JsonSchemaType,
   type McpServer,
 } from "@modelcontextprotocol/server";
-import type { McpToolListing } from "../tools/compound/compound-tool-definitions";
+import { getLogger } from "../logger";
+import {
+  fullOutputSchemaOf,
+  type McpToolListing,
+} from "../tools/compound/compound-tool-definitions";
 import type { SpecTool } from "../tools/compound/shared/spec";
 import { type TraceParent, traceparentFromMeta } from "./traceparent";
 import { guardUnknownTools } from "./unknown-tool";
@@ -45,6 +49,38 @@ export function sortedPublicTools(tools: readonly PublicTool[]): PublicTool[] {
   return [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
+type OutputValidator = ReturnType<typeof fromJsonSchema>;
+
+/**
+ * Holds a result to the tool's full output schema before the SDK checks the listed one. The SDK answers a
+ * non-error result whose `structuredContent` is missing or does not conform with a JSON-RPC
+ * `InvalidParams`, which would put a drifted executor outside the error contract (ADR-007).
+ * Here it becomes an `isError` result with code `OutputContractViolation`, the data still in
+ * `content` for the caller and the violation logged for the operator.
+ */
+async function holdToOutputSchema(
+  tool: string,
+  validator: OutputValidator,
+  result: CallToolResult
+): Promise<CallToolResult> {
+  if (result.isError) return result;
+  const checked =
+    result.structuredContent === undefined
+      ? undefined
+      : await validator["~standard"].validate(result.structuredContent);
+  if (checked && !checked.issues) return result;
+  const issues = checked?.issues
+    ? checked.issues.slice(0, 5).map((issue) => issue.message)
+    : ["the result carries no structuredContent"];
+  getLogger("mcp").error(`${tool} returned a result that violates its outputSchema`, { issues });
+  const { structuredContent: _dropped, ...rest } = result;
+  return {
+    ...rest,
+    isError: true,
+    _meta: { ...result._meta, error: { code: "OutputContractViolation", issues } },
+  };
+}
+
 /**
  * Registers every public tool on `server` in a stable order with canonical
  * schemas, behind the unknown-tool guard.
@@ -64,6 +100,14 @@ export function registerPublicTools(
   const ordered = sortedPublicTools(tools);
   guardUnknownTools(server.server, ordered, specTools);
   for (const tool of ordered) {
+    const listedOutput = tool.outputSchema
+      ? fromJsonSchema(canonicalJson(tool.outputSchema) as JsonSchemaType)
+      : undefined;
+    // The listing carries the envelope only; results are held to the full per-action schema.
+    const fullOutput = fullOutputSchemaOf(tool.name);
+    const outputValidator = fullOutput
+      ? fromJsonSchema(canonicalJson(fullOutput) as JsonSchemaType)
+      : listedOutput;
     server.registerTool(
       tool.name,
       {
@@ -73,14 +117,13 @@ export function registerPublicTools(
         // arguments against are the same document, so per-action required
         // arguments are enforced at the protocol boundary.
         inputSchema: fromJsonSchema(canonicalJson(tool.inputSchema) as JsonSchemaType),
-        ...(tool.outputSchema
-          ? { outputSchema: fromJsonSchema(canonicalJson(tool.outputSchema) as JsonSchemaType) }
-          : {}),
+        ...(listedOutput ? { outputSchema: listedOutput } : {}),
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
       },
       async (args: unknown, ctx): Promise<CallToolResult> => {
         const traceparent = traceparentFromMeta(ctx.mcpReq._meta);
-        return dispatch(tool.name, args, traceparent ? { traceparent } : undefined);
+        const result = await dispatch(tool.name, args, traceparent ? { traceparent } : undefined);
+        return outputValidator ? holdToOutputSchema(tool.name, outputValidator, result) : result;
       }
     );
   }

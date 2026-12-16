@@ -22,8 +22,8 @@ import { AIServiceError } from "../../services/ai/context/response-meta";
 import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
 import { resolveProjectId } from "../../services/project/default-project";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
-import { RepoNotAllowedError } from "../github/GitHubRepositoryFactory";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
+import { RepoNotAllowedError } from "../github/RepoNotAllowedError";
 import type { ILogger } from "../logger/index";
 import { traceContext } from "../observability/CorrelationContext";
 import type { MutationAuditLog } from "../observability/MutationAuditLog";
@@ -33,12 +33,19 @@ import { TOOL_SCHEMA_VERSIONS } from "../tools/compound/schema-version";
 import { ToolResultFormatter } from "../tools/ToolResultFormatter";
 import { ToolTelemetry } from "../tools/ToolTelemetry";
 import { type ToolDefinition, ToolValidator } from "../tools/ToolValidator";
+import { type AgentOwnerLookup, findOwnershipRefusal } from "./agent-ownership";
 import { withBudgetDebitFailure } from "./budget-debit-meta";
 import { currentPrincipal } from "./caller-context";
 import type { TraceParent } from "./traceparent";
 
 /** Error code reported when a hard-stop agent budget refuses an AI tool call. */
 export const BUDGET_EXHAUSTED_CODE = "BudgetExhausted";
+
+/** Error code reported when an AI call's budget could not be checked (the gate fails closed). */
+export const BUDGET_UNVERIFIED_CODE = "BudgetUnverified";
+
+/** Error code reported when a caller with several agents does not say which one an AI call is charged to. */
+export const AGENT_ID_REQUIRED_CODE = "AgentIdRequired";
 
 /** Error code reported when the permission policy refuses a call. */
 export const POLICY_DENIED_CODE = "PolicyDenied";
@@ -151,7 +158,7 @@ export interface ToolDispatcherDeps {
     execute(toolName: string, args: unknown): Promise<unknown>;
   };
   /** Resolved lazily: only agent calls ever touch the budget registry. */
-  budget: () => Pick<AgentBudgetService, "assertCanSpend" | "debitMeteredWithRetry">;
+  budget: () => Pick<AgentBudgetService, "reserveSpend" | "debitMeteredWithRetry">;
   audit: MutationAuditLog;
   logger: ILogger;
   /** Permission policy; defaults to `MCP_READ_ONLY` / `MCP_DENY_ACTIONS`. Read on every call. */
@@ -165,9 +172,27 @@ export interface ToolDispatcherDeps {
    * `ownerPrincipal` undefined when it was registered over stdio. Consulted only
    * for remote calls; defaults to the agent registry of the DI container.
    */
-  agentOwner?: (agentId: string) => Promise<{ found: boolean; ownerPrincipal?: string }>;
+  agentOwner?: AgentOwnerLookup;
   /** Remote principals allowed to act as any agent; defaults to `REMOTE_ORCHESTRATOR_PRINCIPALS`. Read on every call. */
   orchestratorPrincipals?: () => readonly string[];
+  /**
+   * The budget-owning (root) agents a remote principal registered: the identity an AI-spending
+   * call is charged to when the caller names none. Defaults to the agent registry of the DI container.
+   */
+  principalAgents?: (principal: string) => Promise<readonly string[]>;
+}
+
+/** The root agents `principal` registered, from the DI registry (imported lazily like `registryAgentOwner`). */
+async function registryPrincipalAgents(principal: string): Promise<readonly string[]> {
+  const { container } = await import("../../container");
+  const agents = await container
+    .resolve<{
+      listAgents(): Promise<Array<{ id: string; ownerPrincipal?: string; parentAgentId?: string }>>;
+    }>("AgentStore")
+    .listAgents();
+  return agents
+    .filter((a) => a.ownerPrincipal === principal && a.parentAgentId === undefined)
+    .map((a) => a.id);
 }
 
 /** Argument keys that name an agent the call acts as or on behalf of. */
@@ -190,9 +215,7 @@ function agentIdsOf(args: unknown): string[] {
 }
 
 /** Resolves agent ownership from the DI registry; imported lazily so the dispatcher stays free of the container graph. */
-async function registryAgentOwner(
-  agentId: string
-): Promise<{ found: boolean; ownerPrincipal?: string }> {
+async function registryAgentOwner(agentId: string): ReturnType<AgentOwnerLookup> {
   const { container } = await import("../../container");
   const agent = await container
     .resolve<{ getAgent(id: string): Promise<{ ownerPrincipal?: string } | undefined> }>(
@@ -304,25 +327,52 @@ export class ToolDispatcher {
       tool.schema
     );
     // Trace context lets AI middleware attribute server-side token spend to
-    // the acting agent; `agentId` is present only on tools that declare one.
-    const agentId = agentIdOf(validatedArgs);
+    // the acting agent. `agentId` is present only on tools that declare one; a remote
+    // caller that names none is charged to the agent its principal registered.
+    const named = agentIdOf(validatedArgs);
 
     const denied =
-      this.policyGate(toolName, tool, validatedArgs, agentId) ??
+      this.policyGate(toolName, tool, validatedArgs, named) ??
       (await this.principalGate(toolName, tool, validatedArgs));
     if (denied) {
       ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
       return denied;
     }
 
-    if (agentId && isAiSpendingTool(toolName)) {
-      const refused = await this.budgetGate(agentId);
-      if (refused) {
-        ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
-        return refused;
-      }
+    const binding = await this.bindAgent(toolName, named);
+    if ("refusal" in binding) {
+      ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
+      return binding.refusal;
     }
+    const agentId = binding.agentId;
 
+    // The gate reserves the call's worst-case spend until its debit has landed, so concurrent
+    // calls cannot all pass a budget only one of them fits in.
+    let release = (): void => undefined;
+    if (agentId && isAiSpendingTool(toolName)) {
+      const gate = await this.budgetGate(agentId);
+      if ("refusal" in gate) {
+        ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
+        return gate.refusal;
+      }
+      release = gate.release;
+    }
+    try {
+      return await this.executeCall(toolName, tool, validatedArgs, agentId, start, traceparent);
+    } finally {
+      release();
+    }
+  }
+
+  /** Execute a call that passed every gate, then debit its metered tokens and shape the result. */
+  private async executeCall(
+    toolName: string,
+    tool: ToolDefinition<unknown>,
+    validatedArgs: unknown,
+    agentId: string | undefined,
+    start: number,
+    traceparent?: TraceParent
+  ): Promise<CallToolResult> {
     const usage = { tokens: 0 };
     const execute = () =>
       traceContext.run(
@@ -538,29 +588,15 @@ export class ToolDispatcher {
     const ids = agentIdsOf(args);
     if (ids.length === 0) return undefined;
     const orchestrators = (this.deps.orchestratorPrincipals ?? getRemoteOrchestratorPrincipals)();
-    if (orchestrators.includes(principal)) return undefined;
 
-    const lookup = this.deps.agentOwner ?? registryAgentOwner;
-    let refusedId: string | undefined;
-    let reason: string | undefined;
-    for (const id of ids) {
-      let owner: { found: boolean; ownerPrincipal?: string };
-      try {
-        owner = await lookup(id);
-      } catch (error) {
-        refusedId = id;
-        reason = `Could not verify who owns agent ${id} (${error instanceof Error ? error.message : String(error)}); the call is refused rather than assumed safe`;
-        break;
-      }
-      if (!owner.found || owner.ownerPrincipal === principal) continue;
-      refusedId = id;
-      reason =
-        owner.ownerPrincipal === undefined
-          ? `Agent ${id} was not registered by a remote principal; only principals in REMOTE_ORCHESTRATOR_PRINCIPALS may act as it`
-          : `Agent ${id} belongs to another principal; a remote caller may act only as agents it registered itself`;
-      break;
-    }
-    if (refusedId === undefined || reason === undefined) return undefined;
+    const refusal = await findOwnershipRefusal(
+      principal,
+      ids,
+      this.deps.agentOwner ?? registryAgentOwner,
+      orchestrators
+    );
+    if (refusal === undefined) return undefined;
+    const { agentId: refusedId, reason } = refusal;
 
     const action = actionOf(args);
     const effect = classifyActionEffect(tool, action === "call" ? undefined : action);
@@ -596,38 +632,103 @@ export class ToolDispatcher {
   }
 
   /**
-   * Refuse an AI call from an agent whose hard-stop budget is used up. Returns
-   * the error result to send, or undefined to proceed. A registry that cannot
-   * be read does not block the call: the post-call debit still meters it.
+   * The agent an AI-spending call is charged to. A named agent (already checked against the
+   * principal by `principalGate`) is used as given. A remote caller that names none is bound to the
+   * single root agent its principal registered; when it has several, only an orchestrator may
+   * leave the agent out (it acts for many), any other caller must name one: an unnamed call
+   * would otherwise spend outside every budget. Fails closed when the registry cannot say.
    */
-  private async budgetGate(agentId: string): Promise<CallToolResult | undefined> {
+  private async bindAgent(
+    toolName: string,
+    named: string | undefined
+  ): Promise<{ agentId: string | undefined } | { refusal: CallToolResult }> {
+    const principal = currentPrincipal();
+    if (named !== undefined || principal === undefined || !isAiSpendingTool(toolName)) {
+      return { agentId: named };
+    }
+    const orchestrators = (this.deps.orchestratorPrincipals ?? getRemoteOrchestratorPrincipals)();
+    if (orchestrators.includes(principal)) return { agentId: undefined };
+    let owned: readonly string[];
     try {
-      await this.deps.budget().assertCanSpend(agentId);
-      return undefined;
+      owned = await (this.deps.principalAgents ?? registryPrincipalAgents)(principal);
+    } catch (error) {
+      return {
+        refusal: this.budgetRefusal(
+          `Could not verify which agent budget this call is charged to (${error instanceof Error ? error.message : String(error)}); ` +
+            `the call is refused rather than run outside every budget.`,
+          BUDGET_UNVERIFIED_CODE,
+          {}
+        ),
+      };
+    }
+    if (owned.length === 0) return { agentId: undefined };
+    if (owned.length === 1) return { agentId: owned[0] };
+    return {
+      refusal: this.budgetRefusal(
+        `This principal owns ${owned.length} agents: pass agentId so the call is charged to the right budget.`,
+        AGENT_ID_REQUIRED_CODE,
+        { agents: owned }
+      ),
+    };
+  }
+
+  private budgetRefusal(
+    text: string,
+    code: string,
+    detail: Record<string, unknown>
+  ): CallToolResult {
+    return {
+      content: [{ type: "text", text }],
+      isError: true,
+      _meta: { error: { code, ...detail } },
+    };
+  }
+
+  /**
+   * Admit an AI call from an agent, or refuse it: the hard-stop budget is used up, the budget
+   * left is already spoken for by calls in flight, or the registry cannot say (the gate fails
+   * CLOSED: an unreadable budget is not an unspent one). On admission the call's worst-case spend is
+   * reserved until `release` runs, which the caller does after the debit has landed.
+   */
+  private async budgetGate(
+    agentId: string
+  ): Promise<{ release: () => void } | { refusal: CallToolResult }> {
+    try {
+      const reservation = await this.deps.budget().reserveSpend(agentId);
+      return { release: reservation.release };
     } catch (error) {
       if (!(error instanceof BudgetExhaustedError)) {
-        this.deps.logger.warn(
-          `Budget check failed for agent ${agentId}; proceeding: ${error instanceof Error ? error.message : String(error)}`
+        const reason = error instanceof Error ? error.message : String(error);
+        this.deps.logger.error(
+          `Budget check failed for agent ${agentId}; refusing the call: ${reason}`
         );
-        return undefined;
+        return {
+          refusal: this.budgetRefusal(
+            `The budget of agent ${agentId} could not be checked (${reason}). The call was rejected before any AI request was made rather than run outside the hard stop; retry shortly.`,
+            BUDGET_UNVERIFIED_CODE,
+            { agentId }
+          ),
+        };
       }
       const { status } = error;
       return {
-        content: [
-          {
-            type: "text",
-            text: `${error.message} The call was rejected before any AI request was made. Raise the budget with agent_manage set_budget or wait for the budget period to reset.`,
-          },
-        ],
-        isError: true,
-        _meta: {
-          error: {
-            code: BUDGET_EXHAUSTED_CODE,
-            agentId,
-            budgetOwnerId: status.agentId,
-            limit: status.totalTokens,
-            used: status.usedTokens,
-            remaining: status.remainingTokens,
+        refusal: {
+          content: [
+            {
+              type: "text",
+              text: `${error.message} The call was rejected before any AI request was made. Raise the budget with agent_manage set_budget or wait for the budget period to reset.`,
+            },
+          ],
+          isError: true,
+          _meta: {
+            error: {
+              code: BUDGET_EXHAUSTED_CODE,
+              agentId,
+              budgetOwnerId: status.agentId,
+              limit: status.totalTokens,
+              used: status.usedTokens,
+              remaining: status.remainingTokens,
+            },
           },
         },
       };

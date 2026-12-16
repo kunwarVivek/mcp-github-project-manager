@@ -180,6 +180,27 @@ describe("insights ack and snooze", () => {
     expect(outcome.data.ack.by).toBe("agent-7");
   });
 
+  it("an ack with ttlHours expires that many hours after it is recorded", async () => {
+    const id = await firstId();
+
+    const outcome = (await executeInsights({
+      action: "ack",
+      projectId: "PVT_1",
+      insightId: id,
+      role: "orchestrator",
+      ttlHours: 2,
+    } as never)) as { data: { ack: { expiresAt?: string } } };
+
+    expect(Date.parse(outcome.data.ack.expiresAt as string)).toBe(NOW.getTime() + 2 * 3_600_000);
+  });
+
+  it("rejects a non-positive ttlHours", () => {
+    expect(
+      insightsTool.schema.safeParse({ action: "ack", insightId: "x", role: "pm", ttlHours: 0 })
+        .success
+    ).toBe(false);
+  });
+
   it("refuses to acknowledge an insight nothing raises any more", async () => {
     const outcome = await executeInsights({
       action: "ack",

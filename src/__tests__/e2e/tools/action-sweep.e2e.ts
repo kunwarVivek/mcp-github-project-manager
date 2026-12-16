@@ -12,6 +12,7 @@ import {
   PUBLISHED_SURFACE,
   requiredParams,
 } from "../utils/action-catalog";
+import { installGitHubStub } from "../utils/github-stub";
 
 /**
  * Action sweep: every action of every public tool, invoked with the minimal
@@ -64,38 +65,6 @@ const REPORT_PATH =
   process.env.E2E_ACTION_REPORT ??
   join(process.cwd(), "src/__tests__/e2e/action-sweep-report.json");
 
-/** A response that satisfies the common shapes the repository mappers read. */
-function genericGraphQLResponse() {
-  return {
-    data: {
-      organization: {
-        projects: { nodes: [], totalCount: 0 },
-        repositories: { nodes: [], totalCount: 0 },
-        teams: { nodes: [], totalCount: 0 },
-      },
-      repository: {
-        issues: { nodes: [], totalCount: 0 },
-        milestones: { nodes: [], totalCount: 0 },
-        labels: { nodes: [], totalCount: 0 },
-        pullRequests: { nodes: [], totalCount: 0 },
-        releases: { nodes: [], totalCount: 0 },
-        workflows: { nodes: [], totalCount: 0 },
-        branches: { nodes: [], totalCount: 0 },
-        projectV2: null,
-      },
-      viewer: { login: "test-owner" },
-      rateLimit: {
-        remaining: 5000,
-        limit: 5000,
-        cost: 1,
-        used: 0,
-        resetAt: new Date("2026-01-01T00:00:00Z").toISOString(),
-      },
-      node: null,
-    },
-  };
-}
-
 const CRASH_TYPES = new Set(["TypeError", "ReferenceError", "RangeError"]);
 
 /** Per-action budget. A call that exceeds it is reported, not waited on. */
@@ -140,41 +109,9 @@ describe("MCP action sweep", () => {
     nock.cleanAll();
     nock.disableNetConnect();
 
-    nock("https://api.github.com")
-      .persist()
-      .get(/\/rate_limit/)
-      .reply(200, () => {
-        githubRequests++;
-        return {
-          resources: {
-            core: { limit: 5000, used: 0, remaining: 5000, reset: 4102444800 },
-          },
-          rate: { limit: 5000, used: 0, remaining: 5000, reset: 4102444800 },
-        };
-      });
-
-    nock("https://api.github.com")
-      .persist()
-      .post(/graphql/i)
-      .reply(200, () => {
-        githubRequests++;
-        return genericGraphQLResponse();
-      })
-      .get(/.*/)
-      .reply(200, () => {
-        githubRequests++;
-        return [];
-      })
-      .post(/.*/)
-      .reply(200, () => {
-        githubRequests++;
-        return {};
-      })
-      .patch(/.*/)
-      .reply(200, () => {
-        githubRequests++;
-        return {};
-      });
+    installGitHubStub(() => {
+      githubRequests++;
+    });
 
     const registry = ToolRegistry.getInstance();
     registerCompoundExecutors(registry);

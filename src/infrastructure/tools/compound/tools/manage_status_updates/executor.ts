@@ -1,11 +1,16 @@
 import { failedOutcome, okOutcome } from "../../../../../domain/contract";
 import { type StatusUpdate, StatusUpdateStatus } from "../../../../github/repositories/types";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusable, unknownAction } from "../../shared/errors";
 import { getPMS } from "../../shared/services";
 import { type ManageStatusUpdatesArgs, manageStatusUpdatesTool } from "./schema";
 
 const EXCERPT_LENGTH = 200;
+
+const STATUS_UPDATE_NOT_FOUND = {
+  code: "STATUS_UPDATE_NOT_FOUND",
+  hint: "Pass a status update id (PVTSU_…) from manage_status_updates list for the project.",
+};
 
 /** The wire shape of a status update: absent dates are `null`, the author is a login. */
 const toDetail = (update: StatusUpdate) => ({
@@ -59,9 +64,18 @@ export async function executeManageStatusUpdates(args: ManageStatusUpdatesArgs):
       return projectList({ ...page, items: page.items.map(toDetail) }, args.view, toSummary);
     }
     case "get": {
-      const found = await svc.getStatusUpdate(args.statusUpdateId);
-      if (found === null) return failedOutcome("STATUS_UPDATE_NOT_FOUND");
-      return okOutcome(toDetail(found));
+      return refusable(
+        async () => {
+          const found = await svc.getStatusUpdate(args.statusUpdateId);
+          if (found === null) {
+            return failedOutcome(STATUS_UPDATE_NOT_FOUND.code, {
+              state: { hint: STATUS_UPDATE_NOT_FOUND.hint },
+            });
+          }
+          return okOutcome(toDetail(found));
+        },
+        { NOT_FOUND: STATUS_UPDATE_NOT_FOUND }
+      );
     }
     default:
       return unknownAction("manage_status_updates", (args as { action: string }).action);

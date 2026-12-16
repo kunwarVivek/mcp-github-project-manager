@@ -1,5 +1,5 @@
-import { hasWorsened } from "../../domain/insights/scoring";
-import type { Insight } from "../../domain/insights/types";
+import { hasWorsened, meetsMinSeverity } from "../../domain/insights/scoring";
+import type { Insight, InsightSeverity } from "../../domain/insights/types";
 import { type ILogger, Logger } from "../../infrastructure/logger/index";
 
 export type InsightPushKind = "insight.raised" | "insight.worsened" | "insight.resolved";
@@ -39,6 +39,11 @@ export interface InsightSchedulerOptions {
   baseline?: PushBaselinePort;
   /** Tick period in ms. `<= 0` means off: {@link InsightScheduler.start} does nothing. */
   intervalMs: number;
+  /**
+   * Severity floor of the push: weaker insights are never announced (and so never announced as
+   * resolved); they stay on the pull side (`insights.list`). Default `low` = announce everything.
+   */
+  minSeverity?: InsightSeverity;
   logger?: ILogger;
 }
 
@@ -147,7 +152,8 @@ export class InsightScheduler {
       }
       let insights: Insight[];
       try {
-        insights = await this.options.run();
+        const floor = this.options.minSeverity ?? "low";
+        insights = (await this.options.run()).filter((i) => meetsMinSeverity(i.severity, floor));
       } catch (error) {
         this.logger.warn("Insight push: computing insights failed; keeping previous state", error);
         result.skipped = "run-failed";

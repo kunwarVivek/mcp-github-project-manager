@@ -1,0 +1,143 @@
+name: Seed (nightly)
+
+# The seed is the real-API regression suite: it drives the product against a
+# scratch repository on the live GitHub API and cleans up after itself. This
+# workflow runs it nightly (smoke tier) and on demand (any tier).
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   SEED_GITHUB_TOKEN  token that can read/write the scratch repo and manage its owner's
+#                      Projects v2: classic PAT with `repo` + `project`, or a fine-grained
+#                      token with Issues, Pull requests, Contents, Administration (labels,
+#                      branch protection) on the repo and Projects (read and write) on the owner.
+#   SEED_GITHUB_OWNER  owner of the scratch repository (user or organisation)
+#   SEED_GITHUB_REPO   name of the scratch repository (nothing in it is precious)
+# Optional (AI journeys stay off without a key): ANTHROPIC_API_KEY, OPENAI_API_KEY.
+#
+# Two jobs, one after the other (they share the scratch repo and its rate limit):
+#   stdio     the seed spawns the server and talks stdio (docker compose --profile seed)
+#   platform  the whole platform in docker: server with every surface plus the seed over
+#             Streamable HTTP (docker compose --profile platform)
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Seed tier (full spends ~4,500 of the 5,000 GraphQL points per hour)
+        type: choice
+        options: [smoke, full]
+        default: smoke
+      transport:
+        description: Which job(s) to run
+        type: choice
+        options: [both, stdio, http]
+        default: both
+
+permissions:
+  contents: read
+
+# The scratch repo and its rate limit are shared: never two seeds at once.
+concurrency:
+  group: seed-nightly
+  cancel-in-progress: false
+
+env:
+  SEED_TIER: ${{ inputs.tier || 'smoke' }}
+  SEED_GITHUB_OWNER: ${{ secrets.SEED_GITHUB_OWNER }}
+  SEED_GITHUB_REPO: ${{ secrets.SEED_GITHUB_REPO }}
+  GITHUB_TOKEN: ${{ secrets.SEED_GITHUB_TOKEN }}
+  ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+jobs:
+  stdio:
+    name: Seed over stdio
+    if: ${{ inputs.transport != 'http' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check secrets
+        run: |
+          for v in GITHUB_TOKEN SEED_GITHUB_OWNER SEED_GITHUB_REPO; do
+            [ -n "${!v}" ] || { echo "::error::repository secret for $v is not set (see the header of this workflow)"; exit 1; }
+          done
+
+      # The container runs as uid 10001 and writes its run artifacts here.
+      - name: Prepare artifacts directory
+        run: mkdir -p .seed && chmod 777 .seed
+
+      - name: Run the seed
+        run: docker compose --profile seed run --rm seed
+
+      - name: Upload the seed report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: seed-report-stdio-${{ github.run_id }}
+          path: .seed/runs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  platform:
+    name: Seed over Streamable HTTP against the whole platform
+    # Runs after stdio, also when it failed: a red stdio job must not hide a red platform job.
+    needs: [stdio]
+    if: ${{ always() && inputs.transport != 'stdio' && needs.stdio.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check secrets
+        run: |
+          for v in GITHUB_TOKEN SEED_GITHUB_OWNER SEED_GITHUB_REPO; do
+            [ -n "${!v}" ] || { echo "::error::repository secret for $v is not set (see the header of this workflow)"; exit 1; }
+          done
+
+      # The A2A surface runs over a Projects v2 task pool and refuses to start without one.
+      - name: Create the A2A pool project
+        id: pool
+        env:
+          GH_TOKEN: ${{ secrets.SEED_GITHUB_TOKEN }}
+        run: |
+          created=$(gh project create --owner "$SEED_GITHUB_OWNER" --title "seed-nightly-pool-${{ github.run_id }}" --format json)
+          echo "number=$(jq -r .number <<<"$created")" >> "$GITHUB_OUTPUT"
+          echo "id=$(jq -r .id <<<"$created")" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare artifacts directory
+        run: mkdir -p .seed && chmod 777 .seed
+
+      - name: Run the platform and the seed against it
+        env:
+          A2A_PROJECT_ID: ${{ steps.pool.outputs.id }}
+        run: |
+          export EVENTS_AUTH_TOKEN="$(openssl rand -hex 32)"
+          export WEBHOOK_SECRET="$(openssl rand -hex 32)"
+          docker compose --profile platform up --build --abort-on-container-exit \
+            --exit-code-from seed-remote seed-remote
+
+      - name: Platform logs
+        if: ${{ failure() }}
+        run: docker compose --profile platform logs platform | tail -n 200
+
+      - name: Stop the platform
+        if: ${{ always() }}
+        run: docker compose --profile platform down -v
+
+      - name: Delete the A2A pool project
+        if: ${{ always() && steps.pool.outputs.number != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.SEED_GITHUB_TOKEN }}
+        run: gh project delete "${{ steps.pool.outputs.number }}" --owner "$SEED_GITHUB_OWNER"
+
+      - name: Upload the seed report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: seed-report-platform-${{ github.run_id }}
+          path: .seed/runs/
+          if-no-files-found: warn
+          retention-days: 14

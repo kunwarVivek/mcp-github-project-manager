@@ -151,7 +151,9 @@ describe("claim and agent record in one commit", () => {
     expect(agents.find((a) => a.id === winner)?.currentTaskId).toBe("7");
     expect(agents.find((a) => a.id === loser)?.currentTaskId).toBeUndefined();
     const refused = ra.acquired ? rb : ra;
-    expect(refused.acquired === false && refused.holder.agentId).toBe(winner);
+    expect(refused.acquired === false && "holder" in refused && refused.holder.agentId).toBe(
+      winner
+    );
   });
 
   it("a failure before the ref moves leaves neither file changed: no orphan claim", async () => {
@@ -174,5 +176,67 @@ describe("claim and agent record in one commit", () => {
     ).rejects.toThrow(/ghost/);
 
     expect(w.claims()).toEqual({});
+  });
+
+  it("parallel checkouts by one agent leave exactly one claim and the agent on one task (AG-03)", async () => {
+    const w = storeWorld([agent("a")]);
+    const take = (issue: string) => (fresh: Agent) =>
+      fresh.currentTaskId !== undefined && fresh.currentTaskId !== issue
+        ? {
+            refuse: {
+              code: "TASK_ALREADY_HELD" as const,
+              message: `holds ${fresh.currentTaskId}`,
+            },
+          }
+        : working(issue)(fresh);
+
+    const results = await Promise.all([
+      w.store.acquireIssueClaimWithAgent(claimFor("a", 1), take("1")),
+      w.store.acquireIssueClaimWithAgent(claimFor("a", 2), take("2")),
+    ]);
+
+    expect(results.filter((r) => r.acquired)).toHaveLength(1);
+    expect(Object.keys(w.claims())).toHaveLength(1);
+    const pointer = w.github.registryAgents()[0]?.currentTaskId;
+    expect(Object.keys(w.claims())).toEqual([pointer]);
+  });
+
+  it("an orphan claim (holder holds nothing) is swept by reclaim_stale and no longer blocks the task (AG-01)", async () => {
+    const w = serviceWorld();
+    await w.store.acquireIssueClaimWithAgent(claimFor("a", 1), working("1"));
+    // The crash artifact of the old two-step end: the pointer is gone, the claim stayed.
+    await w.store.updateAgent("a", (fresh) => ({
+      ...fresh,
+      currentTaskId: undefined,
+      status: "idle",
+    }));
+    expect(await w.store.listIssueClaims()).toHaveLength(1);
+
+    const result = await w.service.reclaimStaleTasks();
+
+    expect(result.orphanClaimsFreed).toBe(1);
+    expect(await w.store.listIssueClaims()).toHaveLength(0);
+  });
+
+  it("a deregistered agent that spent budget gets the spend back when it registers again (AG-08)", async () => {
+    const spent = {
+      totalTokens: 100,
+      meteredTokens: 60,
+      reportedTokens: 0,
+      usedTokens: 60,
+      warningFraction: 0.8,
+      hardStop: true,
+    };
+    const w = storeWorld([{ ...agent("a"), agentKey: "k-a", budget: spent }]);
+
+    await w.store.removeAgentCascade("a");
+    await w.store.createAgent({
+      ...agent("a2"),
+      agentKey: "k-a",
+      budget: { ...spent, meteredTokens: 0, usedTokens: 0, totalTokens: 1_000_000 },
+    });
+
+    const reborn = w.github.registryAgents().find((a) => a.id === "a2");
+    expect(reborn?.budget).toMatchObject({ totalTokens: 100, meteredTokens: 60 });
   });
 });

@@ -283,7 +283,7 @@ async function submitWork(
   summary: string
 ): Promise<void> {
   const pr = await prFor(ctx, claim);
-  const product = await call(ctx, "agent_manage", "submit_work_product", {
+  const product = await call(ctx, "agent_work", "submit_work_product", {
     agentId: agent.agentId,
     taskId: claim.taskId,
     branch: pr.branch,
@@ -662,8 +662,11 @@ async function waveStale(ctx: SeedContext, fleet: Fleet) {
 
   await sleep(4_000);
 
+  // namePattern scopes both sweeps to this run's agents (their names end with the run id), so a
+  // parallel lane's agents, or another run's, are never touched.
   const dry = await call(ctx, "agent_manage", "reclaim_stale", {
     staleAfterMinutes: STALE_TIMEOUT_MINUTES,
+    namePattern: ctx.runId,
     dryRun: true,
   });
   const dryDetails = Array.isArray(dry.details) ? dry.details : [];
@@ -688,6 +691,7 @@ async function waveStale(ctx: SeedContext, fleet: Fleet) {
     await send(ctx, "agent_manage", {
       action: "reclaim_stale",
       staleAfterMinutes: STALE_TIMEOUT_MINUTES,
+      namePattern: ctx.runId,
     })
   );
   if (!realOutcome.ok) {
@@ -777,7 +781,7 @@ export const domain = defineDomain({
   name: "agents",
   dependsOn: ["work-breakdown"],
   tiers: ["smoke", "full"],
-  estimatePoints: { smoke: 260, full: 1800 },
+  estimatePoints: { smoke: 100, full: 120 },
   async run(ctx) {
     const projectId = need(ctx.shared, "project.id");
     const chain = need(ctx.shared, "work.blockedChain");

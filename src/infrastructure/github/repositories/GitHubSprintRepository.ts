@@ -12,13 +12,21 @@ import type {
   SprintId,
   SprintIssueOutcome,
   SprintItem,
+  SprintItemList,
   SprintRepository,
 } from "../../../domain/types";
 import type { GitHubConfig } from "../GitHubConfig"; // Import the class, not the interface
 import { projectFieldUnionSelection } from "../project-field-fragments";
 import type { OctokitInstance } from "../types";
+import { mapWithConcurrency } from "../util/mapWithConcurrency";
 import { BaseGitHubRepository } from "./BaseRepository";
 import { GitHubIssueRepository } from "./GitHubIssueRepository";
+import { SNAPSHOT_DEFAULT_MAX_ITEMS } from "./GitHubProjectSnapshotRepository";
+
+/** Board scans stop here, like the snapshot's: a larger board is reported truncated, never read unbounded. */
+const SPRINT_BOARD_MAX_ITEMS = SNAPSHOT_DEFAULT_MAX_ITEMS;
+/** Concurrent issue reads when hydrating a sprint's issues (secondary rate limit guard). */
+const ISSUE_READ_CONCURRENCY = 5;
 
 interface IterationNode {
   id: string;
@@ -211,6 +219,8 @@ interface SprintContext {
   projectId: string;
   field: IterationFieldInfo;
   items: ProjectIssueItem[];
+  /** The board scan hit the cap: `items` may be incomplete. */
+  truncated: boolean;
 }
 
 const isIssueNumber = (ref: string): boolean => /^\d+$/.test(ref);
@@ -266,9 +276,17 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     return result;
   }
 
-  /** Every issue item of the project (paginated) with its value on `fieldName`. */
-  private async loadIssueItems(projectId: string, fieldName: string): Promise<ProjectIssueItem[]> {
+  /**
+   * The issue items of the project (paginated, capped at `SPRINT_BOARD_MAX_ITEMS`
+   * board items) with their value on `fieldName`. `truncated` means the board is larger.
+   */
+  private async loadIssueItems(
+    projectId: string,
+    fieldName: string
+  ): Promise<{ items: ProjectIssueItem[]; truncated: boolean }> {
     const items: ProjectIssueItem[] = [];
+    let scanned = 0;
+    let truncated = false;
     let after: string | null = null;
     do {
       const response: {
@@ -300,9 +318,17 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
           });
         }
       }
+      scanned += page.nodes.length;
       after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+      if (after && scanned >= SPRINT_BOARD_MAX_ITEMS) {
+        truncated = true;
+        this.logger.warn(
+          `Project ${projectId} board exceeds ${SPRINT_BOARD_MAX_ITEMS} items; sprint scan truncated`
+        );
+        break;
+      }
     } while (after);
-    return items;
+    return { items, truncated };
   }
 
   /** Locate the iteration field that owns `sprintId` and load its items. */
@@ -319,8 +345,10 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     if (!field) {
       throw new ResourceNotFoundError(ResourceType.SPRINT, sprintId);
     }
-    const items = withItems ? await this.loadIssueItems(resolved, field.fieldName) : [];
-    return { projectId: resolved, field, items };
+    const { items, truncated } = withItems
+      ? await this.loadIssueItems(resolved, field.fieldName)
+      : { items: [], truncated: false };
+    return { projectId: resolved, field, items, truncated };
   }
 
   /**
@@ -539,8 +567,11 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     }
 
     if (data.issues) {
-      const items = await this.loadIssueItems(context.projectId, context.field.fieldName);
-      await this.replaceMembership({ ...context, items }, id, data.issues);
+      const { items, truncated } = await this.loadIssueItems(
+        context.projectId,
+        context.field.fieldName
+      );
+      await this.replaceMembership({ ...context, items, truncated }, id, data.issues);
     }
 
     const updated = await this.findById(id, context.projectId);
@@ -577,7 +608,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     for (const field of await this.loadIterationFields(resolved)) {
       const iteration = field.iterations.find((candidate) => candidate.id === id);
       if (iteration) {
-        const items = await this.loadIssueItems(resolved, field.fieldName);
+        const { items } = await this.loadIssueItems(resolved, field.fieldName);
         return this.toSprint(iteration, resolved, this.issuesOf(items, id));
       }
     }
@@ -613,7 +644,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     const sprints: Sprint[] = [];
     for (const field of await this.loadIterationFields(resolved)) {
       if (field.iterations.length === 0) continue;
-      const items = await this.loadIssueItems(resolved, field.fieldName);
+      const { items } = await this.loadIssueItems(resolved, field.fieldName);
       for (const iteration of field.iterations) {
         sprints.push(this.toSprint(iteration, resolved, this.issuesOf(items, iteration.id)));
       }
@@ -637,47 +668,58 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
   }
 
   async addIssue(sprintId: SprintId, issueId: IssueId, projectId?: string): Promise<Sprint> {
-    const outcome = await this.addIssues(sprintId, [issueId], projectId);
+    const context = await this.loadSprintContext(sprintId, projectId);
+    const outcome = await this.applyAdd(context, sprintId, [issueId]);
     if (outcome.failed.length > 0) {
       throw new Error(outcome.failed[0].reason);
     }
-    const sprint = await this.findById(sprintId, projectId);
-    if (!sprint) {
+    return this.sprintFromContext(context, sprintId);
+  }
+
+  /** The sprint as the context's board scan (already updated by the mutations) sees it. */
+  private sprintFromContext(context: SprintContext, sprintId: SprintId): Sprint {
+    const iteration = context.field.iterations.find((candidate) => candidate.id === sprintId);
+    if (!iteration) {
       throw new ResourceNotFoundError(ResourceType.SPRINT, sprintId);
     }
-    return sprint;
+    return this.toSprint(iteration, context.projectId, this.issuesOf(context.items, sprintId));
   }
 
   async removeIssue(sprintId: SprintId, issueId: IssueId, projectId?: string): Promise<Sprint> {
-    const outcome = await this.removeIssues(sprintId, [issueId], projectId);
+    const context = await this.loadSprintContext(sprintId, projectId);
+    const outcome = await this.applyRemove(context, sprintId, [issueId]);
     if (outcome.failed.length > 0) {
       throw new Error(outcome.failed[0].reason);
     }
-    const sprint = await this.findById(sprintId, projectId);
-    if (!sprint) {
-      throw new ResourceNotFoundError(ResourceType.SPRINT, sprintId);
-    }
-    return sprint;
+    return this.sprintFromContext(context, sprintId);
   }
 
   /** The sprint's issue items (paginated), for metrics. */
-  async getSprintItems(sprintId: SprintId, projectId?: string): Promise<SprintItem[]> {
-    const { items } = await this.loadSprintContext(sprintId, projectId);
-    return items
-      .filter((item) => item.iterationId === sprintId)
-      .map(({ itemId, issueId, issueNumber, state }) => ({ itemId, issueId, issueNumber, state }));
+  async getSprintItems(sprintId: SprintId, projectId?: string): Promise<SprintItemList> {
+    const { items, truncated } = await this.loadSprintContext(sprintId, projectId);
+    return {
+      items: items
+        .filter((item) => item.iterationId === sprintId)
+        .map(({ itemId, issueId, issueNumber, state }) => ({
+          itemId,
+          issueId,
+          issueNumber,
+          state,
+        })),
+      truncated,
+    };
   }
 
   async getIssues(sprintId: SprintId, projectId?: string): Promise<Issue[]> {
-    const items = await this.getSprintItems(sprintId, projectId);
+    const { items } = await this.getSprintItems(sprintId, projectId);
     if (items.length === 0) {
       return [];
     }
 
     // Use factory to create an issue repository
     const issueRepo = this.factory.createIssueRepository();
-    const issues = await Promise.all(
-      items.map((item) => issueRepo.findById(String(item.issueNumber)))
+    const issues = await mapWithConcurrency(items, ISSUE_READ_CONCURRENCY, (item) =>
+      issueRepo.findById(String(item.issueNumber))
     );
     return issues.filter((issue): issue is Issue => issue !== null);
   }
@@ -724,7 +766,15 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     sprintId: SprintId,
     issueIds: IssueId[]
   ): Promise<SprintIssueOutcome> {
-    const outcome: SprintIssueOutcome = { succeeded: [], failed: [] };
+    const outcome: SprintIssueOutcome = {
+      succeeded: [],
+      failed: [],
+      ...(context.truncated ? { truncated: true } : {}),
+    };
+    // Node-id refs name their repository implicitly: check the allow-list once, up front.
+    await this.assertNodesInAllowedRepos(
+      issueIds.filter((ref) => !isIssueNumber(ref) && !this.findItem(context.items, ref))
+    );
     for (const ref of issueIds) {
       try {
         let item = this.findItem(context.items, ref);
@@ -780,12 +830,20 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     sprintId: SprintId,
     issueIds: IssueId[]
   ): Promise<SprintIssueOutcome> {
-    const outcome: SprintIssueOutcome = { succeeded: [], failed: [] };
+    const outcome: SprintIssueOutcome = {
+      succeeded: [],
+      failed: [],
+      ...(context.truncated ? { truncated: true } : {}),
+    };
     for (const ref of issueIds) {
       try {
         const item = this.findItem(context.items, ref);
         if (!item) {
-          throw new Error(`Issue ${ref} is not an item of project ${context.projectId}`);
+          throw new Error(
+            context.truncated
+              ? `Issue ${ref} was not found in the first ${SPRINT_BOARD_MAX_ITEMS} items of project ${context.projectId}; the board is larger, so it may exist beyond the scan`
+              : `Issue ${ref} is not an item of project ${context.projectId}`
+          );
         }
         if (item.iterationId !== sprintId) {
           throw new Error(`Issue ${ref} is not in sprint ${sprintId}`);

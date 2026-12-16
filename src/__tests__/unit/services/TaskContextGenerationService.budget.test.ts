@@ -11,7 +11,10 @@ import { NoopLogger } from "../../../infrastructure/logger";
 import { traceContext } from "../../../infrastructure/observability/CorrelationContext";
 import { AIResponseCache } from "../../../services/ai/AIResponseCache";
 import type { AIServiceFactory } from "../../../services/ai/AIServiceFactory";
-import { ImplementationGuidanceSchema } from "../../../services/ai/prompts/ContextGenerationPrompts";
+import {
+  CONTEXT_GENERATION_CONFIGS,
+  ImplementationGuidanceSchema,
+} from "../../../services/ai/prompts/ContextGenerationPrompts";
 import { TokenBudgetManager } from "../../../services/ai/TokenBudgetManager";
 import { TaskContextGenerationService } from "../../../services/TaskContextGenerationService";
 
@@ -144,5 +147,60 @@ describe("TaskContextGenerationService token budget", () => {
 
     expect(second.metrics.cacheHit).toBe(true);
     expect(budget.getStatus("session-1")).toEqual(afterFirst);
+  });
+
+  it("stops every AI call at an exhausted budget, including the contextual-reference generator", async () => {
+    const service = new TaskContextGenerationService(
+      factory,
+      new NoopLogger(),
+      new AIResponseCache(),
+      new TokenBudgetManager(1)
+    );
+
+    const result = await inSession(() => service.generateTaskContext(task, "prd", config));
+
+    expect(vi.mocked(generateText)).not.toHaveBeenCalled();
+    expect(result.context.contextualReferences).toBeDefined(); // the non-AI fallback still fills it
+  });
+
+  it("meters the contextual-reference call against the session and serves a repeat from the cache", async () => {
+    const referencesSchema = CONTEXT_GENERATION_CONFIGS.contextualReferences.schema;
+    vi.mocked(generateText).mockImplementation((async (opts: { output: { schema: unknown } }) => {
+      if (opts.output.schema === referencesSchema) {
+        return {
+          output: {
+            prdSections: [],
+            relatedFeatures: [],
+            technicalSpecs: [],
+            codeExamples: [],
+            externalReferences: [],
+          },
+          usage: { inputTokens: { total: 7 }, outputTokens: { total: 3 } },
+        };
+      }
+      throw new Error("unavailable");
+    }) as unknown as typeof generateText);
+    const budget = new TokenBudgetManager(1_000_000);
+    const service = new TaskContextGenerationService(
+      factory,
+      new NoopLogger(),
+      new AIResponseCache(),
+      budget
+    );
+
+    await inSession(() => service.generateTaskContext(task, "prd", config));
+    expect(budget.getStatus("session-1")).toMatchObject({ used: 10, reserved: 0 });
+
+    const referenceCalls = () =>
+      vi
+        .mocked(generateText)
+        .mock.calls.filter(
+          ([o]) => (o as { output?: { schema?: unknown } }).output?.schema === referencesSchema
+        ).length;
+    expect(referenceCalls()).toBe(1);
+
+    await inSession(() => service.generateTaskContext(task, "prd", config));
+    expect(referenceCalls()).toBe(1);
+    expect(budget.getStatus("session-1")).toMatchObject({ used: 10 });
   });
 });

@@ -32,8 +32,8 @@ import { isRecord, type JsonObject } from "../utils/payload";
  *      without a sort order falls back to the strategy; GitHub's API cannot
  *      set a view's sort, so the sort-order pick is covered by unit tests).
  * Tool mapping: All tests use compound tools with action-based routing:
- * - agent_work: register, checkout_task, release_task, complete_task, heartbeat, ...
- * - agent_manage: list, deregister, get_activity, submit_work_product, ...
+ * - agent_work: register, checkout_task, release_task, complete_task, heartbeat, submit_work_product, ...
+ * - agent_manage: list, deregister, get_activity, ...
  * - manage_project: create, add_item, setup_agent_fields, ...
  * - manage_issues: create, ...
  *
@@ -345,7 +345,7 @@ async function submitWorkProduct(
   testsFailed: number
 ): Promise<void> {
   const product = ok(
-    await client.callTool("agent_manage", {
+    await client.callTool("agent_work", {
       action: "submit_work_product",
       agentId,
       taskId: String(issueNumber),
@@ -484,6 +484,8 @@ const AGENT_COMPOUND_ACTIONS: Record<string, string[]> = {
     "heartbeat",
     "check_work_status",
     "get_task_context",
+    "submit_work_product",
+    "withdraw_submission",
     "submit_for_review",
     "approve_task",
     "reject_task",
@@ -492,7 +494,6 @@ const AGENT_COMPOUND_ACTIONS: Record<string, string[]> = {
     "list",
     "deregister",
     "get_activity",
-    "submit_work_product",
     "get_budget",
     "set_budget",
     "reclaim_stale",
@@ -950,7 +951,7 @@ describe("Agent Orchestration Tools E2E", () => {
 
     // A work product without a PR that closes the issue is not accepted either.
     refused(
-      await utils.callTool("agent_manage", {
+      await utils.callTool("agent_work", {
         action: "submit_work_product",
         agentId: engineerAgentId,
         taskId: happyTaskId,
@@ -1018,7 +1019,7 @@ describe("Agent Orchestration Tools E2E", () => {
     if (!utils || !engineerAgentId || !happyTaskId) return;
 
     const product = ok<{ id: string; agentId: string; taskId: string }>(
-      await utils.callTool("agent_manage", {
+      await utils.callTool("agent_work", {
         action: "submit_work_product",
         agentId: engineerAgentId,
         taskId: happyTaskId,
@@ -1489,7 +1490,7 @@ describe("Agent Orchestration Tools E2E", () => {
 
       // 4. The worker submits the work product.
       const product = ok<{ id: string; agentId: string; taskId: string }>(
-        await utils.callTool("agent_manage", {
+        await utils.callTool("agent_work", {
           action: "submit_work_product",
           agentId: productWorkerId,
           taskId: String(task.number),

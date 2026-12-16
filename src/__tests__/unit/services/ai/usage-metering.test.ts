@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { traceContext } from "../../../../infrastructure/observability/CorrelationContext";
 import {
   AIServiceFactory,
-  usageMeteringMiddleware,
+  createUsageMeteringMiddleware,
 } from "../../../../services/ai/AIServiceFactory";
 import { must } from "../../../helpers/must";
 
@@ -14,6 +14,8 @@ import { must } from "../../../helpers/must";
  * runtime spends — that traffic never reaches this process. `record_usage`
  * remains the only channel for agent-side spend.
  */
+const usageMeteringMiddleware = createUsageMeteringMiddleware("test");
+
 describe("AI usage metering middleware", () => {
   let factory: AIServiceFactory;
 
@@ -33,9 +35,13 @@ describe("AI usage metering middleware", () => {
       (
         usageMeteringMiddleware.wrapGenerate as unknown as (a: {
           doGenerate: () => Promise<unknown>;
+          model: { doGenerate: () => Promise<unknown> };
+          params: object;
         }) => Promise<unknown>
       )({
         doGenerate: async () => ({ usage: usageFromProvider }),
+        model: { doGenerate: async () => ({ usage: usageFromProvider }) },
+        params: {},
       });
     if (store) await traceContext.run(store, call);
     else await call();

@@ -28,7 +28,7 @@ import {
 
 const JOURNEY = "surfaces";
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once("error", reject);
@@ -38,6 +38,44 @@ function freePort(): Promise<number> {
       probe.close(() => resolve(port));
     });
   });
+}
+
+/**
+ * A sibling server process with its HTTP listener on a free loopback port, waited on until
+ * `/health` answers. `env` is layered over the seed's defaults (`HTTP_PORT`/`HTTP_HOST` are set
+ * here); give it its own `CACHE_DIRECTORY` (single writer for the event log). The caller closes
+ * the returned client.
+ */
+export async function startHttpSibling(
+  ctx: SeedContext,
+  env: Record<string, string>
+): Promise<{ client: SeedClient; url: string }> {
+  const port = await freePort();
+  const client = await ctx.client.sibling({
+    HTTP_PORT: String(port),
+    HTTP_HOST: "127.0.0.1",
+    SSE_ENABLED: "true",
+    ...env,
+  });
+  const url = `http://127.0.0.1:${port}`;
+  try {
+    await pollUntil(
+      "the HTTP listener answers /health",
+      async () => {
+        try {
+          return (await fetch(`${url}/health`)).status;
+        } catch {
+          return 0;
+        }
+      },
+      (status) => status === 200,
+      { timeoutMs: 30_000, everyMs: 1_000 }
+    );
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
+  }
+  return { client, url };
 }
 
 /**
@@ -68,11 +106,7 @@ export const journey = defineJourney({
       const base = await j.step(
         "setup: the built server with webhooks, /mcp and AG-UI on a free port",
         async () => {
-          const port = await freePort();
-          sibling = await ctx.client.sibling({
-            HTTP_PORT: String(port),
-            HTTP_HOST: "127.0.0.1",
-            SSE_ENABLED: "true",
+          const started = await startHttpSibling(ctx, {
             WEBHOOK_SECRET: secret,
             EVENTS_AUTH_TOKEN: token,
             MCP_HTTP_ENABLED: "true",
@@ -80,23 +114,12 @@ export const journey = defineJourney({
             AGUI_DEBOUNCE_MS: "200",
             PROJECT_ID: projectId,
             CACHE_DIRECTORY: cacheDir,
+            // This journey sends many requests in a burst; the limiter has its own journey.
             HTTP_RATE_LIMIT: "100000",
           });
-          closers.push(() => sibling?.close() ?? Promise.resolve());
-          const url = `http://127.0.0.1:${port}`;
-          await pollUntil(
-            "the HTTP listener answers /health",
-            async () => {
-              try {
-                return (await fetch(`${url}/health`)).status;
-              } catch {
-                return 0;
-              }
-            },
-            (status) => status === 200,
-            { timeoutMs: 30_000, everyMs: 1_000 }
-          );
-          return url;
+          sibling = started.client;
+          closers.push(() => started.client.close());
+          return started.url;
         }
       );
       j.expect(base, "the HTTP server did not start; the surfaces cannot be exercised");

@@ -1,8 +1,17 @@
 import type { HealthVerdict } from "../../../src/domain/briefs";
 import { useBrief, useLiveRefreshToken } from "../app/data";
+import { useNow } from "../app/useNow";
 import { Badge, type BadgeTone, Code, CopyButton } from "../atoms";
 import { humanize } from "../lib/format";
-import { Caveats, PanelHeader, RegionState, VerdictBadge } from "../molecules";
+import { type StatusDeltaModel, statusDeltaModel } from "../lib/pm";
+import {
+  Caveats,
+  GroupedList,
+  PanelHeader,
+  RegionState,
+  TaskLink,
+  VerdictBadge,
+} from "../molecules";
 
 const STATUS_TONE: Record<string, BadgeTone> = {
   ON_TRACK: "good",
@@ -12,7 +21,41 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   INACTIVE: "neutral",
 };
 
+/** What changed since the last posted update; the draft body below already carries it. */
+function StatusDelta({ delta }: { delta: StatusDeltaModel }) {
+  return (
+    <section aria-labelledby="status-delta-title" className="sprint__block">
+      <h3 className="blockers__title" id="status-delta-title">
+        Since the last update, {delta.since}
+      </h3>
+      <p>
+        {delta.statusChange !== undefined ? `${delta.statusChange}. ` : null}
+        {delta.summary}.
+      </p>
+      <GroupedList
+        groups={delta.sections.map((section) => ({
+          key: section.key,
+          title: section.title,
+          total: section.items.length + section.more,
+          items: section.items,
+        }))}
+        itemKey={(item) => item.key}
+        limit={4}
+        empty="No change in status, risks or milestone dates."
+        renderItem={(item) =>
+          item.number === undefined ? (
+            item.text
+          ) : (
+            <TaskLink number={item.number} title={item.text} />
+          )
+        }
+      />
+    </section>
+  );
+}
+
 export function StatusDraftPanel() {
+  const now = useNow();
   const resource = useBrief("status_draft", useLiveRefreshToken());
   return (
     <section aria-labelledby="status-title" className="panel">
@@ -34,6 +77,9 @@ export function StatusDraftPanel() {
               ) : null}
             </p>
             <Caveats items={brief.caveats} />
+            {brief.delta !== undefined ? (
+              <StatusDelta delta={statusDeltaModel(brief.delta, now)} />
+            ) : null}
             <h3 className="blockers__title">Why this status</h3>
             <ul className="evidence">
               {brief.draft.rationale.map((line) => (

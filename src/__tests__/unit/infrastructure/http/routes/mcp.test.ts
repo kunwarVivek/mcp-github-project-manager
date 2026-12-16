@@ -80,7 +80,27 @@ describe("remote MCP over Streamable HTTP (POST /mcp)", () => {
                     principal,
                     marker: (args as { issueId?: unknown }).issueId,
                   });
-                  return { content: [{ type: "text", text: `ran ${name} for ${principal}` }] };
+                  const text = `ran ${name} for ${principal}`;
+                  // Results are held to the tool's output contract, so they carry structuredContent.
+                  return {
+                    content: [{ type: "text", text }],
+                    structuredContent: {
+                      ok: true,
+                      data: {
+                        id: "1",
+                        number: 1,
+                        title: text,
+                        status: "open",
+                        labels: [],
+                        assignees: [],
+                        url: "https://github.com/o/r/issues/1",
+                        description: "",
+                        createdAt: "2026-01-01T00:00:00Z",
+                        updatedAt: "2026-01-01T00:00:00Z",
+                      },
+                      nextActions: [],
+                    },
+                  };
                 },
                 resources: {
                   service: {} as ProjectManagementService,

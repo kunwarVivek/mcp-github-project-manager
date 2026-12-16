@@ -118,6 +118,7 @@ plain `docker build .` still produces the small server image. `ai-cli` and
 | `ai` | `mcp-remote-ai` | The `remote` server on the `ai-cli` image (Claude Code and Codex CLIs installed). See [AI through a CLI in Docker](#ai-through-a-cli-in-docker). |
 | `seed` | `seed` | Drives the built server over stdio against the real GitHub API and seeds a scratch repo. |
 | `journey` | `seed-journey` | Runs the role journeys against an existing seed run. |
+| `platform` | `platform`, `seed-remote` | Server with every surface (remote MCP, events/SSE, webhooks, dashboard API and UI, AG-UI, A2A) and the seed over Streamable HTTP against it, started once `platform` is healthy. Needs `EVENTS_AUTH_TOKEN` (or `OAUTH_ISSUER`), `WEBHOOK_SECRET` and `A2A_PROJECT_ID`. |
 
 **Default (stdio)**
 
@@ -404,8 +405,7 @@ A partial App configuration falls through to the next credential rather than fai
 | `LOG_LEVEL` | Logging level: `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | Log output format: `json`, `text` (default: `text`) |
 | `MCP_TOOL_GROUPS` | Comma-separated **group names** to expose: `all` (default), `core`, `ai`, `agents`, `events`, `system`. A tool name here exposes nothing. Only `discover_tools` is always exposed. |
-| `MAX_CACHE_ENTRIES` | In-memory cache cap before oldest-first eviction (default: 10000) |
-| `CACHE_DIRECTORY` | Directory for persistent cache/event state (default: `.mcp-cache`) |
+| `CACHE_DIRECTORY` | Directory for the event store (`<dir>/events`, default: `.mcp-cache`) |
 | `SECRETS_DIR` | Load secrets from mounted files (Docker/k8s `/run/secrets`); precedes env vars |
 | `WEBHOOK_SECRET` | Webhook HMAC secret (signature validation fails closed) |
 | `WEBHOOK_ALLOW_UNSIGNED` | Accept unsigned webhooks when no secret is set — trusted dev only |
@@ -415,13 +415,12 @@ A partial App configuration falls through to the next credential rather than fai
 | `EVENTS_AUTH_TOKEN` | Bearer token required on `/events/*`; unset => those routes return 503 |
 | `EVENTS_ALLOW_UNAUTHENTICATED` | Serve `/events/*` without a token — trusted dev only (default: `false`) |
 | `SSE_ENABLED` | Enable Server-Sent Events (default: `true`) |
-| `SYNC_ENABLED` | Enable background GitHub state sync (default: `true`) |
 | `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` / `GITHUB_APP_INSTALLATION_ID` | GitHub App installation auth; outranks the PAT when all three are set (`GITHUB_TOKEN` is then not required) |
 | `RATE_LIMIT_FLOOR` | Remaining GraphQL points below which the client backs off proactively (default: `100`) |
 | `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH` | Append-only redacted JSONL audit of state-changing tool calls (on by default, `AUDIT_LOG_ENABLED=false` turns it off; default path: `.mcp-audit/mutations.jsonl`); mount the directory on a persistent volume if you want it to survive restarts |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | Opt-in OpenTelemetry tracing (`tool.<name>` spans); nothing is exported when the endpoint is unset |
 
-The full list lives in [CONFIGURATION.md](CONFIGURATION.md).
+The full list lives in [CONFIGURATION.md](CONFIGURATION.md). Release 7.0.0 removed the resource cache and the background GitHub sync, so the sync and cache-size settings no longer exist; see [persistence and events](features/persistence-and-events.md).
 
 ### Optional (OAuth device flow)
 
@@ -472,13 +471,15 @@ The server is designed for single-user operation. For multi-user scenarios:
 - Use container orchestration (K8s, ECS)
 - Configure appropriate memory limits (512MB minimum)
 
-### Caching
+### State and the event store
 
-In-memory cache is used by default. For production:
+There is no local resource cache: reads go to GitHub, and decision state lives
+on GitHub (issues, projects, the `agent-registry` branch). The one local store
+is the event history under `CACHE_DIRECTORY/events`:
 
-- Cache is lost on restart unless `CACHE_DIRECTORY` points at a persistent volume
-- Consider external cache for persistence
-- The cache is capped by `MAX_CACHE_ENTRIES` with oldest-first eviction
+- Mount `CACHE_DIRECTORY` on a persistent volume if events must survive a restart
+- Run one server process per event directory (see [persistence and events](features/persistence-and-events.md))
+- Memory and retention are bounded by `MAX_EVENTS_IN_MEMORY` and `EVENT_RETENTION_DAYS`
 
 ### Rate Limiting
 

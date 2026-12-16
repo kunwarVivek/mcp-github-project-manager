@@ -1,12 +1,12 @@
 import { Octokit } from "@octokit/rest";
 import type { RepoAllowList, RepoRef } from "../../domain/repo-ref";
-import { formatRepoRef, isRepoAllowed, sameRepo } from "../../domain/repo-ref";
+import { isRepoAllowed, sameRepo } from "../../domain/repo-ref";
 import type { GitHubAuth } from "./auth/GitHubAuth";
 import { GitHubConfig } from "./GitHubConfig";
 import { GitHubErrorHandler } from "./GitHubErrorHandler";
 import { GitHubRequestExecutor } from "./GitHubRequestExecutor";
 import type { RateLimitManager } from "./RateLimitManager";
-import type { IGitHubRepository } from "./repositories/BaseRepository";
+import { RepoNotAllowedError } from "./RepoNotAllowedError";
 import { GitHubDraftIssueRepository } from "./repositories/GitHubDraftIssueRepository";
 import { GitHubFieldValueRepository } from "./repositories/GitHubFieldValueRepository";
 import { GitHubIssueCommentRepository } from "./repositories/GitHubIssueCommentRepository";
@@ -43,20 +43,6 @@ export interface RepositoryFactoryOptions {
   repoAllowList?: RepoAllowList;
 }
 
-/** Name of the setting that governs which repositories a call may target. */
-export const REPO_ALLOWLIST_SETTING = "GITHUB_REPO_ALLOWLIST";
-
-/** A call targeted a repository outside the configured allow-list. */
-export class RepoNotAllowedError extends Error {
-  readonly code = "REPO_NOT_ALLOWED";
-  constructor(readonly repo: RepoRef) {
-    super(
-      `Repository ${formatRepoRef(repo)} is not allowed. Add it ('owner/repo' or 'owner/*') to ${REPO_ALLOWLIST_SETTING} to target it.`
-    );
-    this.name = "RepoNotAllowedError";
-  }
-}
-
 export class GitHubRepositoryFactory {
   private readonly octokit: OctokitInstance;
   private readonly errorHandler: GitHubErrorHandler;
@@ -80,8 +66,8 @@ export class GitHubRepositoryFactory {
     }
   ) {
     this.auth = auth;
-    this.config = GitHubConfig.create(owner, repo);
     this.repoAllowList = [...(options.repoAllowList ?? []), `${owner}/${repo}`];
+    this.config = GitHubConfig.create(owner, repo, undefined, this.repoAllowList);
     if (shared) {
       // A repo-scoped sibling: same client, so the rate-limit budget is shared.
       this.authInfo = { mode: auth.mode, source: auth.source };
@@ -277,16 +263,6 @@ export class GitHubRepositoryFactory {
   /** Creates an instance of a Project Analytics Repository (paginated item read for metrics) */
   createProjectAnalyticsRepository(): GitHubProjectAnalyticsRepository {
     return new GitHubProjectAnalyticsRepository(this.octokit, this.config);
-  }
-
-  /**
-   * Creates an instance of any GitHub repository implementation
-   * @param RepositoryClass The repository class to instantiate
-   */
-  protected createRepository<T extends IGitHubRepository>(
-    RepositoryClass: new (octokit: OctokitInstance, config: GitHubConfig) => T
-  ): T {
-    return new RepositoryClass(this.octokit, this.config);
   }
 
   /**

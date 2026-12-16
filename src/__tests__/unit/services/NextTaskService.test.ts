@@ -55,7 +55,6 @@ function blocker(number: number, state: string): IssueDependency {
     blockingIssueId: `b${number}`,
     blockingIssueNumber: number,
     state,
-    source: "native",
   };
 }
 
@@ -77,6 +76,42 @@ describe("NextTaskService", () => {
           partialFake<GitHubIssueRepository>({ findAll, findById, listBlockers }),
       })
     );
+  });
+
+  describe("capacity packing", () => {
+    const hours = (field: number) => [num("Estimated Hours", field)];
+
+    beforeEach(() => {
+      listProjectItems.mockResolvedValue({
+        totalCount: 4,
+        pageInfo,
+        items: [
+          item("big", { fields: [select("Priority", "Critical"), ...hours(10)] }),
+          item("a", { fields: [select("Priority", "High"), ...hours(3)] }),
+          item("unsized", { fields: [select("Priority", "Medium")] }),
+          item("b", { fields: [select("Priority", "Low"), ...hours(4)] }),
+        ],
+      });
+    });
+
+    it("packs greedily in rank order, skipping what does not fit and letting smaller ones behind it in", async () => {
+      const result = await service.recommend({ projectId: "PVT_1", limit: 10, capacity: 8 });
+
+      expect(result.recommendations.map((r) => [r.title, r.sprintFit])).toEqual([
+        ["Title big", false],
+        ["Title a", true],
+        ["Title unsized", false],
+        ["Title b", true],
+      ]);
+      expect(result.packing).toEqual({ hours: 8, packedHours: 7, remainingHours: 1 });
+    });
+
+    it("leaves the result unchanged when no capacity is given", async () => {
+      const result = await service.recommend({ projectId: "PVT_1", limit: 10 });
+
+      expect(result.packing).toBeUndefined();
+      expect(result.recommendations.every((r) => !("sprintFit" in r))).toBe(true);
+    });
   });
 
   describe("project items", () => {
@@ -208,9 +243,8 @@ describe("NextTaskService", () => {
         {
           issueId: "x",
           issueNumber: 1,
-          blockingIssueId: null,
+          blockingIssueId: "b0",
           blockingIssueNumber: id === "issue_a" ? 5 : 6,
-          source: "label",
         } satisfies IssueDependency,
       ]);
       findById.mockImplementation(async (id: string) =>
