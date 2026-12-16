@@ -22,7 +22,10 @@ import { emptyInsightState } from "../../../../../domain/insights/state";
 import type { InsightStateDocument } from "../../../../../domain/insights/types";
 import { ResourceStatus } from "../../../../../domain/resource-types";
 import type { Milestone, Sprint } from "../../../../../domain/types";
-import { DashboardApi } from "../../../../../infrastructure/dashboard/DashboardApi";
+import {
+  DashboardApi,
+  nearestDueMilestone,
+} from "../../../../../infrastructure/dashboard/DashboardApi";
 import { EventStore } from "../../../../../infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "../../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../../infrastructure/events/GitHubWebhookHandler";
@@ -537,6 +540,33 @@ describe("dashboard JSON API (/api/v1)", () => {
       );
       expect(all.items.map((e) => e.agent.id)).toContain("gone");
       expect(all.items).toHaveLength(6);
+    });
+
+    it("gives every agent one health verdict: a silent agent holding a claim is stale, never working", async () => {
+      const silent = new Date(NOW.getTime() - 600 * 60_000).toISOString();
+      agents.agents.set(
+        "w1",
+        agent("w1", {
+          status: "working",
+          currentTaskId: "42",
+          currentTaskTitle: "t",
+          registeredAt: silent,
+          lastHeartbeat: silent,
+        })
+      );
+      agents.agents.set("w2", agent("w2", { lastHeartbeat: NOW.toISOString() }));
+      const base = await start();
+      const { items } = await walk<{
+        agent: { id: string };
+        health: { state: string; holdsClaim: boolean; silentMinutes?: number };
+      }>(base, "/agents");
+      const byId = new Map(items.map((e) => [e.agent.id, e.health]));
+      expect(byId.get("w1")).toMatchObject({
+        state: "stale",
+        holdsClaim: true,
+        silentMinutes: 600,
+      });
+      expect(byId.get("w2")).toMatchObject({ state: "idle", holdsClaim: false });
     });
 
     it("gives one agent's own state with the live title of its task, and 404 for an unknown agent", async () => {

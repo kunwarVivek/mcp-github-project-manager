@@ -58,6 +58,43 @@ export const issueClaimsFileOptions: Omit<
 export class IssueClaimStore {
   constructor(private readonly file: RegistryBranchFile<ClaimsDocument>) {}
 
+  /**
+   * Pure transition of `acquire`, applied to `doc` in place. `holderGone`: a
+   * claim held by another agent is taken over (its holder is deregistered, so
+   * nobody could ever release it).
+   */
+  static applyAcquire(
+    doc: ClaimsDocument,
+    claim: IssueClaim,
+    holderGone = false
+  ): ClaimAcquisition {
+    const key = String(claim.issueNumber);
+    const existing = doc.claims[key];
+    if (existing && existing.agentId !== claim.agentId && !holderGone) {
+      return { acquired: false, holder: existing };
+    }
+    doc.claims[key] = claim;
+    return { acquired: true, claim };
+  }
+
+  /** Pure transition of `release`, applied to `doc` in place; returns the dropped claim. */
+  static applyRelease(
+    doc: ClaimsDocument,
+    issueNumber: number,
+    holders?: readonly string[]
+  ): IssueClaim | undefined {
+    const key = String(issueNumber);
+    const existing = doc.claims[key];
+    if (!existing || (holders && !holders.includes(existing.agentId))) return undefined;
+    delete doc.claims[key];
+    return existing;
+  }
+
+  /** `claims.json` as a file of a multi-file atomic commit. */
+  slot(): RegistryFileSlot<ClaimsDocument> {
+    return this.file.asSlot();
+  }
+
   /** Every held claim. */
   async list(): Promise<IssueClaim[]> {
     return Object.values((await this.file.read()).claims);

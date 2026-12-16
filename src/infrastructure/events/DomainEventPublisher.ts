@@ -115,6 +115,30 @@ function repoOfRef(ref: string): string | undefined {
  * actions) rides in `data` so a subscriber can act without a follow-up read.
  */
 export function insightPushToDomainEvent(push: InsightPushEvent): DomainEventInput {
+  if (push.kind === "insight.resolved") {
+    const { insight } = push;
+    const ref = insight?.subject.ref;
+    const repo = ref ? repoOfRef(ref) : undefined;
+    return {
+      kind: push.kind,
+      resourceType: insight ? RESOURCE_TYPE_BY_SUBJECT[insight.subject.kind] : ResourceType.PROJECT,
+      resourceId: ref ?? push.insightId,
+      type: "updated",
+      ...(ref ? { subject: ref } : {}),
+      ...(repo ? { repo } : {}),
+      source: "system",
+      data: {
+        insightId: push.insightId,
+        previousScore: push.previousScore,
+        ...(insight ? { insight } : {}),
+      },
+      metadata: {
+        insightId: push.insightId,
+        ...(insight ? { type: insight.type, family: insight.family } : {}),
+        previousScore: push.previousScore,
+      },
+    };
+  }
   const { insight } = push;
   const repo = repoOfRef(insight.subject.ref);
   return {

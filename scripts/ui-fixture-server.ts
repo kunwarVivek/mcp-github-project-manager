@@ -11,19 +11,24 @@
  * Fixture mode only: nothing here talks to GitHub.
  */
 import "reflect-metadata";
+import { classifyAgentHealth } from "../src/domain/agent-health";
+import type { AgentActivityEntry } from "../src/domain/agent-orchestration-types";
 import {
   assessSprintHealth,
   type SwarmAttention,
   summarizeFleetBudget,
 } from "../src/domain/briefs";
+import { buildReleaseReadiness } from "../src/domain/briefs/release-readiness";
 import type { NextAction } from "../src/domain/contract/actions";
-import type { DashboardBriefName, DashboardMeta } from "../src/domain/dashboard/api";
-import type { DashboardState } from "../src/domain/dashboard/state";
+import type { DashboardBriefName } from "../src/domain/dashboard/api";
+import type { DashboardAttention, DashboardState } from "../src/domain/dashboard/state";
 import {
   INSIGHT_FAMILY_BY_TYPE,
   type Insight,
   type InsightRole,
 } from "../src/domain/insights/types";
+import { ResourceNotFoundError, ResourceStatus, ResourceType } from "../src/domain/resource-types";
+import type { Milestone, Sprint } from "../src/domain/types";
 import { DashboardApi } from "../src/infrastructure/dashboard/DashboardApi";
 import { EventStore } from "../src/infrastructure/events/EventStore";
 import { EventSubscriptionManager } from "../src/infrastructure/events/EventSubscriptionManager";
@@ -452,7 +457,13 @@ function digestFor(role: InsightRole): DashboardAttention {
           .sort((a, b) => b.score - a.score);
   return {
     items,
-    suppressed: { count: 3, byType: { stalled_item: 2, throughput_drop: 1 } },
+    total: items.length,
+    pageInfo: { hasMore: false },
+    snapshot: { truncated: false, truncationNotes: [] },
+    suppressed:
+      EMPTY || role === "worker"
+        ? { count: 0, byType: {} }
+        : { count: 3, byType: { stalled_item: 2, throughput_drop: 1 } },
     warnings: [],
   };
 }
@@ -796,9 +807,101 @@ const failing = (what: string): never => {
   throw new Error(`Fixture scenario "error": ${what} is unavailable`);
 };
 
-const api = {
-  resolveProjectId: (requested?: string) => requested || PROJECT,
-  meta: (): DashboardMeta => ({
+const FIXTURE_ISO = new Date(started).toISOString();
+
+/** The open milestones, as the milestone service would list them. */
+function fixtureMilestones(): Milestone[] {
+  if (EMPTY) return [];
+  const make = (
+    number: number,
+    title: string,
+    dueInDays: number,
+    open: number,
+    closed: number
+  ) => ({
+    id: String(number),
+    number,
+    title,
+    description: "",
+    status: ResourceStatus.ACTIVE,
+    dueDate: inDays(dueInDays),
+    createdAt: FIXTURE_ISO,
+    updatedAt: FIXTURE_ISO,
+    url: `https://github.com/acme/app/milestone/${number}`,
+    progress: {
+      percent: Math.round((closed / (open + closed)) * 100),
+      complete: closed,
+      total: open + closed,
+    },
+  });
+  return [
+    make(4, "v2.1 Dashboard release", MILESTONE_DUE_DAYS, MILESTONE_OPEN, MILESTONE_CLOSED),
+    make(6, "v2.1.1 Hardening", 12, 1, 5),
+    make(5, "v2.2 Remote MCP", 30, 9, 3),
+  ];
+}
+
+const fixtureSprint = (): Sprint | null =>
+  EMPTY
+    ? null
+    : {
+        id: "s14",
+        title: "Sprint 14",
+        description: "",
+        startDate: ago(60 * 24 * 9).slice(0, 10),
+        endDate: inDays(5).slice(0, 10),
+        status: ResourceStatus.ACTIVE,
+        issues: [],
+        createdAt: FIXTURE_ISO,
+        updatedAt: FIXTURE_ISO,
+      };
+
+const activityEntry = (a: FixtureAgent): AgentActivityEntry => ({
+  agent: {
+    id: a.id,
+    name: a.name,
+    role: a.role as AgentActivityEntry["agent"]["role"],
+    runtime: a.runtime as AgentActivityEntry["agent"]["runtime"],
+    status: a.status,
+  },
+  ...(a.task
+    ? {
+        currentTask: {
+          issueId: String(a.task.number),
+          issueNumber: a.task.number,
+          title: a.task.title,
+          claimedAt: ago(a.task.claimedMinutesAgo),
+        },
+      }
+    : {}),
+  lastHeartbeat: ago(a.heartbeatMinutesAgo),
+  isStale: isStale(a),
+  health: classifyAgentHealth(
+    {
+      status: a.status,
+      role: a.role,
+      ...(a.task ? { currentTaskId: String(a.task.number) } : {}),
+      lastSeenAt: ago(a.heartbeatMinutesAgo),
+      budgetExhausted: isExhausted(a),
+    },
+    { now: Date.now(), staleLimitMinutes: STALE_AFTER_MINUTES }
+  ),
+  budgetStatus: {
+    usagePercent: percentOf(a),
+    isWarning: isWarning(a),
+    isExhausted: isExhausted(a),
+  },
+  completedToday: a.completedToday,
+});
+
+const eventStore = new EventStore();
+
+/**
+ * The real DashboardApi over fixture services: route validation, project resolution, the
+ * release_readiness default and every error mapping are the server's own code.
+ */
+const api = new DashboardApi({
+  config: {
     owner: "acme",
     repo: "app",
     defaultProjectId: PROJECT,

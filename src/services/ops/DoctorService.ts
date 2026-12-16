@@ -593,6 +593,52 @@ export class DoctorService {
     }
   }
 
+  private checkRepoAllowList(config: DoctorConfig, findings: DoctorFinding[]): void {
+    const list = config.repoAllowList;
+    if (!list) return;
+    if ("error" in list) {
+      findings.push({
+        id: "policy.allowlist-invalid",
+        severity: "warning",
+        area: "policy",
+        message: `${list.error} Calls that name another repository are refused until it is fixed.`,
+        fix: {
+          reason: "Use comma-separated 'owner/repo' or 'owner/*' entries.",
+          env: { name: "GITHUB_REPO_ALLOWLIST" },
+        },
+      });
+      return;
+    }
+    if (list.entries.length === 0) return;
+    const configured = config.repo
+      ? parseRepoRef(`${config.repo.owner}/${config.repo.repo}`)
+      : undefined;
+    if (!configured) {
+      findings.push({
+        id: "policy.allowlist-no-default",
+        severity: "warning",
+        area: "policy",
+        message:
+          "GITHUB_REPO_ALLOWLIST is set but GITHUB_OWNER/GITHUB_REPO is not a valid owner/repo: calls that omit `repo` have no default to fall back on.",
+        fix: { reason: "Set the default repository.", env: { name: "GITHUB_REPO" } },
+      });
+      return;
+    }
+    const redundant = list.entries.filter((entry) => isRepoAllowed([entry], configured));
+    if (redundant.length === list.entries.length) {
+      findings.push({
+        id: "policy.allowlist-redundant",
+        severity: "info",
+        area: "policy",
+        message: `GITHUB_REPO_ALLOWLIST (${list.entries.join(", ")}) only covers ${configured.owner}/${configured.repo}, which is always allowed: no other repository can be targeted.`,
+        fix: {
+          reason: "Add the extra repositories (or owner/*) a call may target, or unset it.",
+          env: { name: "GITHUB_REPO_ALLOWLIST" },
+        },
+      });
+    }
+  }
+
   private checkPolicy(config: DoctorConfig, findings: DoctorFinding[]): void {
     if (!config.auditEnabled) {
       findings.push({

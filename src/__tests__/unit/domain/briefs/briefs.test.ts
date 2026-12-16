@@ -6,6 +6,7 @@ import {
   composeStatusBody,
   MilestoneHealthSchema,
   previewSprintPlan,
+  projectExhaustionAt,
   ReleaseReadinessSchema,
   SprintHealthSchema,
   suggestProjectStatus,
@@ -145,6 +146,36 @@ describe("status draft", () => {
     expect(body).toContain("## Risks");
     expect(body).not.toContain("## In flight");
     expect(body).not.toContain("## Asks");
+  });
+});
+
+describe("projectExhaustionAt", () => {
+  const now = new Date("2026-12-07T12:00:00Z");
+  const hoursAgo = (h: number) => new Date(now.getTime() - h * 3_600_000).toISOString();
+
+  it("a fast burner and a slow burner at the same percentage get different ETAs", () => {
+    const fast = projectExhaustionAt({
+      usedTokens: 500,
+      totalTokens: 1000,
+      since: hoursAgo(1),
+      now,
+    });
+    const slow = projectExhaustionAt({
+      usedTokens: 500,
+      totalTokens: 1000,
+      since: hoursAgo(100),
+      now,
+    });
+    expect(fast).toBe(new Date(now.getTime() + 3_600_000).toISOString());
+    expect(slow).toBe(new Date(now.getTime() + 100 * 3_600_000).toISOString());
+  });
+
+  it("is omitted when it cannot be computed", () => {
+    const base = { usedTokens: 10, totalTokens: 100, since: hoursAgo(5), now };
+    expect(projectExhaustionAt({ ...base, usedTokens: 0 })).toBeUndefined();
+    expect(projectExhaustionAt({ ...base, since: undefined })).toBeUndefined();
+    expect(projectExhaustionAt({ ...base, usedTokens: 100 })).toBeUndefined();
+    expect(projectExhaustionAt({ ...base, since: now.toISOString() })).toBeUndefined();
   });
 });
 

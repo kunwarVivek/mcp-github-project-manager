@@ -73,8 +73,12 @@ export function SprintPanel({ role }: { role: UiRole }) {
                   />
                 ) : null}
               </dl>
-              {health.verdict !== "on_track" && health.verdict !== "done"
-                ? health.nextActions.map((next) => {
+              {health.verdict !== "on_track" &&
+              health.verdict !== "done" &&
+              health.nextActions.length > 0 ? (
+                <details className="table__details">
+                  <summary>Suggested calls ({health.nextActions.length})</summary>
+                  {health.nextActions.map((next) => {
                     const call = toolCallModel(next);
                     return <ToolCallBlock key={call.text} call={call} />;
                   })}

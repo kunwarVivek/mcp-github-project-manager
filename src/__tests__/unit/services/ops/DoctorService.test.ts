@@ -313,6 +313,10 @@ describe("DoctorService findings always say how to resolve them", () => {
       },
     ],
     [
+      "allow-list invalid",
+      { cfg: { repoAllowList: { error: "GITHUB_REPO_ALLOWLIST is invalid: x." } } },
+    ],
+    [
       "allow-list without a default repo",
       { cfg: { repo: { owner: "", repo: "" }, repoAllowList: { entries: ["acme/api"] } } },
     ],
@@ -394,5 +398,127 @@ describe("DoctorService findings always say how to resolve them", () => {
       ).toBeDefined();
       expect(call.effect, finding.id).toBe(effectOfCall(declared ?? "write", call.args));
     }
+  });
+});
+
+describe("DoctorService AI advice", () => {
+  const noAi: DoctorHealthSnapshot = {
+    services: {
+      ...healthy.services,
+      ai: { available: false, circuitState: "closed", models: { available: [], unavailable: [] } },
+    },
+  };
+  const ids = (report: { findings: Array<{ id: string }> }) => report.findings.map((f) => f.id);
+
+  it("API-key case: with nothing configured it names a provider key and the CLI subscription route", async () => {
+    const report = await doctor({ health: async () => noAi }).run();
+    const finding = report.findings.find((f) => f.id === "ai.unavailable");
+    expect(finding?.fix?.reason).toContain("ANTHROPIC_API_KEY");
+    expect(finding?.fix?.reason).toContain("claude-cli");
+    expect(finding?.fix?.reason).not.toContain("ai-cli");
+  });
+
+  it("docker case: nothing configured points at the ai-cli target and the token file", async () => {
+    const report = await doctor({ health: async () => noAi, cfg: { inContainer: true } }).run();
+    const reason = report.findings.find((f) => f.id === "ai.unavailable")?.fix?.reason;
+    expect(reason).toContain("ai-cli");
+    expect(reason).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+  });
+
+  it("CLI case: a selected CLI that is missing gets a subscription fix, not an API-key-only one", async () => {
+    const missing = { ...cli("claude-cli"), installed: false, selectedRoles: ["main"] };
+    const host = await doctor({ health: async () => noAi, aiClis: async () => [missing] }).run();
+    expect(ids(host)).not.toContain("ai.unavailable");
+    const hostFix = host.findings.find((f) => f.id === "ai.cli.claude-cli.missing")?.fix;
+    expect(hostFix?.reason).toContain("npm i -g @anthropic-ai/claude-code");
+
+    const docker = await doctor({
+      health: async () => noAi,
+      aiClis: async () => [missing],
+      cfg: { inContainer: true },
+    }).run();
+    const dockerFix = docker.findings.find((f) => f.id === "ai.cli.claude-cli.missing")?.fix;
+    expect(dockerFix?.reason).toContain("ai-cli");
+    expect(dockerFix?.reason).toContain("SECRETS_HOST_DIR/CLAUDE_CODE_OAUTH_TOKEN");
+  });
+
+  it("docker case: a logged-out Claude CLI is told to mount a setup-token secret", async () => {
+    const out = { ...cli("claude-cli"), loggedIn: false, selectedRoles: ["main"] };
+    const report = await doctor({ aiClis: async () => [out], cfg: { inContainer: true } }).run();
+    const fix = report.findings.find((f) => f.id === "ai.cli.claude-cli.not-logged-in")?.fix;
+    expect(fix?.command).toBe("claude setup-token");
+    expect(fix?.reason).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+  });
+
+  it("a working selected CLI never produces an 'AI will fail' finding", async () => {
+    const ready = { ...cli("claude-cli"), selectedRoles: ["main"] };
+    const report = await doctor({ health: async () => noAi, aiClis: async () => [ready] }).run();
+    expect(ids(report)).not.toContain("ai.unavailable");
+    expect(report.findings.some((f) => /will fail/.test(f.message))).toBe(false);
+  });
+
+  it("sampling case: a usable sampling fallback is reported as serving, not as failing", async () => {
+    const report = await doctor({
+      aiSampling: () => ({ registered: true, usable: true }),
+    }).run();
+    expect(ids(report)).toEqual(["ai.sampling-active"]);
+    expect(report.status).toBe("ok");
+  });
+
+  it("sampling case: a client without sampling is told AI is refused and what to configure", async () => {
+    const report = await doctor({
+      health: async () => noAi,
+      aiSampling: () => ({ registered: true, usable: false }),
+    }).run();
+    expect(ids(report)).toEqual(["ai.sampling-unsupported"]);
+    const finding = report.findings[0];
+    expect(finding.message).toContain("do not as of 2026-12");
+    expect(finding.message).not.toContain("will fail");
+  });
+});
+
+describe("DoctorService repository allow-list", () => {
+  const withList = (cfg: Partial<DoctorConfig>) => doctor({ cfg }).run();
+
+  it("is silent when the list adds other repositories", async () => {
+    const report = await withList({
+      repo: { owner: "acme", repo: "api" },
+      repoAllowList: { entries: ["acme/api", "acme/*", "other/lib"] },
+    });
+    expect(report.findings).toEqual([]);
+  });
+
+  it("is silent when no allow-list is set", async () => {
+    expect((await withList({ repo: { owner: "acme", repo: "api" } })).findings).toEqual([]);
+  });
+
+  it("warns when the list cannot be parsed", async () => {
+    const report = await withList({
+      repoAllowList: { error: "GITHUB_REPO_ALLOWLIST is invalid: x." },
+    });
+    expect(report.findings[0]).toMatchObject({
+      id: "policy.allowlist-invalid",
+      severity: "warning",
+    });
+    expect(report.status).toBe("degraded");
+  });
+
+  it("says a list that only repeats the default repository allows nothing extra", async () => {
+    const report = await withList({
+      repo: { owner: "acme", repo: "api" },
+      repoAllowList: { entries: ["acme/API"] },
+    });
+    expect(report.findings[0]).toMatchObject({
+      id: "policy.allowlist-redundant",
+      severity: "info",
+    });
+  });
+
+  it("warns when a list is set but the default repository is not a valid owner/repo", async () => {
+    const report = await withList({
+      repo: { owner: "", repo: "" },
+      repoAllowList: { entries: ["acme/api"] },
+    });
+    expect(report.findings[0].id).toBe("policy.allowlist-no-default");
   });
 });

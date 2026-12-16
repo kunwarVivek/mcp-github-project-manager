@@ -82,12 +82,7 @@ const BLOCKER_LABEL: Record<ReleaseBlocker["kind"], string> = {
 
 /** Blockers grouped by kind, groups in the order a release manager clears them. */
 export function groupBlockers(blocking: readonly ReleaseBlocker[]): BlockerGroupModel[] {
-  const order: ReleaseBlocker["kind"][] = [
-    "failing_ci",
-    "unreviewed_pr",
-    "open_pr",
-    "open_issue",
-  ];
+  const order: ReleaseBlocker["kind"][] = ["failing_ci", "unreviewed_pr", "open_pr", "open_issue"];
   return order
     .map((kind) => ({
       kind,

@@ -17,8 +17,20 @@ function Ledger({ model }: { model: AttentionModel }) {
   return (
     <>
       <p className="ledger__summary">
-        <span className="num">{summary.total}</span> {summary.total === 1 ? "item" : "items"} need
-        attention: {counts}.
+        {summary.paged ? (
+          <>
+            Showing the top <span className="num">{summary.shown}</span> of{" "}
+            {summary.atLeast ? "at least " : ""}
+            <span className="num">{summary.total}</span> items that need attention
+            {counts ? `; of those shown: ${counts}` : ""}.
+          </>
+        ) : (
+          <>
+            <span className="num">{summary.total}</span>{" "}
+            {summary.total === 1 ? "item needs" : "items need"} attention
+            {counts ? `: ${counts}` : ""}.
+          </>
+        )}
       </p>
       {model.incomplete ? (
         <Notice tone="caution">This read is a lower bound: {model.incomplete}</Notice>

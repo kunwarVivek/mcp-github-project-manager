@@ -30,7 +30,9 @@ export function useResource<T>(
 ): Resource<T> {
   const { api, authEpoch } = useApiContext();
   const [version, setVersion] = useState(0);
-  const [state, setState] = useState<{ key: string; data?: T; error?: ApiError }>({ key: "" });
+  const [state, setState] = useState<{ key: string; data?: T; at?: Date; error?: ApiError }>({
+    key: "",
+  });
   const [pending, setPending] = useState(true);
   // A token change during the first load is ignored (that load is as fresh as the change);
   // afterwards every change refetches.
@@ -67,11 +69,17 @@ export function useResource<T>(
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const current = state.key === key ? state : undefined;
-  return { data: current?.data, error: current?.error, loading: pending, reload };
+  return {
+    data: current?.data,
+    error: current?.error,
+    loading: pending,
+    updatedAt: current?.at,
+    reload,
+  };
 }
 
 /** Prefers live data when the server pushed some for this view; REST otherwise. */
-export function preferLive<T>(rest: Resource<T>, live: T | undefined): Resource<T> {
+export function preferLive<T>(rest: Resource<T>, live: T | undefined, liveAt?: Date): Resource<T> {
   if (live === undefined) return rest;
   return {
     data: live,

@@ -236,7 +236,8 @@ export function AgentRosterPanel({ fleet }: { fleet?: Resource<FleetModel> }) {
             <div className="table-wrap">
               <table className="table table--stack">
                 <caption className="sr-only">
-                  Registered agents with their current claim and heartbeat
+                  Registered agents with their verdict, current claim and heartbeat, most urgent
+                  first
                 </caption>
                 <thead>
                   <tr>

@@ -92,6 +92,133 @@ async function submitWorkProductActions(taskId: string): Promise<ActionOutcome["
   ];
 }
 
+type HeartbeatArgs = Extract<AgentWorkArgs, { action: "heartbeat" }>;
+
+/**
+ * After an accepted heartbeat: a working task is finished by submitting it, a
+ * blocked one is not (it cannot be handed over): read what it needs, give it
+ * back, or beat `working` once the blocker is gone.
+ */
+function heartbeatActions(args: HeartbeatArgs): ActionOutcome["nextActions"] {
+  const { agentId, taskId } = args;
+  if (taskId === undefined) {
+    return [getMyStateAction(agentId, "See the held task and what to do next")];
+  }
+  const release = nextAction(
+    agentWorkTool,
+    {
+      action: "release_task",
+      agentId,
+      taskId,
+      reason: args.blockerDescription ?? "Cannot finish",
+    },
+    "Give the task back if it is blocked or cannot be finished"
+  );
+  if (args.status === "blocked") {
+    return [
+      nextAction(
+        agentWorkTool,
+        { action: "get_handoff_context", taskId },
+        `Task ${taskId} is blocked: re-read its scope, dependencies and feedback for a way around the blocker`
+      ),
+      release,
+      nextAction(
+        agentWorkTool,
+        { action: "heartbeat", agentId, status: "working", taskId },
+        "Once the blocker is gone, beat working to clear the blocked mark and keep the claim"
+      ),
+    ];
+  }
+  return [
+    nextAction(
+      agentWorkTool,
+      { action: "submit_for_review", agentId, taskId },
+      "Hand the work to a reviewer once it is done"
+    ),
+    release,
+  ];
+}
+
+interface PrStatus {
+  prNumber?: number;
+  prState?: string;
+  reviewStatus?: string;
+}
+
+/**
+ * Guidance once a PR exists, by its state: merged or approved work is completed
+ * by its holder, a pending review is polled, a draft is polled until it is
+ * marked ready, a closed (unmerged) PR needs a new work product.
+ */
+async function prStateActions(
+  taskId: string,
+  status: PrStatus
+): Promise<ActionOutcome["nextActions"]> {
+  const poll = (reason: string) =>
+    nextAction(
+      agentWorkTool,
+      {
+        action: "check_work_status",
+        taskId,
+        ...(status.prNumber !== undefined ? { prNumber: status.prNumber } : {}),
+      },
+      reason
+    );
+  if (status.reviewStatus === "changes_requested") {
+    return [
+      nextAction(
+        agentWorkTool,
+        { action: "get_handoff_context", taskId },
+        "Read the reviewers' feedback before pushing fixes"
+      ),
+      poll("After pushing fixes, check the PR and review state again"),
+    ];
+  }
+  if (status.prState === "closed") {
+    const submit = await submitWorkProductActions(taskId);
+    return submit.length > 0
+      ? submit
+      : [
+          nextAction(
+            agentWorkTool,
+            { action: "get_handoff_context", taskId },
+            `The PR was closed unmerged and no agent holds task ${taskId}: read its context, then claim it and open a new PR`
+          ),
+        ];
+  }
+  if (status.prState === "merged" || status.reviewStatus === "approved") {
+    const holder = await holderOf(taskId);
+    return holder === undefined
+      ? [
+          poll(
+            `No agent holds task ${taskId}: claim it, then complete it; check the PR again meanwhile`
+          ),
+        ]
+      : [
+          nextAction(
+            agentWorkTool,
+            {
+              action: "complete_task",
+              agentId: holder.id,
+              taskId,
+              summary: `Completed #${taskId}`,
+              ...(status.prNumber !== undefined ? { prNumber: status.prNumber } : {}),
+            },
+            status.prState === "merged"
+              ? "The PR is merged: complete the task"
+              : "The PR is approved: merge it, then complete the task"
+          ),
+        ];
+  }
+  return [
+    poll(
+      status.prState === "draft"
+        ? "The PR is a draft: mark it ready for review, then check again"
+        : "Waiting for a review: check the PR and review state again later"
+    ),
+  ];
+}
+
 /** Actions that change which task is claimed or in review: the next insights/brief read must not serve the pre-write snapshot. */
 const SNAPSHOT_INVALIDATING: ReadonlySet<string> = new Set([
   "checkout_task",

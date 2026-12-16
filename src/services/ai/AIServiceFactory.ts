@@ -556,6 +556,14 @@ export class AIServiceFactory {
     );
   }
 
+  /** Whether the MCP sampling fallback is registered and the connected client can serve it now. */
+  public getSamplingStatus(): { registered: boolean; usable: boolean } {
+    return {
+      registered: this.samplingModel !== null,
+      usable: this.samplingModel !== null && this.samplingUsable(),
+    };
+  }
+
   /**
    * Check if any AI functionality is available
    */

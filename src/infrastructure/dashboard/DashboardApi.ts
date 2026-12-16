@@ -1,3 +1,5 @@
+import { buildReleaseReadiness } from "../../domain/briefs/release-readiness";
+import type { ReleaseReadinessBrief } from "../../domain/briefs/types";
 import { makeListResult } from "../../domain/contract";
 import type {
   DashboardAgentState,
@@ -60,6 +62,28 @@ export interface DashboardApiDeps {
 export interface PageParams {
   limit: number;
   cursor?: string;
+}
+
+const MAX_MILESTONE_PAGES = 5;
+
+const openIssuesOf = (m: Milestone): number =>
+  m.progress ? m.progress.total - m.progress.complete : 0;
+
+/**
+ * The milestone a release question defaults to: the earliest due date still ahead, else the
+ * most overdue one, else (none is dated) the one with the most open issues.
+ */
+export function nearestDueMilestone(
+  open: readonly Milestone[],
+  now: number
+): Milestone | undefined {
+  const dated = open
+    .filter((m) => m.dueDate !== undefined && !Number.isNaN(Date.parse(m.dueDate)))
+    .sort((a, b) => Date.parse(a.dueDate as string) - Date.parse(b.dueDate as string));
+  const upcoming = dated.find((m) => Date.parse(m.dueDate as string) >= now);
+  if (upcoming) return upcoming;
+  if (dated.length > 0) return dated[0];
+  return [...open].sort((a, b) => openIssuesOf(b) - openIssuesOf(a) || a.number - b.number)[0];
 }
 
 /** Thrown when a named thing does not exist; the route answers 404. */
@@ -148,6 +172,57 @@ export class DashboardApi {
       }
     };
     return run() as Promise<DashboardBriefs[N]>;
+  }
+
+  /**
+   * No milestone named: judge the nearest-due open one, so the answer says which release it
+   * judged. With no open milestone there is nothing to judge: an empty readiness that says so.
+   */
+  private async nearestReleaseReadiness(projectId: string): Promise<ReleaseReadinessBrief> {
+    const open: Milestone[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_MILESTONE_PAGES; page++) {
+      const result = await this.deps
+        .milestones()
+        .listMilestonesPage({ status: "open", limit: 100, cursor });
+      open.push(...result.items);
+      if (!result.pageInfo.hasMore || result.pageInfo.nextCursor === undefined) break;
+      cursor = result.pageInfo.nextCursor;
+    }
+
+    const target = nearestDueMilestone(open, Date.now());
+    const briefs = this.deps.briefs();
+    if (target === undefined) {
+      const {
+        milestones: _none,
+        windowDays: _window,
+        ...base
+      } = await briefs.milestoneHealth(projectId);
+      return {
+        ...base,
+        caveats: [
+          ...base.caveats.filter((c) => c !== "No open milestones to judge."),
+          "No open milestone: there is no release to judge, so nothing is blocking. Create a milestone to track one.",
+        ],
+        nextActions: [
+          {
+            tool: "manage_milestones",
+            args: { action: "list", status: "all" },
+            effect: "read",
+            reason: "See which milestones exist",
+          },
+        ],
+        readiness: buildReleaseReadiness([], new Date(base.generatedAt)),
+      };
+    }
+    const brief = await briefs.releaseReadiness(projectId, target.number);
+    return {
+      ...brief,
+      caveats: [
+        `No milestone was named: judged the ${target.dueDate === undefined ? "open milestone with the most open issues" : "nearest-due open milestone"} "${target.title}" (#${target.number}). Pass ?milestone=<number or title> to judge another.`,
+        ...brief.caveats,
+      ],
+    };
   }
 
   async agents(options: PageParams & { includeOffline: boolean }): Promise<DashboardAgents> {

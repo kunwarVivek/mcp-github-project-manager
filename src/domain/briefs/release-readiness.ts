@@ -24,6 +24,10 @@ export const ReleaseReadinessSchema = z
   .refine((v) => v.ready === (v.verdict === "ready"), {
     message: "ready must be true exactly when the verdict is ready",
     path: ["ready"],
+  })
+  .refine((v) => (v.verdict === "blocked") === v.blocking.length > 0, {
+    message: "blocked exactly when something is blocking; ready and unknown have no blockers",
+    path: ["verdict"],
   });
 export type ReleaseReadiness = z.infer<typeof ReleaseReadinessSchema>;
 

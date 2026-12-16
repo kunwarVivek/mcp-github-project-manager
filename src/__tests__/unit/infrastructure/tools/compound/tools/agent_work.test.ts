@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Agent } from "../../../../../../domain/agent-orchestration-types";
 import type { ActionOutcome, NextAction } from "../../../../../../domain/contract";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
+import { agentManageTool } from "../../../../../../infrastructure/tools/compound/tools/agent_manage/schema";
 import { executeAgentWork } from "../../../../../../infrastructure/tools/compound/tools/agent_work/executor";
 import {
   AGENT_WORK_REFUSAL_CODES,
@@ -625,3 +626,217 @@ function outputOf(action: string) {
   if (!output) throw new Error(`${action} declares no output schema`);
   return output;
 }
+
+/** Every recommended call must be accepted by the tool it names. */
+function expectSendable(actions: NextAction[]) {
+  const schemas: Record<string, { safeParse(v: unknown): { success: boolean } }> = {
+    agent_work: agentWorkTool.schema,
+    agent_manage: agentManageTool.schema,
+    manage_issues: manageIssuesTool.schema,
+    manage_project: manageProjectTool.schema,
+  };
+  for (const next of actions) {
+    const schema = schemas[next.tool];
+    expect(schema, `unexpected tool ${next.tool}`).toBeDefined();
+    expect(schema?.safeParse(next.args).success, JSON.stringify(next)).toBe(true);
+  }
+}
+
+describe("agent_work refusals always leave a next step", () => {
+  let checkout: Checkout;
+
+  beforeEach(() => {
+    checkout = {
+      checkoutTask: vi.fn(),
+      releaseTask: vi.fn(),
+      completeTask: vi.fn(),
+      processHeartbeat: vi.fn(),
+      submitForReview: vi.fn(),
+      approveTask: vi.fn(),
+      rejectTask: vi.fn(),
+    };
+    holder.checkout = checkout;
+    holder.store = new InMemoryAgentStore();
+    holder.defaultProject = "P1";
+  });
+
+  const lifecycleCalls: Array<[keyof Checkout, Parameters<typeof executeAgentWork>[0]]> = [
+    ["checkoutTask", { action: "checkout_task", agentId: "w1", projectId: "P1" } as never],
+    ["releaseTask", { action: "release_task", agentId: "w1", taskId: "42" } as never],
+    [
+      "completeTask",
+      { action: "complete_task", agentId: "w1", taskId: "42", summary: "done" } as never,
+    ],
+    ["processHeartbeat", { action: "heartbeat", agentId: "w1", status: "working" } as never],
+    ["submitForReview", { action: "submit_for_review", agentId: "w1", taskId: "42" } as never],
+    ["approveTask", { action: "approve_task", reviewerId: "r1", taskId: "42" } as never],
+    [
+      "rejectTask",
+      { action: "reject_task", reviewerId: "r1", taskId: "42", feedback: "fix it" } as never,
+    ],
+  ];
+
+  it.each(AGENT_WORK_REFUSAL_CODES)(
+    "%s carries a sendable recovery on every lifecycle call",
+    async (code) => {
+      for (const [method, args] of lifecycleCalls) {
+        checkout[method]?.mockResolvedValue({ success: false, code, message: "refused" });
+        const outcome = await outcomeOf(args);
+        expect(outcome.ok, `${args.action} ${code}`).toBe(false);
+        expect(outcome.nextActions.length, `${args.action} ${code}`).toBeGreaterThan(0);
+        expectSendable(outcome.nextActions);
+      }
+    }
+  );
+
+  it.each(AGENT_WORK_REFUSAL_CODES)("%s has a recovery even without a task or project", (code) => {
+    holder.defaultProject = undefined;
+    const actions = recoveryActions(code, "w1");
+    expect(actions.length).toBeGreaterThan(0);
+    expectSendable(actions);
+  });
+
+  it("an unknown agent is told to register, from get_my_state and from register refusals alike", async () => {
+    holder.store = new InMemoryAgentStore();
+    const lost = await outcomeOf({
+      action: "get_my_state",
+      agentId: "ghost",
+      staleAfterMinutes: 30,
+    });
+    expect(lost.nextActions[0]).toMatchObject({ tool: "agent_work", args: { action: "register" } });
+
+    const orphan = await outcomeOf({
+      action: "register",
+      name: "child",
+      role: "engineer",
+      runtime: "claude-code",
+      capabilities: [],
+      parentAgentId: "ghost",
+    });
+    expect(orphan.code).toBe("PARENT_NOT_FOUND");
+    expect(orphan.nextActions[0]).toMatchObject({
+      tool: "agent_work",
+      args: { action: "register" },
+    });
+  });
+
+  it("an invalid task id explains the format and points at a list call", () => {
+    const actions = recoveryActions("INVALID_TASK_ID", "w1");
+    expect(actions.map((a) => a.tool)).toEqual(["agent_work", "manage_issues"]);
+    expect(actions[1]?.reason).toMatch(/digit string/);
+  });
+
+  it("NOT_IN_REVIEW points at the task's status and the agent's state", () => {
+    expect(recoveryActions("NOT_IN_REVIEW", "r1", undefined, "42").map((a) => a.args)).toEqual([
+      { action: "check_work_status", taskId: "42" },
+      { action: "get_my_state", agentId: "r1" },
+    ]);
+  });
+});
+
+describe("agent_work heartbeat guidance follows the reported status", () => {
+  beforeEach(() => {
+    holder.checkout = {
+      processHeartbeat: vi.fn().mockResolvedValue({ success: true, message: "ok" }),
+    };
+    holder.store = new InMemoryAgentStore();
+  });
+
+  it("a blocked beat never suggests submitting: it offers context, release and the unblock beat", async () => {
+    const outcome = await outcomeOf({
+      action: "heartbeat",
+      agentId: "w1",
+      status: "blocked",
+      taskId: "7",
+      blockerDescription: "waiting on API key",
+    });
+
+    const actions = outcome.nextActions.map((n) => n.args.action);
+    expect(actions).not.toContain("submit_for_review");
+    expect(actions).toEqual(["get_handoff_context", "release_task", "heartbeat"]);
+    expect(outcome.nextActions[1]?.args).toMatchObject({ reason: "waiting on API key" });
+    expectCallable(outcome.nextActions);
+  });
+
+  it("a working beat still offers submit_for_review", async () => {
+    const outcome = await outcomeOf({
+      action: "heartbeat",
+      agentId: "w1",
+      status: "working",
+      taskId: "7",
+    });
+    expect(outcome.nextActions.map((n) => n.args.action)).toEqual([
+      "submit_for_review",
+      "release_task",
+    ]);
+  });
+});
+
+describe("agent_work check_work_status once a PR exists", () => {
+  beforeEach(() => {
+    holder.store = new InMemoryAgentStore([
+      agent("w1", { currentTaskId: "42", status: "working" }),
+    ]);
+  });
+
+  const withPr = (over: Record<string, unknown>) => {
+    holder.workStatus = {
+      taskId: "42",
+      prNumber: 9,
+      prState: "open",
+      reviewStatus: "pending",
+      ...over,
+    };
+    return outcomeOf({ action: "check_work_status", taskId: "42" });
+  };
+
+  it("a pending review is polled again with the same PR", async () => {
+    const outcome = await withPr({});
+    expect(outcome.nextActions).toHaveLength(1);
+    expect(outcome.nextActions[0]?.args).toEqual({
+      action: "check_work_status",
+      taskId: "42",
+      prNumber: 9,
+    });
+  });
+
+  it("a draft PR is polled until it is ready", async () => {
+    const outcome = await withPr({ prState: "draft" });
+    expect(outcome.nextActions[0]?.args).toMatchObject({ action: "check_work_status" });
+    expect(outcome.nextActions[0]?.reason).toMatch(/draft/);
+  });
+
+  it("requested changes send the author to the feedback, then back to polling", async () => {
+    const outcome = await withPr({ reviewStatus: "changes_requested" });
+    expect(outcome.nextActions.map((n) => n.args.action)).toEqual([
+      "get_handoff_context",
+      "check_work_status",
+    ]);
+  });
+
+  it.each([
+    ["merged", { prState: "merged" }],
+    ["approved", { reviewStatus: "approved" }],
+  ])("a %s PR sends its holder to complete the task", async (_name, over) => {
+    const outcome = await withPr(over);
+    expect(outcome.nextActions[0]).toMatchObject({
+      tool: "agent_work",
+      args: { action: "complete_task", agentId: "w1", taskId: "42", prNumber: 9 },
+    });
+    expectCallable(outcome.nextActions);
+  });
+
+  it("a closed PR sends the holder to record a new work product", async () => {
+    const outcome = await withPr({ prState: "closed" });
+    expect(outcome.nextActions[0]).toMatchObject({
+      tool: "agent_manage",
+      args: { action: "submit_work_product", agentId: "w1", taskId: "42" },
+    });
+  });
+
+  it("with no holder a merged PR still yields a next call", async () => {
+    holder.store = new InMemoryAgentStore([agent("w1")]);
+    const outcome = await withPr({ prState: "merged" });
+    expect(outcome.nextActions.length).toBeGreaterThan(0);
+  });
+});

@@ -88,6 +88,82 @@ describe("attention cards", () => {
   });
 });
 
+describe("attention headline", () => {
+  const none = { count: 0, byType: {} };
+
+  it("counts everything visible to the role, not the page", () => {
+    const s = summarizeDigest({
+      items: [insight(), insight({ id: "b" })],
+      suppressed: none,
+      total: 40,
+    });
+    expect(s).toMatchObject({ total: 40, shown: 2, paged: true, atLeast: false });
+    expect(summarizeDigest({ items: [insight()], suppressed: none, total: 1 })).toMatchObject({
+      total: 1,
+      paged: false,
+    });
+  });
+
+  it("says 'at least' when more exist but the server did not count them", () => {
+    const s = summarizeDigest({ items: [insight()], suppressed: none, hasMore: true });
+    expect(s).toMatchObject({ total: 1, paged: true, atLeast: true });
+  });
+
+  it("keeps the lower-bound notice and the total when a live frame does not carry them", () => {
+    const rest = attentionFromWire({
+      items: [insight()],
+      suppressed: none,
+      warnings: [],
+      total: 12,
+      pageInfo: { hasMore: true },
+      snapshot: { truncated: true, truncationNotes: ["issues capped at 500"] },
+    });
+    const live = attentionFromWire({ items: [insight()], suppressed: none, warnings: [] });
+    expect(mergeLiveAttention(live, rest)).toMatchObject({
+      total: 12,
+      incomplete: "issues capped at 500",
+    });
+    const own = attentionFromWire({ items: [], suppressed: none, warnings: [], total: 3 });
+    expect(mergeLiveAttention(own, rest).total).toBe(3);
+  });
+
+  it("words evidence the way a reader would", () => {
+    expect(formatEvidence({ metric: "usage_percent", value: 86.5, threshold: 80 })).toBe(
+      "Usage percent: 86.5% (limit 80%)"
+    );
+    expect(formatEvidence({ metric: "graphql_remaining", value: 1950, threshold: 1000 })).toBe(
+      "Graphql remaining: 1950 (alert below 1000)"
+    );
+  });
+});
+
+describe("roster verdict", () => {
+  const entry = (id: string, state: RosterEntry["health"]["state"], holdsClaim = false) =>
+    ({
+      agent: { id },
+      health: { state, staleLimitMinutes: 30, holdsClaim },
+    }) as unknown as RosterEntry;
+
+  it("lists the agents that need a decision first, keeping server order among equals", () => {
+    const sorted = sortByHealth([
+      entry("idle-1", "idle"),
+      entry("work-1", "working"),
+      entry("stale-free", "stale"),
+      entry("stale-claim", "stale", true),
+      entry("out", "exhausted"),
+      entry("work-2", "working"),
+    ]);
+    expect(sorted.map((e) => e.agent.id)).toEqual([
+      "out",
+      "stale-claim",
+      "stale-free",
+      "work-1",
+      "work-2",
+      "idle-1",
+    ]);
+  });
+});
+
 describe("brief view models", () => {
   it("groups several attention reasons under one agent and de-duplicates its actions", () => {
     const rows = groupAttentionByAgent([
