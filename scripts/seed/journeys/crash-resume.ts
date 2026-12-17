@@ -11,7 +11,6 @@ import {
   boardStatusIs,
   checkNextActions,
   dataOf,
-  entity,
   expectCode,
   guardTeamPolicy,
   outcome,
@@ -138,10 +137,10 @@ export const journey = defineJourney({
         async () => {
           await w1.client.kill();
           await w1.client.restart();
-          const state = await entity(w1.ctx, "agent_work", {
-            action: "get_my_state",
-            name: agent.name,
-          });
+          // get_my_state answers an ActionOutcome: the state is its `data`.
+          const state = dataOf(
+            await act(w1.ctx, "agent_work", { action: "get_my_state", name: agent.name })
+          );
           const found = rec(state.agent, "state.agent");
           j.equal(found.id, agent.agentId, "the name resolves to the same agent id");
           const task = rec(state.task, "state.task (the claim is still held)");
@@ -152,10 +151,9 @@ export const journey = defineJourney({
             typeof budget.usedTokens === "number" && budget.usedTokens >= SPENT_TOKENS,
             `the spend survives the crash: ${String(budget.usedTokens)} used, expected at least ${SPENT_TOKENS}`
           );
-          const byId = await entity(w1.ctx, "agent_work", {
-            action: "get_my_state",
-            agentId: agent.agentId,
-          });
+          const byId = dataOf(
+            await act(w1.ctx, "agent_work", { action: "get_my_state", agentId: agent.agentId })
+          );
           j.equal(
             rec(byId.task, "task by id").issueNumber,
             a.number,
@@ -252,10 +250,9 @@ export const journey = defineJourney({
           const w2 = await startWorker(ctx);
           workers.push(w2);
           expectCode(await register(w2, agent.name), "AGENT_KEY_IN_USE");
-          const state = await entity(w2.ctx, "agent_work", {
-            action: "get_my_state",
-            name: agent.name,
-          });
+          const state = dataOf(
+            await act(w2.ctx, "agent_work", { action: "get_my_state", name: agent.name })
+          );
           j.equal(rec(state.agent, "agent").id, agent.agentId, "by name finds the one agent");
           const all = await agentRecord(ctx, agent.agentId);
           j.expect(all !== undefined, "the agent is still registered once");

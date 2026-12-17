@@ -187,6 +187,31 @@ describe("BriefService.execSummary", () => {
     expect(brief.milestone?.title).toBe("next");
   });
 
+  it("judges the release ahead, not an earlier open milestone whose every item is closed", async () => {
+    const s = snap({
+      milestones: [
+        {
+          number: 4,
+          title: "finished",
+          state: "open",
+          openIssues: 0,
+          closedIssues: 6,
+          dueOn: fromNow(4 * DAY),
+        },
+        {
+          number: 5,
+          title: "ahead",
+          state: "open",
+          openIssues: 5,
+          closedIssues: 1,
+          dueOn: fromNow(5 * DAY),
+        },
+      ],
+    });
+    const brief = await service(s).execSummary("PVT_1");
+    expect(brief.milestone?.title).toBe("ahead");
+  });
+
   it("flags a budget that runs out before the milestone is due, from the linear burn", async () => {
     // 5000 of 10000 tokens in 10 days = 500/day -> empty in 10 days; the milestone is due in 20.
     const brief = await service(release(20, { agents: [root(5_000)] })).execSummary("PVT_1");

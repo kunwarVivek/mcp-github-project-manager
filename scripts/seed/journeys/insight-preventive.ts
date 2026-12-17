@@ -23,6 +23,7 @@ import {
   parseNextActions,
   rec,
   registerAgent,
+  send,
   setPolicy,
   str,
   teardown,
@@ -97,6 +98,9 @@ export const journey = defineJourney({
     const held: { agentId: string; taskId: string }[] = [];
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
+    // Milestones are repo-wide: left open, this one would be the nearest-due release every later
+    // journey judges.
+    let milestoneNumber: number | undefined;
     const labelStale = `journey:${JOURNEY}-stale-${ctx.runId}`;
     const labelReview = `journey:${JOURNEY}-review-${ctx.runId}`;
 
@@ -137,6 +141,7 @@ export const journey = defineJourney({
             "manage_milestones/create"
           );
           const msNumber = int(milestone.number, "milestone number");
+          milestoneNumber = msNumber;
           const msNode = str(milestone.id, "milestone node id");
           ctx.manifest.record({
             domain: `journey:${JOURNEY}`,
@@ -663,6 +668,12 @@ export const journey = defineJourney({
     } finally {
       await guard.restore(ctx.client);
       await teardown(ctx, held, agentIds, issueNumbers);
+      if (milestoneNumber !== undefined) {
+        await send(ctx, "manage_milestones", {
+          action: "delete",
+          milestoneId: String(milestoneNumber),
+        }).catch(() => undefined);
+      }
     }
   },
 });
