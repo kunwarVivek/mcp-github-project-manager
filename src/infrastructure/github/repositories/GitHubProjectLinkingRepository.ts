@@ -307,9 +307,6 @@ interface ListItemsResponse {
   } | null;
 }
 
-/** Attempts for `addProjectV2ItemById` when GitHub reports a transient conflict. */
-const ADD_ITEM_ATTEMPTS = 3;
-
 /**
  * GraphQL access to project items and project <-> repository/team links. Runs
  * on the shared throttle/retry path of {@link BaseGitHubRepository}.
@@ -319,32 +316,18 @@ export class GitHubProjectLinkingRepository
   implements ProjectLinkingRepository
 {
   /**
-   * GitHub intermittently answers "temporary conflict" when concurrent project
-   * mutations race (an item being added/updated by the auto-reclaim scheduler
-   * or another client). Retry briefly before surfacing the error.
+   * Concurrent project mutations can race ("temporary conflict"); the shared
+   * request path retries those (GitHubErrorHandler.isTemporaryConflict).
    */
   async addItem(
     projectId: string,
     contentId: string
   ): Promise<{ itemId: string; contentId: string }> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < ADD_ITEM_ATTEMPTS; attempt++) {
-      try {
-        const response = await this.graphql<{
-          addProjectV2ItemById: { item: { id: string; content: { id: string; title: string } } };
-        }>(ADD_ITEM_MUTATION, { input: { projectId, contentId } });
-        const item = response.addProjectV2ItemById.item;
-        return { itemId: item.id, contentId: item.content.id };
-      } catch (error) {
-        lastError = error;
-        const message = String((error as Error)?.message ?? error);
-        if (!/temporary conflict/i.test(message) && !/try again/i.test(message)) {
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
-      }
-    }
-    throw lastError;
+    const response = await this.graphql<{
+      addProjectV2ItemById: { item: { id: string; content: { id: string; title: string } } };
+    }>(ADD_ITEM_MUTATION, { input: { projectId, contentId } });
+    const item = response.addProjectV2ItemById.item;
+    return { itemId: item.id, contentId: item.content.id };
   }
 
   async removeItem(projectId: string, itemId: string): Promise<void> {

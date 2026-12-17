@@ -102,6 +102,8 @@ export class GitHubErrorHandler {
       // failures that provably happened before the request was sent are replayable.
       return idempotent || this.isPreSend(error);
     }
+    // GitHub refused the write itself and asks for a retry: replaying cannot apply it twice.
+    if (this.isTemporaryConflict(error)) return true;
     if (!this.isGitHubError(error)) return false;
 
     // A rate-limited request was rejected before it ran, so it is safe to replay.
@@ -117,6 +119,14 @@ export class GitHubErrorHandler {
     if (code && this.retryableErrorCodes.has(code)) return true;
 
     return false;
+  }
+
+  /**
+   * GitHub refused a Projects mutation because a concurrent change to the same project raced it
+   * ("Your attempt to move this item created a temporary conflict. Please try again.").
+   */
+  isTemporaryConflict(error: unknown): boolean {
+    return error instanceof Error && /temporary conflict/i.test(error.message);
   }
 
   /** The error is GitHub refusing the call because a rate limit was hit. */

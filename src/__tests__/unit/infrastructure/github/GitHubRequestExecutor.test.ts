@@ -145,6 +145,47 @@ describe("GitHubRequestExecutor", () => {
       expect(read).toHaveBeenCalledTimes(2);
     });
 
+    it("replays a GraphQL mutation GitHub refused as a temporary project conflict", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const conflict = Object.assign(
+        new Error(
+          "Request failed due to following response errors:\n - Your attempt to move this item created a temporary conflict. Please try again."
+        ),
+        { errors: [{ type: "VALIDATION" }], response: { data: null } }
+      );
+      const graphql = vi
+        .fn()
+        .mockRejectedValueOnce(conflict)
+        .mockResolvedValueOnce({ addProjectV2ItemById: { item: { id: "PVTI_1" } } });
+
+      const result = executor.graphql(
+        octokitWith(graphql),
+        "mutation($input: AddProjectV2ItemByIdInput!) { addProjectV2ItemById(input: $input) { item { id } } }",
+        {},
+        "adding"
+      );
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toEqual({ addProjectV2ItemById: { item: { id: "PVTI_1" } } });
+      expect(graphql).toHaveBeenCalledTimes(2);
+    });
+
+    it("never replays a mutation GitHub refused for another validation reason", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const graphql = vi.fn().mockRejectedValue(
+        Object.assign(new Error("Request failed: - Field value is invalid"), {
+          response: { data: null },
+        })
+      );
+
+      const result = executor.graphql(octokitWith(graphql), "mutation { x }", {}, "t");
+      const assertion = expect(result).rejects.toThrow();
+      await vi.runAllTimersAsync();
+
+      await assertion;
+      expect(graphql).toHaveBeenCalledTimes(1);
+    });
+
     it("replays a write that provably never left the machine (DNS failure)", async () => {
       const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
       const write = vi

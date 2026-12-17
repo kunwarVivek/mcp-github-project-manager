@@ -40,20 +40,6 @@ describe("GitHubProjectLinkingRepository", () => {
       );
     });
 
-    it("retries transient 'temporary conflict' errors", async () => {
-      mockGraphql
-        .mockRejectedValueOnce(new Error("temporary conflict, try again"))
-        .mockResolvedValueOnce({
-          addProjectV2ItemById: {
-            item: { id: "ITEM_1", content: { id: "ISSUE_1", title: "Issue" } },
-          },
-        });
-
-      const result = await repository.addItem("PROJECT_123", "ISSUE_1");
-
-      expect(result.itemId).toBe("ITEM_1");
-    });
-
     it("does not retry other errors", async () => {
       mockGraphql.mockRejectedValue(new Error("Content not found"));
 
