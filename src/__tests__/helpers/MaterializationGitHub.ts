@@ -1,0 +1,153 @@
+import { vi } from "vitest";
+import type { ProjectManagementService } from "../../services/ProjectManagementService";
+import { partialFake } from "./aiFakes";
+
+/**
+ * In-memory GitHub boundary of `materialize_tasks`: what a call writes (issues, labels, milestones,
+ * sprints, board items, blocked-by edges, PRD sub-issue links) is there for the next call, so a re-run
+ * can be driven against what the first one left. Every write is a `vi.fn` a test can fail or count.
+ *
+ * Like the real repository, an issue is created with the labels that exist and silently without the
+ * others, which is why the labels are written first.
+ */
+export function materializationGitHub() {
+  const issues: Array<{
+    id: string;
+    number: number;
+    title: string;
+    description: string;
+    labels: string[];
+  }> = [];
+  const milestones: Array<{ id: string; number: number; title: string }> = [];
+  const sprints: Array<{ id: string; title: string }> = [];
+  const labelNames: string[] = ["ai-generated"];
+
+  /** What a create that reached GitHub leaves behind. */
+  const writeIssue = async (d: { title: string; description: string; labels?: string[] }) => {
+    const issue = {
+      id: `I_${issues.length + 1}`,
+      number: issues.length + 1,
+      ...d,
+      labels: (d.labels ?? []).filter((label) => labelNames.includes(label)),
+    };
+    issues.push(issue);
+    return issue;
+  };
+  const createIssue = vi.fn(writeIssue);
+  const createMilestone = vi.fn(async (d: { title: string }) => {
+    const m = { id: `M_${milestones.length + 1}`, number: milestones.length + 1, title: d.title };
+    milestones.push(m);
+    return m;
+  });
+  // Like the real sprint repository: sprints belong to a project, none is guessed.
+  const listSprints = vi.fn(async (_status: string, projectId?: string) => {
+    if (!projectId) throw new Error("projectId is required");
+    return sprints;
+  });
+  const addIssuesToSprint = vi.fn(async (d: { projectId?: string; issueIds: string[] }) => {
+    if (!d.projectId) throw new Error("projectId is required");
+    return {};
+  });
+  const createSprint = vi.fn(async (d: { title: string }) => {
+    const s = { id: `S_${sprints.length + 1}`, title: d.title };
+    sprints.push(s);
+    return s;
+  });
+  // Project membership, keyed by issue node id.
+  const projectItems = new Map<string, string[]>();
+  const addProjectItem = vi.fn(async (d: { projectId: string; contentId: string }) => {
+    projectItems.set(d.contentId, [...(projectItems.get(d.contentId) ?? []), d.projectId]);
+    return {};
+  });
+  const getIssueProjectMembership = vi.fn(async (issueId: string) => ({
+    projectIds: projectItems.get(issueId) ?? [],
+  }));
+  // Like GitHub: newest-first or oldest-first connection pages, `limit` per page.
+  const listIssuesPaged = vi.fn(
+    async (o: { labels?: string[]; limit: number; cursor?: string; direction?: string }) => {
+      const matching = issues.filter((i) => (o.labels ?? []).every((l) => i.labels.includes(l)));
+      const ordered = o.direction === "asc" ? matching : [...matching].reverse();
+      const start = o.cursor ? Number(o.cursor) : 0;
+      const items = ordered.slice(start, start + o.limit);
+      const end = start + items.length;
+      const hasMore = end < ordered.length;
+      return {
+        items,
+        pageInfo: { hasMore, ...(hasMore ? { nextCursor: String(end) } : {}) },
+        truncated: false,
+        view: "summary",
+      };
+    }
+  );
+  // Native blocked-by edges, keyed by the blocked issue's node id.
+  const edges = new Map<string, number[]>();
+  const addIssueBlocker = vi.fn(async (issueId: string, blockingId: string) => {
+    const blocker = issues.find((i) => i.id === blockingId);
+    edges.set(issueId, [...(edges.get(issueId) ?? []), blocker?.number ?? 0]);
+    return {};
+  });
+  const listIssueBlockers = vi.fn(async (issueId: string) =>
+    (edges.get(issueId) ?? []).map((n) => ({ blockingIssueNumber: n }))
+  );
+  const subIssueLinks: Array<{ parent: number; child: number }> = [];
+  const addSubIssue = vi.fn(async (parent: number, child: number) => {
+    subIssueLinks.push({ parent, child });
+    return {};
+  });
+  const getParentIssue = vi.fn(async (child: number) => {
+    const link = subIssueLinks.find((l) => l.child === child);
+    return link ? { number: link.parent } : null;
+  });
+  const createLabel = vi.fn(async (d: { name: string }) => {
+    labelNames.push(d.name);
+    return { id: labelNames.length, name: d.name, color: "ededed", description: "" };
+  });
+  const pms = partialFake<ProjectManagementService>({
+    issues: {
+      listIssuesPaged,
+      getIssueProjectMembership,
+      createIssue,
+      addIssueBlocker,
+      listIssueBlockers,
+    } as never,
+    labels: {
+      listLabels: async () => labelNames.map((name, id) => ({ id, name })),
+      createLabel,
+    } as never,
+    milestones: { listMilestones: async () => milestones, createMilestone } as never,
+    sprints: {
+      listSprints,
+      createSprint,
+      addIssuesToSprint,
+    } as never,
+    linking: { addProjectItem } as never,
+    subIssues: { addSubIssue, getParentIssue } as never,
+  });
+  return {
+    pms,
+    addIssueBlocker,
+    createLabel,
+    labelNames,
+    createIssue,
+    writeIssue,
+    createMilestone,
+    createSprint,
+    listSprints,
+    addIssuesToSprint,
+    addProjectItem,
+    addSubIssue,
+    subIssueLinks,
+    issues,
+    milestones,
+    sprints,
+    listIssuesPaged,
+    /** The blocked-by edges GitHub holds, as `[blocked task title, blocking task title]`. */
+    blockedBy: () =>
+      [...edges].flatMap(([blocked, blockers]) =>
+        blockers.map((n): [string, string] => [
+          issues.find((i) => i.id === blocked)?.title ?? "?",
+          issues.find((i) => i.number === n)?.title ?? "?",
+        ])
+      ),
+  };
+}

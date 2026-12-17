@@ -12,6 +12,7 @@ import {
 } from "../../../../../../services/ai/context/response-meta";
 import type { NextTaskResult } from "../../../../../../services/NextTaskService";
 import { TaskGenerationService } from "../../../../../../services/TaskGenerationService";
+import { materializationGitHub } from "../../../../../helpers/MaterializationGitHub";
 import {
   type FakePMS,
   fakeFactory,
@@ -465,6 +466,67 @@ describe("ai_generate", () => {
       const [real] = outcome.nextActions;
       expect(real.args).toMatchObject({ action: "materialize_tasks", dryRun: false });
       expect(aiGenerateTool.schema.safeParse(real.args).success).toBe(true);
+    });
+
+    describe("materialize_tasks that fails part of the plan", () => {
+      /** GitHub's answer when a GraphQL mutation fails on its side: the write may or may not have landed. */
+      const GITHUB_INTERNAL =
+        "Request failed due to following response errors:\n - Something went wrong while executing your query on 2026-12-17T15:45:12Z. Please include `2363:1CBFCA:2046DA6:31877A8:6B240387` when reporting this issue.";
+      const plan = {
+        action: "materialize_tasks",
+        projectId: "PVT_1",
+        labelPrefix: "plan-x",
+        prdContent: `# Checkout PRD\n${"Customers pay by card and keep their cart. ".repeat(4)}`,
+        tasks: [
+          { id: "t0", title: "API", description: "The API" },
+          { id: "t1", title: "Form", description: "The form", dependencies: [{ id: "t0" }] },
+        ],
+      };
+
+      it("answers with the same call to send again, and sending it writes only what is missing", async () => {
+        const gh = materializationGitHub();
+        state.pms = gh.pms;
+        gh.createIssue.mockRejectedValueOnce(new Error(GITHUB_INTERNAL));
+
+        const failed = await call(plan);
+
+        expect(failed.ok).toBe(false);
+        expect(failed.code).toBe("PARTIAL_FAILURE");
+        expect(failed.failures?.map((f) => f.target)).toEqual(["API", "Form blocked by API"]);
+        expect(failed.nextActions).toHaveLength(1);
+        const [again] = failed.nextActions;
+        expect(again).toMatchObject({ tool: "ai_generate", effect: "write" });
+        expect(again.args).toEqual({ ...aiGenerateTool.schema.parse(plan), dryRun: false });
+        expect(aiGenerateTool.schema.safeParse(again.args).success).toBe(true);
+        expect(again.reason).toMatch(/found by their key and kept/);
+        expect(again.reason).toMatch(/only the missing ones/);
+        expect(again.reason).toMatch(/refusal that is not transient[\s\S]*cause fixed first/);
+
+        const rerun = await call(again.args);
+
+        expect(rerun.ok).toBe(true);
+        expect(rerun.nextActions).toEqual([]);
+        expect(rerun.data).toMatchObject({
+          issues: [expect.objectContaining({ title: "API" })],
+          skipped: [expect.objectContaining({ title: "Form" })],
+        });
+        // The call that was sent again is the same plan: the first call's issue was found, not written twice.
+        expect(gh.issues.map((i) => i.title).sort()).toEqual(["API", "Form"]);
+        expect(gh.blockedBy()).toEqual([["Form", "API"]]);
+      });
+
+      it("offers the same call again when GitHub refused every write", async () => {
+        const gh = materializationGitHub();
+        state.pms = gh.pms;
+        gh.createIssue.mockRejectedValue(new Error(GITHUB_INTERNAL));
+
+        const failed = await call(plan);
+
+        expect(failed.code).toBe("WRITE_FAILED");
+        expect(failed.nextActions.map((n) => n.args)).toEqual([
+          { ...aiGenerateTool.schema.parse(plan), dryRun: false },
+        ]);
+      });
     });
   });
 

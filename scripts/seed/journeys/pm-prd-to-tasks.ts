@@ -14,6 +14,7 @@ import {
   int,
   listAll,
   type Outcome,
+  outcome,
   parseNextActions,
   rec,
   str,
@@ -29,6 +30,7 @@ import {
   metaOf,
   skipWithoutAi,
 } from "./support-ai";
+import { completeAfterGitHubFault, materializeRecorder } from "./support-materialize";
 
 const JOURNEY = "pm-prd-to-tasks";
 const DOMAIN = `journey:${JOURNEY}`;
@@ -451,7 +453,7 @@ export const journey = defineJourney({
     const issueByTitle = new Map<string, { number: number; nodeId: string; phase: number }>();
 
     const materialize = (extra: Record<string, unknown>) =>
-      act(ctx, "ai_generate", {
+      call("ai_generate", {
         action: "materialize_tasks",
         projectId,
         prd: prdNumber,
@@ -480,61 +482,33 @@ export const journey = defineJourney({
         );
 
         const real = await materialize({ dryRun: false });
-        created = dataOf(real, "materialize");
+        created = real.ok
+          ? dataOf(real, "materialize")
+          : await completeAfterGitHubFault(
+              {
+                j,
+                projectId,
+                prd: prdNumber,
+                labelPrefix,
+                tasks: tasksForGithub,
+                call,
+                sprintsListed,
+                planIssues: async () =>
+                  (await issuesWithLabel(ctx, labelPrefix)).filter((i) => i.title !== prdName),
+                log: ctx.log,
+              },
+              real
+            );
         j.expect(
           created.errors === undefined,
           `the plan was written without errors: ${JSON.stringify(created.errors)}`
         );
         const issues = arr(created.issues, "created issues").map((i, n) => rec(i, `issue ${n}`));
         j.equal(issues.length, tasksForGithub.length, "one issue per task");
-
-        // Everything the run created has a way out, oldest first (cleanup replays newest first).
-        for (const label of arr(rec(created.labels, "labels").created, "created labels")) {
-          ctx.manifest.record({ domain: DOMAIN, kind: "label", id: String(label) });
-        }
-        for (const m of arr(created.milestones, "milestones").map((x, n) =>
-          rec(x, `milestone ${n}`)
-        )) {
-          ctx.manifest.record({
-            domain: DOMAIN,
-            kind: "milestone",
-            id: String(m.number),
-            number: int(m.number, "milestone number"),
-            cleanup: {
-              tool: "manage_milestones",
-              args: { action: "delete", milestoneId: String(m.number) },
-            },
-          });
-        }
-        for (const s of arr(created.sprints, "sprints").map((x, n) => rec(x, `sprint ${n}`))) {
-          const sprintId = str(s.id, "sprint id");
-          ctx.manifest.record({
-            domain: DOMAIN,
-            kind: "sprint",
-            id: sprintId,
-            cleanup: {
-              tool: "manage_sprints",
-              args: { action: "delete", projectId, sprintId, confirm: true },
-            },
-          });
-        }
         for (const issue of issues) {
-          const number = int(issue.number, "issue number");
-          const nodeId = str(issue.id, "issue node id");
-          ctx.manifest.record({
-            domain: DOMAIN,
-            kind: "issue",
-            id: nodeId,
-            number,
-            nodeId,
-            cleanup: {
-              tool: "manage_issues",
-              args: { action: "update", issueId: String(number), status: "closed" },
-            },
-          });
           issueByTitle.set(str(issue.title, "issue title"), {
-            number,
-            nodeId,
+            number: int(issue.number, "issue number"),
+            nodeId: str(issue.id, "issue node id"),
             phase: int(issue.phase, "issue phase"),
           });
         }
@@ -643,16 +617,7 @@ export const journey = defineJourney({
         );
         const firstSprints = arr(created.sprints, "sprints").map((s) => rec(s, "s").id);
 
-        // GitHub lists a new iteration a moment late; a rerun must find what the first run made.
-        await pollUntil(
-          "the sprints the first run created are listed",
-          async () =>
-            (
-              await listAll(ctx, "manage_sprints", { action: "list", projectId, limit: 100 })
-            ).items.map((s) => s.id),
-          (ids) => firstSprints.every((id) => ids.includes(id)),
-          { timeoutMs: 45_000, everyMs: 3_000 }
-        );
+        await sprintsListed(firstSprints);
 
         const again = dataOf(await materialize({ dryRun: false }), "materialize again");
         j.equal(arr(again.issues, "issues").length, 0, "a rerun creates no issue");

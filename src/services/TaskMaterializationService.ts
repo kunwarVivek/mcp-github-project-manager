@@ -306,6 +306,10 @@ export class TaskMaterializationService {
       }
     }
 
+    // A re-run finds the issues of a plan by their `labelPrefix` label; an issue written without it
+    // would be invisible to the re-run and written again, so none is written while that label is missing.
+    const lookupLabelMissing = labelReport.failed.some((f) => f.label === labelPrefix);
+
     // ── 3. Create (or reuse) milestones, sprints and issues ──────
     const prdSections = prdContent ? extractPRDSections(prdContent) : null;
     const existingMilestones = await svc.milestones.listMilestones("all");
@@ -407,6 +411,15 @@ export class TaskMaterializationService {
             if (repairs.includes("project item")) phaseIssueIds.push(existing.id);
           }
           tick(`task "${task.title}" already exists`);
+          continue;
+        }
+
+        if (lookupLabelMissing) {
+          errors.push({
+            title: task.title,
+            error: `Not created: the label "${labelPrefix}" is missing and could not be created, and a re-run finds the tasks written so far by that label, so an issue without it would be written twice`,
+          });
+          tick(`did not create "${task.title}"`);
           continue;
         }
 

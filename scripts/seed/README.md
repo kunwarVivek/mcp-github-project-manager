@@ -195,6 +195,13 @@ remaining AI actions (`add_feature`, `analyze_complexity`, `expand_task`, `creat
 `plan_project_roadmap`, `generate_visualization`) and, against the stub, asserts that every one of
 its prompts got its own answer (no `generic(...)` kind) and that no answer was schema-invalid.
 
+`pm-prd-to-tasks` writes its plan with `materialize_tasks`, which is built to be sent again. When GitHub
+fails part of that write on its own side (an internal GraphQL error that has no status, or a 5xx; the
+dependents of a task that was not created fail with it), the journey has already recorded what the call
+did write for cleanup, sends the call the outcome offers once, logs that it did, and judges both calls
+together: every task is an issue exactly once, every blocked-by edge is written once, there is no second
+milestone or sprint. Any other failure still fails the step.
+
 Journeys run as parallel lanes (`runtime/lanes.ts`): a journey starts once the journeys it
 `dependsOn` have passed, up to `--concurrency` (`SEED_CONCURRENCY`, default 3) at a time, and the
 report lists them in registry order (fan-out, then fan-in). `serial: true` marks a journey that

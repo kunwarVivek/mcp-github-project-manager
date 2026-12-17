@@ -55,6 +55,13 @@ const getStoredPRDTasks = memoOnPMS(
 /** A stored PRD without its body (the body is `get_prd`'s job). */
 const prdHeader = ({ markdown: _body, ...header }: StoredPRD) => header;
 
+/**
+ * Why the same `materialize_tasks` is worth sending again after it failed part of the plan, and when it
+ * is not: a re-run reuses what exists, so it is the repair of a transient GitHub error, not of a refusal.
+ */
+const MATERIALIZE_RERUN_REASON =
+  "Run the same call again: the tasks it already created are found by their key and kept, and only the missing ones (with their blocked-by links) are written. A refusal that is not transient (invalid input, missing permission) needs its cause fixed first, or the repeat fails the same way";
+
 const taskSummary = ({
   id,
   title,
@@ -343,7 +350,9 @@ export async function executeAiGenerate(args: AiGenerateArgs): Promise<unknown> 
                   "Create the planned issues, milestones and sprints"
                 ),
               ]
-            : [],
+            : failures.length > 0
+              ? [nextAction(aiGenerateTool, { ...args, dryRun: false }, MATERIALIZE_RERUN_REASON)]
+              : [],
         });
       });
 
