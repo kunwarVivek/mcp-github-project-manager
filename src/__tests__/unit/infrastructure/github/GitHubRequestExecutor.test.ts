@@ -186,6 +186,73 @@ describe("GitHubRequestExecutor", () => {
       expect(graphql).toHaveBeenCalledTimes(1);
     });
 
+    const internal = () =>
+      Object.assign(
+        new Error(
+          "Request failed due to following response errors:\n - Something went wrong while executing your query on 2026-12-17T15:45:12Z. Please include `2363:1CBFCA:2046DA6:31877A8:6B240387` when reporting this issue."
+        ),
+        {
+          errors: [{ message: "Something went wrong while executing your query" }],
+          response: { data: null },
+        }
+      );
+
+    it("replays a query GitHub failed on its side", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const graphql = vi
+        .fn()
+        .mockRejectedValueOnce(internal())
+        .mockResolvedValueOnce({ repository: { id: "R_1" } });
+
+      const result = executor.graphql(
+        octokitWith(graphql),
+        "query { repository { id } }",
+        {},
+        "reading"
+      );
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toEqual({ repository: { id: "R_1" } });
+      expect(graphql).toHaveBeenCalledTimes(2);
+    });
+
+    it("never replays a mutation GitHub failed on its side: it may have been applied", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const graphql = vi.fn().mockRejectedValue(internal());
+
+      const result = executor.graphql(
+        octokitWith(graphql),
+        "mutation($input: CreateIssueInput!) { createIssue(input: $input) { issue { id } } }",
+        {},
+        "creating"
+      );
+      const assertion = expect(result).rejects.toMatchObject({
+        code: "GITHUB_OUTCOME_UNKNOWN",
+        details: { outcomeUnknown: true, githubRequestId: "2363:1CBFCA:2046DA6:31877A8:6B240387" },
+      });
+      await vi.runAllTimersAsync();
+
+      await assertion;
+      expect(graphql).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a query GitHub keeps failing on its side as a transient server error", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const graphql = vi.fn().mockRejectedValue(internal());
+
+      const result = executor.graphql(
+        octokitWith(graphql),
+        "query { viewer { id } }",
+        {},
+        "reading"
+      );
+      const assertion = expect(result).rejects.toMatchObject({ code: "GITHUB_SERVER_ERROR" });
+      await vi.runAllTimersAsync();
+
+      await assertion;
+      expect(graphql.mock.calls.length).toBeGreaterThan(1);
+    });
+
     it("replays a write that provably never left the machine (DNS failure)", async () => {
       const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
       const write = vi

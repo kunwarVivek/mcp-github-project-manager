@@ -132,6 +132,40 @@ export class GitHubErrorHandler {
     return error instanceof Error && /temporary conflict/i.test(error.message);
   }
 
+  /** GitHub's GraphQL answered that it failed executing the query itself. */
+  isGraphqlInternalError(error: unknown): error is Error {
+    return (
+      error instanceof Error &&
+      /Something went wrong while executing your query/i.test(error.message)
+    );
+  }
+
+  /**
+   * GitHub failed a GraphQL call on its side. A read is a transient server error; a mutation's
+   * outcome is unknown, since GitHub may have applied it before failing.
+   */
+  private graphqlInternalError(error: Error, context: string | undefined, idempotent: boolean) {
+    const where = context ? ` while ${context}` : "";
+    const requestId = /Please include `([^`]+)`/.exec(error.message)?.[1];
+    const details = requestId === undefined ? {} : { githubRequestId: requestId };
+    if (idempotent) {
+      return new GitHubApiError(
+        `GitHub failed the query on its side${where} (often its own timeout). This is a read: retry shortly.`,
+        undefined,
+        "GITHUB_SERVER_ERROR",
+        MCPErrorCode.GITHUB_SERVER_ERROR,
+        details
+      );
+    }
+    return new GitHubApiError(
+      `GitHub failed the write on its side${where}: the outcome is unknown. Check whether it landed (read the resource back) before retrying; retrying blindly can duplicate it.`,
+      undefined,
+      "GITHUB_OUTCOME_UNKNOWN",
+      MCPErrorCode.GITHUB_OUTCOME_UNKNOWN,
+      { ...details, outcomeUnknown: true }
+    );
+  }
+
   /** The error is GitHub refusing the call because a rate limit was hit. */
   isRateLimited(error: unknown): boolean {
     if (!this.isGitHubError(error)) return false;
@@ -301,6 +335,8 @@ export class GitHubErrorHandler {
         { networkCode: unreachable }
       );
     }
+    if (this.isGraphqlInternalError(error))
+      return this.graphqlInternalError(error, context, idempotent);
     const graphql = this.handleGraphqlError(error, context);
     if (graphql) return graphql;
     if (this.isGitHubError(error)) {
