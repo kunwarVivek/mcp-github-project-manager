@@ -365,8 +365,14 @@ export const journey = defineJourney({
           );
           j.equal(
             [...gates.keys()].sort(),
-            ["ci", "review", "scope"],
-            "three gates: scope, ci, review"
+            ["ci", "notes", "review", "scope"],
+            "four gates: scope, ci, review, notes"
+          );
+          // Notes depend on the repository's releases (a draft release counts), which other runs
+          // share: the gate is judged, whichever way it goes.
+          j.expect(
+            ["pass", "fail"].includes(String(gates.get("notes")?.status)),
+            `the notes gate is judged: ${JSON.stringify(gates.get("notes"))}`
           );
           const scope = gates.get("scope") as Json;
           j.equal(scope.status, "fail", "open issues fail the scope gate");
