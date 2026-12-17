@@ -6,6 +6,7 @@ import {
   TaskSubmittedForReviewEvent,
 } from "../../domain/events";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import { SUBMISSION_MARKER } from "../../domain/insights/delivery";
 import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
 import { MissingAgentFieldError } from "../../infrastructure/agent/BoardGateway";
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
@@ -160,7 +161,7 @@ export class ReviewWorkflow {
       // Record a structured comment so reviewers/humans can see the submission
       await this.ctx.commentBestEffort(
         issueNumber,
-        `## Agent Work Submitted for Review\n\n**Agent:** ${agent.name} (\`${agentId}\`)\n${summary ? `**Summary:** ${summary}\n` : ""}**Submitted at:** ${submittedAt}`
+        `${SUBMISSION_MARKER}\n\n**Agent:** ${agent.name} (\`${agentId}\`)\n${summary ? `**Summary:** ${summary}\n` : ""}**Submitted at:** ${submittedAt}`
       );
 
       domainEventBus.publish(TaskSubmittedForReviewEvent.create({ agentId, issueNumber, summary }));

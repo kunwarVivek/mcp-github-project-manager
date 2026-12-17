@@ -256,8 +256,125 @@ describe("agentScorecardsBrief", () => {
     expect(brief.agents.find((a) => a.agentId === "a3")?.health).toBe("offline");
     expect(brief.window.days).toBe(14);
     expect(
-      brief.caveats.some((c) => c.includes("1 item closed in the window carries no claim"))
+      brief.caveats.some((c) => c.includes("1 item closed in the window is not attributed"))
     ).toBe(true);
+  });
+
+  describe("closed work after the review loop", () => {
+    // Submitting clears the board claim and approving clears the agent's current task: a closed
+    // item carries neither, only the hand-over comment the snapshot reads into `deliveredBy`.
+    type Pr = ProjectSnapshot["pullRequests"][number];
+    const mergedPr = (number: number, linked: number): Pr => ({
+      number,
+      title: "pr",
+      url: "u",
+      state: "merged",
+      isDraft: false,
+      createdAt: ago(2 * DAY),
+      updatedAt: ago(DAY),
+      reviewDecision: "approved",
+      ciState: "success",
+      linkedIssueNumbers: [linked],
+    });
+
+    it("attributes it to the agent its hand-over names, and shows nothing for an agent that delivered none", async () => {
+      const snapshot = snap({
+        items: [
+          item(1, { state: "closed", closedAt: ago(DAY), deliveredBy: "a1" }),
+          item(2, {
+            state: "closed",
+            closedAt: ago(2 * DAY),
+            deliveredBy: "a1",
+            rejectionCount: 1,
+          }),
+          item(3, { state: "closed", closedAt: ago(DAY), deliveredBy: "a2" }),
+          item(4, { state: "closed", closedAt: ago(40 * DAY), deliveredBy: "a2" }),
+        ],
+        pullRequests: [mergedPr(21, 1), mergedPr(22, 3)],
+        agents: [agent("a1"), agent("a2"), agent("idle")],
+      });
+      const brief = await agentScorecardsBrief(depsFor(snapshot), "PVT_1");
+      const card = (id: string) => brief.agents.find((a) => a.agentId === id);
+
+      expect(card("a1")).toMatchObject({
+        closed: 2,
+        mergedPrs: 1,
+        reworkCount: 1,
+        meanCyclesToApprove: 1.5,
+      });
+      expect(card("a1")?.firstPassRate).toBeCloseTo(1 / 2);
+      expect(card("a2")).toMatchObject({ closed: 1, mergedPrs: 1 });
+      expect(card("idle")).toMatchObject({ closed: 0, mergedPrs: 0 });
+      expect(card("idle")?.firstPassRate).toBeUndefined();
+      expect(card("idle")?.costPerMergedPr).toBeUndefined();
+      expect(brief.caveats.some((c) => c.includes("not attributed"))).toBe(false);
+      // The claim time is cleared with the claim, so cycle time cannot be measured; the brief says so.
+      expect(card("a1")?.cycleTimeP50Hours).toBeUndefined();
+      expect(brief.caveats).toContainEqual(
+        expect.stringMatching(/^3 closed items have no usable claim time/)
+      );
+    });
+
+    it("counts a delivery once while the registry still points the agent at the closed item", async () => {
+      const snapshot = snap({
+        items: [item(1, { state: "closed", closedAt: ago(DAY), deliveredBy: "a1" })],
+        agents: [agent("a1", { status: "needs_review", currentTaskId: "1" })],
+      });
+      const [card] = (await agentScorecardsBrief(depsFor(snapshot), "PVT_1")).agents;
+
+      expect(card?.closed).toBe(1);
+    });
+
+    it("leaves an item that still carries a claim with its holder", async () => {
+      const snapshot = snap({
+        items: [
+          item(1, { state: "closed", closedAt: ago(DAY), claimedBy: "a2", deliveredBy: "a1" }),
+        ],
+        agents: [agent("a1"), agent("a2")],
+      });
+      const brief = await agentScorecardsBrief(depsFor(snapshot), "PVT_1");
+
+      expect(brief.agents.map((a) => [a.agentId, a.closed])).toEqual([
+        ["a2", 1],
+        ["a1", 0],
+      ]);
+    });
+
+    it("names the closed work it cannot attribute and the work of agents that are gone", async () => {
+      const snapshot = snap({
+        items: [
+          item(1, { state: "closed", closedAt: ago(DAY) }),
+          item(2, { state: "closed", closedAt: ago(DAY), deliveredBy: "gone-1" }),
+          item(3, { state: "closed", closedAt: ago(DAY), deliveredBy: "gone-1" }),
+          // Closed while its submitter's registry entry still names it: attributed, not a gap.
+          item(4, { state: "closed", closedAt: ago(DAY) }),
+        ],
+        agents: [agent("a1", { status: "needs_review", currentTaskId: "4" })],
+      });
+      const brief = await agentScorecardsBrief(depsFor(snapshot), "PVT_1");
+
+      expect(brief.agents[0]?.closed).toBe(1);
+      expect(brief.caveats).toContain(
+        "1 item closed in the window is not attributed to any agent: no claim, and no hand-over comment among its 10 newest comments names one."
+      );
+      expect(brief.caveats).toContain(
+        "2 items closed in the window were delivered by an agent no longer registered (gone-1), so no scorecard counts them."
+      );
+    });
+
+    it("does not call a delivering agent gone when the registry could not be read", async () => {
+      const snapshot = snap({
+        items: [item(1, { state: "closed", closedAt: ago(DAY), deliveredBy: "a1" })],
+        platform: {
+          claimDrift: { registryClaims: [], boardClaims: [] },
+          registryError: "registry branch missing",
+        },
+      });
+      const brief = await agentScorecardsBrief(depsFor(snapshot), "PVT_1");
+
+      expect(brief.caveats).toContain("Agent registry unreadable: registry branch missing");
+      expect(brief.caveats.some((c) => c.includes("no longer registered"))).toBe(false);
+    });
   });
 
   it("counts rework of submitted work exactly and attributes it through the registry's current task", async () => {
@@ -434,6 +551,24 @@ describe("criticalPathBrief", () => {
     expect(brief.unit).toBe("items");
     expect(brief.slackDays).toBeUndefined();
     expect(brief.caveats.some((c) => /dependency cycle/.test(c))).toBe(true);
+  });
+
+  it("weighs the chain by points, not by how many links it has", async () => {
+    const snapshot = snap({
+      items: [
+        // 1 -> 2 -> 3 is the longest chain but weighs 3 points; 4 -> 5 weighs 9.
+        item(1, { points: 1 }),
+        item(2, { points: 1, blockedBy: [blocker(1)] }),
+        item(3, { points: 1, blockedBy: [blocker(2)] }),
+        item(4, { points: 8 }),
+        item(5, { points: 1, blockedBy: [blocker(4)] }),
+      ],
+    });
+    const brief = await criticalPathBrief(depsFor(snapshot), "PVT_1");
+
+    expect(brief.path.map((p) => p.number)).toEqual([4, 5]);
+    expect(brief.totalEstimate).toBe(9);
+    expect(brief.unit).toBe("points");
   });
 });
 

@@ -5,6 +5,7 @@ import {
   type WorkProduct,
 } from "../../../domain/agent-orchestration-types";
 import type { CalibrationRecord, CalibrationStore } from "../../../domain/calibration";
+import { deliveringAgent } from "../../../domain/insights/delivery";
 import {
   defaultOpsPolicyDocument,
   type OpsPolicyProvider,
@@ -969,6 +970,16 @@ describe("TaskCheckoutService", () => {
       expect(result.success).toBe(true);
       expect(result.nextTask).toBeUndefined();
       expect(result.nextTaskUnavailable).toContain("No unclaimed tasks");
+    });
+
+    it("complete leaves a comment that names the agent in the form the scorecards read to credit it", async () => {
+      mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { currentTaskId: "42" }));
+      issuesFixture = [makeIssue({ number: 42, claimedBy: "agent-1", status: "in_progress" })];
+
+      await service.completeTask("agent-1", "42", "done");
+
+      const comments = octokit.rest.issues.createComment.mock.calls.map(([params]) => params.body);
+      expect(deliveringAgent(comments)).toBe("agent-1");
     });
 
     describe("complete with actualPoints", () => {
@@ -2257,6 +2268,16 @@ describe("TaskCheckoutService", () => {
       expect(mockAgentStore.writes).toContainEqual(
         expect.objectContaining({ status: "needs_review" })
       );
+    });
+
+    it("a submission leaves a comment that names the agent in the form the scorecards read to credit it", async () => {
+      seedAgent(makeAgent("agent-1", { currentTaskId: "42" }));
+      issuesFixture = [makeIssue({ number: 42, status: "in_progress" })];
+
+      await service.submitForReview("agent-1", "42", "Done");
+
+      const comments = octokit.rest.issues.createComment.mock.calls.map(([params]) => params.body);
+      expect(deliveringAgent(comments)).toBe("agent-1");
     });
 
     it("approves a task and closes the issue", async () => {

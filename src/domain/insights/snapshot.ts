@@ -98,6 +98,13 @@ export const SnapshotItemSchema = z.object({
   rejectionCount: z.number().int().nonnegative().default(0),
   /** True when `rejectionCount` only covers the snapshot's 10-comment window of a longer thread (a lower bound); absent = the whole thread was counted. */
   rejectionsPartial: z.boolean().optional(),
+  /**
+   * Closed items only: the agent named by the newest hand-over comment in the 10-comment window
+   * (`deliveringAgent`). Handing work over clears the claim and approving it clears the agent's
+   * current task, so this is the record that still says who delivered. Absent when no comment in
+   * the window names one, or the newest verdict sent the work back.
+   */
+  deliveredBy: z.string().optional(),
   /** Native issue dependencies (`blockedBy`), with the blocker's own open/closed state. */
   blockedBy: z.array(SnapshotBlockerSchema).default([]),
   parentNumber: z.number().int().positive().optional(),

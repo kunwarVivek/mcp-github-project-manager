@@ -19,8 +19,8 @@ const DEFAULT_DAYS = 14;
 
 /**
  * One row per agent over the last `days`: what it closed, merged and cost. Everything comes
- * from the project snapshot (claims on items, PRs that link them, rejection counts, budget
- * counters); a gap in that data is named in `caveats`, never filled in.
+ * from the project snapshot (claims on items, hand-over comments, PRs that link them, rejection
+ * counts, budget counters); a gap in that data is named in `caveats`, never filled in.
  */
 export async function agentScorecardsBrief(
   deps: BriefDeps & HistoryDeps,
@@ -37,18 +37,43 @@ export async function agentScorecardsBrief(
 
   const caveats = snapshotCaveats(snapshot);
 
-  // Items attributed by their claim; a closed item that lost its claim cannot be attributed.
-  const closedInWindow = snapshot.items.filter((i) => i.state === "closed" && inWindow(i.closedAt));
-  const unattributed = closedInWindow.filter((i) => i.claimedBy === undefined).length;
-  if (unattributed > 0) {
-    caveats.push(
-      `${countOf(unattributed, "item")} closed in the window ${plural(unattributed, "carries", "carry")} no claim and ${plural(unattributed, "is", "are")} not attributed to any agent.`
-    );
-  }
+  // An item belongs to the agent holding its claim. Handing work over clears the claim and
+  // approving or completing it clears the agent's current task, so a closed item belongs to
+  // the agent its hand-over comment names.
+  const attributedTo = (item: SnapshotItem): string | undefined =>
+    item.claimedBy ?? (item.state === "closed" ? item.deliveredBy : undefined);
   const byAgent = new Map<string, SnapshotItem[]>();
   for (const item of snapshot.items) {
-    if (item.claimedBy === undefined) continue;
-    byAgent.set(item.claimedBy, [...(byAgent.get(item.claimedBy) ?? []), item]);
+    const agentId = attributedTo(item);
+    if (agentId === undefined) continue;
+    const held = byAgent.get(agentId);
+    if (held === undefined) byAgent.set(agentId, [item]);
+    else held.push(item);
+  }
+  const registered = new Set(snapshot.agents.map((a) => a.id));
+  const awaitingTasks = new Set(snapshot.agents.flatMap((a) => a.currentTaskId ?? []));
+  const closedInWindow = snapshot.items.filter((i) => i.state === "closed" && inWindow(i.closedAt));
+  const unattributed = closedInWindow.filter(
+    (i) => attributedTo(i) === undefined && !awaitingTasks.has(String(i.number))
+  ).length;
+  if (unattributed > 0) {
+    caveats.push(
+      `${countOf(unattributed, "item")} closed in the window ${plural(unattributed, "is", "are")} not attributed to any agent: no claim, and no hand-over comment among ${plural(unattributed, "its", "their")} 10 newest comments names one.`
+    );
+  }
+  // An unreadable registry lists nobody; the snapshot's own caveat names that, not "no longer registered".
+  const departed =
+    snapshot.platform.registryError === undefined
+      ? closedInWindow.flatMap((i) => {
+          const agentId = attributedTo(i);
+          return agentId !== undefined && !registered.has(agentId) ? [agentId] : [];
+        })
+      : [];
+  if (departed.length > 0) {
+    const ids = [...new Set(departed)];
+    caveats.push(
+      `${countOf(departed.length, "item")} closed in the window ${plural(departed.length, "was", "were")} delivered by ${plural(ids.length, "an agent", "agents")} no longer registered (${ids.join(", ")}), so no scorecard counts ${plural(departed.length, "it", "them")}.`
+    );
   }
 
   // Tokens: window spend from history when a baseline exists, else the lifetime counter.
@@ -63,11 +88,12 @@ export async function agentScorecardsBrief(
   }
   const lifetimeTokens: string[] = [];
   const sharedBudget: string[] = [];
+  let withoutClaimTime = 0;
 
   const agents: AgentScorecard[] = snapshot.agents.map((agent) => {
     // Handing work over for review clears the claim: the registry's current task still names the submitter.
     const awaiting = snapshot.items.filter(
-      (i) => i.claimedBy === undefined && agent.currentTaskId === String(i.number)
+      (i) => attributedTo(i) === undefined && agent.currentTaskId === String(i.number)
     );
     const items = [...(byAgent.get(agent.id) ?? []), ...awaiting];
     const closed = items.filter((i) => i.state === "closed" && inWindow(i.closedAt));
@@ -115,6 +141,7 @@ export async function agentScorecardsBrief(
     }
 
     const cycle = cycleTimePercentiles(closed, "claimed");
+    withoutClaimTime += cycle.skipped;
     const health = classifySnapshotAgent(agent, snapshot, policy, now).state;
     const firstPassRate = ratio(firstPass, reviewed.length);
     const cost = costPerMergedPr(tokensUsed, mergedPrs);
@@ -152,8 +179,13 @@ export async function agentScorecardsBrief(
       `${sharedBudget.join(", ")} draw${sharedBudget.length === 1 ? "s" : ""} on an owner's budget; their spend is counted under the owner, so their tokensUsed is 0.`
     );
   }
+  if (withoutClaimTime > 0) {
+    caveats.push(
+      `${countOf(withoutClaimTime, "closed item")} ${plural(withoutClaimTime, "has", "have")} no usable claim time (it is cleared when work is closed through review), so ${plural(withoutClaimTime, "it is", "they are")} left out of cycleTimeP50Hours.`
+    );
+  }
   caveats.push(
-    "Merged PRs are PRs linking an item the agent claimed, merged state, last updated within the window. Rework counts every rejection on in-review work; a row marked approximate also counts work whose thread was only read in part (10 most recent comments), a lower bound."
+    "Merged PRs are PRs linking an item the agent claimed or delivered, merged state, last updated within the window. Rework counts every rejection on in-review work; a row marked approximate also counts work whose thread was only read in part (10 most recent comments), a lower bound."
   );
 
   return {

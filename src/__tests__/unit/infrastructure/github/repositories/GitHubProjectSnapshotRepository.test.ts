@@ -241,6 +241,41 @@ describe("GitHubProjectSnapshotRepository", () => {
     });
   });
 
+  it("names who delivered a closed item from its newest hand-over comment, and only a closed one", async () => {
+    const handOver = (id: string) => ({
+      body: `## Agent Work Submitted for Review\n\n**Agent:** Eng (\`${id}\`)\n**Submitted at:** 2026-12-05T10:00:00Z`,
+    });
+    const closed = (n: number, nodes: unknown[]) =>
+      issueItem(n, { state: "CLOSED", closedAt: "2026-12-06T00:00:00Z", comments: { nodes } });
+    const { repo } = harness({
+      items: [
+        {
+          nodes: [
+            closed(1, [
+              handOver("agent-a"),
+              { body: "## Agent Work Rejected\n\nfix tests" },
+              handOver("agent-b"),
+              { body: "## Agent Work Approved\n\n**Reviewer:** R (`rev`)" },
+              null,
+            ]),
+            closed(2, [handOver("agent-a"), { body: "## Agent Work Rejected\n\nfix tests" }]),
+            closed(3, [{ body: "closed by hand" }]),
+            issueItem(4, { comments: { nodes: [handOver("agent-a")] } }),
+          ],
+          hasNext: false,
+        },
+      ],
+    });
+    const items = (await repo.read("PVT_1")).items;
+
+    expect(items.map((i) => [i.number, i.state, i.deliveredBy])).toEqual([
+      [1, "closed", "agent-b"],
+      [2, "closed", undefined],
+      [3, "closed", undefined],
+      [4, "open", undefined],
+    ]);
+  });
+
   it("dates a review hand-over by claimed-at only while nobody holds the claim", async () => {
     const field = (name: string, value: string) => ({
       __typename: "ProjectV2ItemFieldSingleSelectValue",

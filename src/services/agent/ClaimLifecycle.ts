@@ -21,6 +21,7 @@ import {
   TaskReleasedEvent,
 } from "../../domain/events";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import { COMPLETION_MARKER } from "../../domain/insights/delivery";
 import { staleMinutesFor } from "../../domain/policy";
 import { countOf } from "../../domain/text";
 import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
@@ -703,7 +704,7 @@ export class ClaimLifecycle {
       }
 
       const commentLines = [
-        `## Agent Work Completed`,
+        COMPLETION_MARKER,
         "",
         `**Agent:** ${agent.name} (\`${agentId}\`)`,
         `**Summary:** ${summary}`,

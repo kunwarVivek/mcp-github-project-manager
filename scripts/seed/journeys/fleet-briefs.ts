@@ -10,9 +10,11 @@ import {
   createIssue,
   ensureLabel,
   int,
+  listAll,
   rec,
   registerAgent,
   str,
+  type TaskFixture,
   teardown,
 } from "./support";
 import {
@@ -26,6 +28,12 @@ import {
 
 const JOURNEY = "fleet-briefs";
 const PRIORITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3, unprioritized: 99 };
+/**
+ * Points of the chain the critical-path decision stages (root, middle, leaf). The brief weighs a
+ * chain by points, so this must outweigh every other chain on the board: the work breakdown's
+ * heaviest blocked-by chain is 11 points (8 + 1 + 2), its others are lighter.
+ */
+const CHAIN_POINTS = [13, 8, 5] as const;
 
 interface DemandRow {
   priority: string;
@@ -59,8 +67,10 @@ function idleIds(b: Json): string[] {
  *
  * Judged against a fleet the journey stages and therefore knows: two idle engineers, three ready
  * unprioritized items, one item blocked by a ready one; then one engineer takes a ready item
- * and is no longer supply. The seed's own blocked chain and its completed review loop (agents
- * domain) answer the critical-path, scorecard and bottleneck questions.
+ * and is no longer supply. The completed review loop (agents domain) answers the scorecard and
+ * bottleneck questions. The critical path is judged against a chain the journey stages itself:
+ * the agents domain consumes the work breakdown's blocked chain (it closes the first two links),
+ * and the brief weighs a chain by points, so that chain is neither live nor the heaviest.
  */
 export const journey = defineJourney({
   name: JOURNEY,
@@ -72,7 +82,6 @@ export const journey = defineJourney({
   estimatePoints: 220,
   async run(ctx: SeedContext, j: JourneyRunner) {
     const projectId = need(ctx.shared, "project.id");
-    const chain = need(ctx.shared, "work.blockedChain");
     const completed = need(ctx.shared, "agents.completedTasks");
     const engineers = [need(ctx.shared, "agents.engineerA"), need(ctx.shared, "agents.engineerB")];
     const agents: AgentHandle[] = [];
@@ -229,8 +238,20 @@ export const journey = defineJourney({
             str(p.reason, "proposal.reason");
           }
           j.expect(!issuesUsed.includes(blocked), `blocked #${blocked} is never proposed`);
-          for (const n of chain.slice(1)) {
-            j.expect(!issuesUsed.includes(n), `#${n} waits on #${chain[0]}: never proposed`);
+          // Whatever else the board holds: no proposal waits on a blocker that is still open.
+          for (const n of issuesUsed) {
+            const { items } = await listAll(ctx, "manage_issues", {
+              action: "list_dependencies",
+              issueId: String(n),
+              dependencyDirection: "blocked_by",
+              view: "detail",
+            });
+            const open = items.filter((d) => d.state !== "CLOSED" && d.state !== "closed");
+            j.equal(
+              open.length,
+              0,
+              `#${n} is proposed but waits on ${open.length} open blocker(s)`
+            );
           }
           j.expect(proposals.length >= 1, "idle agents and ready work: something is proposed");
 
@@ -361,43 +382,93 @@ export const journey = defineJourney({
         }
       );
 
-      await j.step(
-        "Decision: what decides the finish - the critical path follows the blocked chain, root blocker first",
+      const links = await j.step(
+        "setup: a chain of three blocked-by links, root blocker first, heavier than anything else on the board",
         async () => {
-          const b = await brief(ctx, "critical_path");
-          expectEnvelope(j, b, "critical_path", projectId);
-          const path = numbersOf(b.path, "path");
-          j.expect(
-            path.length >= chain.length,
-            `the path is at least as long as the seed's blocked chain (${chain.length})`
-          );
-          const candidates = [chain, [ready[0] as number, blocked]];
-          const longest = Math.max(...candidates.map((c) => c.length));
-          j.expect(
-            candidates.some(
-              (c) => c.length === longest && JSON.stringify(c) === JSON.stringify(path)
-            ),
-            `the path ${JSON.stringify(path)} is a longest blocked-by chain: ${JSON.stringify(candidates)}`
-          );
-          for (const n of path.slice(1)) {
-            j.expect(!path.slice(0, path.indexOf(n)).includes(n), "no item twice");
+          const pointsField = need(ctx.shared, "project.fieldIds").Points;
+          j.expect(pointsField !== undefined, "the project has no Points field");
+          const made = [];
+          for (const [step, title] of [
+            ["c1", "Fleet chain root"],
+            ["c2", "Fleet chain middle"],
+            ["c3", "Fleet chain leaf"],
+          ] as const) {
+            made.push(
+              await createIssue(ctx, JOURNEY, step, title, `${title}: a fixture of ${JOURNEY}.`, [
+                "task",
+              ])
+            );
           }
-          j.expect(
-            Number(b.totalEstimate) >= path.length,
-            "every item on the path counts at least 1"
+          issues.push(...made.map((m) => m.number));
+          const onBoard = await addToProject(ctx, JOURNEY, made);
+          const [root, middle, leaf] = onBoard as [TaskFixture, TaskFixture, TaskFixture];
+          for (const [fixture, points] of [
+            [root, CHAIN_POINTS[0]],
+            [middle, CHAIN_POINTS[1]],
+            [leaf, CHAIN_POINTS[2]],
+          ] as const) {
+            await act(ctx, "manage_project", {
+              action: "set_field_value",
+              projectId,
+              itemId: fixture.itemId,
+              fieldId: pointsField,
+              value: points,
+            });
+          }
+          for (const [blocker, blocked] of [
+            [root, middle],
+            [middle, leaf],
+          ] as const) {
+            await act(ctx, "manage_issues", {
+              action: "add_blocker",
+              issueId: String(blocked.number),
+              blockingIssueId: String(blocker.number),
+            });
+          }
+          return [root.number, middle.number, leaf.number] as const;
+        }
+      );
+
+      await j.step(
+        "Decision: what decides the finish - the critical path is the heaviest open blocked-by chain, root blocker first, and a finished link leaves it",
+        async () => {
+          j.expect(links !== undefined, "the chain was not staged: see the setup step");
+          const [root, middle, leaf] = links;
+          const b = await pollBrief(
+            ctx,
+            "critical_path follows the staged chain",
+            "critical_path",
+            {},
+            (x) => JSON.stringify(numbersOf(x.path, "path")) === JSON.stringify(links)
           );
-          j.expect(["items", "points", "days"].includes(String(b.unit)), "the estimate has a unit");
-          j.expect(
-            Array.isArray(b.cycles) && arr(b.cycles, "cycles").length === 0,
-            "no dependency cycle"
-          );
-          const next = arr(b.nextActions, "nextActions").map((n) => rec(n, "next"));
+          expectEnvelope(j, b, "critical_path", projectId);
+          j.equal(b.unit, "points", "the links are sized, so the path is weighed in points");
           j.equal(
-            String(rec(next[0]?.args, "args").issueId),
-            String(path[0]),
-            "the first call opens the first link: finishing it unblocks the chain"
+            Number(b.totalEstimate),
+            CHAIN_POINTS[0] + CHAIN_POINTS[1] + CHAIN_POINTS[2],
+            "the estimate adds up the points of every link"
           );
+          j.equal(arr(b.cycles, "cycles").length, 0, "no dependency cycle");
+          // The brief names no call for a path: there is nothing to send, and what it sends is sendable.
           await expectSendable(ctx, j, b.nextActions, "orchestrator", "critical_path");
+
+          await act(ctx, "manage_issues", {
+            action: "update",
+            issueId: String(root),
+            status: "closed",
+          });
+          const rest = await pollBrief(
+            ctx,
+            "critical_path drops the finished root",
+            "critical_path",
+            {},
+            (x) => JSON.stringify(numbersOf(x.path, "path")) === JSON.stringify([middle, leaf])
+          );
+          j.equal(
+            Number(rest.totalEstimate),
+            CHAIN_POINTS[1] + CHAIN_POINTS[2],
+            "a finished link no longer counts toward the finish"
+          );
         }
       );
 

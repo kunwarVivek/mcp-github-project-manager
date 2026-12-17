@@ -1,4 +1,5 @@
 import { AGENT_FIELDS } from "../../../domain/agent-orchestration-types";
+import { deliveringAgent } from "../../../domain/insights/delivery";
 import { REJECTION_MARKER } from "../../../domain/insights/rework";
 import type {
   SnapshotCiState,
@@ -403,6 +404,9 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
   const rejectionCount = commentNodes.filter((c) => c?.body?.includes(REJECTION_MARKER)).length;
   const rejectionsPartial =
     (content.comments?.totalCount ?? commentNodes.length) > commentNodes.length;
+  const state = content.state === "CLOSED" ? "closed" : "open";
+  const deliveredBy =
+    state === "closed" ? deliveringAgent(commentNodes.map((c) => c?.body ?? "")) : undefined;
   const blockedBy = (content.blockedBy?.nodes ?? []).flatMap((b) =>
     b
       ? [
@@ -423,7 +427,7 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     repository: content.repository?.nameWithOwner,
     title: content.title ?? "",
     url: content.url ?? "",
-    state: content.state === "CLOSED" ? "closed" : "open",
+    state,
     labels: (content.labels?.nodes ?? []).flatMap((l) => (l ? [l.name] : [])),
     assignees: (content.assignees?.nodes ?? []).flatMap((a) => (a ? [a.login] : [])),
     milestoneNumber: content.milestone?.number,
@@ -446,6 +450,7 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     reviewRequestedAt: agentStatus === "review" && claimedBy === undefined ? claimedAt : undefined,
     rejectionCount,
     ...(rejectionsPartial ? { rejectionsPartial } : {}),
+    ...(deliveredBy === undefined ? {} : { deliveredBy }),
     blockedBy,
     parentNumber: content.parent?.number,
     issueType: content.issueType?.name,
