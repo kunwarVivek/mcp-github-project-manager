@@ -21,8 +21,16 @@ interface Doc {
 }
 
 /** A slot over a JSON `{n}` file; reads the branch tip and records the commit each read was asked for. */
-function slot(fake: FakeGitHub, path: string, reads: string[] = []): RegistryFileSlot<Doc> {
+function slot(
+  fake: FakeGitHub,
+  path: string,
+  reads: string[] = [],
+  holdsText = false
+): RegistryFileSlot<Doc> {
   return {
+    ...(holdsText
+      ? { parse: (text: string, sha: string) => ({ value: JSON.parse(text) as Doc, sha }) }
+      : {}),
     path,
     async readAt(commitSha) {
       reads.push(commitSha);
@@ -242,10 +250,11 @@ describe("commitRegistryFiles", () => {
     ).rejects.toBeInstanceOf(RegistryContentionError);
   });
 
-  it("the second commit of a process starts from the head it wrote: no ref or commit read", async () => {
+  it("the second commit of a process starts from the head it wrote: no ref read, one request", async () => {
     const w = world();
     const getRef = vi.spyOn(w.git, "getRef");
     const getCommit = vi.spyOn(w.git, "getCommit");
+    const commits = () => w.fake.graphql.mock.calls.length;
     const run = () =>
       commitRegistryFiles(
         w.options,
@@ -255,10 +264,12 @@ describe("commitRegistryFiles", () => {
       );
 
     await run();
-    expect([getRef.mock.calls.length, getCommit.mock.calls.length]).toEqual([1, 1]);
+    expect([getRef.mock.calls.length, commits()]).toEqual([1, 1]);
     await run();
 
-    expect([getRef.mock.calls.length, getCommit.mock.calls.length]).toEqual([1, 1]);
+    // One request per commit; the head is read once. The tree is never read: GitHub builds it.
+    expect([getRef.mock.calls.length, commits()]).toEqual([1, 2]);
+    expect(getCommit).not.toHaveBeenCalled();
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 2 });
   });
 
@@ -278,6 +289,33 @@ describe("commitRegistryFiles", () => {
     const out = await run();
 
     expect(out.a).toEqual({ n: 101 });
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
+  });
+
+  it("the second commit does not read the files it just wrote, and a moved branch is still caught", async () => {
+    const w = world(1);
+    const reads: string[] = [];
+    const run = () =>
+      commitRegistryFiles(
+        w.options,
+        slot(w.fake, "claims.json", reads, true),
+        slot(w.fake, "registry.json", reads, true),
+        bump
+      );
+    await run();
+    expect(reads).toHaveLength(2); // the first commit reads both files at the head
+
+    await run();
+    expect(reads).toHaveLength(2); // the second holds their text: no read at all
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 2 });
+
+    // Another process commits claims.json: the held text is now stale. The commit on the old head
+    // loses the compare-and-swap, then reads the real files, so the rival's write is not overwritten.
+    await rivalWritesClaims(w.fake, 100);
+    const out = await run();
+
+    expect(out.a).toEqual({ n: 101 });
+    expect(reads).toHaveLength(4);
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
   });
 

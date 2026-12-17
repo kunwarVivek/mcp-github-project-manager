@@ -37,14 +37,9 @@ function world(maxWriteAttempts?: number) {
   } as unknown as AgentFieldProvisioner);
   const git = github.rest.git;
   const gitCalls: string[] = [];
-  for (const name of [
-    "getRef",
-    "getCommit",
-    "createBlob",
-    "createTree",
-    "createCommit",
-    "updateRef",
-  ] as const) {
+  // The tree, commit and ref update of a registry commit happen inside the one GraphQL request
+  // (the fake runs them behind it), so only the calls a client makes itself are counted here.
+  for (const name of ["getRef", "getCommit", "createBlob"] as const) {
     const real = git[name] as (...a: unknown[]) => Promise<unknown>;
     git[name] = vi.fn((...a: unknown[]) => {
       gitCalls.push(name);
@@ -57,11 +52,16 @@ function world(maxWriteAttempts?: number) {
     github.contentWrites.length +
     github.commentPageRequests.length +
     gitCalls.length;
-  return { github, board, service, gitCalls, requests };
+  const commitRequests = () =>
+    board.graphql.mock.calls.filter(([query]) => FakeGitHub.isCommitOnBranch(query)).length;
+  return { github, board, service, gitCalls, requests, commitRequests };
 }
 
+const EXPECTED_CLAIM_REQUESTS = 11;
+const EXPECTED_RELEASE_REQUESTS = 5;
+
 describe("registry commits of the worker loop", () => {
-  it("claims and releases with one commit each: inline tree contents, and the head read only once", async () => {
+  it("claims and releases with one commit request each, and the head read only once", async () => {
     const w = world();
     const t0 = w.requests();
 
@@ -71,21 +71,29 @@ describe("registry commits of the worker loop", () => {
     const t2 = w.requests();
 
     expect(claimed.success && released.success).toBe(true);
-    // Per commit: createTree, createCommit, updateRef. The ref and the head commit are read for the
-    // first one only; the release starts from the head the checkout wrote.
-    expect(w.gitCalls).toEqual([
-      "getRef",
-      "getCommit",
-      "createTree",
-      "createCommit",
-      "updateRef",
-      "createTree",
-      "createCommit",
-      "updateRef",
-    ]);
-    // Was 16 / 13 (a blob per file, the head re-read every time).
-    expect(t1 - t0).toBeLessThanOrEqual(14);
-    expect(t2 - t1).toBeLessThanOrEqual(9);
+    // Each registry commit is ONE request (tree, commit and ref update server-side). The ref is
+    // read for the first one only; the release starts from the head the checkout wrote.
+    expect(w.commitRequests()).toBe(2);
+    expect(w.gitCalls).toEqual(["getRef"]);
+    // Was 16 / 13 (a blob per file, tree, commit, ref update, the head re-read every time); the
+    // release also reads neither registry file again: it holds what the checkout committed.
+    expect(t1 - t0).toBeLessThanOrEqual(EXPECTED_CLAIM_REQUESTS);
+    expect(t2 - t1).toBeLessThanOrEqual(EXPECTED_RELEASE_REQUESTS);
+  });
+
+  it("the claim pool is read beside the registry, not after it", async () => {
+    const w = world();
+    // The registry reads never answer: the pool query must be on its way regardless.
+    const real = w.github.rest.repos.getContent;
+    w.github.rest.repos.getContent = vi.fn(() => new Promise(() => {})) as never;
+    const poolQueries = () =>
+      w.board.graphql.mock.calls.filter(([query]) => /items\(first/.test(query)).length;
+
+    void w.service.checkoutTask("a", { projectId: PROJECT });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(poolQueries()).toBe(1);
+    w.github.rest.repos.getContent = real;
   });
 
   it("a checkout whose every registry write loses to 'Reference cannot be updated' is a typed CLAIM_CONFLICT", async () => {

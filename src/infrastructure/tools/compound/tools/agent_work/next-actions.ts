@@ -264,6 +264,14 @@ export function recoveryActions(
       ];
     case "NOT_IN_REVIEW":
       return [
+        ...(reviewQueue
+          ? checkoutActions(
+              agentId,
+              "That task is not awaiting review: take one that is from the review queue",
+              projectId,
+              true
+            )
+          : []),
         ...(taskId === undefined
           ? []
           : [

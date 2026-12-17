@@ -5,6 +5,8 @@
  * GitHub's answers to a compare-and-swap that lost to a concurrent writer:
  * - Contents API `PUT` with a stale blob sha: `409` ("... does not match ...").
  * - Contents API `PUT` creating a file a rival created first: `422` `"sha" wasn't supplied`.
+ * - GraphQL `createCommitOnBranch` whose `expectedHeadOid` is no longer the head: an error of type
+ *   `STALE_DATA`, "Expected branch to point to ... but it did not" (no HTTP status).
  * - Git refs `PATCH` (non-force) after the head moved: `422` "Update is not a fast forward" or,
  *   as observed on github.com under concurrent updates, `422` "Reference cannot be updated"
  *   (docs.github.com/rest/git/refs#update-a-reference lists only the status codes, not the texts).
@@ -16,6 +18,8 @@ export const RULE_REJECTION =
   /rule violation|protected branch|branch protection|ruleset|GH006|GH013|required status|required review/i;
 
 const REF_MOVED = /fast.?forward|reference cannot be updated/i;
+/** GraphQL `createCommitOnBranch` with an `expectedHeadOid` the branch no longer has: type `STALE_DATA`. */
+const GRAPHQL_HEAD_MOVED = /\[STALE_DATA\]|expected branch to point to/i;
 const SHA_REQUIRED = /sha/i;
 
 export function httpStatus(error: unknown): number | undefined {
@@ -58,9 +62,13 @@ export function isContentsWriteConflict(error: unknown, context: WriteConflictCo
   return REF_MOVED.test(message) || (!context.presentedSha && SHA_REQUIRED.test(message));
 }
 
-/** Whether `error` from a non-force Git ref update means the branch head moved under us. */
+/**
+ * Whether `error` from a branch write that expects a head (a non-force Git ref update, or
+ * GraphQL `createCommitOnBranch` with `expectedHeadOid`) means the head moved under us.
+ */
 export function isRefUpdateConflict(error: unknown): boolean {
   if (isRuleRejection(error)) return false;
+  if (GRAPHQL_HEAD_MOVED.test(errorMessage(error))) return true;
   const status = httpStatus(error);
   if (status === 409) return true;
   return status === 422 && REF_MOVED.test(errorMessage(error));

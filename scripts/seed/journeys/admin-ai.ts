@@ -254,7 +254,7 @@ export const journey = defineJourney({
               },
               { timeoutMs: AI_CALL_TIMEOUT_MS }
             ),
-            "BUDGET_EXHAUSTED"
+            "BudgetExhausted"
           );
           j.expect(
             /set_budget/.test(refusal.message),

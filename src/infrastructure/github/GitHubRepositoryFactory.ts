@@ -1,13 +1,15 @@
 import { Octokit } from "@octokit/rest";
 import type { RepoAllowList, RepoRef } from "../../domain/repo-ref";
 import { isRepoAllowed, sameRepo } from "../../domain/repo-ref";
+import { getSecret } from "../../env";
 import type { GitHubAuth } from "./auth/GitHubAuth";
 import { GitHubConfig } from "./GitHubConfig";
 import { GitHubErrorHandler } from "./GitHubErrorHandler";
 import { GitHubRequestExecutor } from "./GitHubRequestExecutor";
-import { installPreSendRetry } from "./PreSendRetry";
 import type { RateLimitManager } from "./RateLimitManager";
 import { RepoNotAllowedError } from "./RepoNotAllowedError";
+import { installRequestResilience, parseRequestTimeoutMs } from "./RequestResilience";
+import { installRequestTrace } from "./RequestTrace";
 import { GitHubDraftIssueRepository } from "./repositories/GitHubDraftIssueRepository";
 import { GitHubFieldValueRepository } from "./repositories/GitHubFieldValueRepository";
 import { GitHubIssueCommentRepository } from "./repositories/GitHubIssueCommentRepository";
@@ -42,6 +44,8 @@ export interface RepositoryFactoryOptions {
    * `forRepo()` may hand out: `owner/repo` or `owner/*` entries.
    */
   repoAllowList?: RepoAllowList;
+  /** Per-request deadline in ms (0 = none); default `GITHUB_REQUEST_TIMEOUT_MS`, else 20 s. */
+  requestTimeoutMs?: number;
 }
 
 export class GitHubRepositoryFactory {
@@ -90,7 +94,11 @@ export class GitHubRepositoryFactory {
     this.octokit.hook.before("request", (requestOptions) => {
       requestOptions.headers["x-github-api-version"] = GITHUB_REST_API_VERSION;
     });
-    installPreSendRetry(this.octokit, this.errorHandler);
+    installRequestResilience(this.octokit, this.errorHandler, {
+      timeoutMs:
+        options.requestTimeoutMs ?? parseRequestTimeoutMs(getSecret("GITHUB_REQUEST_TIMEOUT_MS")),
+    });
+    installRequestTrace(this.octokit);
 
     this.executor = GitHubRequestExecutor.for(this.octokit);
   }

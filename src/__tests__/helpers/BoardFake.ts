@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import type { ProjectIssueItem } from "../../infrastructure/github/repositories/GitHubProjectItemRepository";
-import type { FakeGitHub } from "./FakeGitHub";
+import { FakeGitHub } from "./FakeGitHub";
 
 /**
  * A stateful GitHub Projects v2 board behind `factory.graphql`, for tests that
@@ -82,8 +82,13 @@ export class BoardFake {
   /** Every field-write request (one GraphQL document each), for round-trip assertions. */
   readonly batches: string[] = [];
 
+  /** Where `createCommitOnBranch` goes: the registry branch lives on the fake repository, not the board. */
+  private repository: FakeGitHub | undefined;
+
   readonly graphql = vi.fn(async (query: string, vars: Record<string, unknown> = {}) =>
-    this.handle(query, vars)
+    FakeGitHub.isCommitOnBranch(query) && this.repository
+      ? this.repository.graphql(query, vars)
+      : this.handle(query, vars)
   );
 
   addIssue(seed: BoardIssueSeed): void {
@@ -284,6 +289,7 @@ export class BoardFake {
 
   /** A factory over `github` (registry branch + issues) and this board. */
   factory(github: FakeGitHub): GitHubRepositoryFactory {
+    this.repository = github;
     return Object.assign(github.asFactory(), {
       graphql: this.graphql,
       createProjectItemRepository: () => ({

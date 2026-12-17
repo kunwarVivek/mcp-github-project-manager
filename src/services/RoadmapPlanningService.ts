@@ -1,6 +1,7 @@
 import { Output } from "ai";
 import { z } from "zod";
 import type { ActionFailure } from "../domain/contract";
+import { reportProgress } from "../domain/progress";
 import type { Issue, ProjectItem } from "../domain/types";
 import { getLogger, type ILogger } from "../infrastructure/logger";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
@@ -275,6 +276,7 @@ REQUIREMENTS:
     const set = newChangeSet(params.apply, proposed);
     let createdMilestones = 0;
     let updatedIssues = 0;
+    let milestonesDone = 0;
 
     for (const milestone of milestones) {
       const title = milestone?.title ?? "Untitled milestone";
@@ -323,6 +325,7 @@ REQUIREMENTS:
       });
       if (!ok || createdId === undefined) {
         this.logger.error(`Failed to create milestone ${title}`);
+        reportProgress(++milestonesDone, milestones.length, `failed milestone "${title}"`);
         continue;
       }
       createdMilestones++;
@@ -338,6 +341,7 @@ REQUIREMENTS:
           updatedIssues++;
         }
       }
+      reportProgress(++milestonesDone, milestones.length, `milestone "${title}" written`);
     }
 
     // Project-level failures and per-change write failures share one list.

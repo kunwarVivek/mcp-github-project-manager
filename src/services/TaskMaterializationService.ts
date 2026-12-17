@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DependencyGraph } from "../analysis/DependencyGraph";
 import { type TaskComplexity, type TaskPriority, TaskStatus } from "../domain/ai-task-types";
+import { reportProgress } from "../domain/progress";
 import { countOf } from "../domain/text";
 import type { ProjectManagementService } from "./ProjectManagementService";
 
@@ -323,6 +324,14 @@ export class TaskMaterializationService {
     const skipped: MaterializeResult["skipped"] = [];
     const repaired: MaterializeResult["repaired"] = [];
 
+    // One step per task written or repaired, then one per task whose blocked-by edges are wired.
+    const dependencySteps = [...taskMap.values()].filter((t) =>
+      (t.dependencies ?? []).some((d) => d.type !== "related_to")
+    ).length;
+    const progressTotal = taskMap.size + dependencySteps;
+    let progressDone = 0;
+    const tick = (message: string) => reportProgress(++progressDone, progressTotal, message);
+
     for (let phaseIdx = 0; phaseIdx < phases.length; phaseIdx++) {
       const phaseTaskIds = phases[phaseIdx];
       const phaseName = PHASE_NAMES[phaseIdx] || `Phase ${phaseIdx + 1}`;
@@ -402,6 +411,7 @@ export class TaskMaterializationService {
             repaired.push({ title: task.title, issueNumber: existing.number, repairs });
             if (repairs.includes("project item")) phaseIssueIds.push(existing.id);
           }
+          tick(`task "${task.title}" already exists`);
           continue;
         }
 
@@ -465,11 +475,13 @@ export class TaskMaterializationService {
             phase: phaseIdx,
             milestone: phaseName,
           });
+          tick(`created #${issue.number} ${task.title}`);
         } catch (createErr) {
           errors.push({
             title: task.title,
             error: createErr instanceof Error ? createErr.message : String(createErr),
           });
+          tick(`failed to create "${task.title}"`);
         }
       }
 
@@ -493,6 +505,7 @@ export class TaskMaterializationService {
       labelPrefix,
       prd,
       hasCycles: analysis.cycles.length > 0,
+      onTaskWired: (title) => tick(`wired dependencies of "${title}"`),
     });
 
     return {
@@ -573,6 +586,8 @@ export class TaskMaterializationService {
     labelPrefix: string;
     prd?: string;
     hasCycles: boolean;
+    /** Called once per task that has blocked-by edges, after they have been processed. */
+    onTaskWired: (title: string) => void;
   }): Promise<MaterializeResult["dependencies"]> {
     const report = emptyDependencies();
     const issueOf = (taskId: string) => {
@@ -594,6 +609,7 @@ export class TaskMaterializationService {
             error: "the task's issue was not created, so no edge could be written",
           });
         }
+        p.onTaskWired(task.title);
         continue;
       }
 
@@ -647,6 +663,7 @@ export class TaskMaterializationService {
           });
         }
       }
+      p.onTaskWired(task.title);
     }
     return report;
   }

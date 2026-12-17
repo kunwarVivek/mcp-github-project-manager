@@ -1,6 +1,7 @@
 import { Output } from "ai";
 import { z } from "zod";
 import type { ActionFailure } from "../domain/contract";
+import { reportProgress } from "../domain/progress";
 import { isProjectItem } from "../domain/type-guards";
 import type { Issue } from "../domain/types";
 import { getLogger, type ILogger } from "../infrastructure/logger";
@@ -235,10 +236,12 @@ export class IssueEnrichmentService {
       });
 
       const ids = params.issueIds.slice(0, MAX_BULK_ENRICH);
+      let handled = 0;
       for (const issueId of ids) {
         const item = items.find((i) => i.id === issueId);
         if (!item) {
           failures.push({ target: issueId, reason: "Not an item of this project" });
+          reportProgress(++handled, ids.length, `skipped ${issueId}`);
           continue;
         }
         // Project items can carry the linked content's title and body, which
@@ -263,6 +266,7 @@ export class IssueEnrichmentService {
             reason: error instanceof Error ? error.message : String(error),
           });
         }
+        reportProgress(++handled, ids.length, `enriched ${issueId}`);
       }
       return {
         enrichments,

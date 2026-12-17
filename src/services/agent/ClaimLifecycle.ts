@@ -29,7 +29,7 @@ import type { AtomicAcquisition } from "../../infrastructure/agent/ClaimTransiti
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
 import { ClaimNotHeldError } from "../../infrastructure/agent/ItemHeartbeatStore";
 import { RegistryContentionError } from "../../infrastructure/agent/WriteConflict";
-import { resolveProjectId } from "../project/default-project";
+import { defaultProjectId, resolveProjectId } from "../project/default-project";
 import { mapErrorToMCPError } from "../utils/ErrorMapper";
 import { AgentFieldProvisioningError } from "./AgentFieldProvisioner";
 import { claimantChain } from "./AgentHeartbeatResolver";
@@ -106,6 +106,19 @@ export class ClaimLifecycle {
       // The team policy is a cached read that only the unassigned pool below needs: it too starts now.
       const policyRead = this.ctx.opsPolicy.get();
       policyRead.catch(() => undefined);
+
+      // The pool is the longest read of a checkout and does not depend on the registry: it starts
+      // now, beside the registry reads. A refusal below (unknown agent, held task, budget) drops
+      // it unread, which costs one GraphQL query that a refused call used to save.
+      const config = this.factory.getConfig();
+      const requestedProject = request.projectId || defaultProjectId();
+      const poolRead = requestedProject
+        ? this.pool.readClaimPool(config.owner, config.repo, {
+            ...request,
+            projectId: requestedProject,
+          })
+        : undefined;
+      poolRead?.catch(() => undefined);
 
       const [registry, issueClaims] = await Promise.all([
         this.agentStore.listAgents(),
@@ -186,9 +199,7 @@ export class ClaimLifecycle {
         ...request,
         projectId: resolveProjectId(request.projectId),
       };
-      // Refused checkouts never reach GitHub: the pool is read only now.
-      const config = this.factory.getConfig();
-      const pool = await this.pool.readClaimPool(config.owner, config.repo, options);
+      const pool = await (poolRead ?? this.pool.readClaimPool(config.owner, config.repo, options));
       if (pool.error) return { success: false, code: "VIEW_UNUSABLE", message: pool.error };
       let issues = pool.issues;
       const viewOrder = pool.viewOrder;
@@ -223,6 +234,26 @@ export class ClaimLifecycle {
       if (options?.issueNumber) {
         const target = issues.find((i) => i.number === options.issueNumber);
         if (!target) {
+          // The offered pool leaves out what this caller may not take (a live claim, a task reserved
+          // for its author, its own submission). A task that IS on the board is refused for the
+          // real reason, not as missing from the project.
+          const listed = pool.issues.find((i) => i.number === options.issueNumber);
+          const listedItem = listed && this.pool.selectProjectItem(listed, options.projectId);
+          if (listed && listedItem) {
+            const refusal = this.pool.directAssignmentRefusal(
+              listed,
+              listedItem,
+              options,
+              new Set(pool.issues.map((i) => i.number))
+            );
+            return {
+              success: false,
+              ...(refusal ?? {
+                code: "TASK_NOT_CLAIMABLE" as const,
+                message: `Task #${options.issueNumber} is in the project but is not offered to this agent now: it is held by another agent, reserved for its author, or was submitted by this agent's own tree`,
+              }),
+            };
+          }
           // The pool is the project's open items: a miss means the issue is not
           // an open item of that project.
           return {

@@ -33,6 +33,7 @@ required** — App-only, OAuth-only and `gh`-only setups boot fine.
 | `GITHUB_OWNER` | GitHub username or organization | `your-username` |
 | `GITHUB_REPO` | Repository name | `my-project` |
 | `GITHUB_REPO_ALLOWLIST` | Optional. Comma-separated `owner/repo` or `owner/*` entries for additional repositories a call may target via `repo`. Unset = only `GITHUB_OWNER/GITHUB_REPO`. A repository outside the list is rejected before any request is made. | `acme/api,acme/*` |
+| `GITHUB_REQUEST_TIMEOUT_MS` | Optional. Deadline in milliseconds for one GitHub request (REST and GraphQL), counting any replays of a failure that happened before the request was sent. Default `20000`; `0` disables it; an invalid value falls back to the default. A read that hits it is retried once, then refused as `GITHUB_UNREACHABLE`; a write is refused as `GITHUB_OUTCOME_UNKNOWN` (read the resource back before retrying). | `20000` |
 
 `GITHUB_REPO_ALLOWLIST` also fences projects: a `projectId` a call (MCP tools or the dashboard API) names must belong to `GITHUB_OWNER` or to an owner that appears in an allow-list entry (`acme/api` or `acme/*` both allow `acme`'s projects), and so must the `owner` / `org` given to `manage_project`. Anything else is refused with `PROJECT_NOT_ALLOWED` (MCP: an error result listing the allowed owners; dashboard: HTTP 403 with `code: "PROJECT_NOT_ALLOWED"`), and the dashboard project switcher lists only allowed projects. A project's owner is looked up once per process. To allow another owner's projects, add `owner/*` to `GITHUB_REPO_ALLOWLIST` and restart.
 
@@ -389,6 +390,7 @@ overrides falls back to the global key and its model-prefix-detected provider.
 | `NODE_ENV` | `development` | Environment: `development`, `test`, `production` |
 | `LOG_LEVEL` | `info` | Logging level: `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | `text` | Log output format: `text` (human-readable) or `json` (structured JSON to stderr) |
+| `GITHUB_REQUEST_TRACE` | _(unset)_ | Any non-empty value writes one `[gh-trace]` line per GitHub request to stderr (start time, latency, status, method and path or the start of the GraphQL document), to read off the round trips of a slow call. Leave it unset in production. |
 | `GH_CLI_TOKEN_FALLBACK` | `true` | Allow the `gh auth token` credential fallback. Automatically off under `NODE_ENV=test`. |
 | `GH_CLI_USER` | _(gh's active account)_ | Pin the gh account whose token is used (`gh auth token --user`). Honours `SECRETS_DIR`. |
 

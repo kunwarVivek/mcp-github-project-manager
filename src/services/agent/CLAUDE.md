@@ -68,7 +68,9 @@ review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
 
 - The claim pool is the open items of ONE project (`CheckoutOptions.projectId`
   is required; the dispatcher fills `PROJECT_ID`). There is no repository-wide
-  pool. A refused checkout (held task, budget, debits) never touches GitHub.
+  pool. A refused checkout (held task, budget, debits) still costs the one pool query: it
+  starts beside the registry reads (the longest read of a checkout) and is dropped unread.
+  It never writes to GitHub.
 - Round trips are budgeted (`TaskCheckoutService.roundTrips.test.ts`: claim
   <= 11, heartbeat <= 2, release <= 8). Board writes go in ONE aliased mutation
   (`writeItemFields`); never add a read before or after it — the registry claim

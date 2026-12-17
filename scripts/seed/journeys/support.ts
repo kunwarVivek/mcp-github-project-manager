@@ -742,7 +742,7 @@ export async function teardown(
 // Work loop helpers (strict review gate: a work product names a PR that closes the issue)
 // ---------------------------------------------------------------------------
 
-/** The board's view of issues: `fieldValuesByName` of the project items, keyed by issue node id. */
+/** The board's view of issues: `fields` (by name) of the project items, keyed by issue node id. */
 export async function boardFields(
   ctx: SeedContext,
   projectId: string,
@@ -757,7 +757,7 @@ export async function boardFields(
   const out = new Map<string, Json>();
   for (const item of items) {
     if (typeof item.contentId !== "string" || !nodeIds.includes(item.contentId)) continue;
-    out.set(item.contentId, isRecord(item.fieldValuesByName) ? item.fieldValuesByName : {});
+    out.set(item.contentId, isRecord(item.fields) ? item.fields : {});
   }
   return out;
 }

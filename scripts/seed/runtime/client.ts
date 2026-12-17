@@ -352,7 +352,13 @@ export class SeedClient {
     try {
       result = await this.core.client.callTool(
         { name: tool, arguments: args },
-        options.timeoutMs === undefined ? undefined : { timeout: options.timeoutMs }
+        {
+          ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+          // Supplying `onprogress` makes the SDK send a progressToken; each notification then
+          // restarts the timeout, so `timeoutMs` bounds silence, not a long serial bulk write.
+          onprogress: () => undefined,
+          resetTimeoutOnProgress: true,
+        }
       );
     } catch (error) {
       this.append({

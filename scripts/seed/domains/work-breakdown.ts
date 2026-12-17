@@ -613,8 +613,7 @@ export const domain = defineDomain({
     const items = await pollUntil("project items carry task field values", listItems, (list) =>
       tasks.every((task) => {
         const item = list.find((it) => it.contentId === task.nodeId);
-        const byName =
-          item && isRecord(item.fieldValuesByName) ? item.fieldValuesByName : undefined;
+        const byName = item && isRecord(item.fields) ? item.fields : undefined;
         return byName !== undefined && byName.Priority !== undefined && byName.Points !== undefined;
       })
     );
@@ -629,7 +628,7 @@ export const domain = defineDomain({
     }
     for (const task of tasks) {
       const item = items.find((it) => it.contentId === task.nodeId);
-      const byName = item && isRecord(item.fieldValuesByName) ? item.fieldValuesByName : {};
+      const byName = item && isRecord(item.fields) ? item.fields : {};
       const expected = expectedFields.get(task.number);
       if (!expected) continue;
       for (const [name, value] of Object.entries(expected)) {

@@ -52,8 +52,16 @@ describe("TaskCheckoutService budget gate", () => {
     ledger = new UnpaidDebitLedger();
     budgetService = new AgentBudgetService(store as unknown as AgentStore, ledger);
 
+    // GitHub is deliberately unreachable: the pool read that starts beside the registry reads fails,
+    // and a refusal must not depend on it.
+    const unreachable = {
+      getConfig: () => ({ owner: "o", repo: "r" }),
+      graphql: async () => {
+        throw new Error("GitHub is unreachable in this test");
+      },
+    } as unknown as GitHubRepositoryFactory;
     service = new TaskCheckoutService(
-      {} as GitHubRepositoryFactory,
+      unreachable,
       store as unknown as AgentStore,
       { getInstance: vi.fn() } as never,
       budgetService
@@ -90,7 +98,7 @@ describe("TaskCheckoutService budget gate", () => {
   });
 
   /**
-   * Past the gate, checkout reaches the (deliberately unmocked) GitHub factory
+   * Past the gate, checkout reaches the (deliberately unreachable) GitHub factory
    * and throws. That throw IS the signal it got past the gate — assert only
    * that the failure is not the budget rejection.
    */

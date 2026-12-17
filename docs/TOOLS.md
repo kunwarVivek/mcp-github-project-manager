@@ -24,6 +24,10 @@ This document provides comprehensive documentation for the <!-- count:tools -->2
 
 MCP clients see <!-- count:tools -->21<!-- /count --> tools. Each tool accepts an `action` string that routes to the appropriate internal executor. Use `discover_tools` to explore available actions at runtime.
 
+### Progress Notifications
+
+Long bulk writes (`ai_generate materialize_tasks`, `ai_analyze triage_all` and bulk enrichment, `ai_plan` roadmap apply) emit MCP `notifications/progress` (at most four per second, `progress` strictly increasing) when the request carries `_meta.progressToken`. Send a token and set `resetTimeoutOnProgress` (SDK: `onprogress` plus `resetTimeoutOnProgress: true`) so the request timeout restarts on each notification; without a token nothing is sent.
+
 ### Behavior Annotations
 
 Annotations are declared **per tool**, not per action — a tool that mixes reads

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
-import { registryReadGuard } from "./RegistryReadGuard.js";
+import { type KnownHead, registryReadGuard } from "./RegistryReadGuard.js";
 import {
   errorMessage,
   httpStatus,
@@ -20,6 +20,11 @@ export interface RegistryFileSlot<T> {
   readAt(commitSha: string): Promise<{ value: T; sha: string | undefined }>;
   /** Exact text that is committed for `value`. */
   serialize(value: T): string;
+  /**
+   * The file from text this process already holds (the commit it wrote), so a write on a
+   * remembered head need not read the file again. Omit it and the file is always read.
+   */
+  parse?(text: string, sha: string): { value: T; sha: string | undefined };
 }
 
 export interface RegistryAtomicCommitOptions {
@@ -34,6 +39,14 @@ export interface RegistryAtomicCommitOptions {
   ensureBranch: () => Promise<unknown>;
 }
 
+const CREATE_COMMIT_ON_BRANCH = `mutation($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) { commit { oid } }
+}`;
+
+interface CreateCommitOnBranchResult {
+  createCommitOnBranch: { commit: { oid: string } };
+}
+
 /** Git's own object id of a blob: what GitHub assigns to `content` committed as a file. */
 function blobSha(text: string): string {
   return createHash("sha1")
@@ -44,18 +57,19 @@ function blobSha(text: string): string {
 /**
  * Change two files of the registry branch in ONE Git commit.
  *
- * Reads both files at the branch head commit, applies `mutator`, then writes
- * tree (`base_tree` = head tree, file contents inline) -> commit (parent = head) ->
- * `updateRef` WITHOUT force. A lost compare-and-swap (the branch moved) means another writer
+ * Reads both files at the branch head commit, applies `mutator`, then commits them with ONE
+ * GraphQL `createCommitOnBranch` whose `expectedHeadOid` is that head: the branch moves only if
+ * it still points there. A lost compare-and-swap (the branch moved) means another writer
  * (of either file) committed first: both files are re-read at the new head and `mutator`
  * runs again, after a jittered backoff, up to `maxWriteAttempts`. Nothing is visible until
- * `updateRef` succeeds, so a failure at any step leaves both files untouched.
+ * the commit succeeds, so a failure at any step leaves both files untouched.
  *
- * Round trips of an uncontended commit: both reads at once, then tree, commit, ref update.
- * The first attempt starts from the head this process itself last wrote (see
- * {@link RegistryReadGuard.knownHead}) and reads the ref and the head commit only when that is
- * unknown or proved stale; a stale guess loses the ref update like any race and is retried at
- * once from the real head, without using up an attempt.
+ * Round trips of an uncontended commit: one. The first attempt starts from the head this process
+ * itself last wrote (see {@link RegistryReadGuard.knownHead}) together with the text it
+ * committed there, so it reads neither the ref nor the files; when that is unknown or proved
+ * stale, the ref is read and then both files at that head (two reads at once). A stale guess
+ * loses the commit like any race and is retried at once from the real head, without using up
+ * an attempt.
  *
  * `mutator` MUST be a pure function of its arguments (it runs once per
  * attempt, on private copies). A file whose serialized text did not change is
@@ -80,12 +94,7 @@ export async function commitRegistryFiles<A, B>(
     const { data } = await octokit.rest.git.getRef({ owner, repo, ref });
     return data.object.sha;
   };
-  const treeOf = async (commitSha: string): Promise<string> => {
-    const { data } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: commitSha });
-    return data.tree.sha;
-  };
-
-  let current: { commitSha: string; treeSha?: string };
+  let current: { commitSha: string; file?: KnownHead["file"] };
   let fromGuess = false;
   const known = guard.knownHead();
   if (known) {
@@ -104,11 +113,13 @@ export async function commitRegistryFiles<A, B>(
   }
 
   for (let attempt = 0; attempt < maxWriteAttempts; attempt++) {
-    const [readA, readB, treeSha] = await Promise.all([
-      slotA.readAt(current.commitSha),
-      slotB.readAt(current.commitSha),
-      current.treeSha ?? treeOf(current.commitSha),
-    ]);
+    const readSlot = <T>(slot: RegistryFileSlot<T>) => {
+      const held = current.file?.(slot.path);
+      return held && slot.parse
+        ? Promise.resolve(slot.parse(held.text, held.sha))
+        : slot.readAt(current.commitSha);
+    };
+    const [readA, readB] = await Promise.all([readSlot(slotA), readSlot(slotB)]);
     const next = mutator(structuredClone(readA.value), structuredClone(readB.value));
     const textA = slotA.serialize(next.a);
     const textB = slotB.serialize(next.b);
@@ -134,34 +145,39 @@ export async function commitRegistryFiles<A, B>(
     if (changedA) writes.push({ path: slotA.path, text: textA, previousSha: readA.sha });
     if (changedB) writes.push({ path: slotB.path, text: textB, previousSha: readB.sha });
 
-    const { data: tree } = await octokit.rest.git.createTree({
-      owner,
-      repo,
-      base_tree: treeSha,
-      tree: writes.map((write) => ({
-        path: write.path,
-        mode: "100644" as const,
-        type: "blob" as const,
-        content: write.text,
-      })),
-    });
-    const { data: commit } = await octokit.rest.git.createCommit({
-      owner,
-      repo,
-      message: options.message,
-      tree: tree.sha,
-      parents: [current.commitSha],
-    });
-
     try {
-      await octokit.rest.git.updateRef({ owner, repo, ref, sha: commit.sha, force: false });
+      // One request: GitHub builds the tree and the commit on `expectedHeadOid` and moves the
+      // branch only if it still points there, the same compare-and-swap as a non-force ref update.
+      const { createCommitOnBranch } = await factory.graphql<CreateCommitOnBranchResult>(
+        CREATE_COMMIT_ON_BRANCH,
+        {
+          input: {
+            branch: {
+              repositoryNameWithOwner: `${owner}/${repo}`,
+              branchName: AGENT_REGISTRY_BRANCH,
+            },
+            message: { headline: options.message },
+            expectedHeadOid: current.commitSha,
+            fileChanges: {
+              additions: writes.map((write) => ({
+                path: write.path,
+                contents: Buffer.from(write.text, "utf8").toString("base64"),
+              })),
+            },
+          },
+        }
+      );
       for (const write of writes) {
         guard.recordWrite(write.path, write.previousSha, {
           sha: blobSha(write.text),
           text: write.text,
         });
       }
-      guard.recordHead({ commitSha: commit.sha, treeSha: tree.sha });
+      guard.recordHead(
+        { commitSha: createCommitOnBranch.commit.oid },
+        new Map(writes.map((w) => [w.path, { sha: blobSha(w.text), text: w.text }])),
+        current.commitSha
+      );
       return { a: next.a, b: next.b };
     } catch (error) {
       if (!isRefUpdateConflict(error)) throw error;

@@ -758,6 +758,17 @@ describe("agent_work refusals always leave a next step", () => {
     expect(actions[0]?.reason).toMatch(/digit string/);
   });
 
+  it("NOT_IN_REVIEW after a pinned review checkout offers the review queue", () => {
+    const actions = recoveryActions("NOT_IN_REVIEW", "r1", "P1", undefined, true).map(
+      (a) => a.args
+    );
+    expect(actions[0]).toMatchObject({
+      action: "checkout_task",
+      agentId: "r1",
+      reviewQueue: true,
+    });
+  });
+
   it("NOT_IN_REVIEW points at the task's status and the agent's state", () => {
     expect(recoveryActions("NOT_IN_REVIEW", "r1", undefined, "42").map((a) => a.args)).toEqual([
       { action: "check_work_status", taskId: "42" },

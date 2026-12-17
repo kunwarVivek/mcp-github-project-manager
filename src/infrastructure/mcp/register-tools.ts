@@ -10,6 +10,7 @@ import {
   type McpToolListing,
 } from "../tools/compound/compound-tool-definitions";
 import type { SpecTool } from "../tools/compound/shared/spec";
+import { withProgress } from "./progress-context";
 import { type TraceParent, traceparentFromMeta } from "./traceparent";
 import { guardUnknownTools, type PolicyRefusal } from "./unknown-tool";
 
@@ -155,7 +156,11 @@ export function registerPublicTools(
       },
       async (args: unknown, ctx): Promise<CallToolResult> => {
         const traceparent = traceparentFromMeta(ctx.mcpReq._meta);
-        const result = await dispatch(tool.name, args, traceparent ? { traceparent } : undefined);
+        const result = await withProgress(
+          ctx.mcpReq._meta?.progressToken,
+          (params) => ctx.mcpReq.notify({ method: "notifications/progress", params }),
+          () => dispatch(tool.name, args, traceparent ? { traceparent } : undefined)
+        );
         return outputValidator ? holdToOutputSchema(tool.name, outputValidator, result) : result;
       }
     );

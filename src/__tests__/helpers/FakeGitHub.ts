@@ -220,6 +220,14 @@ function gitObjectSha(kind: string, payload: string): string {
     .digest("hex");
 }
 
+/** The `CreateCommitOnBranchInput` the registry sends. */
+export interface CommitOnBranchInput {
+  branch: { repositoryNameWithOwner: string; branchName: string };
+  message: { headline: string };
+  expectedHeadOid: string;
+  fileChanges: { additions: Array<{ path: string; contents: string }> };
+}
+
 export class FakeGitHub {
   /** Issues living in the fake repository. */
   readonly issues: FakeIssue[] = [];
@@ -819,8 +827,64 @@ export class FakeGitHub {
     },
   };
 
-  /** GraphQL is not used by the agent storage layer, but kept for shape parity. */
-  readonly graphql = vi.fn(async () => ({}));
+  /**
+   * GraphQL as the agent storage layer uses it: `createCommitOnBranch`, the single-request
+   * compare-and-swap commit of the registry branch. Anything else answers `{}`.
+   */
+  readonly graphql = vi.fn(async (query: string, variables: Record<string, unknown> = {}) =>
+    FakeGitHub.isCommitOnBranch(query)
+      ? this.commitOnBranch(variables.input as CommitOnBranchInput)
+      : {}
+  );
+
+  /** Whether a GraphQL document is the registry's `createCommitOnBranch`. */
+  static isCommitOnBranch(query: string): boolean {
+    return query.includes("createCommitOnBranch");
+  }
+
+  /**
+   * `createCommitOnBranch`: the files are added on top of `expectedHeadOid` and the branch moves
+   * to the new commit only while it still points there; a branch that moved answers GitHub's
+   * `STALE_DATA` error. Runs through the REST git fakes, so their failure injection and write
+   * gating apply to it.
+   */
+  async commitOnBranch(input: CommitOnBranchInput): Promise<{
+    createCommitOnBranch: { commit: { oid: string } };
+  }> {
+    const head = this.commits.get(input.expectedHeadOid);
+    if (!head) {
+      throw new Error(`GitHub GraphQL error [NOT_FOUND]: no commit ${input.expectedHeadOid}`);
+    }
+    const git = this.rest.git;
+    const { data: tree } = await git.createTree({
+      base_tree: head.tree,
+      tree: input.fileChanges.additions.map((file) => ({
+        path: file.path,
+        content: Buffer.from(file.contents, "base64").toString("utf8"),
+      })),
+    } as CreateTreeParams);
+    const { data: commit } = await git.createCommit({
+      message: input.message.headline,
+      tree: tree.sha,
+      parents: [input.expectedHeadOid],
+    } as CreateCommitParams);
+    try {
+      await git.updateRef({
+        ref: `heads/${input.branch.branchName}`,
+        sha: commit.sha,
+        force: false,
+      } as UpdateRefParams);
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status === 422 && /fast.?forward|cannot be updated/i.test(String(error))) {
+        throw new Error(
+          `GitHub GraphQL error [STALE_DATA] at createCommitOnBranch: Expected branch to point to "${input.expectedHeadOid}" but it did not.  Pull and try again.`
+        );
+      }
+      throw error;
+    }
+    return { createCommitOnBranch: { commit: { oid: commit.sha } } };
+  }
 
   /** Build a repository factory backed by this fake. */
   asFactory(): Mocked<GitHubRepositoryFactory> {

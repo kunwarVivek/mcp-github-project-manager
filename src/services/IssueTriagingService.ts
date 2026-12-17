@@ -1,6 +1,7 @@
 import { Output } from "ai";
 import { z } from "zod";
 import type { ActionFailure } from "../domain/contract";
+import { reportProgress } from "../domain/progress";
 import type { Issue } from "../domain/types";
 import { getLogger, type ILogger } from "../infrastructure/logger";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
@@ -184,6 +185,7 @@ export class IssueTriagingService {
 
       const results: TriageResult[] = [];
       const failures: ActionFailure[] = [];
+      let handled = 0;
       for (const issue of batch) {
         try {
           results.push(
@@ -208,6 +210,7 @@ export class IssueTriagingService {
             reason: error instanceof Error ? error.message : String(error),
           });
         }
+        reportProgress(++handled, batch.length, `triaged issue #${issue.number}`);
       }
 
       return {

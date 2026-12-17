@@ -771,6 +771,59 @@ function triageAnswer(req: ModelRequest): unknown {
   };
 }
 
+/**
+ * Contextual references of a task (TaskContextGenerationService): one grounded entry per list, so the
+ * answer is deterministic and schema-valid without the generic fallback.
+ */
+function contextReferencesAnswer(req: ModelRequest): unknown {
+  const title = /^- Title: (.+)$/m.exec(req.user)?.[1]?.trim() ?? shortTopic(ideaOf(req.user));
+  return {
+    prdSections: [
+      {
+        section: "Overview",
+        content: `The PRD section that motivates ${title}.`,
+        relevance: "States the goal the task serves",
+        importance: "high",
+      },
+    ],
+    relatedFeatures: [
+      {
+        featureId: "feature-1",
+        title: `Foundation for ${title}`,
+        relationship: "depends_on",
+        context: "Must exist before the task can be finished",
+      },
+    ],
+    technicalSpecs: [
+      {
+        type: "architecture_doc",
+        title: "Service architecture",
+        description: `How ${title} fits the existing services`,
+        relevantSections: ["Components"],
+      },
+    ],
+    codeExamples: [
+      {
+        title: "Entry point",
+        description: `Where ${title} is wired in`,
+        language: "typescript",
+        snippet: "export function run(): void {}",
+        explanation: "The smallest shape of the change",
+        source: "src/index.ts",
+      },
+    ],
+    externalReferences: [
+      {
+        type: "documentation",
+        title: "Project documentation",
+        description: "Background reading for the task",
+        url: "https://example.com/docs",
+        relevance: "Explains the conventions the task follows",
+      },
+    ],
+  };
+}
+
 function labelsAnswer(req: ModelRequest): unknown {
   const text = issueText(req.user);
   const category = categoryOf(text);
@@ -866,5 +919,10 @@ export function answerFor(req: ModelRequest): ModelAnswer {
   }
   if (has("classification", "actions")) return { kind: "triage", value: triageAnswer(req) };
   if (has("suggestions", "overallConfidence")) return { kind: "labels", value: labelsAnswer(req) };
+  if (
+    has("prdSections", "relatedFeatures", "technicalSpecs", "codeExamples", "externalReferences")
+  ) {
+    return { kind: "context-references", value: contextReferencesAnswer(req) };
+  }
   return { kind: `generic(${propsKey(schema)})`, value: generate(schema) };
 }

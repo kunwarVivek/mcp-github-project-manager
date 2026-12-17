@@ -2,6 +2,7 @@ import { GitHubApiError, RateLimitError, ResourceNotFoundError } from "../../dom
 import { MCPErrorCode } from "../../domain/mcp-types";
 import { ResourceType } from "../../domain/resource-types";
 import { isGitHubErrorWithCode } from "../../domain/type-guards";
+import { REQUEST_TIMEOUT_CODE } from "./RequestResilience";
 import type { GitHubError } from "./types";
 
 interface RetryDelay {
@@ -40,6 +41,7 @@ export class GitHubErrorHandler {
     "UND_ERR_CONNECT_TIMEOUT",
     "UND_ERR_SOCKET",
     "SOCKET_TIMEOUT",
+    REQUEST_TIMEOUT_CODE,
   ]);
 
   private defaultRetryDelay = 1000; // 1 second

@@ -490,6 +490,7 @@ export class AgentStore {
         };
       },
       serialize: AgentStore.serialize,
+      parse: (text, sha) => ({ value: AgentStore.parseRegistry(text), sha }),
     };
   }
 

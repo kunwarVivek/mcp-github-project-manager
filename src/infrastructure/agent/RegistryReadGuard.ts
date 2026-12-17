@@ -24,7 +24,12 @@ export interface PinnedFile {
 /** The registry branch's head as this process last saw it written. */
 export interface BranchHead {
   commitSha: string;
-  treeSha: string;
+}
+
+/** A remembered head together with the files whose exact content at that head is known. */
+export interface KnownHead extends BranchHead {
+  /** The file as committed at this head, when this process wrote it there or on the way to it. */
+  file(path: string): PinnedFile | undefined;
 }
 
 /**
@@ -46,7 +51,7 @@ const HEAD_TTL_MS = 30_000;
  */
 export class RegistryReadGuard {
   private readonly pins = new Map<string, Pin>();
-  private head: (BranchHead & { expiresAt: number }) | undefined;
+  private head: (BranchHead & { expiresAt: number; files: Map<string, PinnedFile> }) | undefined;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -55,19 +60,38 @@ export class RegistryReadGuard {
    * Lets the next atomic commit skip reading the ref and the commit; it is only a first guess,
    * so a write that finds the branch moved on re-reads the head (see `commitRegistryFiles`).
    */
-  knownHead(): BranchHead | undefined {
+  knownHead(): KnownHead | undefined {
     const head = this.head;
     if (!head) return undefined;
     if (head.expiresAt <= this.now()) {
       this.head = undefined;
       return undefined;
     }
-    return { commitSha: head.commitSha, treeSha: head.treeSha };
+    const files = head.files;
+    return { commitSha: head.commitSha, file: (path) => files.get(path) };
   }
 
-  /** Remember the head a write of this process just produced. */
-  recordHead(head: BranchHead): void {
-    this.head = { ...head, expiresAt: this.now() + HEAD_TTL_MS };
+  /**
+   * Remember the head a write of this process just produced.
+   * @param files the files this write committed, with their exact text.
+   * @param parentSha the commit the write was made on. The files remembered for that parent carry
+   *   over (this write left them as they were) only when it is the head remembered now; any other
+   *   parent means the branch moved in between and nothing else about it is known.
+   */
+  recordHead(
+    head: BranchHead,
+    files: ReadonlyMap<string, PinnedFile>,
+    parentSha: string | undefined
+  ): void {
+    const carried =
+      this.head && parentSha !== undefined && parentSha === this.head.commitSha
+        ? this.head.files
+        : undefined;
+    this.head = {
+      ...head,
+      files: new Map([...(carried ?? []), ...files]),
+      expiresAt: this.now() + HEAD_TTL_MS,
+    };
   }
 
   /** Forget the remembered head: another writer moved the branch, or it is no longer trusted. */
@@ -88,12 +112,22 @@ export class RegistryReadGuard {
     const sha = writtenSha(response);
     if (sha) this.recordWrite(path, previousSha, { sha, text });
     const commit = (
-      response as { data?: { commit?: { sha?: unknown; tree?: { sha?: unknown } } } } | undefined
+      response as
+        | {
+            data?: {
+              commit?: { sha?: unknown; parents?: { sha?: unknown }[] };
+            };
+          }
+        | undefined
     )?.data?.commit;
     const commitSha = commit?.sha;
-    const treeSha = commit?.tree?.sha;
-    if (typeof commitSha === "string" && typeof treeSha === "string") {
-      this.recordHead({ commitSha, treeSha });
+    const parent = commit?.parents?.[0]?.sha;
+    if (typeof commitSha === "string") {
+      this.recordHead(
+        { commitSha },
+        new Map(sha ? [[path, { sha, text }]] : []),
+        typeof parent === "string" ? parent : undefined
+      );
     } else {
       this.forgetHead();
     }

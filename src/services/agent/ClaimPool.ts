@@ -755,8 +755,8 @@ export class ClaimPool {
       return status === "review"
         ? undefined
         : {
-            code: "TASK_NOT_CLAIMABLE",
-            message: `Task #${issue.number} is not awaiting review (board status: ${status ?? "none"})`,
+            code: "NOT_IN_REVIEW",
+            message: `Task #${issue.number} is in the project but is not awaiting review (board status: ${status ?? "none"}): only a submitted task can be claimed from the review queue`,
           };
     }
     if (issue.container) {

@@ -19,6 +19,7 @@ const LINES = [
   "- Bulk and destructive actions that list `dryRun` in their parameters preview with `dryRun: true`; read the preview, then repeat without it. Never apply what you have not previewed.",
   '- A task id is a GitHub issue number as a digit string, for example "42". Other forms are rejected with the expected format.',
   "- An unknown or missing parameter is rejected with the valid ones listed: fix the call instead of retrying it unchanged.",
+  "- Long bulk writes report `notifications/progress` when your request has `_meta.progressToken`; set `resetTimeoutOnProgress` so a serial write is not cut off by your request timeout.",
   "- In read-only mode every write answers PolicyDenied; `system.policy` says why and how to change it.",
 ] as const;
 

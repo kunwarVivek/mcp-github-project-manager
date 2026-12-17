@@ -264,6 +264,36 @@ describe("task claims", () => {
       expect(worker).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
     });
 
+    it("pinning a task that is in the project but was never submitted is NOT_IN_REVIEW, not 'not in the project'", async () => {
+      const w = world(
+        [agent("w"), agent("r")],
+        [issue(6, { items: [{ id: "item-6", projectId: PROJECT }] })]
+      );
+      const worked = await w.service.checkoutTask("w", { projectId: PROJECT, issueNumber: 6 });
+      expect(worked.success).toBe(true);
+
+      const pinned = await w.service.checkoutTask("r", {
+        projectId: PROJECT,
+        issueNumber: 6,
+        reviewQueue: true,
+      });
+
+      expect(pinned).toMatchObject({ success: false, code: "NOT_IN_REVIEW" });
+      expect(pinned.message).toMatch(/not awaiting review/);
+    });
+
+    it("a pinned task that is not on the board at all stays ISSUE_NOT_IN_PROJECT", async () => {
+      const w = world([agent("r")], [issue(6, { items: [{ id: "item-6", projectId: PROJECT }] })]);
+
+      const pinned = await w.service.checkoutTask("r", {
+        projectId: PROJECT,
+        issueNumber: 99,
+        reviewQueue: true,
+      });
+
+      expect(pinned).toMatchObject({ success: false, code: "ISSUE_NOT_IN_PROJECT" });
+    });
+
     it("releasing a review claim returns the item to the review queue, not to the worker pool", async () => {
       const w = submittedWork();
       await w.service.checkoutTask("r", { projectId: PROJECT, reviewQueue: true });

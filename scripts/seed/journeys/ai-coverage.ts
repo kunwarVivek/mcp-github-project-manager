@@ -911,12 +911,11 @@ export const journey = defineJourney({
             execute: false,
           });
 
-          const applied = dataOf(
-            await aiAct(ctx, "ai_analyze", { ...args, apply: true }),
-            "triage_all apply"
-          );
+          const appliedOutcome = await aiAct(ctx, "ai_analyze", { ...args, apply: true });
+          const applied = dataOf(appliedOutcome, "triage_all apply");
           j.equal(applied.mode, "applied", "apply writes");
-          j.equal(arr(applied.failures, "failures").length, 0, "no issue failed to triage");
+          // Batch failures ride the ActionOutcome envelope, not its data.
+          j.equal(appliedOutcome.failures.length, 0, "no issue failed to triage");
           const written = arr(applied.results, "applied results").map((r, n) =>
             rec(r, `applied ${n}`)
           );

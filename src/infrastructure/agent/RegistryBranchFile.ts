@@ -94,6 +94,7 @@ export class RegistryBranchFile<T> {
       path: this.options.path,
       readAt: (commitSha) => this.readAt(commitSha),
       serialize: (value) => this.encode(value),
+      parse: (text, sha) => this.parseText(text, sha),
     };
   }
 
