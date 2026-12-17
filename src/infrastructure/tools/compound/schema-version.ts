@@ -8,10 +8,10 @@
  */
 export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   manage_project: "2.2.0",
-  manage_issues: "3.0.0",
+  manage_issues: "3.0.1",
   manage_prs: "2.1.0",
   manage_milestones: "2.3.0",
-  manage_sprints: "3.3.0",
+  manage_sprints: "3.4.0",
   manage_labels: "2.1.0",
   manage_automation: "2.1.0",
   manage_events: "3.1.0",
@@ -26,7 +26,7 @@ export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   manage_branches: "2.1.0",
   manage_releases: "2.1.0",
   manage_workflows: "2.1.0",
-  analytics: "2.2.0",
+  analytics: "2.3.0",
   insights: "2.4.0",
 };
 

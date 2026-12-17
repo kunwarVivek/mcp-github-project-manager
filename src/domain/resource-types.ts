@@ -82,7 +82,11 @@ export interface ResourceEvent {
 }
 
 export class ResourceNotFoundError extends Error {
-  constructor(resourceType: ResourceType, resourceId: string) {
+  constructor(
+    /** What was looked for: an action tells an unknown sprint from an unknown project by it. */
+    public readonly resourceType: ResourceType,
+    public readonly resourceId: string
+  ) {
     super(`${resourceType} with ID ${resourceId} not found`);
     this.name = "ResourceNotFoundError";
   }

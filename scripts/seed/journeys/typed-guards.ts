@@ -20,7 +20,7 @@ import {
   str,
   teardown,
 } from "./support";
-import { expectSendable, pollBrief } from "./support-briefs";
+import { expectSendable } from "./support-briefs";
 
 const JOURNEY = "typed-guards";
 const DEFAULT_REPO_2 = "mcp-gpm-e2e-scratch-2";
@@ -287,31 +287,11 @@ export const journey = defineJourney({
       await j.step(
         "adding to a sprint past its capacity still succeeds, with an overcommit caveat and calls to take work out; within capacity there is none",
         async () => {
-          const history = await sprint(ctx, projectId, "Guard sprint (finished)", -30, -24);
           const target = await sprint(ctx, projectId, "Guard sprint (next)", 60, 66);
 
-          // One closed item in a finished sprint is the team's velocity: capacity is 1.
-          const done = await createIssue(
-            ctx,
-            JOURNEY,
-            "velocity",
-            "Guard velocity item",
-            "Closed in a finished sprint.",
-            ["task"]
-          );
-          issues.push(done.number);
-          await addToProject(ctx, JOURNEY, [done]);
-          await act(ctx, "manage_issues", {
-            action: "update",
-            issueId: String(done.number),
-            status: "closed",
-          });
-          await act(ctx, "manage_sprints", {
-            action: "add_issues",
-            projectId,
-            sprintId: history,
-            issueIds: [String(done.number)],
-          });
+          // GitHub never starts an iteration in the past, so the project has no finished sprint
+          // and so no velocity to judge by: the call names the capacity (one item) itself.
+          const capacity = 1;
           const late = [];
           for (const step of ["a", "b", "c"]) {
             late.push(
@@ -328,22 +308,12 @@ export const journey = defineJourney({
           issues.push(...late.map((l) => l.number));
           await addToProject(ctx, JOURNEY, late);
 
-          // The velocity must be in the snapshot the guard reads.
-          await pollBrief(
-            ctx,
-            "the finished sprint holds its closed item",
-            "sprint_health",
-            { sprintId: history },
-            (b) => {
-              const h = rec(b.health, "health");
-              return Number(h.scope) > 0 && Number(h.completed) > 0;
-            }
-          );
           const first = await act(ctx, "manage_sprints", {
             action: "add_issues",
             projectId,
             sprintId: target,
             issueIds: [String(late[0]?.number)],
+            capacity,
           });
           j.expect(
             first.state?.caveats === undefined,
@@ -354,6 +324,7 @@ export const journey = defineJourney({
             projectId,
             sprintId: target,
             issueIds: [String(late[1]?.number), String(late[2]?.number)],
+            capacity,
           });
           j.equal(over.ok, true, "an overcommit is a warning, never a refusal");
           const caveats = arr(over.state?.caveats, "state.caveats").map(String);
@@ -364,7 +335,7 @@ export const journey = defineJourney({
           const load = rec(over.state?.load, "state.load");
           j.equal(load.isOvercommitted, true, "the load says so");
           j.expect(Number(load.committed) > Number(load.capacity), "committed exceeds capacity");
-          j.equal(load.capacity, 1, "capacity is last sprint's velocity");
+          j.equal(load.capacity, capacity, "capacity is the one the call named");
           const actions = over.nextActions.map((n) => String(n.args.action));
           j.expect(
             actions.includes("list_items"),

@@ -46,6 +46,7 @@ function fakeIssueRepo() {
     update: vi.fn(async (id: string, data: Partial<Issue>) => issue(Number(id), { ...data })),
     findById: vi.fn(async (id: string) => issues.find((i) => String(i.number) === id) ?? null),
     setIssueType: vi.fn(async () => ({ name: "Bug", id: "IT_1" })),
+    resolveIssueType: vi.fn(async (reference: string) => ({ id: "IT_1", name: reference })),
     findIssuePage: vi.fn(
       async (options: { limit: number; after?: string } & Record<string, unknown>) => {
         filters.push(options);
@@ -259,7 +260,9 @@ describe("manage_issues", () => {
     });
 
     it("does not report success when the type could not be set: ok:false with the created issue, so the caller never creates it twice", async () => {
-      issueRepo.setIssueType.mockRejectedValueOnce(new Error("Unknown issue type: Spike"));
+      issueRepo.setIssueType.mockRejectedValueOnce(
+        new Error("Resource not accessible by integration")
+      );
 
       const outcome = (await executeManageIssues({
         action: "create",
@@ -276,7 +279,9 @@ describe("manage_issues", () => {
       expect(outcome.ok).toBe(false);
       expect(outcome.code).toBe("ISSUE_TYPE_NOT_SET");
       expect(outcome.data.number).toBe(42);
-      expect(outcome.failures).toEqual([{ target: "#42", reason: "Unknown issue type: Spike" }]);
+      expect(outcome.failures).toEqual([
+        { target: "#42", reason: "Resource not accessible by integration" },
+      ]);
       expect(issueRepo.create).toHaveBeenCalledOnce();
       // the recommended repair is an update of the existing issue, not another create
       const repair = outcome.nextActions.find((n) => n.args.action === "update");
@@ -284,6 +289,35 @@ describe("manage_issues", () => {
       for (const next of outcome.nextActions) {
         expect(manageIssuesTool.schema.safeParse(next.args).success).toBe(true);
       }
+    });
+
+    it("an unknown type is refused before anything is written: UNKNOWN_ISSUE_TYPE with the available types, no issue created", async () => {
+      issueRepo.resolveIssueType.mockRejectedValueOnce(
+        new UnknownIssueTypeError("Spike", ["Task", "Bug", "Feature"])
+      );
+
+      const outcome = (await executeManageIssues({
+        action: "create",
+        title: "Fix it",
+        type: "Spike",
+      })) as {
+        ok: boolean;
+        code: string;
+        state: { requested: string; available: string[] };
+        nextActions: Array<{ tool: string; args: Record<string, unknown> }>;
+      };
+
+      expect(outcome).toMatchObject({ ok: false, code: "UNKNOWN_ISSUE_TYPE" });
+      expect(outcome.state).toEqual({ requested: "Spike", available: ["Task", "Bug", "Feature"] });
+      expect(outcome.nextActions[0]).toMatchObject({
+        tool: "manage_issues",
+        args: { action: "list_issue_types" },
+      });
+      for (const next of outcome.nextActions) {
+        expect(manageIssuesTool.schema.safeParse(next.args).success).toBe(true);
+      }
+      expect(issueRepo.create).not.toHaveBeenCalled();
+      expect(issueRepo.setIssueType).not.toHaveBeenCalled();
     });
   });
 

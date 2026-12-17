@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
-import { ResourceStatus } from "../../../../../../domain/resource-types";
 import type { Issue, IssueStatus, Milestone } from "../../../../../../domain/types";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeManageMilestones } from "../../../../../../infrastructure/tools/compound/tools/manage_milestones/executor";
@@ -22,7 +21,7 @@ const milestone = (number: number, extra: Partial<Milestone> = {}): Milestone =>
   number,
   title: `Milestone ${number}`,
   description: `About ${number}`,
-  status: ResourceStatus.ACTIVE,
+  status: "open",
   createdAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-02T00:00:00Z",
   url: `https://github.com/o/r/milestone/${number}`,

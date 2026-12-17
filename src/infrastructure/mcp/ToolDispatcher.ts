@@ -599,8 +599,10 @@ export class ToolDispatcher {
    * `_meta.error.code`, plus the AI response `meta` (always `degraded: true`),
    * so a caller branches on the code instead of parsing the message. A repository
    * outside GITHUB_REPO_ALLOWLIST is `REPO_NOT_ALLOWED` with the allowed list.
+   * Services wrap what they throw in a `ToolFailure` (`safeCall`); the typed error is its root cause.
    */
-  private typedErrorResult(error: unknown): CallToolResult | undefined {
+  private typedErrorResult(thrown: unknown): CallToolResult | undefined {
+    const error = rootCause(thrown);
     if (error instanceof AIServiceError) {
       return {
         content: [{ type: "text", text: error.message }],

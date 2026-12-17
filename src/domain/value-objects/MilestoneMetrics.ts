@@ -20,7 +20,7 @@
  *   dueDate: '2024-02-01',
  *   totalIssues: 20,
  *   closedIssues: 15,
- *   status: ResourceStatus.ACTIVE,
+ *   status: "open",
  * });
  *
  * console.log(metrics.completionPercentage); // 75
@@ -28,8 +28,7 @@
  * ```
  */
 
-import { ResourceStatus } from "../resource-types";
-import type { Issue } from "../types";
+import type { Issue, MilestoneStatus } from "../types";
 
 /**
  * Configuration for creating MilestoneMetrics
@@ -40,7 +39,7 @@ export interface MilestoneMetricsConfig {
   dueDate?: string | null;
   totalIssues: number;
   closedIssues: number;
-  status: ResourceStatus;
+  status: MilestoneStatus;
   issues?: readonly Issue[];
 }
 
@@ -76,7 +75,7 @@ export class MilestoneMetrics {
   /**
    * Current status of the milestone
    */
-  public readonly status: ResourceStatus;
+  public readonly status: MilestoneStatus;
 
   /**
    * Optional list of issues in the milestone
@@ -150,7 +149,7 @@ export class MilestoneMetrics {
   }
 
   /**
-   * Whether the milestone is overdue
+   * Whether the milestone is overdue: open and past its due date (a closed one is finished)
    */
   get isOverdue(): boolean {
     if (this.dueDate === null) {
@@ -159,7 +158,7 @@ export class MilestoneMetrics {
 
     const now = new Date();
     const due = new Date(this.dueDate);
-    return now > due && this.status !== ResourceStatus.COMPLETED;
+    return now > due && this.status === "open";
   }
 
   /**
@@ -239,7 +238,7 @@ export class MilestoneMetrics {
     closedIssues: number;
     openIssues: number;
     completionPercentage: number;
-    status: ResourceStatus;
+    status: MilestoneStatus;
     hasDueDate: boolean;
     isOverdue: boolean;
     daysUntilDue: number | undefined;

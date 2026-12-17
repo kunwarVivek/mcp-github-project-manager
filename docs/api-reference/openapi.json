@@ -1237,7 +1237,7 @@
                       "title"
                     ],
                     "additionalProperties": false,
-                    "description": "Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label (create it with manage_labels.create)"
+                    "description": "Create an issue and return it; an unknown `type` is refused before anything is written as ok:false UNKNOWN_ISSUE_TYPE with the available types (nextAction list_issue_types); if the type cannot be set once the issue exists the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label (create it with manage_labels.create)"
                   },
                   {
                     "type": "object",
@@ -3095,6 +3095,7 @@
                       "projectId": {},
                       "sprintId": {},
                       "issueIds": {},
+                      "capacity": {},
                       "owner": {},
                       "repo": {}
                     },
@@ -3104,7 +3105,7 @@
                       "issueIds"
                     ],
                     "additionalProperties": false,
-                    "description": "Assign issues to a sprint (adding them to the project when needed); ok:false PARTIAL_FAILURE lists every issue that could not be assigned"
+                    "description": "Assign issues to a sprint (adding them to the project when needed); ok:false PARTIAL_FAILURE lists every issue that could not be assigned; a sprint left past its capacity still succeeds, with an overcommit state.caveats, state.load and calls to inspect or thin the sprint"
                   },
                   {
                     "type": "object",
@@ -3256,6 +3257,7 @@
                       "projectId": {},
                       "sprintId": {},
                       "itemIds": {},
+                      "capacity": {},
                       "fieldName": {}
                     },
                     "required": [
@@ -3264,7 +3266,7 @@
                       "itemIds"
                     ],
                     "additionalProperties": false,
-                    "description": "Set the iteration of project items by project item ID (PVTI_…); ok:false PARTIAL_FAILURE lists every item that could not be assigned"
+                    "description": "Set the iteration of project items by project item ID (PVTI_…); ok:false PARTIAL_FAILURE lists every item that could not be assigned; a sprint left past its capacity still succeeds, with an overcommit state.caveats and state.load"
                   }
                 ],
                 "type": "object",
@@ -3440,6 +3442,11 @@
                     "type": "string",
                     "minLength": 1,
                     "description": "Sprint (iteration) ID, from `list`"
+                  },
+                  "capacity": {
+                    "description": "Capacity the sprint is judged against, in points (items when nothing is estimated); default: the average completed in the last finished sprints, none yet means no judgement",
+                    "type": "number",
+                    "exclusiveMinimum": 0
                   },
                   "sprint": {
                     "type": "object",
@@ -4132,6 +4139,7 @@
                             "label",
                             "view",
                             "field",
+                            "project_item",
                             "comment",
                             "workflow",
                             "prd",
@@ -4212,6 +4220,7 @@
                       "label",
                       "view",
                       "field",
+                      "project_item",
                       "comment",
                       "workflow",
                       "prd",
@@ -8814,7 +8823,8 @@
                       "action": {
                         "type": "string",
                         "const": "setup_readiness"
-                      }
+                      },
+                      "projectId": {}
                     },
                     "required": [
                       "action"
@@ -8874,9 +8884,18 @@
                 "type": "object",
                 "properties": {
                   "projectId": {
-                    "description": "Project whose agent fields to verify; omitted = the finding project-fields.id-missing lists the owner's open projects to pick a PROJECT_ID from",
-                    "type": "string",
-                    "minLength": 1
+                    "anyOf": [
+                      {
+                        "description": "Project whose agent fields to verify; omitted = the server's PROJECT_ID, and without one the finding project-fields.id-missing lists the owner's open projects to pick a PROJECT_ID from",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "description": "Project whose agent fields to verify; omitted = the server's PROJECT_ID",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ]
                   },
                   "actor": {
                     "description": "Agent id or token login that made the call",
@@ -11376,8 +11395,7 @@
                       "milestone": {}
                     },
                     "required": [
-                      "action",
-                      "milestone"
+                      "action"
                     ],
                     "additionalProperties": false,
                     "description": "Check whether a milestone is ready to release: open issues, unmerged or unreviewed PRs, and the release call when clear"
@@ -11662,6 +11680,7 @@
                         ]
                       },
                       {
+                        "description": "Milestone number or title; omit to judge the nearest-due open milestone",
                         "anyOf": [
                           {
                             "type": "integer",
@@ -11672,8 +11691,7 @@
                             "type": "string",
                             "minLength": 1
                           }
-                        ],
-                        "description": "Milestone number or title"
+                        ]
                       }
                     ]
                   },

@@ -55,7 +55,7 @@ import { prdFunnel } from "./prd-funnel";
 import { releaseReadiness } from "./release-readiness";
 import { reviewQueueBrief } from "./review-queue";
 import { sprintHealth } from "./sprint-health";
-import { sprintLoad } from "./sprint-load";
+import { type SprintLoadInput, sprintLoad } from "./sprint-load";
 import { sprintPlanPreview } from "./sprint-plan";
 import { standup } from "./standup";
 import { statusUpdateDraft } from "./status-draft";
@@ -135,11 +135,14 @@ export class BriefService {
     return sprintPlanPreview(this.deps, projectId, options);
   }
 
-  /** Load committed to a sprint against its capacity; `moved` are issues or items just moved in. */
+  /**
+   * Load committed to a sprint against its capacity (the caller's, else average velocity);
+   * `moved` are issues or items just moved in.
+   */
   sprintLoad(
     projectId: string,
     sprintId: string,
-    moved: { issueNumbers?: readonly number[]; itemIds?: readonly string[] } = {}
+    moved: SprintLoadInput = {}
   ): Promise<SprintLoad> {
     return sprintLoad(this.deps, projectId, sprintId, moved);
   }

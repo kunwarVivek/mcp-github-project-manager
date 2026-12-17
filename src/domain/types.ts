@@ -244,13 +244,17 @@ export interface IssueProjectMembership {
 }
 
 // Milestone-related types
+
+/** GitHub's milestone states, lowercased: the one status vocabulary of milestones (filters and outputs). */
+export type MilestoneStatus = "open" | "closed";
+
 export interface Milestone {
   id: MilestoneId;
   number: number;
   title: string;
   description: string;
   dueDate?: string;
-  status: ResourceStatus;
+  status: MilestoneStatus;
   createdAt: string;
   updatedAt: string;
   url: string;
@@ -265,7 +269,7 @@ export interface CreateMilestone {
   title: string;
   description: string;
   dueDate?: string;
-  status?: ResourceStatus;
+  status?: MilestoneStatus;
   goals?: string[];
 }
 
@@ -274,7 +278,7 @@ export interface MilestoneRepository {
   update(id: MilestoneId, data: Partial<Milestone>): Promise<Milestone>;
   delete(id: MilestoneId): Promise<void>;
   findById(id: MilestoneId): Promise<Milestone | null>;
-  findAll(options?: { status?: ResourceStatus }): Promise<Milestone[]>;
+  findAll(options?: { status?: MilestoneStatus }): Promise<Milestone[]>;
   getIssues(id: MilestoneId): Promise<Issue[]>;
 }
 

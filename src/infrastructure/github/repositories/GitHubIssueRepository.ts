@@ -742,6 +742,31 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     return this.issueTypes.setIssueType(issue.nodeId, resolved.id);
   }
 
+  /**
+   * Resolves an issue type reference (node id or name) against the repository owner's catalogue.
+   * An unknown one throws `UnknownIssueTypeError` (carrying the available types), so a caller
+   * that is about to create an issue can refuse it before anything is written.
+   */
+  async resolveIssueType(issueType: string): Promise<{ id: string; name: string }> {
+    const reference = issueType.trim();
+    const catalogue = await this.listIssueTypes();
+
+    const byId = catalogue.find((type) => type.id === reference);
+    if (byId?.id) return { id: byId.id, name: byId.name };
+
+    const byName = catalogue.find((type) => type.name.toLowerCase() === reference.toLowerCase());
+    if (byName?.id) return { id: byName.id, name: byName.name };
+
+    if (reference.startsWith("IT_")) {
+      return { id: reference, name: reference };
+    }
+
+    throw new UnknownIssueTypeError(
+      issueType,
+      catalogue.map((type) => type.name)
+    );
+  }
+
   // =========================================================================
   // Reverse membership — which projects is this issue in?
   // =========================================================================
@@ -814,28 +839,5 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     if (!byNodeId) throw new Error(`Issue not found: ${id}`);
 
     return { nodeId: byNodeId.id, number: byNodeId.number };
-  }
-
-  /**
-   * Resolve an issue type reference (node id or name) to a native issue type.
-   */
-  private async resolveIssueType(issueType: string): Promise<{ id: string; name: string }> {
-    const reference = issueType.trim();
-    const catalogue = await this.listIssueTypes();
-
-    const byId = catalogue.find((type) => type.id === reference);
-    if (byId?.id) return { id: byId.id, name: byId.name };
-
-    const byName = catalogue.find((type) => type.name.toLowerCase() === reference.toLowerCase());
-    if (byName?.id) return { id: byName.id, name: byName.name };
-
-    if (reference.startsWith("IT_")) {
-      return { id: reference, name: reference };
-    }
-
-    throw new UnknownIssueTypeError(
-      issueType,
-      catalogue.map((type) => type.name)
-    );
   }
 }

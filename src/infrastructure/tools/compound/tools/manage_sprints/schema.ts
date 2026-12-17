@@ -26,6 +26,14 @@ const issueNumbers = z
   .max(200)
   .describe("Issue numbers as digit strings, e.g. ['42', '57'] (1-200)");
 
+const capacity = z
+  .number()
+  .positive()
+  .optional()
+  .describe(
+    "Capacity the sprint is judged against, in points (items when nothing is estimated); default: the average completed in the last finished sprints, none yet means no judgement"
+  );
+
 const isoDate = (what: string) =>
   z
     .string()
@@ -207,8 +215,14 @@ const addIssues = defineAction({
   name: "add_issues",
   effect: "write",
   summary:
-    "Assign issues to a sprint (adding them to the project when needed); ok:false PARTIAL_FAILURE lists every issue that could not be assigned",
-  input: z.strictObject({ projectId, sprintId, issueIds: issueNumbers, ...repoScopeInput }),
+    "Assign issues to a sprint (adding them to the project when needed); ok:false PARTIAL_FAILURE lists every issue that could not be assigned; a sprint left past its capacity still succeeds, with an overcommit state.caveats, state.load and calls to inspect or thin the sprint",
+  input: z.strictObject({
+    projectId,
+    sprintId,
+    issueIds: issueNumbers,
+    capacity,
+    ...repoScopeInput,
+  }),
   output: actionOutcomeSchema(batchDataSchema),
 });
 
@@ -317,7 +331,7 @@ const assignItems = defineAction({
   name: "assign_items",
   effect: "write",
   summary:
-    "Set the iteration of project items by project item ID (PVTI_…); ok:false PARTIAL_FAILURE lists every item that could not be assigned",
+    "Set the iteration of project items by project item ID (PVTI_…); ok:false PARTIAL_FAILURE lists every item that could not be assigned; a sprint left past its capacity still succeeds, with an overcommit state.caveats and state.load",
   input: z.strictObject({
     projectId,
     sprintId,
@@ -326,6 +340,7 @@ const assignItems = defineAction({
       .min(1)
       .max(200)
       .describe("Project item node IDs (PVTI_…), 1-200; use add_issues to assign by issue number"),
+    capacity,
     fieldName,
   }),
   output: actionOutcomeSchema(batchDataSchema),

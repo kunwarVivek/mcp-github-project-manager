@@ -20,7 +20,7 @@ Native only, read and write:
 
 - `Issue.blockedBy` / `Issue.blocking`, `addBlockedBy` / `removeBlockedBy`, `Issue.issueType` and `updateIssueIssueType` are the only implementation. The label emulations, the `source: "label"` edge variant (the `source` field is gone), `withNativeFallback`, the `listBlocking` scan over all issues and the label parsing helpers are deleted.
 - The issue type catalogue is read from `Repository.issueTypes`.
-- Setting an unknown type is refused before anything is written: `UnknownIssueTypeError` lists the available types and maps to `UNKNOWN_ISSUE_TYPE` (next action `list_issue_types`) on `manage_issues.update`, and to `ISSUE_TYPE_NOT_SET` on `create`. No `type:x` label is ever written.
+- Setting an unknown type is refused before anything is written: `UnknownIssueTypeError` lists the available types and maps to `UNKNOWN_ISSUE_TYPE` (next action `list_issue_types`) on `manage_issues.update` and on `create`, where the type is resolved against the catalogue before the issue is created. `ISSUE_TYPE_NOT_SET` on `create` is a type write that fails once the issue exists (the issue is in `data`; the caller does not create it again). No `type:x` label is ever written.
 - A GraphQL schema error is an error: it surfaces to the caller.
 
 ## Consequences

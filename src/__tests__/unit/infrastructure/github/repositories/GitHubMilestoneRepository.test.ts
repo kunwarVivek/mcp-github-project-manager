@@ -1,6 +1,5 @@
 import { Octokit } from "@octokit/rest";
 import { beforeEach, describe, expect, it, type Mock, type MockedClass, vi } from "vitest";
-import { ResourceStatus } from "../../../../../domain/resource-types";
 import type { CreateMilestone, Issue } from "../../../../../domain/types";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import { GitHubMilestoneRepository } from "../../../../../infrastructure/github/repositories/GitHubMilestoneRepository";
@@ -99,7 +98,7 @@ describe("GitHubMilestoneRepository", () => {
         title: milestoneData.title,
         description: milestoneData.description,
         dueDate: milestoneData.dueDate,
-        status: ResourceStatus.ACTIVE,
+        status: "open",
         createdAt: "2023-01-01T00:00:00Z",
         updatedAt: "2023-01-01T00:00:00Z",
         url: `https://github.com/${config.owner}/${config.repo}/milestone/1`,
@@ -179,7 +178,7 @@ describe("GitHubMilestoneRepository", () => {
             title: "Test Milestone",
             description: "Test Description",
             dueOn: "2024-03-31T00:00:00Z",
-            state: "open",
+            state: "OPEN",
             createdAt: "2023-01-01T00:00:00Z",
             updatedAt: "2023-01-01T00:00:00Z",
             progressPercentage: 37.5,
@@ -201,7 +200,7 @@ describe("GitHubMilestoneRepository", () => {
         title: "Test Milestone",
         description: "Test Description",
         dueDate: "2024-03-31T00:00:00Z",
-        status: ResourceStatus.ACTIVE,
+        status: "open",
         createdAt: "2023-01-01T00:00:00Z",
         updatedAt: "2023-01-01T00:00:00Z",
         url: `https://github.com/${config.owner}/${config.repo}/milestone/1`,
@@ -217,6 +216,36 @@ describe("GitHubMilestoneRepository", () => {
       expect(query).toContain("issues(states: CLOSED)");
       expect(query).toContain("progressPercentage");
     });
+
+    it.each([
+      ["OPEN", "open"],
+      ["CLOSED", "closed"],
+    ])(
+      "reads GitHub's %s milestone as status %s, the word the tool filters by",
+      async (state, status) => {
+        mockOctokit.graphql.mockResolvedValueOnce({
+          repository: {
+            milestone: {
+              id: "milestone-9",
+              number: 9,
+              title: "v9",
+              description: null,
+              dueOn: null,
+              state,
+              createdAt: "2023-01-01T00:00:00Z",
+              updatedAt: "2023-01-01T00:00:00Z",
+              progressPercentage: 0,
+              open: { totalCount: 0 },
+              closed: { totalCount: 0 },
+            },
+          },
+        });
+
+        const result = await repository.findById("9");
+
+        expect(result?.status).toBe(status);
+      }
+    );
 
     it("should return null if milestone not found", async () => {
       // Arrange
@@ -428,13 +457,13 @@ describe("GitHubMilestoneRepository", () => {
       const sent = mockOctokit.rest.issues.updateMilestone.mock.calls[0][0];
       expect(sent).toMatchObject({ milestone_number: 7, title: "Renamed" });
       expect(sent.state).toBeUndefined();
-      expect(updated.status).toBe(ResourceStatus.CLOSED);
+      expect(updated.status).toBe("closed");
     });
 
     it("sends the state when the caller asks for one", async () => {
       mockOctokit.rest.issues.updateMilestone.mockResolvedValueOnce(restMilestone("closed"));
 
-      await repository.update("7", { status: ResourceStatus.CLOSED });
+      await repository.update("7", { status: "closed" });
 
       expect(mockOctokit.rest.issues.updateMilestone.mock.calls[0][0].state).toBe("closed");
     });

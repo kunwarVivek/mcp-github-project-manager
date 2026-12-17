@@ -198,15 +198,24 @@ async function addBlocker(
 }
 
 async function createIssue(args: Args<"create">): Promise<ActionOutcome<Issue>> {
-  const { issue, typeFailure } = await getPMS(repoScopeOf(args)).issues.createIssueWithOutcome({
-    title: args.title,
-    description: args.description ?? "",
-    milestoneId: args.milestoneId,
-    assignees: args.assignees,
-    labels: args.labels,
-    priority: args.priority,
-    type: args.type,
-  });
+  let result: { issue: Issue; typeFailure?: string };
+  try {
+    result = await getPMS(repoScopeOf(args)).issues.createIssueWithOutcome({
+      title: args.title,
+      description: args.description ?? "",
+      milestoneId: args.milestoneId,
+      assignees: args.assignees,
+      labels: args.labels,
+      priority: args.priority,
+      type: args.type,
+    });
+  } catch (error) {
+    // Refused before the issue was written, exactly as `update` refuses it.
+    const unknown = unknownIssueTypeOf(error);
+    if (!unknown) throw error;
+    return unknownIssueTypeOutcome(unknown, args);
+  }
+  const { issue, typeFailure } = result;
   const created = toPlain(issue);
   const ref = String(issue.number);
   const requestedLabels = [

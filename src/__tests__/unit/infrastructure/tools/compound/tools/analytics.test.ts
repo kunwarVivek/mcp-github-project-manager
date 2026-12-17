@@ -307,10 +307,13 @@ describe("analytics wave-3 briefs", () => {
 });
 
 describe("analytics input guard", () => {
-  it("accepts a call without projectId (the server default fills it), requires milestone for release_readiness and rejects unknown parameters", () => {
+  it("accepts a call without projectId (the server default fills it), release_readiness without a milestone (the nearest-due one) and rejects unknown parameters", () => {
     expect(explainInvalidCall(analyticsTool, { action: "throughput" })).toBeUndefined();
     expect(
       explainInvalidCall(analyticsTool, { action: "release_readiness", projectId: "PVT_1" })
+    ).toBeUndefined();
+    expect(
+      explainInvalidCall(analyticsTool, { action: "release_readiness", milestone: 0 })
     ).toMatch(/'milestone'/);
     expect(
       explainInvalidCall(analyticsTool, {

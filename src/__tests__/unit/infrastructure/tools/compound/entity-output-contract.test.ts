@@ -43,7 +43,7 @@ describe("domain entities fit their published output schema", () => {
       title: "t",
       description: "d",
       dueDate: "2026-02-01T00:00:00Z",
-      status: ResourceStatus.ACTIVE,
+      status: "open",
       url: "https://github.com/o/r/milestone/1",
       progress: { percent: 50, complete: 1, total: 2 },
       ...stamps,

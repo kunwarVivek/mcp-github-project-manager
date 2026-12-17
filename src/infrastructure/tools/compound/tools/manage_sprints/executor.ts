@@ -7,11 +7,17 @@ import {
   okOutcome,
 } from "../../../../../domain/contract";
 import type { NextAction } from "../../../../../domain/contract/actions";
-import { ResourceStatus } from "../../../../../domain/resource-types";
+import {
+  ResourceNotFoundError,
+  ResourceStatus,
+  ResourceType,
+} from "../../../../../domain/resource-types";
 import { countOf } from "../../../../../domain/text";
 import type { Sprint, SprintIssueFailure, SprintItem } from "../../../../../domain/types";
+import type { SprintLoadInput } from "../../../../../services/briefs/sprint-load";
+import { rootCause } from "../../../../../services/utils/ErrorMapper";
 import { nextAction, projectList } from "../../shared/contract";
-import { refusable, unknownAction } from "../../shared/errors";
+import { unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
 import { type RepoScope, repoScopeArgs, repoScopeOf } from "../../shared/repo-scope";
 import { getBriefService, getPMS } from "../../shared/services";
@@ -32,6 +38,38 @@ const toItemSummary = ({ issueNumber, state }: SprintItem) => ({ issueNumber, st
 
 const toFailures = (failed: ReadonlyArray<SprintIssueFailure>): ActionFailure[] =>
   failed.map(({ issue, reason }) => ({ target: issue, reason }));
+
+/**
+ * Runs an action on one sprint. A sprint id that matches nothing is `ok:false` SPRINT_NOT_FOUND
+ * with a hint and the call that lists the project's sprints; an unknown project or any other
+ * failure is left to the dispatcher (services wrap what they throw, so the cause is looked at).
+ */
+async function onSprint<T>(
+  args: { projectId: string; sprintId: string } & RepoScope,
+  run: () => Promise<T>
+): Promise<T | ActionOutcome<never>> {
+  try {
+    return await run();
+  } catch (error) {
+    const cause = rootCause(error);
+    if (!(cause instanceof ResourceNotFoundError && cause.resourceType === ResourceType.SPRINT)) {
+      throw error;
+    }
+    return failedOutcome("SPRINT_NOT_FOUND", {
+      state: {
+        message: cause.message,
+        hint: `Nothing matches sprint id "${args.sprintId}": it may be misspelled, deleted, or in another project. manage_sprints list shows this project's sprints; retry with one of their ids.`,
+      },
+      nextActions: [
+        nextAction(
+          manageSprintsTool,
+          { action: "list", projectId: args.projectId, ...repoScopeArgs(repoScopeOf(args)) },
+          "List the project's sprints to find a valid sprintId"
+        ),
+      ],
+    });
+  }
+}
 
 export function executeManageSprints(args: ManageSprintsArgs): Promise<unknown> {
   if (args.action === "create") {
@@ -59,32 +97,33 @@ async function dispatchManageSprints(args: ManageSprintsArgs): Promise<unknown> 
     case "get_current":
       return currentSprint(args);
     case "update":
-      return updateSprint(args);
+      return onSprint(args, () => updateSprint(args));
     case "add_issues":
-      return assignIssues(args, "add");
+      return onSprint(args, () => assignIssues(args, "add", args.capacity));
     case "remove_issues":
-      return assignIssues(args, "remove");
+      return onSprint(args, () => assignIssues(args, "remove"));
     case "get_metrics":
-      return svc.getSprintMetrics(args.sprintId, args.includeIssues, args.projectId);
+      return onSprint(args, () =>
+        svc.getSprintMetrics(args.sprintId, args.includeIssues, args.projectId)
+      );
     case "plan":
       return planSprint(args);
     case "delete":
-      return refusable(() => deleteSprint(args), {
-        NOT_FOUND: {
-          code: "SPRINT_NOT_FOUND",
-          hint: "The sprint does not exist (already deleted?): manage_sprints list shows the current sprints.",
-        },
-      });
-    case "list_items": {
-      const page = await svc.listSprintItemsPage({
-        projectId: args.projectId,
-        sprintId: args.sprintId,
-        limit: args.limit,
-        cursor: args.cursor,
-        view: args.view,
-      });
-      return projectList(page, args.view, toItemSummary);
-    }
+      return onSprint(args, () => deleteSprint(args));
+    case "list_items":
+      return onSprint(args, async () =>
+        projectList(
+          await svc.listSprintItemsPage({
+            projectId: args.projectId,
+            sprintId: args.sprintId,
+            limit: args.limit,
+            cursor: args.cursor,
+            view: args.view,
+          }),
+          args.view,
+          toItemSummary
+        )
+      );
     case "get_config":
       return getPMS().iterations.getIterationConfiguration({
         projectId: args.projectId,
@@ -93,7 +132,7 @@ async function dispatchManageSprints(args: ManageSprintsArgs): Promise<unknown> 
     case "find_by_date":
       return findIterationByDate(args);
     case "assign_items":
-      return assignItems(args);
+      return onSprint(args, () => assignItems(args));
     default:
       return unknownAction("manage_sprints", (args as { action: string }).action);
   }
@@ -268,7 +307,8 @@ async function updateSprint(args: Args<"update">): Promise<ActionOutcome<Sprint>
 
 async function assignIssues(
   args: Args<"add_issues"> | Args<"remove_issues">,
-  mode: "add" | "remove"
+  mode: "add" | "remove",
+  capacity?: number
 ): Promise<ActionOutcome<{ succeeded: string[] }>> {
   const svc = getPMS(repoScopeOf(args)).sprints;
   const request = { sprintId: args.sprintId, issueIds: args.issueIds, projectId: args.projectId };
@@ -286,7 +326,7 @@ async function assignIssues(
     ),
   ]);
   if (mode !== "add" || succeeded.length === 0) return outcome;
-  const warning = await overcommitWarning(args, { issueNumbers: succeeded.map(Number) });
+  const warning = await overcommitWarning(args, { issueNumbers: succeeded.map(Number), capacity });
   return warning === undefined
     ? outcome
     : {
@@ -302,7 +342,7 @@ async function assignIssues(
  */
 async function overcommitWarning(
   args: { projectId: string; sprintId: string } & RepoScope,
-  moved: { issueNumbers?: readonly number[]; itemIds?: readonly string[] }
+  moved: SprintLoadInput
 ): Promise<{ caveat: string; load: SprintLoad; nextActions: NextAction[] } | undefined> {
   let load: SprintLoad;
   try {
@@ -410,7 +450,10 @@ async function assignItems(args: Args<"assign_items">) {
     ]
   );
   if (result.assignedItemIds.length === 0) return outcome;
-  const warning = await overcommitWarning(args, { itemIds: result.assignedItemIds });
+  const warning = await overcommitWarning(args, {
+    itemIds: result.assignedItemIds,
+    capacity: args.capacity,
+  });
   return warning === undefined
     ? outcome
     : {

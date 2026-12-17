@@ -106,7 +106,8 @@ const releaseReadiness = defineAction({
     projectId,
     milestone: z
       .union([z.number().int().positive(), z.string().min(1)])
-      .describe("Milestone number or title"),
+      .optional()
+      .describe("Milestone number or title; omit to judge the nearest-due open milestone"),
   }),
   output: out.releaseReadinessOutput,
 });

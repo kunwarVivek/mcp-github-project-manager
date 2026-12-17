@@ -138,7 +138,7 @@ const create = defineAction({
   name: "create",
   effect: "write",
   summary:
-    "Create an issue and return it; if its issue type cannot be set the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label (create it with manage_labels.create)",
+    "Create an issue and return it; an unknown `type` is refused before anything is written as ok:false UNKNOWN_ISSUE_TYPE with the available types (nextAction list_issue_types); if the type cannot be set once the issue exists the outcome is ok:false ISSUE_TYPE_NOT_SET with the created issue in data (do not retry the create); a label missing from the repository is not set and is ok:false LABEL_NOT_FOUND with one failure per label (create it with manage_labels.create)",
   input: z.strictObject({
     title: z.string().min(1),
     description: z.string().optional().describe("Issue body (markdown)"),

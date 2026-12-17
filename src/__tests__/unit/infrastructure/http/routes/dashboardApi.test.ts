@@ -150,7 +150,7 @@ function sprint(id: string): Sprint {
   };
 }
 
-function milestone(number: number, status = ResourceStatus.ACTIVE): Milestone {
+function milestone(number: number, status: Milestone["status"] = "open"): Milestone {
   return {
     id: String(number),
     number,

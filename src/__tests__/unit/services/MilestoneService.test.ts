@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, type Mocked, type MockedFunction, vi } from "vitest";
 import { DomainError } from "../../../domain/errors";
-import { ResourceStatus } from "../../../domain/resource-types";
 import type { Issue, IssueRepository, Milestone, MilestoneRepository } from "../../../domain/types";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import { MilestoneService } from "../../../services/MilestoneService";
@@ -37,7 +36,7 @@ describe("MilestoneService", () => {
     title: "v1.0",
     description: "First release",
     dueDate: futureDate,
-    status: ResourceStatus.ACTIVE,
+    status: "open",
     createdAt: "2024-01-01T00:00:00Z",
     updatedAt: "2024-01-02T00:00:00Z",
     url: "https://github.com/test/repo/milestones/1",
@@ -201,13 +200,9 @@ describe("MilestoneService", () => {
       expect(result[0].daysRemaining).toBeLessThan(0);
     });
 
-    it("should exclude completed milestones from overdue", async () => {
-      const completedOverdue = {
-        ...mockMilestone,
-        dueDate: pastDate,
-        status: ResourceStatus.COMPLETED,
-      };
-      mockMilestoneRepo.getOverdue.mockResolvedValue([completedOverdue]);
+    it("should exclude closed milestones from overdue", async () => {
+      const closedOverdue: Milestone = { ...mockMilestone, dueDate: pastDate, status: "closed" };
+      mockMilestoneRepo.getOverdue.mockResolvedValue([closedOverdue]);
 
       const result = await service.getOverdueMilestones();
 
@@ -235,7 +230,7 @@ describe("MilestoneService", () => {
       mockMilestoneRepo.getOverdue.mockResolvedValue([m1, m2]);
       mockIssueRepo.findAll.mockResolvedValue([
         { ...mockIssue, id: "a", milestoneId: "m1" },
-        { ...mockIssue, id: "b", milestoneId: "m2", status: ResourceStatus.CLOSED },
+        { ...mockIssue, id: "b", milestoneId: "m2", status: "closed" },
         { ...mockIssue, id: "c", milestoneId: "m2" },
       ]);
 
@@ -270,13 +265,9 @@ describe("MilestoneService", () => {
       expect(result).toHaveLength(0);
     });
 
-    it("should exclude completed milestones", async () => {
-      const completedUpcoming = {
-        ...mockMilestone,
-        dueDate: futureDate,
-        status: ResourceStatus.COMPLETED,
-      };
-      mockMilestoneRepo.findByDueDate.mockResolvedValue([completedUpcoming]);
+    it("should exclude closed milestones", async () => {
+      const closedUpcoming: Milestone = { ...mockMilestone, dueDate: futureDate, status: "closed" };
+      mockMilestoneRepo.findByDueDate.mockResolvedValue([closedUpcoming]);
 
       const result = await service.getUpcomingMilestones();
 
@@ -330,27 +321,27 @@ describe("MilestoneService", () => {
     });
 
     it("should filter by open status", async () => {
-      const closedMilestone = { ...mockMilestone, id: "closed-1", status: ResourceStatus.CLOSED };
+      const closedMilestone: Milestone = { ...mockMilestone, id: "closed-1", status: "closed" };
       mockMilestoneRepo.findAll.mockResolvedValue([mockMilestone, closedMilestone]);
 
       const result = await service.listMilestones("open");
 
       expect(result).toHaveLength(1);
-      expect(result[0].status).toBe(ResourceStatus.ACTIVE);
+      expect(result[0].status).toBe("open");
     });
 
     it("should filter by closed status", async () => {
-      const closedMilestone = { ...mockMilestone, id: "closed-1", status: ResourceStatus.CLOSED };
+      const closedMilestone: Milestone = { ...mockMilestone, id: "closed-1", status: "closed" };
       mockMilestoneRepo.findAll.mockResolvedValue([mockMilestone, closedMilestone]);
 
       const result = await service.listMilestones("closed");
 
       expect(result).toHaveLength(1);
-      expect(result[0].status).toBe(ResourceStatus.CLOSED);
+      expect(result[0].status).toBe("closed");
     });
 
     it('should return all when status is "all"', async () => {
-      const closedMilestone = { ...mockMilestone, id: "closed-1", status: ResourceStatus.CLOSED };
+      const closedMilestone: Milestone = { ...mockMilestone, id: "closed-1", status: "closed" };
       mockMilestoneRepo.findAll.mockResolvedValue([mockMilestone, closedMilestone]);
 
       const result = await service.listMilestones("all");
@@ -395,8 +386,8 @@ describe("MilestoneService", () => {
       expect(mockMilestoneRepo.update).toHaveBeenCalled();
     });
 
-    it("should convert state to ResourceStatus", async () => {
-      const closedMilestone = { ...mockMilestone, status: ResourceStatus.CLOSED };
+    it("should pass the state on as the milestone's status", async () => {
+      const closedMilestone: Milestone = { ...mockMilestone, status: "closed" };
       mockMilestoneRepo.update.mockResolvedValue(closedMilestone);
 
       await service.updateMilestone({
@@ -405,7 +396,7 @@ describe("MilestoneService", () => {
       });
 
       expect(mockMilestoneRepo.update).toHaveBeenCalledWith("milestone-1", {
-        status: ResourceStatus.CLOSED,
+        status: "closed",
       });
     });
 

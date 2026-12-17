@@ -1,5 +1,4 @@
 import { isRepoAllowed, parseRepoRef, sameRepo } from "../../../domain/repo-ref";
-import { ResourceStatus } from "../../../domain/resource-types";
 import { plural } from "../../../domain/text";
 import { getLogger, type ILogger } from "../../logger";
 import type { GitHubConfig } from "../GitHubConfig"; // Fixed import path
@@ -367,24 +366,5 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
   protected parseDate(date: string | null | undefined): string | undefined {
     if (!date) return undefined;
     return new Date(date).toISOString();
-  }
-
-  protected convertGitHubStatus(githubStatus: "open" | "closed"): ResourceStatus {
-    return githubStatus === "open" ? ResourceStatus.ACTIVE : ResourceStatus.CLOSED;
-  }
-
-  protected convertToGitHubStatus(status: ResourceStatus): "open" | "closed" {
-    switch (status) {
-      case ResourceStatus.ACTIVE:
-      case ResourceStatus.PLANNED:
-        return "open";
-      case ResourceStatus.CLOSED:
-      case ResourceStatus.COMPLETED:
-      case ResourceStatus.ARCHIVED:
-      case ResourceStatus.DELETED:
-        return "closed";
-      default:
-        return "closed";
-    }
   }
 }

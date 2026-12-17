@@ -1,4 +1,3 @@
-import { ResourceStatus } from "../../../../domain/resource-types";
 import { MilestoneMetrics } from "../../../../domain/value-objects/MilestoneMetrics";
 
 describe("MilestoneMetrics Value Object", () => {
@@ -8,7 +7,7 @@ describe("MilestoneMetrics Value Object", () => {
     dueDate: "2024-02-01",
     totalIssues: 20,
     closedIssues: 15,
-    status: ResourceStatus.ACTIVE,
+    status: "open" as const,
   };
 
   describe("creation", () => {
@@ -82,11 +81,11 @@ describe("MilestoneMetrics Value Object", () => {
       expect(metrics.isOverdue).toBe(true);
     });
 
-    it("should not be overdue when completed", () => {
+    it("should not be overdue once closed", () => {
       const metrics = MilestoneMetrics.create({
         ...baseConfig,
         dueDate: "2024-01-01",
-        status: ResourceStatus.COMPLETED,
+        status: "closed",
       });
       expect(metrics.isOverdue).toBe(false);
     });
@@ -153,7 +152,7 @@ describe("MilestoneMetrics Value Object", () => {
         closedIssues: 15,
         openIssues: 5,
         completionPercentage: 75,
-        status: ResourceStatus.ACTIVE,
+        status: "open",
         hasDueDate: true,
         isOverdue: expect.any(Boolean),
         daysUntilDue: expect.any(Number),

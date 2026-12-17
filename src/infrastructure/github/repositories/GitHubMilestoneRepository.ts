@@ -7,7 +7,6 @@ import type {
   MilestoneId,
   MilestoneRepository,
 } from "../../../domain/types";
-import { parseResourceStatus, toStatusString } from "../../../domain/utils/StatusParser";
 import type { GitHubConfig } from "../GitHubConfig";
 import type { OctokitInstance } from "../types";
 import { collectConnection, MAX_CONNECTION_PAGES } from "../util/paginate";
@@ -26,7 +25,8 @@ interface GitHubMilestone {
   title: string;
   description: string | null;
   dueOn: string | null;
-  state: "open" | "closed";
+  /** GraphQL's `MilestoneState`. */
+  state: "OPEN" | "CLOSED";
   createdAt: string;
   updatedAt: string;
   closedAt?: string | null;
@@ -113,7 +113,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       title: githubMilestone.title,
       description: githubMilestone.description || "",
       dueDate: githubMilestone.dueOn || undefined,
-      status: parseResourceStatus(githubMilestone.state, "githubMilestone"),
+      status: githubMilestone.state === "OPEN" ? "open" : "closed",
       progress: {
         percent: githubMilestone.progressPercentage,
         complete: githubMilestone.closed.totalCount,
@@ -134,7 +134,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       title: restMilestone.title,
       description: restMilestone.description || "",
       dueDate: restMilestone.due_on || undefined,
-      status: parseResourceStatus(restMilestone.state, "githubMilestone"),
+      status: restMilestone.state,
       progress: {
         percent: total === 0 ? 0 : (closed / total) * 100,
         complete: closed,
@@ -175,8 +175,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
         due_on: data.dueDate === undefined ? undefined : toGitHubDueOn(data.dueDate),
         // Only touch the state when the caller asked for one: editing a closed
         // milestone's title must not re-open it.
-        state:
-          data.status === undefined ? undefined : toStatusString(data.status, "githubMilestone"),
+        state: data.status,
       }
     );
 

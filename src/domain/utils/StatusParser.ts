@@ -33,22 +33,12 @@ const STATUS_MAPPINGS: Record<string, StatusMapping> = {
     active: "active",
     closed: "closed",
   },
-  /** Milestones use 'open' for active */
-  milestone: {
-    active: "open",
-    closed: "closed",
-  },
   /** Sprints have more status options */
   sprint: {
     active: "active",
     closed: "closed",
     planned: "planned",
     completed: "completed",
-  },
-  /** GitHub API uses lowercase for milestones */
-  githubMilestone: {
-    active: "open",
-    closed: "closed",
   },
 };
 

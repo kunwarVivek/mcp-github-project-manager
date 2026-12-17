@@ -47,16 +47,6 @@ describe("StatusParser", () => {
       });
     });
 
-    describe("milestone resource type", () => {
-      it('should parse "open" to ACTIVE', () => {
-        expect(parseResourceStatus("open", "milestone")).toBe(ResourceStatus.ACTIVE);
-      });
-
-      it('should parse "closed" to CLOSED', () => {
-        expect(parseResourceStatus("closed", "milestone")).toBe(ResourceStatus.CLOSED);
-      });
-    });
-
     describe("sprint resource type", () => {
       it('should parse "planned" to PLANNED', () => {
         expect(parseResourceStatus("planned", "sprint")).toBe(ResourceStatus.PLANNED);
@@ -68,16 +58,6 @@ describe("StatusParser", () => {
 
       it('should parse "completed" to COMPLETED', () => {
         expect(parseResourceStatus("completed", "sprint")).toBe(ResourceStatus.COMPLETED);
-      });
-    });
-
-    describe("githubMilestone resource type", () => {
-      it('should parse "open" to ACTIVE', () => {
-        expect(parseResourceStatus("open", "githubMilestone")).toBe(ResourceStatus.ACTIVE);
-      });
-
-      it('should parse "closed" to CLOSED', () => {
-        expect(parseResourceStatus("closed", "githubMilestone")).toBe(ResourceStatus.CLOSED);
       });
     });
 
@@ -141,16 +121,6 @@ describe("StatusParser", () => {
 
       it('should convert CLOSED to "closed"', () => {
         expect(toStatusString(ResourceStatus.CLOSED, "sprint")).toBe("closed");
-      });
-    });
-
-    describe("githubMilestone resource type", () => {
-      it('should convert ACTIVE to "open"', () => {
-        expect(toStatusString(ResourceStatus.ACTIVE, "githubMilestone")).toBe("open");
-      });
-
-      it('should convert CLOSED to "closed"', () => {
-        expect(toStatusString(ResourceStatus.CLOSED, "githubMilestone")).toBe("closed");
       });
     });
   });
@@ -262,9 +232,7 @@ describe("StatusParser", () => {
       const mappings = getRegisteredStatusMappings();
       expect(mappings.issue).toBeDefined();
       expect(mappings.project).toBeDefined();
-      expect(mappings.milestone).toBeDefined();
       expect(mappings.sprint).toBeDefined();
-      expect(mappings.githubMilestone).toBeDefined();
     });
   });
 
@@ -295,13 +263,6 @@ describe("StatusParser", () => {
         const converted = toStatusString(parsed, "sprint");
         expect(converted).toBe(expected);
       });
-    });
-
-    it("should maintain consistency for GitHub milestone states", () => {
-      const original = "open";
-      const parsed = parseResourceStatus(original, "githubMilestone");
-      const converted = toStatusString(parsed, "githubMilestone");
-      expect(converted).toBe(original);
     });
   });
 });

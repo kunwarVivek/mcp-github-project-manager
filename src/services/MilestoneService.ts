@@ -5,10 +5,9 @@ import {
   makeListResult,
 } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
-import { ResourceStatus, ResourceType } from "../domain/resource-types";
+import { ResourceType } from "../domain/resource-types";
 import { countOf, plural } from "../domain/text";
-import type { CreateMilestone, Issue, Milestone } from "../domain/types";
-import { filterByStatus, parseResourceStatus } from "../domain/utils/StatusParser";
+import type { CreateMilestone, Issue, Milestone, MilestoneStatus } from "../domain/types";
 import { MilestoneMetrics as MilestoneMetricsVO } from "../domain/value-objects/MilestoneMetrics";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubIssueRepository } from "../infrastructure/github/repositories/GitHubIssueRepository";
@@ -27,7 +26,7 @@ export interface MilestoneMetrics {
   closedIssues: number;
   totalIssues: number;
   completionPercentage: number;
-  status: ResourceStatus;
+  status: MilestoneStatus;
   issues?: Issue[];
   isOverdue: boolean;
   /** Due within 7 days and under 50% complete. */
@@ -208,8 +207,7 @@ export class MilestoneService {
   private async overdueSorted(): Promise<Milestone[]> {
     // The repository returns open milestones whose due date has passed.
     const overdue = (await this.milestoneRepo.getOverdue()).filter(
-      (milestone) =>
-        milestone.status !== ResourceStatus.COMPLETED && milestone.status !== ResourceStatus.CLOSED
+      (milestone) => milestone.status === "open"
     );
     return overdue.sort(byDueDate);
   }
@@ -224,8 +222,7 @@ export class MilestoneService {
       (milestone) =>
         milestone.dueDate !== undefined &&
         new Date(milestone.dueDate) > now &&
-        milestone.status !== ResourceStatus.COMPLETED &&
-        milestone.status !== ResourceStatus.CLOSED
+        milestone.status === "open"
     );
     return upcoming.sort(byDueDate);
   }
@@ -349,7 +346,7 @@ export class MilestoneService {
    * @returns Array of milestones matching the criteria
    */
   async listMilestones(
-    status: string = "open",
+    status: MilestoneStatus | "all" = "open",
     sort: string = "created_at",
     direction: string = "asc"
   ): Promise<Milestone[]> {
@@ -358,10 +355,8 @@ export class MilestoneService {
       const milestones = await this.milestoneRepo.findAll();
 
       // Filter by status if needed
-      let filteredMilestones = milestones;
-      if (status !== "all") {
-        filteredMilestones = filterByStatus(milestones, status, "milestone");
-      }
+      const filteredMilestones =
+        status === "all" ? milestones : milestones.filter((m) => m.status === status);
 
       // Sort the milestones
       filteredMilestones.sort((a, b) => {
@@ -405,18 +400,12 @@ export class MilestoneService {
     state?: "open" | "closed";
   }): Promise<Milestone> {
     return safeCall(async () => {
-      // Convert state to ResourceStatus if provided
-      let status: ResourceStatus | undefined;
-      if (data.state) {
-        status = parseResourceStatus(data.state, "milestone");
-      }
-
       // Map input data to domain model
       const milestoneData: Partial<Milestone> = {
         title: data.title,
         description: data.description,
         dueDate: data.dueDate === null ? undefined : data.dueDate,
-        status,
+        status: data.state,
       };
 
       // Clean up undefined values
@@ -442,8 +431,7 @@ export class MilestoneService {
     return safeCall(async () => {
       const milestone = await this.milestoneRepo.findById(milestoneId);
       if (!milestone) throw new ResourceNotFoundError(ResourceType.MILESTONE, milestoneId);
-      const alreadyClosed =
-        milestone.status === ResourceStatus.CLOSED || milestone.status === ResourceStatus.COMPLETED;
+      const alreadyClosed = milestone.status === "closed";
       const open = alreadyClosed
         ? []
         : (await this.issueRepo.findByMilestone(milestone.id)).filter((i) => i.status === "open");

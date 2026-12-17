@@ -94,7 +94,8 @@ export class IssueService {
    * Creates an issue and reports a partial failure instead of throwing: the
    * issue exists even when its native issue type could not be set, and
    * `typeFailure` then carries GitHub's reason (the caller must not retry the
-   * create: that would make a duplicate).
+   * create: that would make a duplicate). A type that is not in the owner's
+   * catalogue is refused before the issue is written (`UnknownIssueTypeError`).
    */
   async createIssueWithOutcome(data: {
     title: string;
@@ -132,14 +133,17 @@ export class IssueService {
         milestoneId: data.milestoneId,
       };
 
-      const issue = await this.issueRepo.create(issueData);
-      if (!data.type) return { issue };
+      // Resolved first: an unknown type must refuse the create while nothing exists yet.
+      const issueType = data.type ? await this.issueRepo.resolveIssueType(data.type) : undefined;
 
-      // The native issue type is a separate write; an unknown type is refused
-      // (no label is written) and reported as `typeFailure`.
+      const issue = await this.issueRepo.create(issueData);
+      if (!issueType) return { issue };
+
+      // The native issue type is a separate write that can still fail (no label is ever
+      // written instead); the issue exists by then, so that is reported as `typeFailure`.
       let applied: IssueTypeDefinition | null;
       try {
-        applied = await this.issueRepo.setIssueType(String(issue.number), data.type);
+        applied = await this.issueRepo.setIssueType(String(issue.number), issueType.id);
       } catch (error) {
         return { issue, typeFailure: error instanceof Error ? error.message : String(error) };
       }

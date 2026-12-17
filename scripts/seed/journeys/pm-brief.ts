@@ -149,9 +149,12 @@ export const journey = defineJourney({
               "without an earlier recorded day the window is the last 24 hours"
             );
           }
+          // Shipped lists the newest closures first, capped with a caveat: in a full run the
+          // fixture closed at the start falls past the cap.
+          const shippedCapped = caveatsOf(b).some((c) => /^Shipped: \d+ of \d+ are listed/.test(c));
           for (const closed of tight.closed) {
             j.expect(
-              lists(b.shipped, closed, "shipped"),
+              lists(b.shipped, closed, "shipped") || shippedCapped,
               `#${closed} was closed after the window opened: it shipped`
             );
           }

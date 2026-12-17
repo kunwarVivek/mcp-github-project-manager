@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
+import { ResourceNotFoundError, ResourceType } from "../../../../../../domain/resource-types";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeManageSprints } from "../../../../../../infrastructure/tools/compound/tools/manage_sprints/executor";
 import { manageSprintsTool } from "../../../../../../infrastructure/tools/compound/tools/manage_sprints/schema";
@@ -282,6 +283,23 @@ describe("manage_sprints add_issues / remove_issues", () => {
       expect.arrayContaining(["get_metrics", "list_items"])
     );
     expectValidNextActions(outcome);
+  });
+
+  it("judges the sprint against the capacity the caller names", async () => {
+    repo.addIssues.mockResolvedValue({ succeeded: ["42", "43"], failed: [] });
+
+    await executeManageSprints({
+      action: "add_issues",
+      projectId: PROJECT,
+      sprintId: "S_1",
+      issueIds: ["42", "43"],
+      capacity: 1,
+    });
+
+    expect(load.sprintLoad).toHaveBeenCalledWith(PROJECT, "S_1", {
+      issueNumbers: [42, 43],
+      capacity: 1,
+    });
   });
 
   it("adds without a caveat while the sprint fits its capacity", async () => {
@@ -573,19 +591,80 @@ describe("manage_sprints assign_items", () => {
     });
     expectValidNextActions(outcome);
   });
+
+  it("judges the sprint against the capacity the caller names", async () => {
+    fieldValues.setFieldValue.mockResolvedValue({ success: true });
+
+    await executeManageSprints({
+      action: "assign_items",
+      projectId: PROJECT,
+      sprintId: "iter-1",
+      itemIds: ["PVTI_a"],
+      capacity: 3,
+    });
+
+    expect(load.sprintLoad).toHaveBeenCalledWith(PROJECT, "iter-1", {
+      itemIds: ["PVTI_a"],
+      capacity: 3,
+    });
+  });
 });
 
-describe("manage_sprints assign_items on an unknown sprint", () => {
-  it("is refused as not found without writing any item", async () => {
+describe("manage_sprints on an unknown sprint", () => {
+  const unknown = { projectId: PROJECT, sprintId: "0a1b2c3d" };
+  /** The repository refuses an unknown sprint id in every method that is keyed by it. */
+  const missing = () => new ResourceNotFoundError(ResourceType.SPRINT, unknown.sprintId);
+
+  beforeEach(() => {
+    repo.update.mockRejectedValue(missing());
+    repo.addIssues.mockRejectedValue(missing());
+    repo.removeIssues.mockRejectedValue(missing());
+    repo.getSprintItems.mockRejectedValue(missing());
+  });
+
+  it.each([
+    ["get_metrics", { action: "get_metrics" }],
+    ["update", { action: "update", title: "Renamed" }],
+    ["add_issues", { action: "add_issues", issueIds: ["42"] }],
+    ["remove_issues", { action: "remove_issues", issueIds: ["42"] }],
+    ["delete", { action: "delete", confirm: true }],
+    ["list_items", { action: "list_items" }],
+    ["assign_items", { action: "assign_items", itemIds: ["PVTI_a"] }],
+  ])(
+    "%s answers SPRINT_NOT_FOUND with a hint and the call that lists the sprints",
+    async (_name, args) => {
+      const outcome = await executeManageSprints({ ...unknown, ...args } as never);
+
+      expect(outcome).toMatchObject({
+        ok: false,
+        code: "SPRINT_NOT_FOUND",
+        state: { hint: expect.stringContaining(unknown.sprintId) },
+        nextActions: [{ tool: "manage_sprints", args: { action: "list", projectId: PROJECT } }],
+      });
+      expectValidNextActions(outcome);
+      expect(fieldValues.setFieldValue).not.toHaveBeenCalled();
+      expect(repo.delete).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps the repository in the call that lists the sprints", async () => {
+    const scope = { owner: "other-org", repo: "other-repo" };
+
+    const outcome = await executeManageSprints({
+      action: "get_metrics",
+      ...unknown,
+      ...scope,
+    } as never);
+
+    expect(outcome).toMatchObject({ nextActions: [{ args: { action: "list", ...scope } }] });
+  });
+
+  it("leaves an unknown project to the dispatcher instead of blaming the sprint", async () => {
+    repo.findById.mockRejectedValue(new ResourceNotFoundError(ResourceType.PROJECT, "PVT_gone"));
+
     await expect(
-      executeManageSprints({
-        action: "assign_items",
-        projectId: PROJECT,
-        sprintId: "0a1b2c3d",
-        itemIds: ["PVTI_a"],
-      })
-    ).rejects.toThrow(/not found/);
-    expect(fieldValues.setFieldValue).not.toHaveBeenCalled();
+      executeManageSprints({ action: "get_metrics", ...unknown } as never)
+    ).rejects.toThrow(/project with ID PVT_gone not found/);
   });
 });
 
