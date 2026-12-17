@@ -143,7 +143,7 @@ function Detail({ insight, reload }: { insight: Insight; reload: () => void }) {
           </div>
           {insight.group !== undefined ? (
             <p className="detail__sub">
-              Stands for {insight.group.count} similar insights; the strongest:{" "}
+              Stands for {insight.group.count} similar insights, strongest first:{" "}
               {insight.group.refs.join(", ")}.
             </p>
           ) : null}

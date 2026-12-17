@@ -30,7 +30,7 @@
 
 - **Insight** — A single, deduplicated, ranked statement that something needs a decision: type (closed set), severity, score 0–100, evidence, subject, the roles it is for, and `next` actions. Its id is stable (`type:subjectKind:subjectRef`). Insights recommend; they never act (ADR-014).
 
-- **Attention digest** — One page (default 10, `limit` + `cursor`) of the role-scoped ranking of insights, with a `suppressed` count by type for what was acknowledged, snoozed or below the minimum severity. Near-identical insights of one type are folded into one with a count and its top refs.
+- **Attention digest** — One page (default 10, `limit` + `cursor`) of the role-scoped ranking of insights, with a `suppressed` count by type for what was acknowledged, snoozed or below the minimum severity. Near-identical insights of one type are folded into one with a count and the ref of every member, strongest first; its next call is the strongest member's.
 
 - **Agent health** — The one verdict for an agent: `exhausted`, `stale`, `blocked`, `working`, `idle` or `offline` (exactly one, in that precedence). Exhausted follows the budget counters (never the registry status alone); stale is silence past the role's limit in the team policy; every surface that counts agents uses it.
 

@@ -55,7 +55,8 @@ describe("insights.list grouping and ranking (3ib.6)", () => {
     expect(live?.headline).toMatch(/v2 will miss .* by ~1d/);
     expect(live?.group).toBeUndefined();
     expect(legacy?.group?.count).toBe(6);
-    expect(legacy?.group?.refs).toHaveLength(3);
+    expect([...(legacy?.group?.refs ?? [])].sort()).toEqual(["10", "11", "12", "13", "14", "15"]);
+    expect(legacy?.group?.refs[0]).toBe(legacy?.subject.ref);
     expect(legacy?.headline).toMatch(/\(\+5 similar\)$/);
     expect(legacy?.next).toHaveLength(1);
     expect(legacy?.score).toBeLessThan(live?.score ?? 0);
@@ -200,5 +201,48 @@ describe("insights.list grouping and ranking (3ib.6)", () => {
     const folded = collapseSimilar([make("#1"), make("#2"), make("#3")]);
     expect(folded).toHaveLength(1);
     expect(folded[0]?.group).toEqual({ count: 3, refs: ["#1", "#2", "#3"] });
+  });
+
+  it("names every member of a folded group, strongest first, so none hides behind '+N similar'", () => {
+    // Nine stalled items: the one the reader asks about is the weakest of them.
+    const scores: Record<string, number> = {
+      "#1": 40,
+      "#2": 60,
+      "#3": 50,
+      "#4": 90,
+      "#5": 80,
+      "#6": 70,
+      "#7": 30,
+      "#8": 20,
+      "#9": 10,
+    };
+    const make = (ref: string): Insight =>
+      ({
+        id: `stalled_item:issue:${ref}`,
+        family: "flow_blockers",
+        type: "stalled_item",
+        severity: "medium",
+        score: scores[ref],
+        headline: `${ref} in progress but untouched for ${scores[ref]}d`,
+        evidence: [],
+        subject: { kind: "issue", ref },
+        relatedSubjects: [],
+        roles: ["pm"],
+        next: [{ tool: "manage_issues", args: { ref }, effect: "read", reason: "Read" }],
+        firstSeenAt: NOW.toISOString(),
+      }) as Insight;
+
+    const folded = collapseSimilar(Object.keys(scores).map(make));
+
+    expect(folded).toHaveLength(1);
+    const [row] = folded;
+    expect(row?.group?.count).toBe(9);
+    expect(row?.headline).toBe("#4 in progress but untouched for 90d (+8 similar)");
+    // Strongest first; the lead's own call stays the row's only next call.
+    expect(row?.group?.refs).toEqual(["#4", "#5", "#6", "#2", "#3", "#1", "#7", "#8", "#9"]);
+    expect(row?.subject.ref).toBe("#4");
+    expect(row?.next).toEqual([
+      { tool: "manage_issues", args: { ref: "#4" }, effect: "read", reason: "Read" },
+    ]);
   });
 });

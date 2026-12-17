@@ -158,12 +158,13 @@ export const InsightSchema = z
     roles: z.array(InsightRoleSchema).min(1),
     /**
      * Set when near-identical insights of one type were collapsed into this one: how many
-     * there were and the refs of the strongest three (this insight's own subject first).
+     * there were and the ref of every one of them, strongest first (this insight's own
+     * subject first). The row's `next` is the strongest member's.
      */
     group: z
       .object({
         count: z.number().int().min(2),
-        refs: z.array(z.string().min(1)).max(3),
+        refs: z.array(z.string().min(1)),
       })
       .optional(),
     /**

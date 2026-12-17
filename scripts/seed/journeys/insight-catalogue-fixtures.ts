@@ -53,7 +53,7 @@ export const COVERAGE: Record<InsightType, Coverage> = {
   review_submitter_silent: {
     by: "skip",
     reason:
-      "needs a submitter whose registry beat is older than its role's stale limit (30 min by default) while its task waits in review; a scratch repo run cannot age a heartbeat without waiting that long, so the unit detector and ClaimLifecycle tests prove it",
+      "needs a submitter whose registry beat is older than its role's stale limit while its task waits in review. The journey only lowers the engineer stale limit (to seconds) for the agent_stale row, which runs last, and by then the one submitted task (the author's) is settled by pr_merged_unsettled: a row needs its own submitter left in review, which no fixture here provides, so the unit detector tests prove it",
   },
   pr_merged_unsettled: { by: "catalogue" },
   pr_ci_red: { by: "catalogue" },

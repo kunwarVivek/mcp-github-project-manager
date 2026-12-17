@@ -3,6 +3,7 @@ import type { SnapshotItem, SnapshotPullRequest } from "../../../domain/insights
 import type { Detector } from "./policy";
 import {
   buildInsight,
+  claimHolder,
   issueSubject,
   minutesSince,
   prSubject,
@@ -16,11 +17,6 @@ import {
 /** Agent statuses that mean the claim is settled: nothing left to do for the task. */
 const SETTLED_STATUSES = new Set(["completed", "unclaimed"]);
 
-/** A claim an agent still holds: claimed on the board and not yet settled. */
-function stillHeld(item: SnapshotItem): item is SnapshotItem & { claimedBy: string } {
-  return item.claimedBy !== undefined && !SETTLED_STATUSES.has(item.agentStatus ?? "");
-}
-
 function awaitingApproval(item: SnapshotItem): boolean {
   return item.agentStatus === "review" || item.reviewState === "awaiting_review";
 }
@@ -33,6 +29,10 @@ function awaitingApproval(item: SnapshotItem): boolean {
  * - the issue is already CLOSED (a closing keyword fired on merge) but its claim and
  *   agent_status were never settled, so the registry still counts the agent as busy.
  *
+ * The holder is the board's claim while the work runs. Submitting it for review clears that
+ * claim (agent_status `review`), so from then on only the registry agent whose current task it
+ * is still holds it ({@link claimHolder}).
+ *
  * Settling needs a reviewer's verdict when the work is in review (approve_task clears the
  * claim and closes the issue), or the holder's submit_for_review when it never reached the
  * queue; the insight names that exact call. Nothing acts on its own.
@@ -41,12 +41,13 @@ export const detectPrMergedUnsettled: Detector = (snapshot, policy, now) => {
   const t = policy.thresholds;
   const merged = snapshot.pullRequests.filter((pr) => pr.state === "merged");
 
-  const unsettled: Array<{ item: SnapshotItem & { claimedBy: string }; pr?: SnapshotPullRequest }> =
-    [];
+  const unsettled: Array<{ item: SnapshotItem; holder: string; pr?: SnapshotPullRequest }> = [];
   for (const item of snapshot.items) {
-    if (!stillHeld(item)) continue;
+    if (SETTLED_STATUSES.has(item.agentStatus ?? "")) continue;
     const pr = merged.find((p) => p.linkedIssueNumbers.includes(item.number));
-    if (pr || item.state === "closed") unsettled.push({ item, pr });
+    if (!pr && item.state !== "closed") continue;
+    const holder = claimHolder(snapshot, item.number);
+    if (holder !== undefined) unsettled.push({ item, holder, pr });
   }
 
   const reviewer = reviewerAgentId(snapshot);
@@ -55,7 +56,7 @@ export const detectPrMergedUnsettled: Detector = (snapshot, policy, now) => {
     hours: minutesSince(u.pr?.updatedAt ?? u.item.closedAt ?? u.item.updatedAt, now) / 60,
   }));
 
-  return topBy(withAge, (u) => u.hours, t.maxInsightsPerType).map(({ item, pr, hours }) => {
+  return topBy(withAge, (u) => u.hours, t.maxInsightsPerType).map(({ item, holder, pr, hours }) => {
     const taskId = String(item.number);
     const status = item.agentStatus ?? "claimed";
     const next: NextAction[] = [];
@@ -77,7 +78,7 @@ export const detectPrMergedUnsettled: Detector = (snapshot, policy, now) => {
                 summary: pr ? `PR #${pr.number} merged` : "Work merged on GitHub",
               },
               "write",
-              `Approve #${taskId}: its work is already on GitHub; this closes the issue and frees ${item.claimedBy}`
+              `Approve #${taskId}: its work is already on GitHub; this closes the issue and frees ${holder}`
             )
       );
     } else {
@@ -86,18 +87,18 @@ export const detectPrMergedUnsettled: Detector = (snapshot, policy, now) => {
           "agent_work",
           {
             action: "submit_for_review",
-            agentId: item.claimedBy,
+            agentId: holder,
             taskId,
             summary: pr ? `PR #${pr.number} merged` : "Work merged on GitHub",
           },
           "write",
-          `${item.claimedBy} still holds #${taskId} although the work merged: submit it so a reviewer can settle it`
+          `${holder} still holds #${taskId} although the work merged: submit it so a reviewer can settle it`
         ),
         toolCall(
           "agent_work",
           {
             action: "complete_task",
-            agentId: item.claimedBy,
+            agentId: holder,
             taskId,
             summary: pr ? `PR #${pr.number} merged` : "Work merged on GitHub",
             ...(pr ? { prNumber: pr.number } : {}),
@@ -127,7 +128,7 @@ export const detectPrMergedUnsettled: Detector = (snapshot, policy, now) => {
         confidence: pr ? 0.9 : 0.7,
         headline: pr
           ? `#${item.number} is still ${status} although PR #${pr.number} merged`
-          : `#${item.number} is closed but ${item.claimedBy}'s claim is still ${status}`,
+          : `#${item.number} is closed but ${holder}'s claim is still ${status}`,
         evidence: [
           { metric: "agent_status", value: status, threshold: "completed" },
           pr
@@ -137,7 +138,7 @@ export const detectPrMergedUnsettled: Detector = (snapshot, policy, now) => {
         ],
         related: pr ? [prSubject(pr)] : [],
         roles: ["reviewer", "orchestrator", "worker"],
-        agentIds: [item.claimedBy],
+        agentIds: [holder],
         next,
       },
       policy,

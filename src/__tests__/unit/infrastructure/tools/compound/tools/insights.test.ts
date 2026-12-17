@@ -83,12 +83,13 @@ describe("insights list", () => {
     expect(second.pageInfo.hasMore).toBe(false);
   });
 
-  it("folds the four near-identical rejection loops into one insight with a count and top refs", async () => {
+  it("folds the four near-identical rejection loops into one insight naming all four", async () => {
     const { items } = await list();
     const loops = items.filter((i) => i.type === "rejection_loop");
     expect(loops).toHaveLength(1);
     expect(loops[0]?.group?.count).toBe(4);
-    expect(loops[0]?.group?.refs).toHaveLength(3);
+    expect(loops[0]?.group?.refs).toHaveLength(4);
+    expect(new Set(loops[0]?.group?.refs).size).toBe(4);
     expect(loops[0]?.next).toHaveLength(1);
   });
 

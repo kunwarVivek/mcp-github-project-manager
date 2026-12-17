@@ -1,5 +1,5 @@
 import { PRESET_TOOLS } from "../../../src/infrastructure/tools/compound/tool-presets";
-import type { Json } from "../runtime/client";
+import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { gh, githubToken, openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
@@ -18,6 +18,7 @@ import {
   boardFields,
   boardStatusIs,
   bodyWithCriteria,
+  callsAboutLead,
   checkNextActions,
   createIssue,
   dataOf,
@@ -69,6 +70,8 @@ const THRESHOLDS = {
 /** Silence is reported in whole minutes, so one full minute must pass for it to reach the limit. */
 const STALE_SILENCE_MS = 65_000;
 
+/** The label that makes an issue a PRD (`PRD_LABEL` of the product's PRDStore). */
+const PRD_LABEL = "prd";
 const EVERGREEN_PRD_LABEL = "seed-evergreen-prd";
 
 function isoDay(offsetDays: number): string {
@@ -116,7 +119,10 @@ interface Row {
   evidence: EvidenceRule[];
   /** Refs the insight must name among its related subjects. */
   related?: string[];
-  /** The leading calls of `next`, in order. */
+  /**
+   * The leading calls of `next`, in order. When the digest folds the subject into a group of
+   * look-alikes, the row's calls are its lead's: the args that name the subject name the lead.
+   */
   next: ExpectedCall[];
   /** The forecast must name a breach later than this. */
   forecastAfter?: string;
@@ -244,7 +250,7 @@ export const journey = defineJourney({
           };
 
           // Overloaded owner: six items in progress, all assigned to the same login, all in the
-          // sprint that is mostly over.
+          // sprint that is behind.
           const wip: FixtureIssue[] = [];
           for (let i = 1; i <= THRESHOLDS.wipLimit + 1; i++) {
             wip.push(await mk(`wip-${i}`, `Catalogue WIP ${i}`, [label], { assignees: [login] }));
@@ -325,15 +331,17 @@ export const journey = defineJourney({
           await setField(ready, "Status", "Todo");
           await setField(ready, "Priority", "P0");
 
-          // The sprint began eight days ago and ends in five: more than half over.
+          // GitHub never starts an iteration in the past (the product moves a past start to
+          // today), so the sprint begins today and lasts two days: behind its ideal burndown from
+          // its first minutes on, and still running whatever the hour the journey reaches it.
           const sprint = dataOf(
             await act(ctx, "manage_sprints", {
               action: "create",
               projectId,
-              title: tagged(ctx, "Catalogue Sprint (mostly elapsed)"),
-              description: `Seed ${ctx.runId}: more than half over, nothing closed`,
-              startDate: isoDay(-8),
-              endDate: isoDay(5),
+              title: tagged(ctx, "Catalogue Sprint (nothing closed)"),
+              description: `Seed ${ctx.runId}: began today, nothing closed`,
+              startDate: isoDay(0),
+              endDate: isoDay(1),
               idempotencyKey: stepKey(ctx, `${JOURNEY}-sprint`),
             }),
             "manage_sprints/create"
@@ -422,7 +430,10 @@ export const journey = defineJourney({
       const { projectId } = fx;
 
       // PRD planned from nothing: an evergreen PRD that is kept across runs so it can age. It is
-      // the only fixture of this journey that is not cleaned up, by design.
+      // the only fixture of this journey that is not cleaned up, by design. Cleanup does delete
+      // the repository's `prd` label (the labels-milestones domain made it) and GitHub takes a
+      // deleted label off every issue, so the evergreen is a PRD to the product only after each
+      // run has put the label back.
       const evergreen = await j.step(
         "setup: the evergreen PRD without tasks (kept across runs so it can age)",
         async () => {
@@ -449,7 +460,7 @@ export const journey = defineJourney({
                 title: "Seed evergreen PRD (never planned on purpose)",
                 description:
                   "Kept open by the seed's insight-catalogue journey so prd_unplanned can be judged against real age. Do not plan or close.",
-                labels: ["prd", EVERGREEN_PRD_LABEL],
+                labels: [PRD_LABEL, EVERGREEN_PRD_LABEL],
               }),
               "evergreen PRD create"
             );
@@ -463,6 +474,17 @@ export const journey = defineJourney({
             ),
             "evergreen PRD"
           );
+          const labels = arr(issue.labels, "evergreen labels").map((l) =>
+            str(rec(l, "evergreen label").name, "evergreen label name")
+          );
+          if (!labels.includes(PRD_LABEL)) {
+            // An update replaces the issue's labels.
+            await act(ctx, "manage_issues", {
+              action: "update",
+              issueId: String(number),
+              labels: [...labels, PRD_LABEL],
+            });
+          }
           const createdAt = Date.parse(str(issue.created_at, "evergreen created_at"));
           return { number, ageDays: (Date.now() - createdAt) / DAY_MS };
         }
@@ -561,7 +583,7 @@ export const journey = defineJourney({
         },
         {
           type: "sprint_off_track",
-          where: "setup: sprint begun 8 days ago, 6 items in scope, none closed",
+          where: "setup: sprint begun today, 6 items in scope, none closed",
           projectId,
           subjectKind: "sprint",
           subjectRef: fx.sprintId,
@@ -1053,6 +1075,10 @@ export const journey = defineJourney({
             { timeoutMs: 45_000, everyMs: 3_000 }
           );
           const hit = rec(find(row, items), `${row.type} insight`);
+          // A group row lists the look-alikes it stands for but is about its lead.
+          const leadRef = isRecord(hit.group)
+            ? str(rec(hit.subject, `${row.type} subject`).ref, `${row.type} group lead`)
+            : row.subjectRef;
 
           // Subject and roles.
           if (!row.covers) {
@@ -1155,7 +1181,7 @@ export const journey = defineJourney({
               `${row.type}: forecast.breachAt ${JSON.stringify(forecast.breachAt)} must lie after ${row.forecastAfter}`
             );
           }
-          if (row.related) {
+          if (row.related && leadRef === row.subjectRef) {
             const related = arr(hit.relatedSubjects, "relatedSubjects").map(
               (s) => rec(s, "related").ref
             );
@@ -1169,7 +1195,7 @@ export const journey = defineJourney({
 
           // The first calls go to the tool that fixes it, with the args that name the subject.
           const next: NextAction[] = parseNextActions(hit.next, `${row.type} next`);
-          for (const [i, expected] of row.next.entries()) {
+          for (const [i, expected] of callsAboutLead(row.next, row.subjectRef, leadRef).entries()) {
             const call = next[i];
             j.expect(call !== undefined, `${row.type}: no call #${i + 1} in next`);
             if (!call) continue;

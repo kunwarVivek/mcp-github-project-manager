@@ -893,11 +893,10 @@ export async function insightItems(
   return arr(body.items, "digest.items").map((i, n) => rec(i, `digest.items[${n}]`));
 }
 
-/** The insight of `type` whose subject names `ref`, if the digest raises one. */
 /**
  * Whether an insight is about `ref`: its subject, a subject folded into it by cause
- * (`relatedSubjects`), or one of the top refs of a similar-insights group row (`group.refs`).
- * A group lists only its strongest three, so a member below them is not discoverable here.
+ * (`relatedSubjects`), or one of the members of a similar-insights group row (`group.refs`
+ * lists every member, strongest first).
  */
 function namesRef(insight: Json, ref: string): boolean {
   if (isRecord(insight.subject) && String(insight.subject.ref) === ref) return true;
@@ -917,6 +916,30 @@ function namesRef(insight: Json, ref: string): boolean {
 /** The insight of `type` that is about `ref` (see { namesRef}), if the digest raises one. */
 export function insightAbout(items: readonly Json[], type: string, ref: string): Json | undefined {
   return items.find((i) => i.type === type && namesRef(i, ref));
+}
+
+/**
+ * The calls expected of an insight about `subjectRef`, restated for the row that stands for it.
+ * A similar-insights group row carries the next call of its lead, not of every member it lists,
+ * so when `subjectRef` is a member of a group led by `leadRef`, the args that name the subject
+ * (an issue or PR number, as a number or a string) name the lead instead.
+ */
+export function callsAboutLead<T extends { args: Json }>(
+  calls: readonly T[],
+  subjectRef: string,
+  leadRef: string
+): T[] {
+  const bare = (ref: string) => ref.replace(/^#/, "");
+  const [from, to] = [bare(subjectRef), bare(leadRef)];
+  const swap = (value: unknown): unknown => {
+    if (typeof value === "string" && value === from) return to;
+    if (typeof value === "number" && String(value) === from) return Number(to);
+    return value;
+  };
+  return calls.map((call) => ({
+    ...call,
+    args: Object.fromEntries(Object.entries(call.args).map(([key, v]) => [key, swap(v)])),
+  }));
 }
 
 /**

@@ -79,7 +79,6 @@ export function collapseByRootCause(
 
 /** Fewest near-identical insights worth folding into one row. */
 export const SIMILAR_GROUP_MIN = 3;
-const GROUP_REFS = 3;
 
 /**
  * What an insight says once its subject and numbers are taken out: the lower-cased headline
@@ -124,11 +123,13 @@ function groupRowId(lead: Insight, members: readonly Insight[]): string {
 /**
  * Folds near-identical insights (same type, same severity, same {@link headlineShape}) into
  * ONE row when at least `min` of them exist: the strongest member leads, `group` carries
- * the count and the refs of the top three, and one next call remains. Score and severity are
+ * the count and the ref of EVERY member (strongest first, so a reader can tell which of
+ * its items the row stands for), and one next call remains: the lead's. Score and severity are
  * the lead's (the group maximum). The row's id identifies its member SET (type + digest of
  * the member ids): acking or snoozing a row is acting on each of those members, by their own
  * ids, and a different set is a different id. Smaller families pass through as their own rows.
- * Output order follows first appearance.
+ * Output order follows first appearance. A family is as large as its detector's
+ * `maxInsightsPerType`, so listing every ref stays bounded.
  */
 export function foldSimilar(
   insights: readonly Insight[],
@@ -158,7 +159,7 @@ export function foldSimilar(
         headline: `${clipHeadline(lead.headline, 100 - suffix.length)}${suffix}`,
         group: {
           count: members.length,
-          refs: ranked.slice(0, GROUP_REFS).map((m) => m.subject.ref),
+          refs: ranked.map((m) => m.subject.ref),
         },
         next: lead.next.slice(0, 1),
       },

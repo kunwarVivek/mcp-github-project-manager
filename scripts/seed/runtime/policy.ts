@@ -22,6 +22,8 @@ const log = logTo("policy");
  */
 
 const SHORT_AGE_DAYS = 0.0001;
+/** A sliver of a sprint's scope: any item behind the ideal burndown is more than this. */
+const SHORT_BEHIND_FRACTION = 0.0001;
 
 /**
  * Team insight thresholds the insight-catalogue journey sets so aged detectors fire on a fresh
@@ -42,6 +44,18 @@ export const SHORT_THRESHOLDS = {
   throughputBaselineDays: 1,
   throughputMinBaselinePerWeek: 1,
   prStaleDays: SHORT_AGE_DAYS,
+  /**
+   * GitHub never starts a sprint in the past, so the sprint fixture begins today. Hours into it,
+   * with nothing closed, it is behind its ideal burndown by a small fraction of its scope, which
+   * the default tolerance (0.1) calls on track.
+   */
+  sprintBehindOnTrack: SHORT_BEHIND_FRACTION,
+  /**
+   * Each detector raises at most this many insights (the longest-idle PRs, the oldest items, ...).
+   * The scratch repo holds every PR the run's earlier journeys opened, all older than the PR this
+   * journey judges, so at the default ten the fixture's PR is cut from `pr_stale`.
+   */
+  maxInsightsPerType: 250,
   /** A claim older than about a second and without a PR does not progress. */
   claimWithoutProgressMinutes: 0.02,
   /** Pressure fires at or below the whole limit, i.e. always: a scratch token cannot be drained. */
@@ -58,6 +72,7 @@ const PLAUSIBLE_TEAM_VALUES: Record<string, true> = {
   throughputBaselineDays: true,
   throughputMinBaselinePerWeek: true,
   rateLimitLowFraction: true,
+  maxInsightsPerType: true,
 };
 
 /** Engineers count as stale after this many minutes of silence while the override is in force. */

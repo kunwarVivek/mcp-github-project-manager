@@ -57,7 +57,7 @@ const listInsights = defineAction({
   name: "list",
   effect: "read",
   summary:
-    "Show the insights that need attention for a role, strongest first, one page at a time (limit + cursor), with the ready-to-send next calls; near-identical insights of one type are folded into one with a count and its top refs, and what ack, snooze and minSeverity hid is counted",
+    "Show the insights that need attention for a role, strongest first, one page at a time (limit + cursor), with the ready-to-send next calls; near-identical insights of one type are folded into one with a count, the ref of every member (strongest first) and the strongest member's next calls, and what ack, snooze and minSeverity hid is counted",
   input: z.strictObject({
     projectId,
     role: InsightRoleSchema.describe(
