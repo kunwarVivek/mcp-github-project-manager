@@ -38,6 +38,12 @@ import {
 } from "./support";
 
 const JOURNEY = "insight-catalogue";
+
+/**
+ * An expected call arg that may name any registered agent: the product proposes SOME reviewer
+ * (reviewer-role agents are interchangeable for the review queue), so only its shape is asserted.
+ */
+const ANY_AGENT = "<any registered agent>";
 const DAY_MS = 86_400_000;
 
 /**
@@ -516,12 +522,16 @@ export const journey = defineJourney({
         async () => {
           Object.assign(originalThresholds, await policyThresholdOverrides());
           thresholdsChanged = true;
-          const report = await entity(ctx, "system", {
-            action: "update_policy",
-            insights: { thresholds: { ...SHORT_THRESHOLDS } },
-          });
+          // update_policy is a write: the effective policy is its outcome's `data`.
+          const report = dataOf(
+            await act(ctx, "system", {
+              action: "update_policy",
+              insights: { thresholds: { ...SHORT_THRESHOLDS } },
+            }),
+            "update_policy"
+          );
           const effective = rec(
-            rec(rec(report, "update_policy outcome").team, "team").insightThresholds,
+            rec(report.team, "team").insightThresholds,
             "insightThresholds"
           ).effective;
           for (const [key, days] of Object.entries(SHORT_THRESHOLDS)) {
@@ -715,7 +725,7 @@ export const journey = defineJourney({
               tool: "agent_work",
               args: {
                 action: "checkout_task",
-                agentId: fx.reviewer.agentId,
+                agentId: ANY_AGENT,
                 projectId,
                 reviewQueue: true,
               },
@@ -1219,8 +1229,10 @@ export const journey = defineJourney({
             if (!call) continue;
             j.equal(call.tool, expected.tool, `${row.type}: tool of call #${i + 1}`);
             j.expect(
-              Object.entries(expected.args).every(
-                ([key, value]) => JSON.stringify(call.args[key]) === JSON.stringify(value)
+              Object.entries(expected.args).every(([key, value]) =>
+                value === ANY_AGENT
+                  ? typeof call.args[key] === "string" && /^agent-/.test(call.args[key])
+                  : JSON.stringify(call.args[key]) === JSON.stringify(value)
               ),
               `${row.type}: call #${i + 1} must carry ${JSON.stringify(expected.args)}, carries ${JSON.stringify(call.args)}`
             );

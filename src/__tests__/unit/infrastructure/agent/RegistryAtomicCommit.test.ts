@@ -319,6 +319,55 @@ describe("commitRegistryFiles", () => {
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
   });
 
+  it("a head race worded as a permission error is still retried, not surfaced", async () => {
+    const w = world();
+    w.fake.headMovedWording = "permission";
+    const run = () =>
+      commitRegistryFiles(
+        w.options,
+        slot(w.fake, "claims.json"),
+        slot(w.fake, "registry.json"),
+        bump
+      );
+    await run();
+    await rivalWritesClaims(w.fake, 100); // the remembered head is now behind
+
+    const out = await run();
+
+    expect(out.a).toEqual({ n: 101 });
+  });
+
+  it("a mutator that throws on text held for a remembered head is believed only on the real head", async () => {
+    const w = world(1);
+    const holds = (path: string) => slot(w.fake, path, [], true);
+    const run = (mutator: (a: Doc, b: Doc) => { a: Doc; b: Doc }) =>
+      commitRegistryFiles(w.options, holds("claims.json"), holds("registry.json"), mutator);
+    await run(bump);
+    // Another process registers what this one has never seen.
+    await rivalWritesClaims(w.fake, 100);
+
+    // The held claims.json says n = 1; the real one says 100. A refusal that needs the real value
+    // must not be answered from the held one.
+    const out = await run((a, b) => {
+      if (a.n < 100) throw new Error("not found in the held view");
+      return { a: { n: a.n + 1 }, b };
+    });
+
+    expect(out.a).toEqual({ n: 101 });
+  });
+
+  it("a mutator that throws on the real head still throws", async () => {
+    const w = world();
+    const holds = (path: string) => slot(w.fake, path, [], true);
+    await commitRegistryFiles(w.options, holds("claims.json"), holds("registry.json"), bump);
+
+    await expect(
+      commitRegistryFiles(w.options, holds("claims.json"), holds("registry.json"), () => {
+        throw new Error("refused");
+      })
+    ).rejects.toThrow("refused");
+  });
+
   it("a refusal decided on a stale remembered head is confirmed against the real head before it is reported", async () => {
     const w = world();
     const claims = slot(w.fake, "claims.json");

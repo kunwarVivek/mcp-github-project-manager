@@ -9,7 +9,7 @@ const MAX_PAGES = 3;
 interface StatusUpdateRow {
   id: string;
   body: string;
-  status: string;
+  status: string | null;
   createdAt: string;
 }
 

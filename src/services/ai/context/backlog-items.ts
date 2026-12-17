@@ -1,3 +1,4 @@
+import { stripIdempotencyMarker } from "../../../domain/idempotency-marker";
 import type { IssueInput } from "../../../domain/issue-intelligence-types";
 import type { BacklogItem, PriorityTier } from "../../../domain/sprint-planning-types";
 import type { Issue } from "../../../domain/types";
@@ -25,7 +26,7 @@ export function issueToBacklogItem(issue: Issue): BacklogItem {
   return {
     id: String(issue.number),
     title: issue.title,
-    ...(issue.description ? { description: issue.description } : {}),
+    ...(issue.description ? { description: stripIdempotencyMarker(issue.description) } : {}),
     ...(points !== undefined ? { points } : {}),
     ...(priority ? { priority } : {}),
     labels: issue.labels,
@@ -69,7 +70,7 @@ export function issueToIssueInput(issue: Issue): IssueInput {
     id: issue.id,
     number: issue.number,
     title: issue.title,
-    body: issue.description,
+    body: stripIdempotencyMarker(issue.description),
     labels: issue.labels,
     state: closed ? "closed" : "open",
     createdAt: issue.createdAt,

@@ -100,8 +100,8 @@ export interface ReleaseReadinessBrief extends BriefEnvelope {
 /** What changed since the last posted project status update. */
 export interface StatusDelta {
   /** The last posted update the comparison is against. */
-  since: { postedAt: string; status: string };
-  /** Present when the suggested status differs from the posted one. */
+  since: { postedAt: string; status: string | null };
+  /** Present when the posted update carried a verdict and the suggested status differs from it. */
   statusChange?: { from: string; to: string };
   /** Issues closed after the last update was posted, newest first (capped; `shippedTotal` counts all). */
   shipped: IssueRef[];

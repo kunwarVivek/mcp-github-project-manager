@@ -109,7 +109,7 @@ function statusDelta(input: {
     shippedAll,
     delta: {
       since: { postedAt: last.createdAt, status: last.status },
-      ...(last.status !== input.suggested
+      ...(last.status !== null && last.status !== input.suggested
         ? { statusChange: { from: last.status, to: input.suggested } }
         : {}),
       shipped: shippedAll.slice(0, LIST_CAP).map(refOfItem),

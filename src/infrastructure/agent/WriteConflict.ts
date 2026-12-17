@@ -6,7 +6,11 @@
  * - Contents API `PUT` with a stale blob sha: `409` ("... does not match ...").
  * - Contents API `PUT` creating a file a rival created first: `422` `"sha" wasn't supplied`.
  * - GraphQL `createCommitOnBranch` whose `expectedHeadOid` is no longer the head: an error of type
- *   `STALE_DATA`, "Expected branch to point to ... but it did not" (no HTTP status).
+ *   `STALE_DATA`, "Expected branch to point to ... but it did not" (no HTTP status). Under real
+ *   cross-process contention GitHub answers the same loss with a `FORBIDDEN`-typed error whose
+ *   message is only "is at <sha> but expected <sha>", which GitHubErrorHandler words as
+ *   "Permission denied while ...: is at ... but expected ...". The two shas are what tells it from
+ *   a genuine permission error.
  * - Git refs `PATCH` (non-force) after the head moved: `422` "Update is not a fast forward" or,
  *   as observed on github.com under concurrent updates, `422` "Reference cannot be updated"
  *   (docs.github.com/rest/git/refs#update-a-reference lists only the status codes, not the texts).
@@ -19,7 +23,8 @@ export const RULE_REJECTION =
 
 const REF_MOVED = /fast.?forward|reference cannot be updated/i;
 /** GraphQL `createCommitOnBranch` with an `expectedHeadOid` the branch no longer has: type `STALE_DATA`. */
-const GRAPHQL_HEAD_MOVED = /\[STALE_DATA\]|expected branch to point to/i;
+const GRAPHQL_HEAD_MOVED =
+  /\[STALE_DATA\]|expected branch to point to|\bis at [0-9a-f]{40} but expected [0-9a-f]{40}\b/i;
 const SHA_REQUIRED = /sha/i;
 
 export function httpStatus(error: unknown): number | undefined {

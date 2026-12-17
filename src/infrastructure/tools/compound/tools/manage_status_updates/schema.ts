@@ -15,7 +15,7 @@ const statusSchema = z.enum(["ON_TRACK", "AT_RISK", "OFF_TRACK", "COMPLETE", "IN
 /** A status update as `list` shows it by default: the verdict and the first lines of the body. */
 export const statusUpdateSummarySchema = z.object({
   id: z.string(),
-  status: statusSchema,
+  status: statusSchema.nullable(),
   createdAt: z.string(),
   creator: z.string(),
   startDate: z.string().nullable(),
@@ -27,7 +27,7 @@ export const statusUpdateSchema = z.object({
   id: z.string(),
   body: z.string(),
   bodyHTML: z.string(),
-  status: statusSchema,
+  status: statusSchema.nullable(),
   startDate: z.string().nullable(),
   targetDate: z.string().nullable(),
   createdAt: z.string(),

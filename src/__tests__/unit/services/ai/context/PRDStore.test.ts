@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PRDDocument } from "../../../../../domain/ai-types";
+import { GitHubApiError } from "../../../../../domain/errors";
+import { MCPErrorCode } from "../../../../../domain/mcp-types";
 import {
   MAX_PRD_BODY_CHARS,
   PRD_LABEL,
@@ -7,6 +9,7 @@ import {
   PRDStoreError,
   prdToMarkdown,
 } from "../../../../../services/ai/context/PRDStore";
+import { mapErrorToMCPError } from "../../../../../services/utils/ErrorMapper";
 import { fakePMS, label, makeIssue } from "./harness";
 
 function samplePRD(): PRDDocument {
@@ -82,6 +85,22 @@ describe("PRD-as-issue store", () => {
 
     expect(fake.labels.createLabel).not.toHaveBeenCalled();
     expect(fake.labels.listLabels).toHaveBeenCalledTimes(1);
+  });
+
+  it("still creates the PRD when the `prd` label exists but the listing page missed it", async () => {
+    const fake = fakePMS();
+    fake.labels.listLabels.mockResolvedValue([]);
+    fake.labels.createLabel.mockRejectedValue(
+      mapErrorToMCPError(
+        new GitHubApiError("Already exists", 422, "ALREADY_EXISTS", MCPErrorCode.ALREADY_EXISTS)
+      )
+    );
+
+    await new PRDStore(fake.pms).create({ title: "A", markdown: "x" });
+
+    expect(fake.issues.createIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ labels: [PRD_LABEL] })
+    );
   });
 
   it("reads a PRD back by issue number", async () => {

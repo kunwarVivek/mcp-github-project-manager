@@ -18,6 +18,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { IDEMPOTENCY_MARKER_PATTERN } from "../../domain/idempotency-marker";
 import type { MutationAuditLog } from "../observability/MutationAuditLog";
 
 export const DEFAULT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -57,7 +58,7 @@ export function currentIdempotencyScope(): IdempotencyScope | undefined {
   return scopeStorage.getStore();
 }
 
-const MARKER_PATTERN = /<!-- mcp-idempotency:v1 key=([0-9a-f]{32}) fp=([0-9a-f]{16}) -->/;
+const MARKER_PATTERN = IDEMPOTENCY_MARKER_PATTERN;
 
 /** Hidden marker appended to a created object's body; the key is hashed so it never leaks. */
 export function idempotencyMarker(scope: Pick<IdempotencyScope, "key" | "fingerprint">): string {

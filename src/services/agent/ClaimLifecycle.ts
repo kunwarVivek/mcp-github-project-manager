@@ -246,11 +246,16 @@ export class ClaimLifecycle {
               options,
               new Set(pool.issues.map((i) => i.number))
             );
+            const holder = live.has(listed.number)
+              ? issueClaims.find((c) => c.issueNumber === listed.number)?.agentId
+              : undefined;
             return {
               success: false,
               ...(refusal ?? {
                 code: "TASK_NOT_CLAIMABLE" as const,
-                message: `Task #${options.issueNumber} is in the project but is not offered to this agent now: it is held by another agent, reserved for its author, or was submitted by this agent's own tree`,
+                message: holder
+                  ? `Task #${options.issueNumber} is in the project but is claimed by agent ${holder}`
+                  : `Task #${options.issueNumber} is in the project but is not offered to this agent now: it is reserved for its author or was submitted by this agent's own tree`,
               }),
             };
           }
@@ -383,6 +388,9 @@ export class ClaimLifecycle {
             code: "CLAIM_CONFLICT",
             message: `${error.message} Nothing was claimed.`,
           };
+        }
+        if (error instanceof AgentNotFoundError) {
+          return { success: false, code: "AGENT_NOT_FOUND", message: error.message };
         }
         throw error;
       }

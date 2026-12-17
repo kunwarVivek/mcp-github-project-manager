@@ -1,3 +1,4 @@
+import { stripIdempotencyMarker } from "../../../domain/idempotency-marker";
 import { countOf } from "../../../domain/text";
 import type { Issue, Sprint } from "../../../domain/types";
 import { getLogger, type ILogger } from "../../../infrastructure/logger";
@@ -86,7 +87,7 @@ export function issueLine(issue: Issue, withBody = false): string {
   if (issue.assignees.length > 0) parts.push(`@${issue.assignees.slice(0, 3).join(", @")}`);
   let line = parts.join(" — ");
   if (withBody && issue.description) {
-    line += `\n    ${oneLine(issue.description, BODY_EXCERPT_CHARS)}`;
+    line += `\n    ${oneLine(stripIdempotencyMarker(issue.description), BODY_EXCERPT_CHARS)}`;
   }
   return line;
 }

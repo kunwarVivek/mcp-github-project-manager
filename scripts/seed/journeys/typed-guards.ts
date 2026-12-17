@@ -113,10 +113,10 @@ export const journey = defineJourney({
             [missing],
             "one failure per label that does not exist, naming it"
           );
-          const got = dataOf(
-            await act(ctx, "manage_issues", { action: "get", issueId: String(number) }),
-            "get"
-          );
+          const got = await entity(ctx, "manage_issues", {
+            action: "get",
+            issueId: String(number),
+          });
           j.expect(
             arr(got.labels, "labels").includes(runTag),
             "the labels that exist were applied"
@@ -195,10 +195,7 @@ export const journey = defineJourney({
           }
           const milestoneId = String(number);
           const stateOf = async () =>
-            dataOf(
-              await act(ctx, "manage_milestones", { action: "get_metrics", milestoneId }),
-              "get_metrics"
-            );
+            await entity(ctx, "manage_milestones", { action: "get_metrics", milestoneId });
 
           const refused = await expectRefusal(
             ctx,
@@ -486,10 +483,10 @@ export const journey = defineJourney({
             !arr(created.labels, "labels").some((l) => /^type:/i.test(String(l))),
             `no type: label was written: ${JSON.stringify(created.labels)}`
           );
-          const read = dataOf(
-            await act(ctx, "manage_issues", { action: "get", issueId: String(number) }),
-            "get"
-          );
+          const read = await entity(ctx, "manage_issues", {
+            action: "get",
+            issueId: String(number),
+          });
           j.equal(read.issueTypeName, type, "GitHub holds it as the issue's type");
           j.expect(
             !arr(read.labels, "labels").some((l) => /^type:/i.test(String(l))),

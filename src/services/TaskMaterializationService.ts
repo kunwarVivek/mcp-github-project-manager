@@ -4,6 +4,7 @@ import { type TaskComplexity, type TaskPriority, TaskStatus } from "../domain/ai
 import { reportProgress } from "../domain/progress";
 import { countOf } from "../domain/text";
 import type { ProjectManagementService } from "./ProjectManagementService";
+import { ensureLabel } from "./utils/ensureLabel";
 
 export interface MaterializeTaskInput {
   id?: string;
@@ -285,11 +286,9 @@ export class TaskMaterializationService {
       }
     });
     if (wanted.size > 0) {
-      let present: Set<string> | undefined;
+      let present: string[] | undefined;
       try {
-        present = new Set(
-          (await svc.labels.listLabels({ limit: 100 })).map((l) => l.name.toLowerCase())
-        );
+        present = (await svc.labels.listLabels({ limit: 100 })).map((l) => l.name);
       } catch (e) {
         errors.push({
           title: "Label lookup",
@@ -297,18 +296,12 @@ export class TaskMaterializationService {
         });
       }
       for (const label of wanted) {
-        if (present?.has(label.toLowerCase())) {
-          labelReport.existing.push(label);
-          continue;
-        }
         try {
-          await svc.labels.createLabel({ name: label });
-          labelReport.created.push(label);
+          // A failed lookup leaves `present` empty: the create's "already exists" answer decides.
+          const { created } = await ensureLabel(svc.labels, { name: label }, present ?? []);
+          (created ? labelReport.created : labelReport.existing).push(label);
         } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
-          // A label beyond the first listing page already exists: GitHub answers 422.
-          if (/already[_ ]exists/i.test(message)) labelReport.existing.push(label);
-          else labelReport.failed.push({ label, error: message });
+          labelReport.failed.push({ label, error: e instanceof Error ? e.message : String(e) });
         }
       }
     }

@@ -54,6 +54,9 @@ const UI_CONTENT_SECURITY_POLICY = [
   "form-action 'self'",
 ].join("; ");
 
+/** Total time a client may take to deliver one request (headers + body). */
+const MIN_REQUEST_TIMEOUT_MS = 30_000;
+
 export interface HttpServerOptions {
   port: number;
   /** Interface to bind. Defaults to loopback; set 0.0.0.0 explicitly to expose externally. */
@@ -222,14 +225,26 @@ export class HttpServer {
     }
 
     return new Promise((resolve, reject) => {
-      this.server = http.createServer((req, res) => {
-        this.handleRequest(req, res).catch((error) => {
-          this.logger.error("Error handling request:", error);
-          this.sendErrorResponse(res, 500, "Internal server error");
-        });
-      });
+      this.server = http.createServer(
+        // Node only checks header/request deadlines on this interval (default 30 s).
+        { connectionsCheckingInterval: Math.min(this.options.timeout, 1000) },
+        (req, res) => {
+          this.handleRequest(req, res).catch((error) => {
+            this.logger.error("Error handling request:", error);
+            this.sendErrorResponse(res, 500, "Internal server error");
+          });
+        }
+      );
 
-      this.server.setTimeout(this.options.timeout);
+      // HTTP_TIMEOUT_MS bounds how long a client may take to send its request headers
+      // (slowloris). It must NOT be a socket inactivity timeout (`server.setTimeout`): that
+      // destroys a socket whose handler is still computing a response (insights take several
+      // seconds), which the client sees as `fetch failed`. Handler time is therefore unbounded
+      // here; the body gets a longer total deadline; idle keep-alive sockets keep Node's
+      // `keepAliveTimeout` (5 s), which undici honours via the `Keep-Alive` hint.
+      this.server.setTimeout(0);
+      this.server.headersTimeout = this.options.timeout;
+      this.server.requestTimeout = Math.max(this.options.timeout, MIN_REQUEST_TIMEOUT_MS);
 
       this.server.listen(this.options.port, this.options.host, () => {
         const address = this.server?.address();

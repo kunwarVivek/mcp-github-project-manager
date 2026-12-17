@@ -3,7 +3,18 @@ import type { SeedContext } from "../runtime/context";
 import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { need } from "../state";
-import { act, addToProject, arr, createIssue, dataOf, int, rec, str, teardown } from "./support";
+import {
+  act,
+  addToProject,
+  arr,
+  createIssue,
+  dataOf,
+  entity,
+  int,
+  rec,
+  str,
+  teardown,
+} from "./support";
 import {
   brief,
   buildScopeCreepProbe,
@@ -404,13 +415,10 @@ export const journey = defineJourney({
           );
 
           // More open items than a gate lists: the first five, the rest counted.
-          const metrics = dataOf(
-            await act(ctx, "manage_milestones", {
-              action: "get_metrics",
-              milestoneId: String(mvp.number),
-            }),
-            "get_metrics"
-          );
+          const metrics = await entity(ctx, "manage_milestones", {
+            action: "get_metrics",
+            milestoneId: String(mvp.number),
+          });
           const mvpBrief = await brief(ctx, "release_readiness", { milestone: mvp.number });
           const mvpScope = rec(
             arr(rec(mvpBrief.readiness, "readiness").gates, "gates").find(

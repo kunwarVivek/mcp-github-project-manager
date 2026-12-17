@@ -1,6 +1,7 @@
 import type { PRDDocument } from "../../../domain/ai-types";
 import type { Issue } from "../../../domain/types";
 import type { ProjectManagementService } from "../../ProjectManagementService";
+import { ensureLabel } from "../../utils/ensureLabel";
 
 /** The label that makes a GitHub issue a PRD. */
 export const PRD_LABEL = "prd";
@@ -212,21 +213,11 @@ export class PRDStore {
    */
   private async ensureLabel(): Promise<void> {
     if (this.labelEnsured) return;
-    const labels = await this.services.labels.listLabels({ limit: 100 });
-    if (!labels.some((l) => l.name === PRD_LABEL)) {
-      try {
-        await this.services.labels.createLabel({
-          name: PRD_LABEL,
-          color: PRD_LABEL_COLOR,
-          description: PRD_LABEL_DESCRIPTION,
-        });
-      } catch (error) {
-        // Beyond the first 100 labels the listing cannot prove absence; an
-        // "already exists" answer means the label is there after all.
-        const message = error instanceof Error ? error.message : String(error);
-        if (!/already[_ ]exists/i.test(message)) throw error;
-      }
-    }
+    await ensureLabel(this.services.labels, {
+      name: PRD_LABEL,
+      color: PRD_LABEL_COLOR,
+      description: PRD_LABEL_DESCRIPTION,
+    });
     this.labelEnsured = true;
   }
 

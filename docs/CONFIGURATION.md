@@ -465,7 +465,7 @@ The old `WEBHOOK_PORT`, `WEBHOOK_HOST` and `WEBHOOK_TRUSTED_PROXIES` are gone: t
 | `HTTP_TRUSTED_PROXIES` | _(unset)_ | Comma-separated exact IPs of reverse proxies. `X-Forwarded-For` is used for rate-limit keying only when the socket peer is in this list; otherwise it is ignored and the socket address is used. |
 | `EVENTS_AUTH_TOKEN` | _(unset)_ | Bearer token required on every `/events/*` route (SSE stream, subscribe/unsubscribe, replay, recent). Resolved via `getSecret()` (so `SECRETS_DIR` works) on each request. With no token the routes fail closed (HTTP 503). `/webhooks/github` (HMAC) and `/health` are unaffected. |
 | `EVENTS_ALLOW_UNAUTHENTICATED` | `false` | **Security:** set `true` only in trusted dev to serve `/events/*` without a token; a warning is logged at startup. |
-| `HTTP_TIMEOUT_MS` | `5000` | Socket timeout (ms) for every HTTP route. Streaming routes (`/events/stream`, `/agui`, `/a2a` streams) lift it per connection. |
+| `HTTP_TIMEOUT_MS` | `5000` | Time (ms) a client may take to send its request headers (slowloris guard); a whole request (headers + body) gets at least 30 s. It is not a handler or response deadline: a route may compute for longer without the connection being reset. |
 | `HTTP_ALLOWED_ORIGINS` | `""` | Comma-separated list of exact allowed CORS origins. `*` is **refused at startup** when `EVENTS_AUTH_TOKEN` or `OAUTH_ISSUER` is set (wildcard + credentials); it is accepted, with a warning, only without inbound credentials (trusted dev). |
 | `HTTP_RATE_LIMIT` | `100` | Max requests per client IP per window, across every HTTP route |
 | `HTTP_RATE_WINDOW_MS` | `60000` | Rate-limit window (ms) |

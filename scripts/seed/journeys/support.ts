@@ -871,8 +871,29 @@ export async function insightItems(
 }
 
 /** The insight of `type` whose subject names `ref`, if the digest raises one. */
+/**
+ * Whether an insight is about `ref`: its subject, a subject folded into it by cause
+ * (`relatedSubjects`), or one of the top refs of a similar-insights group row (`group.refs`).
+ * A group lists only its strongest three, so a member below them is not discoverable here.
+ */
+function namesRef(insight: Json, ref: string): boolean {
+  if (isRecord(insight.subject) && String(insight.subject.ref) === ref) return true;
+  if (
+    Array.isArray(insight.relatedSubjects) &&
+    insight.relatedSubjects.some((s) => isRecord(s) && String(s.ref) === ref)
+  ) {
+    return true;
+  }
+  return (
+    isRecord(insight.group) &&
+    Array.isArray(insight.group.refs) &&
+    insight.group.refs.some((r) => String(r) === ref)
+  );
+}
+
+/** The insight of `type` that is about `ref` (see { namesRef}), if the digest raises one. */
 export function insightAbout(items: readonly Json[], type: string, ref: string): Json | undefined {
-  return items.find((i) => i.type === type && isRecord(i.subject) && String(i.subject.ref) === ref);
+  return items.find((i) => i.type === type && namesRef(i, ref));
 }
 
 /**
@@ -887,7 +908,15 @@ export function insightCovering(
   return items.find(
     (i) =>
       i.type === type &&
-      ((isRecord(i.subject) && String(i.subject.ref) === ref) ||
-        (Array.isArray(i.agentIds) && i.agentIds.includes(ref)))
+      (namesRef(i, ref) || (Array.isArray(i.agentIds) && i.agentIds.includes(ref)))
   );
+}
+
+/**
+ * The insights of this run: those whose subject, evidence or headline carries its run id.
+ * The seed project outlives runs, so leftovers of another run can sit in a digest; following their
+ * calls (their milestone or issue may be gone) says nothing about the product under test.
+ */
+export function ownInsights(ctx: SeedContext, items: readonly Json[]): Json[] {
+  return items.filter((i) => JSON.stringify(i).includes(ctx.runId));
 }

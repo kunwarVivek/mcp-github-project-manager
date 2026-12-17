@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
-import { StatusUpdateStatus } from "../../../../../../infrastructure/github/repositories/types";
+import {
+  type StatusUpdate,
+  StatusUpdateStatus,
+} from "../../../../../../infrastructure/github/repositories/types";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeManageStatusUpdates } from "../../../../../../infrastructure/tools/compound/tools/manage_status_updates/executor";
 import { manageStatusUpdatesTool } from "../../../../../../infrastructure/tools/compound/tools/manage_status_updates/schema";
@@ -13,7 +16,7 @@ vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () =>
 }));
 
 const PROJECT = "PVT_1";
-const update = (n: number, body = `Update ${n}`) => ({
+const update = (n: number, body = `Update ${n}`): StatusUpdate => ({
   id: `PVTSU_${n}`,
   body,
   bodyHTML: `<p>${body}</p>`,
@@ -105,6 +108,25 @@ describe("manage_status_updates list", () => {
     expect(detail.items[0].body).toBe(long);
   });
 
+  it("publishes an update posted without a verdict (status null) in both views", async () => {
+    repo.listStatusUpdates.mockResolvedValue({
+      statusUpdates: [{ ...update(1), status: null }],
+      pageInfo: { hasNextPage: false, endCursor: "1" },
+      totalCount: 1,
+    });
+
+    for (const view of ["summary", "detail"] as const) {
+      const page = await executeManageStatusUpdates({
+        action: "list",
+        projectId: PROJECT,
+        limit: 10,
+        view,
+      });
+      expect(outputOf("list").safeParse(page).success).toBe(true);
+      expect((page as ListResult<{ status: unknown }>).items[0].status).toBeNull();
+    }
+  });
+
   it("rejects a cursor that is not one of ours", async () => {
     await expect(
       executeManageStatusUpdates({
@@ -139,6 +161,23 @@ describe("manage_status_updates create / get", () => {
     for (const next of nextActions) {
       expect(manageStatusUpdatesTool.schema.safeParse(next.args).success).toBe(true);
     }
+  });
+
+  it("returns an update without a verdict from get and create, valid against the published output", async () => {
+    repo.getStatusUpdate.mockResolvedValue({ ...update(4), status: null });
+    repo.createStatusUpdate.mockResolvedValue({ ...update(5), status: null });
+
+    const got = await executeManageStatusUpdates({ action: "get", statusUpdateId: "PVTSU_4" });
+    const created = await executeManageStatusUpdates({
+      action: "create",
+      projectId: PROJECT,
+      body: "No verdict",
+    });
+
+    expect(outputOf("get").safeParse(got).success).toBe(true);
+    expect(got).toMatchObject({ ok: true, data: { status: null } });
+    expect(outputOf("create").safeParse(created).success).toBe(true);
+    expect(created).toMatchObject({ ok: true, data: { status: null } });
   });
 
   it("answers an unknown id with ok:false STATUS_UPDATE_NOT_FOUND, not null", async () => {

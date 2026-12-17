@@ -28,6 +28,41 @@ describe("isRefUpdateConflict (git ref update, no force)", () => {
     expect(isRefUpdateConflict(answer(status, message))).toBe(false);
   });
 
+  const SHA_A = "94c43b2467f27d69fe997b8a50bedd056c26230d";
+  const SHA_B = "36baa43b42cdd7e7153e3c2ef6534dedc4b708af";
+
+  it("GraphQL createCommitOnBranch losing the head race is a lost compare-and-swap, in both wordings", () => {
+    expect(
+      isRefUpdateConflict(
+        new Error(
+          'GitHub GraphQL error [STALE_DATA] at createCommitOnBranch: Expected branch to point to "x" but it did not.'
+        )
+      )
+    ).toBe(true);
+    expect(
+      isRefUpdateConflict(
+        new Error(
+          `Permission denied while executing GraphQL operation: is at ${SHA_A} but expected ${SHA_B}`
+        )
+      )
+    ).toBe(true);
+  });
+
+  it("a genuine permission error or a rule rejection of that mutation is not a lost race", () => {
+    expect(
+      isRefUpdateConflict(
+        new Error("Permission denied while executing GraphQL operation: Resource not accessible")
+      )
+    ).toBe(false);
+    expect(
+      isRefUpdateConflict(
+        new Error(
+          `Permission denied while executing GraphQL operation: Repository rule violations found; branch is at ${SHA_A} but expected ${SHA_B}`
+        )
+      )
+    ).toBe(false);
+  });
+
   it("an error without a status is not a conflict", () => {
     expect(isRefUpdateConflict(new Error("Reference cannot be updated"))).toBe(false);
     expect(isRefUpdateConflict("boom")).toBe(false);

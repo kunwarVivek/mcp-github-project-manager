@@ -122,6 +122,23 @@ describe("MilestoneService", () => {
       expect(result.isOverdue).toBe(true);
     });
 
+    it("counts the open issues of a past-due milestone", async () => {
+      const second = { ...mockIssue, id: "issue-2", number: 2 };
+      mockMilestoneRepo.findById.mockResolvedValue({ ...mockMilestone, dueDate: pastDate });
+      mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue, second]);
+
+      const result = await service.getMilestoneMetrics("milestone-1");
+
+      expect(result).toMatchObject({
+        totalIssues: 2,
+        openIssues: 2,
+        closedIssues: 0,
+        completionPercentage: 0,
+        isOverdue: true,
+        daysOverdue: 7,
+      });
+    });
+
     it("should include issues when requested", async () => {
       mockMilestoneRepo.findById.mockResolvedValue(mockMilestone);
       mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue]);

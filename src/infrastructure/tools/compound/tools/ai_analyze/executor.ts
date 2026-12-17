@@ -1,9 +1,9 @@
 import type { ActionOutcome } from "../../../../../domain/contract";
 import type { IssueInput } from "../../../../../domain/issue-intelligence-types";
 import { countOf } from "../../../../../domain/text";
-import type { Issue } from "../../../../../domain/types";
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
 import { AIContextLoader } from "../../../../../services/ai/context/AIContextLoader";
+import { issueToIssueInput } from "../../../../../services/ai/context/backlog-items";
 import type { ChangeSet } from "../../../../../services/ai/context/change-set";
 import type {
   AIResponseMeta,
@@ -36,17 +36,6 @@ const anySucceeded = (sets: ChangeSet[]): boolean =>
 
 const hasProposals = (sets: ChangeSet[]): boolean => sets.some((set) => set.proposed.length > 0);
 
-const toIssueInput = (issue: Issue): IssueInput => ({
-  id: String(issue.id),
-  number: issue.number,
-  title: issue.title,
-  body: issue.description ?? "",
-  labels: issue.labels,
-  state: issue.status,
-  createdAt: issue.createdAt,
-  updatedAt: issue.updatedAt,
-});
-
 /**
  * The issues to compare against: the caller's, or (when it passes none) the
  * repository's most recent {@link MAX_CANDIDATE_ISSUES}, real labels and
@@ -63,7 +52,7 @@ async function candidateIssues(
     limit: MAX_CANDIDATE_ISSUES,
   });
   return {
-    issues: page.issues.map(toIssueInput),
+    issues: page.issues.map(issueToIssueInput),
     grounding: {
       source: "issues",
       ref: `repository issues (newest ${MAX_CANDIDATE_ISSUES})`,

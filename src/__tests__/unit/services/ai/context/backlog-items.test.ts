@@ -60,4 +60,13 @@ describe("real issues as sprint-planning input", () => {
     ]);
     expect(issueToIssueInput(makeIssue(9)).body).toBe("Body of issue 9");
   });
+
+  it("keeps the idempotency marker a create appended out of what a model or an embedding reads", () => {
+    const marker =
+      "<!-- mcp-idempotency:v1 key=8819c2bc1881d4db3f258c429980ec21 fp=87305c3c9820206c -->";
+    const issue = makeIssue(9, { description: `Retry fails.\n\n${marker}` });
+
+    expect(issueToIssueInput(issue).body).toBe("Retry fails.");
+    expect(issueToBacklogItem(issue).description).toBe("Retry fails.");
+  });
 });

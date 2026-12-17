@@ -250,7 +250,7 @@ describe("BriefService.statusUpdateDraft since the last update", () => {
     closedIssues: 1,
     dueOn,
   });
-  const last = (body: string, status = "ON_TRACK") => ({
+  const last = (body: string, status: string | null = "ON_TRACK") => ({
     lastStatusUpdate: async () => ({ id: "SU_1", createdAt: POSTED, status, body }),
   });
 
@@ -278,6 +278,14 @@ describe("BriefService.statusUpdateDraft since the last update", () => {
     expect(brief.draft.body).toContain("Status moved from ON_TRACK to OFF_TRACK.");
     const create = brief.nextActions[0];
     expect((create.args as { body: string }).body).toBe(brief.draft.body);
+  });
+
+  it("compares against a last update posted without a verdict: no status change is claimed", async () => {
+    const s = snap({ milestones: [lateMilestone(ago(1 * DAY))] });
+    const brief = await service(s, last("## Shipped\n- nothing", null)).statusUpdateDraft("PVT_1");
+    expect(brief.delta?.since).toEqual({ postedAt: POSTED, status: null });
+    expect(brief.delta?.statusChange).toBeUndefined();
+    expect(brief.draft.body).not.toContain("Status moved");
   });
 
   it("does not call a risk new when the last update already named its subject, and reports resolved ones", async () => {

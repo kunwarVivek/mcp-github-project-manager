@@ -837,6 +837,9 @@ export class FakeGitHub {
       : {}
   );
 
+  /** How `createCommitOnBranch` words a lost head race: GitHub's `STALE_DATA`, or the permission-shaped form. */
+  headMovedWording: "stale" | "permission" = "stale";
+
   /** Whether a GraphQL document is the registry's `createCommitOnBranch`. */
   static isCommitOnBranch(query: string): boolean {
     return query.includes("createCommitOnBranch");
@@ -877,6 +880,14 @@ export class FakeGitHub {
     } catch (error) {
       const status = (error as { status?: number }).status;
       if (status === 422 && /fast.?forward|cannot be updated/i.test(String(error))) {
+        if (this.headMovedWording === "permission") {
+          // Seen on github.com under cross-process contention: a FORBIDDEN-typed error, worded by
+          // GitHubErrorHandler as a permission failure.
+          const tip = this.branches.get(input.branch.branchName);
+          throw new Error(
+            `Permission denied while executing GraphQL operation: is at ${tip} but expected ${input.expectedHeadOid}`
+          );
+        }
         throw new Error(
           `GitHub GraphQL error [STALE_DATA] at createCommitOnBranch: Expected branch to point to "${input.expectedHeadOid}" but it did not.  Pull and try again.`
         );

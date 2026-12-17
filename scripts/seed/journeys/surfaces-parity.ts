@@ -61,6 +61,12 @@ async function request(
       ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  }).catch((error: unknown) => {
+    // undici hides the reason (ECONNRESET, closed socket, refused) in `cause`.
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined;
+    throw new Error(
+      `${options.method ?? "GET"} ${url}: fetch failed${cause ? ` (${cause.name}: ${cause.message})` : ""}`
+    );
   });
   const text = await res.text();
   let json: unknown;
@@ -453,7 +459,7 @@ export const journey = defineJourney({
         "Decision: same truth - exec_summary over HTTP says what the tool says, and the exec digest matches",
         async () => {
           // One snapshot for both reads.
-          await act(sctx, "insights", {
+          await entity(sctx, "insights", {
             action: "list",
             projectId,
             role: "exec",
@@ -482,10 +488,7 @@ export const journey = defineJourney({
             arr(viaTool.decisions, "decisions").map((d) => rec(d, "decision").question),
             "the decisions waiting on the exec agree"
           );
-          const mcp = dataOf(
-            await act(sctx, "insights", { action: "list", projectId, role: "exec" }),
-            "exec digest"
-          );
+          const mcp = await entity(sctx, "insights", { action: "list", projectId, role: "exec" });
           const dash = await attentionOf(api, "exec", projectId);
           j.equal(
             dash.map((i) => i.id),
@@ -869,10 +872,10 @@ export const journey = defineJourney({
           );
           const task = rec(page.task, "task");
           j.equal(task.number, blocked, "the task page is the issue asked for");
-          const viaTool = dataOf(
-            await act(sctx, "manage_issues", { action: "get", issueId: String(blocked) }),
-            "get"
-          );
+          const viaTool = await entity(sctx, "manage_issues", {
+            action: "get",
+            issueId: String(blocked),
+          });
           j.equal(task.title, viaTool.title, "the title is the issue's title");
           j.expect(
             arr(task.blockedBy, "blockedBy").includes(root),
@@ -904,13 +907,10 @@ export const journey = defineJourney({
             "milestone page"
           );
           const metrics = rec(ms.metrics, "metrics");
-          const viaMetrics = dataOf(
-            await act(sctx, "manage_milestones", {
-              action: "get_metrics",
-              milestoneId: String(tight.milestone.number),
-            }),
-            "get_metrics"
-          );
+          const viaMetrics = await entity(sctx, "manage_milestones", {
+            action: "get_metrics",
+            milestoneId: String(tight.milestone.number),
+          });
           j.equal(metrics.openIssues, viaMetrics.openIssues, "open issues agree with get_metrics");
           j.equal(
             metrics.closedIssues,
@@ -1267,10 +1267,7 @@ export const journey = defineJourney({
       await j.step(
         "Decision: same truth - MCP insights, GET /api/v1/attention and the AG-UI snapshot agree for role em",
         async () => {
-          const mcp = dataOf(
-            await act(sctx, "insights", { action: "list", projectId, role: "em" }),
-            "insights list"
-          );
+          const mcp = await entity(sctx, "insights", { action: "list", projectId, role: "em" });
           const dashboard = rec(
             (await api(`/attention?role=em&projectId=${encodeURIComponent(projectId)}`)).json,
             "attention"
@@ -1390,10 +1387,7 @@ export const journey = defineJourney({
             "other roles still see their insights"
           );
           const viaTool = idsOf(
-            dataOf(
-              await act(sctx, "insights", { action: "list", projectId, role: "pm", limit: 50 }),
-              "pm digest"
-            ),
+            await entity(sctx, "insights", { action: "list", projectId, role: "pm", limit: 50 }),
             "pm digest"
           );
           j.expect(!viaTool.includes(ackId), "the tool hides it too: one state, two surfaces");

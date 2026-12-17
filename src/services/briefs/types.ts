@@ -35,7 +35,8 @@ export interface BriefServiceOptions {
 export interface PostedStatusUpdate {
   id: string;
   createdAt: string;
-  status: string;
+  /** `null` when it was posted without a verdict. */
+  status: string | null;
   body: string;
 }
 

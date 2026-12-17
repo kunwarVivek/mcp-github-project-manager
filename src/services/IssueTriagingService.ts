@@ -1,6 +1,7 @@
 import { Output } from "ai";
 import { z } from "zod";
 import type { ActionFailure } from "../domain/contract";
+import { stripIdempotencyMarker } from "../domain/idempotency-marker";
 import { reportProgress } from "../domain/progress";
 import type { Issue, IssueStatus } from "../domain/types";
 import { getLogger, type ILogger } from "../infrastructure/logger";
@@ -21,6 +22,7 @@ import {
   withAIMeta,
 } from "./ai/context/response-meta";
 import type { ProjectManagementService } from "./ProjectManagementService";
+import { ensureLabel } from "./utils/ensureLabel";
 import { InputSanitizer } from "./utils/InputSanitizer";
 
 /** Issues triaged by one `triageAllIssues` call; the remainder is reported, not skipped silently. */
@@ -171,18 +173,20 @@ export class IssueTriagingService {
       });
 
       const createdLabels: string[] = [];
-      if (
-        shouldApply(params.apply) &&
-        labels.labelCatalog &&
-        !labels.labelCatalog.includes(TRIAGED_LABEL)
-      ) {
-        await this.projectService.labels.createLabel({
-          name: TRIAGED_LABEL,
-          color: TRIAGED_LABEL_COLOR,
-          description: "Issue has been triaged (managed by mcp-github-project-manager)",
-        });
-        labels.labelCatalog.push(TRIAGED_LABEL);
-        createdLabels.push(TRIAGED_LABEL);
+      if (shouldApply(params.apply) && labels.labelCatalog) {
+        // The catalog is one listing page and may miss the label (or hold it in another
+        // case); the helper also treats GitHub's "already exists" as present.
+        const { created } = await ensureLabel(
+          this.projectService.labels,
+          {
+            name: TRIAGED_LABEL,
+            color: TRIAGED_LABEL_COLOR,
+            description: "Issue has been triaged (managed by mcp-github-project-manager)",
+          },
+          labels.labelCatalog
+        );
+        if (!labels.labelCatalog.includes(TRIAGED_LABEL)) labels.labelCatalog.push(TRIAGED_LABEL);
+        if (created) createdLabels.push(TRIAGED_LABEL);
       }
 
       const results: TriageResult[] = [];
@@ -197,7 +201,7 @@ export class IssueTriagingService {
                 issueId: issue.id,
                 issueNumber: issue.number,
                 issueTitle: issue.title,
-                issueDescription: issue.description,
+                issueDescription: stripIdempotencyMarker(issue.description),
                 issueLabels: issue.labels,
                 projectContext: params.projectContext,
                 apply: params.apply,

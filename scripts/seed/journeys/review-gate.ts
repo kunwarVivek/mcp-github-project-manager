@@ -187,8 +187,7 @@ export const journey = defineJourney({
             await send(ctx, "agent_work", queueFor(reviewer.agentId, t1.number))
           );
           j.expect(
-            !empty.ok &&
-              (empty.code === "TASK_NOT_CLAIMABLE" || empty.code === "ISSUE_NOT_IN_PROJECT"),
+            !empty.ok && empty.code === "NOT_IN_REVIEW",
             `a withdrawn task is not in the review queue: ok=${empty.ok} [${empty.code}]`
           );
           await expectRefusal(
@@ -443,7 +442,9 @@ export const journey = defineJourney({
             `evidence must show at least 2 rejections at or past the threshold: ${JSON.stringify(rejections)}`
           );
           const next = parseNextActions(hit.next, "rejection_loop next");
-          j.equal(next[0]?.args.action, "get_handoff_context", "first: read the feedback history");
+          // pm/em/orchestrator hold manage_issues (not agent_work): the history is the issue's comments.
+          j.equal(next[0]?.args.action, "list_comments", "first: read the feedback history");
+          j.equal(next[0]?.args.issueNumber, t2.number, "the history is the looping task's");
           const split = next.find((na) => na.args.action === "decompose_task");
           j.expect(split !== undefined, "the loop must offer decompose_task as the way out");
           if (!split) return;

@@ -97,6 +97,24 @@ async function newRun(
   return fresh;
 }
 
+/**
+ * Why a run that ended in `failure` never ran its steps: GitHub refuses to start jobs when the
+ * account's Actions billing is blocked ("recent account payments have failed"). That is the
+ * environment, not the fixture workflow, so say so instead of reporting a conclusion mismatch.
+ */
+async function startRefusal(ctx: SeedContext, runId: number): Promise<string | undefined> {
+  const token = await githubToken();
+  const base = `/repos/${ctx.owner}/${ctx.repo}`;
+  const jobs = await gh(token, "GET", `${base}/actions/runs/${runId}/jobs`).catch(() => undefined);
+  const job = isRecord(jobs) && Array.isArray(jobs.jobs) ? jobs.jobs[0] : undefined;
+  if (!isRecord(job) || typeof job.id !== "number" || (job.steps as unknown[]).length > 0) return;
+  const notes = await gh(token, "GET", `${base}/check-runs/${job.id}/annotations`).catch(
+    () => undefined
+  );
+  const first = Array.isArray(notes) ? notes[0] : undefined;
+  return isRecord(first) && typeof first.message === "string" ? first.message : undefined;
+}
+
 async function waitCompleted(ctx: SeedContext, runId: number): Promise<Json> {
   const { data } = await pollUntil(
     `run ${runId} completes`,
@@ -263,6 +281,14 @@ async function workflowsSection(ctx: SeedContext, j: JourneyRunner): Promise<voi
       const run = await waitCompleted(ctx, doneRun);
       j.equal(run.id, doneRun, "get_run returns the run asked for");
       j.equal(run.workflowId, workflowId, "the run belongs to the workflow");
+      if (run.conclusion === "failure") {
+        const refused = await startRefusal(ctx, doneRun);
+        if (refused) {
+          throw new Error(
+            `GitHub did not start the job (environment, not the fixture workflow): ${refused}`
+          );
+        }
+      }
       j.equal(run.conclusion, "success", "an echo-and-sleep-0 job succeeds");
       const logs = await pollUntil(
         "the run's logs are available",

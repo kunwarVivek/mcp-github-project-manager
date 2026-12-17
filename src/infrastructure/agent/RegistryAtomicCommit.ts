@@ -120,7 +120,25 @@ export async function commitRegistryFiles<A, B>(
         : slot.readAt(current.commitSha);
     };
     const [readA, readB] = await Promise.all([readSlot(slotA), readSlot(slotB)]);
-    const next = mutator(structuredClone(readA.value), structuredClone(readB.value));
+    let next: { a: A; b: B };
+    try {
+      next = mutator(structuredClone(readA.value), structuredClone(readB.value));
+    } catch (error) {
+      // A refusal is decided on the files as read. On a guessed head those are the text this
+      // process last wrote, which another process may have changed since (an agent it registered):
+      // nothing would catch that, so the refusal is only believed on the real head.
+      if (fromGuess) {
+        const real = await headCommit().catch(() => current.commitSha);
+        if (real !== current.commitSha) {
+          guard.forgetHead();
+          fromGuess = false;
+          attempt--;
+          current = { commitSha: real };
+          continue;
+        }
+      }
+      throw error;
+    }
     const textA = slotA.serialize(next.a);
     const textB = slotB.serialize(next.b);
     const changedA = textA !== slotA.serialize(readA.value);

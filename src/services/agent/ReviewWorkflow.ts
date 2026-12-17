@@ -151,6 +151,9 @@ export class ReviewWorkflow {
             message: `${error.message} Nothing was submitted.`,
           };
         }
+        if (error instanceof AgentNotFoundError) {
+          return { success: false, code: "AGENT_NOT_FOUND", message: error.message };
+        }
         if (!(error instanceof ClaimLostError)) throw error;
         return this.ctx.claimLostRefusal(error, agentId, taskId, "nothing was submitted");
       }

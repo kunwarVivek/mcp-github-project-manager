@@ -196,6 +196,28 @@ describe("BriefService.milestoneHealth", () => {
     expect(brief.milestones[0].daysOverdue).toBe(3);
   });
 
+  it("a past-due milestone whose only scope is two open issues is off_track with open=2, never done", async () => {
+    const brief = await service(
+      snap({
+        items: [item(100, { milestoneNumber: 1 }), item(101, { milestoneNumber: 1 })],
+        milestones: [
+          {
+            number: 1,
+            title: "Refund Pilot (overdue)",
+            state: "open",
+            openIssues: 2,
+            closedIssues: 0,
+            dueOn: fromNow(-3 * DAY),
+          },
+        ],
+      })
+    ).milestoneHealth("PVT_1", 1);
+    const m = brief.milestones[0];
+    expect(m.verdict).toBe("off_track");
+    expect(m.progress).toEqual({ open: 2, closed: 0, percent: 0 });
+    expect(m.daysOverdue).toBe(3);
+  });
+
   it("unknown without a due date; done when everything is closed (with a close action)", async () => {
     const unknown = await service(milestoneSnap(5, 5)).milestoneHealth("PVT_1", 1);
     expect(unknown.milestones[0].verdict).toBe("unknown");

@@ -30,6 +30,13 @@ import { type AgentRef, maybe, need, put } from "../state";
  */
 
 const BLOCKED_LABEL = "blocked-demo";
+
+/**
+ * The agents domain draws from this run's work-breakdown tasks only: they carry a priority label,
+ * the slip fixtures (overdue / tight milestones) do not. Without the filter the pool hands out a
+ * slip fixture, the wave completes and closes it, and the manager journeys that need it open fail.
+ */
+const POOL_LABELS = ["priority:high", "priority:medium", "priority:low"];
 const REVIEW_FEEDBACK =
   "Add a regression test for duplicate refund requests (idempotency key) before resubmitting.";
 const BUDGET_TOKENS = 200_000;
@@ -187,6 +194,9 @@ async function checkout(
       action: "checkout_task",
       agentId: agent.agentId,
       projectId,
+      ...(extra.reviewQueue === true || extra.issueNumber !== undefined
+        ? {}
+        : { labels: POOL_LABELS }),
       ...extra,
     })
   );

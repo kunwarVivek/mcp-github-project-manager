@@ -136,6 +136,33 @@ describe("GitHubStatusUpdateRepository", () => {
   });
 
   describe("listStatusUpdates", () => {
+    it("maps an update posted without a verdict to status null", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        node: {
+          statusUpdates: {
+            nodes: [
+              {
+                id: "SU_N",
+                body: "No verdict",
+                bodyHTML: "<p>No verdict</p>",
+                status: null,
+                startDate: null,
+                targetDate: null,
+                createdAt: "2026-01-15T10:00:00Z",
+                creator: { login: "user1" },
+              },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+            totalCount: 1,
+          },
+        },
+      });
+
+      const result = await repository.listStatusUpdates("PVT_proj", 20);
+
+      expect(result.statusUpdates[0].status).toBeNull();
+    });
+
     it("returns paginated list", async () => {
       mockGraphql.mockResolvedValueOnce({
         node: {

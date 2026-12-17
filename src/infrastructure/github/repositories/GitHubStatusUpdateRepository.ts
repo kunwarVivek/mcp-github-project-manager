@@ -14,7 +14,7 @@ interface StatusUpdateNode {
   id: string;
   body: string;
   bodyHTML: string;
-  status: StatusUpdateStatus;
+  status: StatusUpdateStatus | null;
   startDate: string | null;
   targetDate: string | null;
   createdAt: string;
@@ -135,7 +135,7 @@ export class GitHubStatusUpdateRepository extends BaseGitHubRepository {
       id: node.id,
       body: node.body,
       bodyHTML: node.bodyHTML,
-      status: node.status,
+      status: node.status ?? null,
       startDate: node.startDate ?? undefined,
       targetDate: node.targetDate ?? undefined,
       createdAt: node.createdAt,

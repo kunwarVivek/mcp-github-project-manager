@@ -15,6 +15,7 @@ import {
   insightItems,
   listAll,
   listPage,
+  ownInsights,
   parseNextActions,
   rec,
   str as text,
@@ -113,7 +114,7 @@ export const journey = defineJourney({
           "what the digest hid is counted, never silent"
         );
         // Every recommended call is valid for the tool it targets, and the reads work when followed.
-        for (const insight of items.slice(0, 3)) {
+        for (const insight of ownInsights(ctx, items).slice(0, 3)) {
           await checkNextActions(
             ctx,
             parseNextActions(insight.next, `next of ${String(insight.id)}`),

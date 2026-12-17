@@ -12,6 +12,7 @@ import {
   insightAbout,
   insightItems,
   listPage,
+  ownInsights,
   parseNextActions,
   rec,
   str as text,
@@ -85,7 +86,7 @@ export const journey = defineJourney({
           "number",
           "what the floor hid is counted, never silent"
         );
-        for (const insight of items.slice(0, 3)) {
+        for (const insight of ownInsights(ctx, items).slice(0, 3)) {
           await checkNextActions(
             ctx,
             parseNextActions(insight.next, `next of ${String(insight.id)}`),

@@ -128,7 +128,8 @@ export interface StatusUpdate {
   id: string;
   body: string;
   bodyHTML: string;
-  status: StatusUpdateStatus;
+  /** `null` when the update was posted without a verdict (GitHub allows it). */
+  status: StatusUpdateStatus | null;
   startDate?: string;
   targetDate?: string;
   createdAt: string;

@@ -1,5 +1,7 @@
 import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { GitHubApiError } from "../../../../domain/errors";
+import { MCPErrorCode } from "../../../../domain/mcp-types";
 import type { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import type { AIServiceError } from "../../../../services/ai/context/response-meta";
 import {
@@ -7,6 +9,7 @@ import {
   MAX_TRIAGE_BATCH,
   TRIAGED_LABEL,
 } from "../../../../services/IssueTriagingService";
+import { mapErrorToMCPError } from "../../../../services/utils/ErrorMapper";
 import {
   type FakePMS,
   fakeFactory,
@@ -252,6 +255,46 @@ describe("IssueTriagingService", () => {
         labels: ["bug", TRIAGED_LABEL],
         assignees: [],
       });
+    });
+
+    it("does not fail the batch when the `triaged` label turns out to exist (a catalog page that missed it, or a racing writer)", async () => {
+      projectOf([makeIssue(1)]);
+      fake.labels.listLabels.mockResolvedValue([label("bug")]);
+      fake.labels.createLabel.mockRejectedValue(
+        mapErrorToMCPError(
+          new GitHubApiError(
+            "Already exists: GitHub reports Label name already exists - name: already_exists",
+            422,
+            "ALREADY_EXISTS",
+            MCPErrorCode.ALREADY_EXISTS
+          )
+        )
+      );
+      generate.mockResolvedValue(modelResult(triage()));
+
+      const result = await make().triageAllIssues({ projectId: "P", apply: true });
+
+      expect(result).toMatchObject({
+        mode: "applied",
+        triaged: 1,
+        failures: [],
+        createdLabels: [],
+      });
+      expect(fake.issues.updateIssue).toHaveBeenCalledWith("I_node_1", {
+        labels: ["bug", TRIAGED_LABEL],
+        assignees: [],
+      });
+    });
+
+    it("matches an existing `triaged` label in any case instead of creating it again", async () => {
+      projectOf([makeIssue(1)]);
+      fake.labels.listLabels.mockResolvedValue([label("bug"), label("Triaged")]);
+      generate.mockResolvedValue(modelResult(triage()));
+
+      const result = await make().triageAllIssues({ projectId: "P", apply: true });
+
+      expect(fake.labels.createLabel).not.toHaveBeenCalled();
+      expect(result.createdLabels).toEqual([]);
     });
 
     it(`caps a batch at ${MAX_TRIAGE_BATCH} issues and reports how many remain`, async () => {

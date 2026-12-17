@@ -10,6 +10,7 @@ import {
   arr,
   checkNextActions,
   dataOf,
+  entity,
   int,
   listAll,
   type Outcome,
@@ -567,10 +568,10 @@ export const journey = defineJourney({
             .filter((n): n is number => n !== undefined)
             .sort((a, b) => a - b);
           edges += expected.length;
-          const issue = dataOf(
-            await act(ctx, "manage_issues", { action: "get", issueId: String(mine.number) }),
-            `issue #${mine.number}`
-          );
+          const issue = await entity(ctx, "manage_issues", {
+            action: "get",
+            issueId: String(mine.number),
+          });
           const actual = (Array.isArray(issue.blockedBy) ? issue.blockedBy.map(Number) : []).sort(
             (a, b) => a - b
           );

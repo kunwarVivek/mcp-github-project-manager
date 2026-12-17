@@ -48,7 +48,7 @@ export const sprintHealthOutput = briefEnvelope.extend({ health: SprintHealthSch
 export const releaseReadinessOutput = briefEnvelope.extend({ readiness: ReleaseReadinessSchema });
 
 const statusDelta = z.object({
-  since: z.object({ postedAt: z.string(), status: z.string() }),
+  since: z.object({ postedAt: z.string(), status: z.string().nullable() }),
   statusChange: z.object({ from: z.string(), to: z.string() }).optional(),
   shipped: z.array(IssueRefSchema),
   shippedTotal: z.number().int(),
