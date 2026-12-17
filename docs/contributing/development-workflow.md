@@ -151,7 +151,7 @@ Examples:
 ```
 feat(sprint): add sprint metrics calculation
 fix(milestone): resolve issue with milestone due date formatting
-docs(api): update API reference for create_roadmap tool
+docs(tools): document the plan_project_roadmap action of ai_plan
 ```
 
 ### Pull Request Process

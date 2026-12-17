@@ -91,7 +91,6 @@
     "format": "biome format --write .",
     "docs:api": "tsx scripts/generate-openapi.ts",
     "schema:snapshot": "tsx scripts/update-schema-snapshot.ts",
-    "docs:serve": "npx --yes http-server docs -o api-explorer.html",
     "examples": "tsx examples/basic/create-simple-project.ts",
     "prepublishOnly": "npm run build",
     "release": "node scripts/release.js",
