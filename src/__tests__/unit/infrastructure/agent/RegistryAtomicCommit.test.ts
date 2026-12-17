@@ -43,9 +43,7 @@ function slot(
   holdsText = false
 ): RegistryFileSlot<Doc> {
   return {
-    ...(holdsText
-      ? { parse: (text: string, sha: string) => ({ value: JSON.parse(text) as Doc, sha }) }
-      : {}),
+    ...(holdsText ? { parse: (text: string, sha: string) => ({ value: decode(text), sha }) } : {}),
     path,
     async readAt(commitSha) {
       reads.push(commitSha);

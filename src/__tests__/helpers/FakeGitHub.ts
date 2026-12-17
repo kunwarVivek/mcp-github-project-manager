@@ -881,11 +881,14 @@ export class FakeGitHub {
    * of its files in one request) and `createCommitOnBranch`, the single-request compare-and-swap
    * commit of the registry branch. Anything else answers `{}`.
    */
-  readonly graphql = vi.fn(async (query: string, variables: Record<string, unknown> = {}) =>
-    FakeGitHub.isCommitOnBranch(query)
-      ? this.commitOnBranch(variables.input as CommitOnBranchInput)
-      : {}
-  );
+  readonly graphql = vi.fn(async (query: string, variables: Record<string, unknown> = {}) => {
+    if (FakeGitHub.isCommitOnBranch(query)) {
+      return this.commitOnBranch(variables.input as CommitOnBranchInput);
+    }
+    if (FakeGitHub.isHeadRead(query))
+      return this.headRead(variables as unknown as HeadReadVariables);
+    return {};
+  });
 
   /** How `createCommitOnBranch` words a lost head race: GitHub's `STALE_DATA`, or the permission-shaped form. */
   headMovedWording: "stale" | "permission" = "stale";
