@@ -2,7 +2,7 @@ import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { gh, githubToken, openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
-import { type PolicyGuard, PREVENTIVE_STALE_LIMIT_MINUTES } from "../runtime/policy";
+import { PREVENTIVE_STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { pollUntil, sleep, stepKey, tagged } from "../runtime/util";
 import {
   act,
@@ -12,6 +12,7 @@ import {
   checkNextActions,
   dataOf,
   ensureLabel,
+  guardTeamPolicy,
   handOverForReview,
   insightAbout,
   insightCovering,
@@ -22,6 +23,7 @@ import {
   parseNextActions,
   rec,
   registerAgent,
+  setPolicy,
   str,
   teardown,
 } from "./support";
@@ -31,10 +33,7 @@ import {
   beat,
   createJourneyProject,
   fixtureIssue,
-  guardTeamPolicy,
   poolCheckout,
-  restoreTeamPolicy,
-  type TeamPolicy,
 } from "./support-resilience";
 
 const JOURNEY = "insight-preventive";
@@ -98,16 +97,22 @@ export const journey = defineJourney({
     const held: { agentId: string; taskId: string }[] = [];
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
-    let original: TeamPolicy | undefined;
-    let guard: PolicyGuard | undefined;
     const labelStale = `journey:${JOURNEY}-stale-${ctx.runId}`;
     const labelReview = `journey:${JOURNEY}-review-${ctx.runId}`;
+
+    // The guard comes first: every change of the stale limit below is recorded in the manifest
+    // before it is sent and put back in the end (or by cleanup after a kill).
+    const guard = await j.step(
+      "setup: the team policy in force, guarded",
+      () => guardTeamPolicy(ctx, JOURNEY),
+      { critical: true }
+    );
+    if (!guard) return;
 
     try {
       const fx = await j.step(
         "setup: a project of its own with a milestone due in 4 days (5 open, 1 closed, 2 blocked, 4 assigned to one login), a running sprint that grew, a plain backlog, one claim holder and one submitted review",
         async () => {
-          ({ original, guard } = await guardTeamPolicy(ctx, JOURNEY));
           await ensureLabel(
             ctx,
             labelStale,
@@ -546,10 +551,7 @@ export const journey = defineJourney({
       await j.step(
         "stale limit set to 2.8 minutes and the holder sends a heartbeat: it is live",
         async () => {
-          await act(ctx, "system", {
-            action: "update_policy",
-            stale: { perRole: { engineer: LIMIT_MINUTES } },
-          });
+          await setPolicy(ctx, guard, { stale: { perRole: { engineer: LIMIT_MINUTES } } });
           await beat(ctx, fx.holder.agentId, String(fx.stale.number), 40);
           beatAt = Date.now();
           const items = await read("orchestrator", [
@@ -649,7 +651,7 @@ export const journey = defineJourney({
               insightAbout(found, "claim_at_risk", `#${fx.stale.number}`) === undefined,
             { timeoutMs: 60_000, everyMs: 4_000 }
           );
-          if (original) await restoreTeamPolicy(ctx, original);
+          await guard.restore(ctx.client);
           const record = await agentRecord(ctx, fx.holder.agentId);
           j.equal(
             record?.currentTaskId,
@@ -659,7 +661,7 @@ export const journey = defineJourney({
         }
       );
     } finally {
-      if (original) await restoreTeamPolicy(ctx, original, guard);
+      await guard.restore(ctx.client);
       await teardown(ctx, held, agentIds, issueNumbers);
     }
   },

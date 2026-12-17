@@ -24,6 +24,20 @@ export interface RestCleanupSpec {
   body?: Record<string, unknown>;
 }
 
+/** What a team policy field holds: a limit, a gate, or `null` (no override stored; the default applies). */
+export type PolicyValue = number | boolean | null;
+
+/** What the seed did to one team policy field (see runtime/policy.ts). */
+export interface PolicyFieldRestore {
+  /**
+   * Every value the seed wrote to the field. Recorded BEFORE each write: a kill can land between
+   * the record and the call, and a write whose answer was lost may or may not have landed.
+   */
+  set: PolicyValue[];
+  /** The value the field held before the seed's first write. */
+  prior: PolicyValue;
+}
+
 export interface ManifestEntity {
   domain: string;
   kind: string;
@@ -34,6 +48,13 @@ export interface ManifestEntity {
   cleanup?: CleanupSpec;
   restCleanup?: RestCleanupSpec;
   /**
+   * Team policy fields the seed turns, by their `update_policy` path (`workLoop.requireReview`,
+   * `stale.perRole.engineer`, `insights.thresholds.stalledItemDays`). The way out of a `team-policy`
+   * entity: cleanup puts `prior` back only in a field that still holds a value the seed set, so a
+   * change made since by anyone else is never overwritten.
+   */
+  policyRestore?: Record<string, PolicyFieldRestore>;
+  /**
    * Removed together with its parent entity, so it needs no spec of its own:
    * `project` = dies when the run's project is deleted (items, status updates).
    * Cleanup marks it done once every `project` entity is cleaned.
@@ -42,7 +63,7 @@ export interface ManifestEntity {
   /** Completes the write-ahead intent with the same domain, kind and tag. */
   tag?: string;
   createdAt?: string;
-  /** Set by `cleanup` once the entity is gone (or was already gone). */
+  /** Set by `cleanup` once the entity is gone (or was already gone); a team-policy guard: once it is put back. */
   cleanedAt?: string;
   /** Set by `cleanup` when the cleanup call failed for a real reason. */
   cleanupError?: string;

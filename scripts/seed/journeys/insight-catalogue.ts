@@ -3,12 +3,7 @@ import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { gh, githubToken, openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
-import {
-  guardPolicy,
-  type PolicyGuard,
-  SHORT_THRESHOLDS,
-  STALE_LIMIT_MINUTES,
-} from "../runtime/policy";
+import { SHORT_THRESHOLDS, STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { pollUntil, sleep, stepKey, tagged } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -27,7 +22,7 @@ import {
   createIssue,
   dataOf,
   ensureLabel,
-  entity,
+  guardTeamPolicy,
   handOverForReview,
   insightAbout,
   insightCovering,
@@ -39,6 +34,7 @@ import {
   rec,
   registerAgent,
   send,
+  setPolicy,
   str,
   teardown,
 } from "./support";
@@ -160,34 +156,15 @@ export const journey = defineJourney({
     const held: { agentId: string; taskId: string }[] = [];
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
-    let thresholdsChanged = false;
-    let policyGuard: PolicyGuard | undefined;
-
-    const policyEngineerLimit = async (): Promise<number | null> => {
-      const report = await entity(ctx, "system", { action: "policy" });
-      const stale = rec(rec(report.stale, "policy.stale").insightsAndBriefs, "insightsAndBriefs");
-      const engineer = rec(stale.perRole, "perRole").engineer;
-      return typeof engineer === "number" ? engineer : null;
-    };
-    let originalEngineerLimit: number | null = null;
-    /** The team's own override of each short-aged threshold (null: none, the default applies). */
-    const originalThresholds: Record<string, number | null> = {};
-
-    const policyThresholdOverrides = async (): Promise<Record<string, number | null>> => {
-      const report = await entity(ctx, "system", { action: "policy" });
-      const thresholds = rec(
-        rec(report.team, "policy.team").insightThresholds,
-        "insightThresholds"
-      );
-      const effective = rec(thresholds.effective, "effective");
-      const overridden = arr(thresholds.overridden, "overridden");
-      return Object.fromEntries(
-        Object.keys(SHORT_THRESHOLDS).map((key) => {
-          const value = effective[key];
-          return [key, overridden.includes(key) && typeof value === "number" ? value : null];
-        })
-      );
-    };
+    // The guard comes first: every change of the team policy below (the short thresholds, the
+    // engineer stale limit) is recorded in the manifest before it is sent, whatever else fails,
+    // and put back in the end (or by cleanup after a kill).
+    const guard = await j.step(
+      "setup: the team policy in force, guarded",
+      () => guardTeamPolicy(ctx, JOURNEY),
+      { critical: true }
+    );
+    if (!guard) return;
 
     try {
       const fx = await j.step(
@@ -493,26 +470,14 @@ export const journey = defineJourney({
       j.expect(evergreen, "the evergreen PRD could not be set up");
       if (!evergreen) return;
 
-      originalEngineerLimit = await policyEngineerLimit();
-
       await j.step(
         `setup: short team insight thresholds (${Object.entries(SHORT_THRESHOLDS)
           .map(([key, value]) => `${key}=${value}`)
           .join(", ")}) on the seed's own policy`,
         async () => {
-          Object.assign(originalThresholds, await policyThresholdOverrides());
-          // Write-ahead: a kill before the `finally` below leaves this restore to `cleanup`.
-          policyGuard = guardPolicy(ctx.manifest, JOURNEY, {
-            insights: { thresholds: originalThresholds },
-            stale: { perRole: { engineer: originalEngineerLimit } },
-          });
-          thresholdsChanged = true;
           // update_policy is a write: the effective policy is its outcome's `data`.
           const report = dataOf(
-            await act(ctx, "system", {
-              action: "update_policy",
-              insights: { thresholds: { ...SHORT_THRESHOLDS } },
-            }),
+            await setPolicy(ctx, guard, { insights: { thresholds: { ...SHORT_THRESHOLDS } } }),
             "update_policy"
           );
           const effective = rec(
@@ -782,10 +747,7 @@ export const journey = defineJourney({
             { metric: "longest_silent_minutes", atThreshold: true },
           ],
           before: async () => {
-            await act(ctx, "system", {
-              action: "update_policy",
-              stale: { perRole: { engineer: STALE_LIMIT_MINUTES } },
-            });
+            await setPolicy(ctx, guard, { stale: { perRole: { engineer: STALE_LIMIT_MINUTES } } });
             await sleep(STALE_SILENCE_MS);
           },
           // The sweep is previewed before it is applied; the exact args depend on how many agents
@@ -1260,24 +1222,7 @@ export const journey = defineJourney({
         }
       );
     } finally {
-      if (thresholdsChanged) {
-        const thresholds = await send(ctx, "system", {
-          action: "update_policy",
-          insights: { thresholds: originalThresholds },
-        }).then(
-          (r) => !r.isError,
-          () => false
-        );
-        const stale = await send(ctx, "system", {
-          action: "update_policy",
-          stale: { perRole: { engineer: originalEngineerLimit } },
-        }).then(
-          (r) => !r.isError,
-          () => false
-        );
-        // Both put back: cleanup must not restore a second time. Otherwise it still will.
-        if (thresholds && stale) policyGuard?.release();
-      }
+      await guard.restore(ctx.client);
       await teardown(ctx, held, agentIds, issueNumbers);
     }
   },

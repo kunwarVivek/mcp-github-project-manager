@@ -317,14 +317,33 @@ export const journey = defineJourney({
         const judged = rationale.find((line) =>
           line.startsWith(`milestone ${overdue.milestone.title}: `)
         );
-        j.expect(
-          judged !== undefined,
-          `the status rests on the overdue milestone, rationale: ${JSON.stringify(rationale)}`
-        );
-        j.expect(
-          judged?.startsWith(`milestone ${overdue.milestone.title}: off_track`) === true,
-          `the overdue milestone is judged off_track, got ${JSON.stringify(judged)}`
-        );
+        // The draft lists at most five judged components, worst first, and ends "…and N more." when
+        // it cut some off: behind five other off-track components the overdue milestone has no line
+        // of its own. Its verdict is then read from milestone_health, which is not capped.
+        if (judged === undefined && rationale.some((line) => /^…and \d+ more\.$/.test(line))) {
+          const health = await entity(ctx, "analytics", {
+            action: "milestone_health",
+            projectId,
+            milestone: overdue.milestone.number,
+          });
+          const own = arr(health.milestones, "milestones")
+            .map((m) => rec(m, "health"))
+            .find((h) => rec(h.milestone, "milestone").number === overdue.milestone.number);
+          j.equal(
+            own?.verdict,
+            "off_track",
+            `the draft's rationale is capped (${JSON.stringify(rationale)}); milestone_health must judge the overdue milestone off_track`
+          );
+        } else {
+          j.expect(
+            judged !== undefined,
+            `the status rests on the overdue milestone, rationale: ${JSON.stringify(rationale)}`
+          );
+          j.expect(
+            judged?.startsWith(`milestone ${overdue.milestone.title}: off_track`) === true,
+            `the overdue milestone is judged off_track, got ${JSON.stringify(judged)}`
+          );
+        }
 
         // A draft is a preview: reading it posted nothing.
         const after = listPage(

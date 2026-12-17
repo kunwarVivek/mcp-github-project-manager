@@ -1,7 +1,7 @@
 import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
-import { guardPolicy, type PolicyGuard, STALE_LIMIT_MINUTES } from "../runtime/policy";
+import { guardPolicy, STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { sleep } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -23,6 +23,7 @@ import {
   rec,
   registerAgent,
   send,
+  setPolicy,
   submitWorkProductRaw,
   teardown,
 } from "./support";
@@ -36,17 +37,6 @@ interface TeamPolicy {
   perRoleEngineer: number | undefined;
   requireReview: boolean;
   requireLinkedPr: boolean;
-}
-
-/** The `update_policy` fields that put the policy back to what was read. */
-function restoreFields(original: TeamPolicy): Record<string, unknown> {
-  return {
-    stale: { perRole: { engineer: original.perRoleEngineer ?? null } },
-    workLoop: {
-      requireReview: original.requireReview,
-      requireLinkedPr: original.requireLinkedPr,
-    },
-  };
 }
 
 function teamPolicy(report: Json): TeamPolicy {
@@ -80,76 +70,71 @@ export const journey = defineJourney({
     const held: { agentId: string; taskId: string }[] = [];
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
-    let original: TeamPolicy | undefined;
 
     const readPolicy = async () => teamPolicy(await entity(ctx, "system", { action: "policy" }));
-    let guard: PolicyGuard | undefined;
-    /** `final`: the journey is done turning the policy, so the manifest restore is released too. */
-    const restorePolicy = async (final = false) => {
-      if (!original) return;
-      const reply = await send(ctx, "system", {
-        action: "update_policy",
-        ...restoreFields(original),
-      });
-      if (final && !reply.isError) guard?.release();
-    };
+
+    // The guard comes first: every change of the policy below is recorded in the manifest before
+    // it is sent and put back in the end (or by cleanup after a kill).
+    const policy = await j.step(
+      "setup: record the policy in force, guarded",
+      async () => {
+        const report = await entity(ctx, "system", { action: "policy" });
+        return { original: teamPolicy(report), guard: guardPolicy(ctx.manifest, JOURNEY, report) };
+      },
+      { critical: true }
+    );
+    if (!policy) return;
+    const { original, guard } = policy;
 
     try {
-      const fx = await j.step(
-        "setup: record the policy in force, two engineers each holding a task",
-        async () => {
-          original = await readPolicy();
-          // Write-ahead: a kill before the teardown leaves the restore to `cleanup`.
-          guard = guardPolicy(ctx.manifest, JOURNEY, restoreFields(original));
-          await ensureLabel(ctx, label, `Seed journey ${JOURNEY}, run ${ctx.runId}`);
-          const slow = await registerAgent(ctx, JOURNEY, "slow", "engineer");
-          const live = await registerAgent(ctx, JOURNEY, "live", "engineer");
-          agentIds.push(slow.agentId, live.agentId);
-          const mk = (step: string, title: string) =>
-            createIssue(ctx, JOURNEY, step, title, bodyWithCriteria("Policy journey fixture."), [
-              label,
-            ]);
-          const a = await mk("slow-task", "Policy task: refund export");
-          const b = await mk("live-task", "Policy task: refund digest");
-          const c = await mk("gate-task", "Policy task: refund notice");
-          issueNumbers.push(a.number, b.number, c.number);
-          const [slowTask, liveTask, gateTask] = await addToProject(ctx, JOURNEY, [a, b, c]);
-          if (!slowTask || !liveTask || !gateTask)
-            throw new Error("fixtures were not added to the project");
+      const fx = await j.step("setup: two engineers each holding a task", async () => {
+        await ensureLabel(ctx, label, `Seed journey ${JOURNEY}, run ${ctx.runId}`);
+        const slow = await registerAgent(ctx, JOURNEY, "slow", "engineer");
+        const live = await registerAgent(ctx, JOURNEY, "live", "engineer");
+        agentIds.push(slow.agentId, live.agentId);
+        const mk = (step: string, title: string) =>
+          createIssue(ctx, JOURNEY, step, title, bodyWithCriteria("Policy journey fixture."), [
+            label,
+          ]);
+        const a = await mk("slow-task", "Policy task: refund export");
+        const b = await mk("live-task", "Policy task: refund digest");
+        const c = await mk("gate-task", "Policy task: refund notice");
+        issueNumbers.push(a.number, b.number, c.number);
+        const [slowTask, liveTask, gateTask] = await addToProject(ctx, JOURNEY, [a, b, c]);
+        if (!slowTask || !liveTask || !gateTask)
+          throw new Error("fixtures were not added to the project");
 
-          const claim = async (who: typeof slow, task: typeof slowTask) => {
-            const got = dataOf(
-              await act(ctx, "agent_work", {
-                action: "checkout_task",
-                agentId: who.agentId,
-                projectId,
-                labels: [label],
-                strategy: "oldest_first",
-              }),
-              `${who.name} checkout`
-            );
-            held.push({ agentId: who.agentId, taskId: String(got.issueNumber) });
-            j.equal(got.issueNumber, task.number, `${who.name} claims its own fixture`);
-          };
-          await claim(slow, slowTask);
-          await act(ctx, "agent_work", {
-            action: "heartbeat",
-            agentId: slow.agentId,
-            status: "working",
-            taskId: String(slowTask.number),
-            progress: 10,
-          });
-          await claim(live, liveTask);
-          return { slow, live, slowTask, liveTask, gateTask };
-        }
-      );
+        const claim = async (who: typeof slow, task: typeof slowTask) => {
+          const got = dataOf(
+            await act(ctx, "agent_work", {
+              action: "checkout_task",
+              agentId: who.agentId,
+              projectId,
+              labels: [label],
+              strategy: "oldest_first",
+            }),
+            `${who.name} checkout`
+          );
+          held.push({ agentId: who.agentId, taskId: String(got.issueNumber) });
+          j.equal(got.issueNumber, task.number, `${who.name} claims its own fixture`);
+        };
+        await claim(slow, slowTask);
+        await act(ctx, "agent_work", {
+          action: "heartbeat",
+          agentId: slow.agentId,
+          status: "working",
+          taskId: String(slowTask.number),
+          progress: 10,
+        });
+        await claim(live, liveTask);
+        return { slow, live, slowTask, liveTask, gateTask };
+      });
       j.expect(fx, "setup failed; the policy cannot be exercised");
       const { slow, live, slowTask, liveTask, gateTask } = fx;
 
       await j.step(
         "the strict review gate is the default policy (unless the team changed it)",
         async () => {
-          j.expect(original, "the starting policy was not read");
           ctx.log(`policy in force at start: ${JSON.stringify(original)}`);
           const refused = outcome(await send(ctx, "system", { action: "update_policy" }));
           j.expect(!refused.ok, "an empty update_policy must be refused, not silently succeed");
@@ -177,8 +162,7 @@ export const journey = defineJourney({
       await j.step(
         "a per-role limit is stored and read back; the engineer who went quiet is stale, the live one is not (reclaim dry run, role-aware)",
         async () => {
-          const changed = await act(ctx, "system", {
-            action: "update_policy",
+          const changed = await setPolicy(ctx, guard, {
             stale: { perRole: { engineer: ENGINEER_LIMIT_MINUTES } },
           });
           j.equal(
@@ -259,10 +243,7 @@ export const journey = defineJourney({
       );
 
       await j.step("restoring the role limit makes the same silence acceptable again", async () => {
-        await act(ctx, "system", {
-          action: "update_policy",
-          stale: { perRole: { engineer: null } },
-        });
+        await setPolicy(ctx, guard, { stale: { perRole: { engineer: null } } });
         j.equal((await readPolicy()).perRoleEngineer, undefined, "the override is removed");
         await beat(live, liveTask);
         const insights = await insightItems(ctx, projectId, {
@@ -317,10 +298,7 @@ export const journey = defineJourney({
             },
             "PR_REQUIRED"
           );
-          await act(ctx, "system", {
-            action: "update_policy",
-            workLoop: { requireLinkedPr: false },
-          });
+          await setPolicy(ctx, guard, { workLoop: { requireLinkedPr: false } });
           j.equal((await readPolicy()).requireLinkedPr, false, "the gate is off, read back");
           const accepted = outcome(
             await submitWorkProductRaw(ctx, live, gateTask.number, {
@@ -338,10 +316,7 @@ export const journey = defineJourney({
           });
           j.equal(stored.items.length, 1, "the PR-less work product is recorded");
 
-          await act(ctx, "system", {
-            action: "update_policy",
-            workLoop: { requireLinkedPr: true },
-          });
+          await setPolicy(ctx, guard, { workLoop: { requireLinkedPr: true } });
           await expectRefusal(
             ctx,
             "agent_work",
@@ -366,7 +341,7 @@ export const journey = defineJourney({
             },
             "REVIEW_REQUIRED"
           );
-          await act(ctx, "system", { action: "update_policy", workLoop: { requireReview: false } });
+          await setPolicy(ctx, guard, { workLoop: { requireReview: false } });
           j.equal((await readPolicy()).requireReview, false, "the review gate is off, read back");
           await act(ctx, "agent_work", {
             action: "complete_task",
@@ -388,20 +363,20 @@ export const journey = defineJourney({
             "closed",
             "with the gate off complete_task closes the issue"
           );
-          await act(ctx, "system", { action: "update_policy", workLoop: { requireReview: true } });
+          await setPolicy(ctx, guard, { workLoop: { requireReview: true } });
           j.equal((await readPolicy()).requireReview, true, "the review gate is back on");
         }
       );
 
       await j.step("the policy is back as the journey found it", async () => {
-        await restorePolicy();
+        await guard.restore(ctx.client);
         j.equal(JSON.stringify(await readPolicy()), JSON.stringify(original), "policy restored");
       });
     } finally {
       await j.step(
         "teardown: restore the policy, release claims, deregister agents, close the fixtures",
         async () => {
-          await restorePolicy(true);
+          await guard.restore(ctx.client);
           await teardown(ctx, held, agentIds, issueNumbers);
         }
       );

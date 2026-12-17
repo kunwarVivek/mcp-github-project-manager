@@ -268,7 +268,7 @@ export function writeReport(artifactsDir: string, manifest?: Manifest): string {
     out.push("");
     out.push(`- Entities recorded: ${entities.length}`);
     const pending = entities.filter(
-      (e) => (e.cleanup || e.restCleanup || e.cascade) && !e.cleanedAt
+      (e) => (e.cleanup || e.restCleanup || e.policyRestore || e.cascade) && !e.cleanedAt
     ).length;
     out.push(`- Awaiting cleanup: ${pending}`);
   }

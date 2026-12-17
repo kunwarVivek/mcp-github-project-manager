@@ -1,6 +1,7 @@
-import { type SeedClient, SeedToolError } from "./client";
+import { CLEANUP_SCOPE, type SeedClient, SeedToolError } from "./client";
 import { logTo, type Manifest, type ManifestEntity } from "./context";
 import { runRestCleanup } from "./github";
+import { restorePolicyFields } from "./policy";
 import type { CleanupSummary } from "./report";
 import { endHeldClaim, isAlreadyGone } from "./sweep";
 
@@ -9,7 +10,8 @@ const log = logTo("seed");
 /**
  * Replays every entity's cleanup, newest first. Entities that die with their
  * project (`cascade`) are settled once every project entity is cleaned. A dead
- * server (a journey killed it) is restarted once.
+ * server (a journey killed it) is restarted once. Its calls run under `CLEANUP_SCOPE`, the one
+ * scope a closing client still sends (see `SeedClient.startClosing`).
  */
 export async function replayCleanup(
   client: SeedClient,
@@ -26,7 +28,7 @@ export async function replayCleanup(
     cascadeLeft: 0,
     unresolvedIntents: manifest.intents.length,
   };
-  const scoped = client.scoped("cleanup");
+  const scoped = client.scoped(CLEANUP_SCOPE);
   let restarted = false;
 
   const clean = async (entity: ManifestEntity): Promise<void> => {
@@ -40,12 +42,18 @@ export async function replayCleanup(
       }
       await scoped.call(entity.cleanup.tool, entity.cleanup.args);
       result.cleaned += 1;
+    } else if (entity.policyRestore) {
+      const { left } = await restorePolicyFields(scoped, entity.policyRestore);
+      if (left.length > 0) {
+        log(`${entity.id}: left alone, changed since the seed set it: ${left.join(", ")}`);
+      }
+      result.cleaned += 1;
     }
   };
 
   for (const entity of [...manifest.entities].reverse()) {
     if (entity.cleanedAt || entity.cascade) continue;
-    if (!entity.cleanup && !entity.restCleanup) {
+    if (!entity.cleanup && !entity.restCleanup && !entity.policyRestore) {
       result.skippedNoSpec += 1;
       continue;
     }

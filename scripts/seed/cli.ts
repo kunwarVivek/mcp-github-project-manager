@@ -333,6 +333,9 @@ async function cmdRun(options: Options): Promise<number> {
   let checkpointNow: (() => void) | undefined;
   const onSignal = (signal: NodeJS.Signals): void => {
     summary.fatal = `interrupted by ${signal}`;
+    // From here the server hears only cleanup: a journey lane still running must not write after
+    // cleanup has put back what it changed.
+    client?.startClosing();
     // First what the run learned: the container may die before cleanup is done.
     if (checkpointNow) checkpointNow();
     else writePartialReport(artifactsDir, summary, manifest);

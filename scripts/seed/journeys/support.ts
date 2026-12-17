@@ -1,5 +1,6 @@
 import { isRecord, type Json, type RawReply, SeedToolError } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
+import { guardPolicy, type PolicyGuard, type PolicyPatch } from "../runtime/policy";
 import { pollUntil, stepKey, tagged } from "../runtime/util";
 import { need } from "../state";
 
@@ -345,6 +346,28 @@ export async function act(
   const result = outcome(await send(ctx, tool, args));
   if (!result.ok) throw new StepRefused(result);
   return result;
+}
+
+/**
+ * Opens a journey's guard over the team policy (`guardPolicy`) from a fresh `system policy` read.
+ * The journey's first step: nothing may write the policy before it.
+ */
+export async function guardTeamPolicy(ctx: SeedContext, journey: string): Promise<PolicyGuard> {
+  return guardPolicy(ctx.manifest, journey, await entity(ctx, "system", { action: "policy" }));
+}
+
+/**
+ * `system/update_policy` through the journey's guard, as a write that must succeed (`act`). The
+ * fields are recorded in the manifest BEFORE the call, so a kill between the two still leaves
+ * their restore to cleanup. Every team policy write of a journey goes through here.
+ */
+export async function setPolicy(
+  ctx: SeedContext,
+  guard: PolicyGuard,
+  patch: PolicyPatch
+): Promise<Outcome> {
+  guard.record(patch);
+  return act(ctx, "system", { action: "update_policy", ...patch });
 }
 
 /** A call the step expects to be refused with `code` (an `ok:false` outcome or an error result). */

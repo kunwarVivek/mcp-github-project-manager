@@ -1,9 +1,10 @@
+import { dirname } from "node:path";
 import { arr, listPage, rec } from "../journeys/support";
 import { type AiMode, aiModeInUse } from "../runtime/ai-mode";
 import { isRecord } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
-import { resetSeedPolicyOverrides } from "../runtime/policy";
+import { replayEarlierGuards, resetSeedPolicyOverrides } from "../runtime/policy";
 import { put } from "../state";
 
 /**
@@ -56,8 +57,12 @@ export const domain = defineDomain({
     const { data: labels } = await ctx.client.call("manage_labels", { action: "list", limit: 1 });
     listPage(labels, `manage_labels/list for ${ctx.owner}/${ctx.repo}`);
 
-    // A killed run leaves its short test thresholds on the shared registry: every journey would
-    // judge against them. Only values the seed itself sets are reset.
+    // A killed run leaves the team policy as its journeys turned it, on the registry every later
+    // run shares: short test thresholds every journey would judge against, work-loop gates that
+    // refuse every completion. First put back, field by field, what the guards in earlier runs'
+    // manifests recorded (a gate is no sentinel); then reset the sentinel values nothing explains.
+    const replayed = await replayEarlierGuards(ctx.client, dirname(ctx.artifactsDir), ctx);
+    for (const line of replayed) ctx.log(`put back the team policy an earlier run left: ${line}`);
     const reset = await resetSeedPolicyOverrides(ctx.client);
     if (reset.length > 0) {
       ctx.log(`reset seed-made team policy overrides left by a killed run: ${reset.join(", ")}`);

@@ -93,12 +93,43 @@ unless `--keep`. `cleanup` replays the same thing for a finished run: each entit
 in reverse creation order. A target that is already gone (not found, already closed or deleted)
 counts as done, so reruns are safe. A dead server is restarted once to finish the cleanup.
 
+From the signal on, the client refuses every call that is not cleanup's before it is sent
+(`SeedToolError` with code `closing`; `client.startClosing()`, shared by the scoped views and the
+siblings), so a journey lane still running cannot write after cleanup has put back what it
+changed. A call already on the wire is not recalled. Cleanup after a signal is bounded by
+`SEED_SIGNAL_CLEANUP_MS` (default 60 s); in Docker keep `SEED_STOP_GRACE_PERIOD` longer.
+
 Every manifest entity needs a way out: a product `cleanup` call, a `restCleanup` (REST `DELETE`;
 `manage_labels` has no delete, so a recorded `label` gets `DELETE /repos/{o}/{r}/labels/{name}`
-automatically), or `cascade: "project"` (project items and status updates die with their
-project; set automatically for kinds `project-item` and `status-update`, and settled once every
-project is cleaned). `skippedNoSpec` must be 0: anything left (failed call, no spec, cascade whose
-project is still there) is listed in the output and `report.md` and the exit code is `1`.
+automatically), a `policyRestore` (a `team-policy` guard, below), or `cascade: "project"`
+(project items and status updates die with their project; set automatically for kinds
+`project-item` and `status-update`, and settled once every project is cleaned). `skippedNoSpec`
+must be 0: anything left (failed call, no spec, cascade whose project is still there) is listed in
+the output and `report.md` and the exit code is `1`.
+
+### Team policy guards
+
+The team policy is shared state on the registry branch, so a run killed while it holds a knob
+leaves the knob for every later run. A journey that turns one (`ops-policy`, `insight-catalogue`,
+`crash-resume`, `insight-preventive`, `review-gate`) opens a guard first (`guardPolicy`, over the
+`system policy` report it just read) and writes only through `setPolicy`, which records the
+fields in the run's `team-policy` entity BEFORE it sends the `update_policy`: per dotted field path
+(`workLoop.requireReview`, `stale.perRole.engineer`, `insights.thresholds.<key>`) the values the
+seed wrote (`set`) and the value before the first write (`prior`; `null` is no override).
+`guard.restore` and cleanup put `prior` back only in a field that still holds a value in `set`:
+a field someone else changed since stays as it is (logged), and a field already at `prior` needs
+no write. For a field a journey flips both ways (a gate) that rule cannot tell the seed's value
+from a team's, so it restores unless the field is already at `prior`.
+
+Preflight then replays the guards that earlier runs left unreleased: the manifests under
+`.seed/runs` for the same repository, newest first, each guard with the same field-wise rule and
+marked cleaned in its own manifest. A failed replay fails preflight, so no later domain runs: the
+policy is shared state and a run must not start over a guard it could not settle. Then it resets
+what no manifest explains (`seedPolicyOverrides`, also run by `sweep`), recognised by values only
+the seed sets: the 0.0001-day thresholds, `claimWithoutProgressMinutes` 0.02, an engineer stale
+limit of 0.25 or 2.8. The thresholds a team may set itself (`throughputBaselineDays`,
+`throughputMinBaselinePerWeek`, `rateLimitLowFraction`, seeded as 1) are reset only beside one of
+the others.
 
 Write-ahead: call `manifest.intend({ domain, kind, tag })` before a create call and pass the same
 `tag` to the `manifest.record(...)` after it (`manifest.abandon(...)` when the call failed). An
@@ -183,7 +214,9 @@ docker run --rm -e GITHUB_TOKEN -v "$PWD/.seed:/app/.seed" gpm-seed run --tier s
 ```
 
 `GITHUB_TOKEN` is required in Docker (no `gh` CLI). The mounted `.seed` directory must be
-writable by uid 10001. The entrypoint is `npx tsx scripts/seed/cli.ts`.
+writable by uid 10001. The entrypoint is `node --import tsx scripts/seed/cli.ts` (no `npx`: it
+swallows SIGTERM). Compose forwards `SEED_SIGNAL_CLEANUP_MS` (60000) and gives the container
+`SEED_STOP_GRACE_PERIOD` (90s) to finish that cleanup: raise the two together.
 
 ### Whole platform and Streamable HTTP
 

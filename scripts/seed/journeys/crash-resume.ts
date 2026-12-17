@@ -1,6 +1,6 @@
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
-import { type PolicyGuard, STALE_LIMIT_MINUTES } from "../runtime/policy";
+import { STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { pollUntil, sleep } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -13,22 +13,21 @@ import {
   dataOf,
   entity,
   expectCode,
+  guardTeamPolicy,
   outcome,
   rec,
   registerAgent,
   send,
+  setPolicy,
   str,
   teardown,
 } from "./support";
 import {
   beat,
-  guardTeamPolicy,
   makePool,
   poolCheckout,
-  restoreTeamPolicy,
   startWorker,
   stopWorkers,
-  type TeamPolicy,
   WORKER_PRESET_TOOLS,
   type Worker,
 } from "./support-resilience";
@@ -69,8 +68,6 @@ export const journey = defineJourney({
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
     const workers: Worker[] = [];
-    let original: TeamPolicy | undefined;
-    let guard: PolicyGuard | undefined;
 
     const register = (w: Worker, name: string) =>
       send(w.ctx, "agent_work", {
@@ -82,11 +79,19 @@ export const journey = defineJourney({
         budgetTokens: BUDGET_TOKENS,
       });
 
+    // The guard comes first: every change of the stale limit below is recorded in the manifest
+    // before it is sent and put back in the end (or by cleanup after a kill).
+    const guard = await j.step(
+      "setup: the team policy in force, guarded",
+      () => guardTeamPolicy(ctx, JOURNEY),
+      { critical: true }
+    );
+    if (!guard) return;
+
     try {
       const fx = await j.step(
         "setup: a task for the worker that will crash, one for the worker that never returns, worker process 1 holds task A with a spent budget",
         async () => {
-          ({ original, guard } = await guardTeamPolicy(ctx, JOURNEY));
           const [a] = await makePool(ctx, JOURNEY, labelA, [
             { step: "task-a", title: "Resume task: refund reconciliation" },
           ]);
@@ -206,10 +211,7 @@ export const journey = defineJourney({
       await j.step(
         "C. silent past the stale limit, the restarted worker registers again and RESUMES: resumed:true, same id, budget and claim kept",
         async () => {
-          await act(ctx, "system", {
-            action: "update_policy",
-            stale: { perRole: { engineer: LIMIT_MINUTES } },
-          });
+          await setPolicy(ctx, guard, { stale: { perRole: { engineer: LIMIT_MINUTES } } });
           const registered = await pollUntil(
             "register stops being refused once the old process is silent past the limit",
             async () => outcome(await register(w1, agent.name)),
@@ -239,7 +241,7 @@ export const journey = defineJourney({
             "a resumed agent is pointed at get_my_state before it claims anything"
           );
           // Back to the real limit: the resumed worker is live again.
-          await restoreTeamPolicy(ctx, original as TeamPolicy);
+          await guard.restore(ctx.client);
           await beat(w1.ctx, agent.agentId, String(a.number), 60);
         }
       );
@@ -319,10 +321,7 @@ export const journey = defineJourney({
       await j.step(
         "D. reclaim_stale (scoped to this agent by name) previews, then frees the stranded claim: board unclaimed, registry released, budget kept",
         async () => {
-          await act(ctx, "system", {
-            action: "update_policy",
-            stale: { perRole: { engineer: LIMIT_MINUTES } },
-          });
+          await setPolicy(ctx, guard, { stale: { perRole: { engineer: LIMIT_MINUTES } } });
           await sleep(SILENT_MS);
           const scope = { namePattern: doomed.name };
           const preview = dataOf(
@@ -357,7 +356,7 @@ export const journey = defineJourney({
             typeof budget.usedTokens === "number" && budget.usedTokens >= 777,
             `the spend survives the reclaim: ${String(budget.usedTokens)}`
           );
-          await restoreTeamPolicy(ctx, original as TeamPolicy);
+          await guard.restore(ctx.client);
         }
       );
 
@@ -408,7 +407,7 @@ export const journey = defineJourney({
         }
       );
     } finally {
-      if (original) await restoreTeamPolicy(ctx, original, guard);
+      await guard.restore(ctx.client);
       await stopWorkers(workers);
       await teardown(ctx, held, agentIds, issueNumbers);
     }

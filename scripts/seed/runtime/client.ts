@@ -105,7 +105,15 @@ interface Core {
   transport: StdioClientTransport | StreamableHTTPClientTransport;
   callsLogPath?: string;
   options: SeedClientOptions;
+  /** One flag for a connection, its scoped views and the siblings started from it. */
+  closing: { on: boolean };
 }
+
+/**
+ * The scope `replayCleanup` calls under: the one scope a closing client still sends (see
+ * `SeedClient.startClosing`).
+ */
+export const CLEANUP_SCOPE = "cleanup";
 
 /** Per-call options. */
 export interface CallOptions {
@@ -261,7 +269,10 @@ export class SeedClient {
 
   static async start(options: SeedClientOptions = {}): Promise<SeedClient> {
     const { client, transport } = await SeedClient.connect(options);
-    return new SeedClient({ client, transport, callsLogPath: options.callsLogPath, options }, "-");
+    return new SeedClient(
+      { client, transport, callsLogPath: options.callsLogPath, options, closing: { on: false } },
+      "-"
+    );
   }
 
   /** How this connection reaches the server. */
@@ -316,6 +327,16 @@ export class SeedClient {
   }
 
   /**
+   * The run is being cut short (a signal): from now on this client, every scoped view of it and
+   * every `sibling()` refuse their calls BEFORE sending them (SeedToolError, code `closing`),
+   * except the calls made under `CLEANUP_SCOPE`. A journey lane still running therefore cannot
+   * write after cleanup has put back what it changed. A call already sent is not recalled.
+   */
+  startClosing(): void {
+    this.core.closing.on = true;
+  }
+
+  /**
    * A second server process with extra env, same command and call log. For
    * checks that need server configuration the main process was not started
    * with (e.g. `PROJECT_ID` for the attention resource). The caller closes it. Always a local
@@ -328,6 +349,7 @@ export class SeedClient {
       remote: undefined,
       env: { ...options.env, ...env },
     });
+    started.core.closing = this.core.closing;
     return started.scoped(this.domain);
   }
 
@@ -338,7 +360,8 @@ export class SeedClient {
 
   /**
    * Call a compound tool and return what it answered, flagged `isError` or not.
-   * Only a transport failure throws (SeedToolError, code `transport`).
+   * Only a call that did not reach the server throws: a transport failure (SeedToolError, code
+   * `transport`) or a client that is closing (code `closing`, see `startClosing`).
    */
   async invoke(
     tool: string,
@@ -346,6 +369,14 @@ export class SeedClient {
     options: CallOptions = {}
   ): Promise<RawReply> {
     const action = typeof args.action === "string" ? args.action : "-";
+    if (this.core.closing.on && this.domain !== CLEANUP_SCOPE) {
+      throw new SeedToolError({
+        tool,
+        action,
+        code: "closing",
+        message: "the run is closing: only cleanup's calls are sent",
+      });
+    }
     const started = Date.now();
 
     let result: CallToolResult;

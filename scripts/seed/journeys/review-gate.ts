@@ -1,7 +1,7 @@
 import type { SeedContext } from "../runtime/context";
 import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
-import type { PolicyGuard } from "../runtime/policy";
+import { guardPolicy, readPolicyField } from "../runtime/policy";
 import { pollUntil } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -22,18 +22,11 @@ import {
   rec,
   registerAgent,
   send,
+  setPolicy,
   str,
   teardown,
 } from "./support";
-import {
-  guardTeamPolicy,
-  makePool,
-  poolCheckout,
-  readTeamPolicy,
-  restoreTeamPolicy,
-  type TeamPolicy,
-  WORKER_PRESET_TOOLS,
-} from "./support-resilience";
+import { makePool, poolCheckout, WORKER_PRESET_TOOLS } from "./support-resilience";
 
 const JOURNEY = "review-gate";
 const FEEDBACK_1 = "Refund over the limit still posts: add the guard and a failing-first test";
@@ -65,8 +58,6 @@ export const journey = defineJourney({
     const held: { agentId: string; taskId: string }[] = [];
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
-    let original: TeamPolicy | undefined;
-    let guard: PolicyGuard | undefined;
 
     const queue = (agentId: string) => ({
       action: "checkout_task",
@@ -82,12 +73,32 @@ export const journey = defineJourney({
     });
     const issueStatus = async (n: number) =>
       String((await entity(ctx, "manage_issues", { action: "get", issueId: String(n) })).status);
+    const gateNow = async () =>
+      readPolicyField(
+        await entity(ctx, "system", { action: "policy" }),
+        "workLoop.reviewerRoleRequired"
+      );
+
+    // The guard comes first: the gate turned on below is recorded in the manifest before it is
+    // sent and put back in the end (or by cleanup after a kill).
+    const policy = await j.step(
+      "setup: the team policy in force, guarded",
+      async () => {
+        const report = await entity(ctx, "system", { action: "policy" });
+        return {
+          guard: guardPolicy(ctx.manifest, JOURNEY, report),
+          gateAtStart: readPolicyField(report, "workLoop.reviewerRoleRequired"),
+        };
+      },
+      { critical: true }
+    );
+    if (!policy) return;
+    const { guard, gateAtStart } = policy;
 
     try {
       const fx = await j.step(
         "setup: an author with a subagent, an engineer who is not a reviewer, a reviewer; two tasks; the author holds task 1 with a PR that closes it",
         async () => {
-          ({ original, guard } = await guardTeamPolicy(ctx, JOURNEY));
           const [t1, t2] = await makePool(ctx, JOURNEY, label, [
             { step: "gate", title: "Gate task: refund limit guard" },
             { step: "loop", title: "Gate task: refund idempotency" },
@@ -272,15 +283,8 @@ export const journey = defineJourney({
       await j.step(
         "C. reviewerRoleRequired on: an engineer's approve and reject are NOT_A_REVIEWER, with next calls inside its toolbox; nothing changes",
         async () => {
-          await act(ctx, "system", {
-            action: "update_policy",
-            workLoop: { reviewerRoleRequired: true },
-          });
-          j.equal(
-            (await readTeamPolicy(ctx)).reviewerRoleRequired,
-            true,
-            "the gate is on, read back"
-          );
+          await setPolicy(ctx, guard, { workLoop: { reviewerRoleRequired: true } });
+          j.equal(await gateNow(), true, "the gate is on, read back");
           const approve = await expectRefusal(
             ctx,
             "agent_work",
@@ -480,16 +484,12 @@ export const journey = defineJourney({
           );
           const board = await boardState(ctx, projectId, t2);
           j.equal(board.claimedBy, undefined, "no claim remains on the board");
-          if (original) await restoreTeamPolicy(ctx, original);
-          j.equal(
-            (await readTeamPolicy(ctx)).reviewerRoleRequired,
-            original?.reviewerRoleRequired ?? false,
-            "the reviewer-role gate is back where it was"
-          );
+          await guard.restore(ctx.client);
+          j.equal(await gateNow(), gateAtStart, "the reviewer-role gate is back where it was");
         }
       );
     } finally {
-      if (original) await restoreTeamPolicy(ctx, original, guard);
+      await guard.restore(ctx.client);
       await teardown(ctx, held, agentIds, issueNumbers);
     }
   },

@@ -165,9 +165,10 @@ x-seed: &seed
   restart: "no"
   # SIGTERM/SIGINT (docker stop, compose down, Ctrl-C) must reach the seed's own
   # handler, which writes the partial report and cleans up (bounded by
-  # SEED_SIGNAL_CLEANUP_MS, default 60s). No npx/npm in between: it swallows
-  # signals. init reaps children (the spawned server, AI CLIs). The grace period
-  # outlasts the cleanup budget, or docker SIGKILLs it mid-cleanup.
+  # SEED_SIGNAL_CLEANUP_MS, default 60s, forwarded below). No npx/npm in between:
+  # it swallows signals. init reaps children (the spawned server, AI CLIs). The
+  # grace period (SEED_STOP_GRACE_PERIOD, default 90s) must outlast the cleanup
+  # budget, or docker SIGKILLs it mid-cleanup: raise the two together.
   init: true
   stop_grace_period: ${SEED_STOP_GRACE_PERIOD:-90s}
   # Compose interpolates every service, selected or not, so `${VAR:?}` would
@@ -189,6 +190,9 @@ x-seed: &seed
     SEED_AI: ${SEED_AI:-}
     # An already running stub (the fake-llm service below); required with SEED_TRANSPORT=http.
     SEED_FAKE_LLM_URL: ${SEED_FAKE_LLM_URL:-}
+    # Milliseconds the seed's cleanup after SIGTERM/SIGINT may take before it exits and leaves
+    # the rest to `sweep`. Keep SEED_STOP_GRACE_PERIOD (stop_grace_period) longer.
+    SEED_SIGNAL_CLEANUP_MS: ${SEED_SIGNAL_CLEANUP_MS:-60000}
   volumes:
     # Run artifacts; the host directory must be writable by uid 10001
     - ./.seed:/app/.seed

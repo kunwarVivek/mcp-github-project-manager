@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SeedClient } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
-import { guardPolicy, type PolicyGuard } from "../runtime/policy";
 import { pollUntil, tagged } from "../runtime/util";
 import {
   act,
@@ -12,10 +11,8 @@ import {
   createIssue,
   dataOf,
   ensureLabel,
-  entity,
   listAll,
   type NextAction,
-  rec,
   str,
   type TaskFixture,
 } from "./support";
@@ -23,7 +20,7 @@ import {
 /**
  * Helpers of the resilience journeys (crash-resume, fleet-race-xproc, budget-holder, review-gate,
  * insight-lifecycle, insight-preventive, history-trends): separate server processes standing in
- * for separate worker machines, the team policy knobs they turn, and small fixture builders.
+ * for separate worker machines, and small fixture builders.
  */
 
 /** A server process of its own (own cache directory, so nothing is shared but GitHub). */
@@ -122,63 +119,6 @@ export function roleCanCall(role: string, tool: string): boolean {
 /** Whether some addressed role can send this call from its own preset. */
 export function anyRoleCanCall(roles: readonly string[], action: NextAction): boolean {
   return roles.some((role) => roleCanCall(role, action.tool));
-}
-
-export interface TeamPolicy {
-  /** `stale.perRole.engineer` in minutes; undefined when no override is stored. */
-  engineerLimit: number | undefined;
-  reviewerRoleRequired: boolean;
-}
-
-/** The team policy fields these journeys turn, as `system policy` reports them. */
-export async function readTeamPolicy(ctx: SeedContext): Promise<TeamPolicy> {
-  const report = await entity(ctx, "system", { action: "policy" });
-  const stale = rec(rec(report.stale, "policy.stale").insightsAndBriefs, "insightsAndBriefs");
-  const engineer = rec(stale.perRole, "perRole").engineer;
-  const workLoop = rec(rec(report.team, "policy.team").workLoop, "workLoop");
-  return {
-    engineerLimit: typeof engineer === "number" ? engineer : undefined,
-    reviewerRoleRequired: workLoop.reviewerRoleRequired === true,
-  };
-}
-
-/** The `update_policy` fields that put the policy back to what `readTeamPolicy` found. */
-function teamPolicyRestore(original: TeamPolicy): Record<string, unknown> {
-  return {
-    stale: { perRole: { engineer: original.engineerLimit ?? null } },
-    workLoop: { reviewerRoleRequired: original.reviewerRoleRequired },
-  };
-}
-
-/**
- * Reads the team policy a journey is about to turn and records its restore in the manifest
- * first (write-ahead), so a killed run is put right by `cleanup`.
- */
-export async function guardTeamPolicy(
-  ctx: SeedContext,
-  journey: string
-): Promise<{ original: TeamPolicy; guard: PolicyGuard }> {
-  const original = await readTeamPolicy(ctx);
-  return { original, guard: guardPolicy(ctx.manifest, journey, teamPolicyRestore(original)) };
-}
-
-/**
- * Puts the stored policy fields back to what `readTeamPolicy` found and releases the guard once
- * the put-back is confirmed (otherwise `cleanup` still restores it). A mid-journey put-back passes
- * no guard: the journey may turn the policy again. Never throws.
- */
-export async function restoreTeamPolicy(
-  ctx: SeedContext,
-  original: TeamPolicy,
-  guard?: PolicyGuard
-): Promise<void> {
-  const done = await ctx.client
-    .invoke("system", { action: "update_policy", ...teamPolicyRestore(original) })
-    .then(
-      (reply) => !reply.isError,
-      () => false
-    );
-  if (done) guard?.release();
 }
 
 /** Tasks in their own label pool, on the seed board; the caller records the numbers for teardown. */
