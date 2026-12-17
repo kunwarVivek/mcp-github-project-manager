@@ -22,8 +22,7 @@ export interface BudgetDebitFailure {
 
 /** Result of debiting one tool call's metered tokens. */
 export type MeteredDebitOutcome =
-  | { ok: true; status: BudgetStatus }
-  | { ok: false; failure: BudgetDebitFailure };
+  { ok: true; status: BudgetStatus } | { ok: false; failure: BudgetDebitFailure };
 
 /** Result of trying to pay the unpaid debits a checkout depends on. */
 export interface DebitSettlement {

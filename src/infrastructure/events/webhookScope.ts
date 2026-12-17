@@ -7,8 +7,7 @@ export function defaultWebhookAllowList(): RepoAllowList {
 }
 
 export type WebhookScopeVerdict =
-  | { allowed: true }
-  | { allowed: false; reason: "repository_not_allowed"; subject: string };
+  { allowed: true } | { allowed: false; reason: "repository_not_allowed"; subject: string };
 
 /**
  * Decides whether a signed delivery belongs to this deployment.

@@ -83,7 +83,7 @@ npm install --package-lock-only   # refresh package-lock.json
 pnpm import                       # regenerate pnpm-lock.yaml from it
 ```
 
-Requirements: **Node 24** (the supported target — see `.node-version`; the
+Requirements: **Node 26** (the supported target — see `.node-version`; the
 floor is 22.15) and pnpm **>= 10** if you use pnpm. The package manager is
 deliberately *not* pinned in `package.json`, so nobody is forced onto a
 particular version.
@@ -99,7 +99,7 @@ npm run lint         # Biome; must exit 0
 npm test             # Vitest 5
 ```
 
-CI runs the same gate on **Node 22.x and 24.x under both npm and pnpm**. The
+CI runs the same gate on **Node 22.x, 24.x and 26.x under both npm and pnpm**. The
 npm/pnpm matrix is deliberate: it is what catches a dependency that only
 resolves under one of them (for example a package imported directly that is
 only present as a hoisted transitive under npm).

@@ -14,8 +14,7 @@ export type GhCapture =
   | { readonly status: "failed" };
 
 export type GhInteractiveResult =
-  | { readonly status: "missing" }
-  | { readonly status: "exited"; readonly code: number };
+  { readonly status: "missing" } | { readonly status: "exited"; readonly code: number };
 
 /**
  * The only way this codebase talks to the `gh` binary. Injectable so every gh

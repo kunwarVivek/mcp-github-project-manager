@@ -17,9 +17,9 @@ jobs:
 
     strategy:
       matrix:
-        # Node 24 is the supported target (see .node-version). 22.x is the
+        # Node 26 is the supported target (see .node-version). 22.x is the
         # declared engines floor (>=22.15.0, required by @opentelemetry 3.1)
-        # and is tested so the floor stays honest; 26.x is the newest LTS.
+        # and is tested so the floor stays honest; 24.x is maintenance LTS.
         # vitest 5 supports ^22.12.0 || ^24.0.0 || >=26, ai 7 requires node >=22.
         node-version: [22.x, 24.x, 26.x]
         # The repo is installable with npm or pnpm and both lockfiles are
@@ -78,10 +78,10 @@ jobs:
         with:
           version: 12
 
-      - name: Use Node.js '24.x'
+      - name: Use Node.js '26.x'
         uses: actions/setup-node@v7
         with:
-          node-version: '24.x'
+          node-version: '26.x'
           cache: 'pnpm'
 
       - name: Install dependencies
@@ -107,10 +107,10 @@ jobs:
         with:
           version: 12
 
-      - name: Use Node.js '24.x'
+      - name: Use Node.js '26.x'
         uses: actions/setup-node@v7
         with:
-          node-version: '24.x'
+          node-version: '26.x'
           cache: 'pnpm'
 
       - name: Install dependencies
@@ -138,10 +138,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Use Node.js '24.x'
+      - name: Use Node.js '26.x'
         uses: actions/setup-node@v7
         with:
-          node-version: '24.x'
+          node-version: '26.x'
           cache: 'npm'
 
       # Fails on any high or critical advisory in the resolved tree.

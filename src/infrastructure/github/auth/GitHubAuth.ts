@@ -18,13 +18,7 @@ export type GitHubAuthMode = "app-installation" | "token" | "oauth-user";
 
 /** Where the credential came from. Never contains secret material. */
 export type GitHubAuthSource =
-  | "github-app"
-  | "cli-flag"
-  | "secrets-dir"
-  | "env"
-  | "oauth-store"
-  | "gh-cli"
-  | "test";
+  "github-app" | "cli-flag" | "secrets-dir" | "env" | "oauth-store" | "gh-cli" | "test";
 
 /**
  * A resolved GitHub credential. This is the single seam every Octokit

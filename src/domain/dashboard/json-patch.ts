@@ -4,12 +4,7 @@
  * implementation) turns the old document into the new one.
  */
 export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 export type JsonPatchOp =
   | { op: "add"; path: string; value: JsonValue }

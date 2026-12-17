@@ -1,8 +1,7 @@
 import type { FetchLike } from "./deviceFlow";
 
 export type RevokeOutcome =
-  | { readonly outcome: "revoked" }
-  | { readonly outcome: "failed"; readonly reason: string };
+  { readonly outcome: "revoked" } | { readonly outcome: "failed"; readonly reason: string };
 
 /** Where a user can revoke the app's access by hand. */
 export function manualRevocationUrl(clientId: string): string {

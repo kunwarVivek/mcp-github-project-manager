@@ -29,11 +29,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 export type Strategy =
-  | "highest_priority"
-  | "oldest_first"
-  | "skills_match"
-  | "milestone_deadline"
-  | "ai";
+  "highest_priority" | "oldest_first" | "skills_match" | "milestone_deadline" | "ai";
 
 export interface AgentLoopConfig {
   /** Project V2 node id the agents claim from. */

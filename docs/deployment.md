@@ -1,7 +1,7 @@
 # Deployment Guide
 
 The server ships as an npm package (`mcp-github-project-manager`) and as a
-multi-stage Docker image built on `node:24-slim`.
+multi-stage Docker image built on `node:26-slim`.
 
 ## Installation Options
 
@@ -11,7 +11,7 @@ multi-stage Docker image built on `node:24-slim`.
 npm install -g mcp-github-project-manager
 ```
 
-Requires **Node.js 22.15+**; Node 24 is the supported target (`.node-version`).
+Requires **Node.js 22.15+**; Node 26 is the supported target (`.node-version`).
 
 ### From Source
 
@@ -28,7 +28,7 @@ pinned in `package.json`.
 
 ### Docker
 
-The `Dockerfile` is a multi-stage build on `node:24-slim`:
+The `Dockerfile` is a multi-stage build on `node:26-slim`:
 
 - **Builder** — installs dependencies with `npm ci --ignore-scripts` and runs
   `npm run build` (TypeScript → ESM, with `.js` import extensions added by the

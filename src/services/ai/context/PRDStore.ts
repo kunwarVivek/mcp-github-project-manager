@@ -12,10 +12,7 @@ const PRD_TITLE_PREFIX = "PRD: ";
 export const MAX_PRD_BODY_CHARS = 60_000;
 
 export type PRDStoreErrorCode =
-  | "INVALID_PRD_REFERENCE"
-  | "PRD_NOT_FOUND"
-  | "NOT_A_PRD"
-  | "PRD_TOO_LARGE";
+  "INVALID_PRD_REFERENCE" | "PRD_NOT_FOUND" | "NOT_A_PRD" | "PRD_TOO_LARGE";
 
 export class PRDStoreError extends Error {
   constructor(

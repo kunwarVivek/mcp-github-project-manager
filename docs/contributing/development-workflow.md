@@ -289,8 +289,8 @@ The project uses GitHub Actions for CI (`.github/workflows/ci.yml`):
 - **Test** — runs the Vitest suite
 - **Lint** — runs Biome
 
-The build/typecheck/test job runs on a matrix of **Node 22.x and 24.x** under
-**both npm and pnpm**. The lint job runs once on Node 24 with pnpm.
+The build/typecheck/test job runs on a matrix of **Node 22.x, 24.x and 26.x** under
+**both npm and pnpm**. The lint job runs once on Node 26 with pnpm.
 
 All CI checks must pass before a pull request can be merged.
 

@@ -50,10 +50,10 @@ area file before you change code there.
 
 | Layer | Version | Notes |
 |-------|---------|-------|
-| Node | **24** (`.node-version`) | floor is `>=22.15.0` (`engines`); CI tests 22.x + 24.x, Docker uses `node:24-slim` |
+| Node | **26** (`.node-version`) | floor is `>=22.15.0` (`engines`); CI tests 22.x + 24.x + 26.x, Docker uses `node:26-slim` |
 | Package manager | **npm or pnpm** | both supported, both lockfiles committed and kept in sync; deliberately NOT pinned in `package.json`. CI runs the full build under **both** — that matrix catches a dep that resolves under only one (e.g. an undeclared import present only as an npm-hoisted transitive) |
 | TypeScript | **7.0.2** | `tsc -p tsconfig.build.json` emits; `postbuild` adds `.js` extensions |
-| Vite | **8.3.5** | dev-only, vitest's peer; pinned so the resolution is not a lottery |
+| Vite | **8.4.x** | dev-only, vitest's peer; pinned so the resolution is not a lottery |
 | Vitest | **5.x** | test runner (not Jest) |
 | Biome | **2.6.x** | lint + format; `pnpm run lint` must exit 0. Markdown/YAML formatters are off in `biome.json`; their linters stay on |
 
@@ -126,7 +126,7 @@ src/infrastructure/  github/ (Octokit), tools/ (MCP tool defs), mcp/ (dispatch),
   `ZodError.errors` → `.issues`; `.nonstrict()` is gone (objects strip by
   default). Never add `zod-to-json-schema` — it returns `{type:'object'}` with
   no properties for zod 4, silently.
-- **Pinned pair:** `@ai-sdk/provider` (exact `4.0.40`, a direct dependency for
+- **Pinned pair:** `@ai-sdk/provider` (exact `4.0.41`, a direct dependency for
   types only) and `@ai-sdk/google-vertex` (exact) move together. Exactly one
   copy of `@ai-sdk/provider` may exist (`pnpm why @ai-sdk/provider`). An
   undeclared import compiles under npm and fails under pnpm.

@@ -32,12 +32,7 @@ export const AgentRuntimeSchema = z.enum([
 
 /** Current operational status of an agent. */
 export type AgentOperationalStatus =
-  | "idle"
-  | "working"
-  | "blocked"
-  | "needs_review"
-  | "offline"
-  | "budget_exhausted";
+  "idle" | "working" | "blocked" | "needs_review" | "offline" | "budget_exhausted";
 
 export const AgentOperationalStatusSchema = z.enum([
   "idle",
@@ -124,11 +119,7 @@ export const AgentTaskStatusSchema = z.enum([
 
 /** Strategy for selecting which task to check out. */
 export type CheckoutStrategy =
-  | "highest_priority"
-  | "oldest_first"
-  | "skills_match"
-  | "milestone_deadline"
-  | "ai";
+  "highest_priority" | "oldest_first" | "skills_match" | "milestone_deadline" | "ai";
 
 export const CheckoutStrategySchema = z.enum([
   "highest_priority",

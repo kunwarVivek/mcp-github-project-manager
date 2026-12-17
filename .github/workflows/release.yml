@@ -42,10 +42,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Use Node.js '24.x'
+      - name: Use Node.js '26.x'
         uses: actions/setup-node@v7
         with:
-          node-version: '24.x'
+          node-version: '26.x'
           registry-url: 'https://registry.npmjs.org'
           # Publishing job: no dependency cache, so a poisoned cache cannot reach
           # the OIDC token (setup-node v7 guidance for Trusted Publishing).

@@ -1,5 +1,5 @@
 # --- Builder stage ---
-FROM node:24-slim AS builder
+FROM node:26-slim AS builder
 
 WORKDIR /app
 
@@ -65,7 +65,7 @@ USER seeduser
 # --- Server image stage ---
 # The server image itself. The final `runtime` stage below is an alias of it so
 # that `ai-cli` can derive from it while `runtime` stays the last stage.
-FROM node:24-slim AS runtime-base
+FROM node:26-slim AS runtime-base
 
 WORKDIR /app
 

@@ -43,7 +43,7 @@ Full list: [CHANGELOG](CHANGELOG.md#600---2026-12-08).
 
 ## Quick start
 
-Requires Node.js **>= 22.15.0** (Node 24 recommended).
+Requires Node.js **>= 22.15.0** (Node 26 recommended).
 
 ```bash
 # 0. Install (global, or use npx / pnpm dlx / docker compose — see below)

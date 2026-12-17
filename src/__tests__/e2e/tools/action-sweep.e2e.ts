@@ -45,12 +45,7 @@ import { installGitHubStub } from "../utils/github-stub";
  */
 
 type Status =
-  | "ok"
-  | "graceful-error"
-  | "unrouted"
-  | "crash-before-request"
-  | "crash-after-request"
-  | "timeout";
+  "ok" | "graceful-error" | "unrouted" | "crash-before-request" | "crash-after-request" | "timeout";
 
 interface ActionOutcome {
   tool: string;

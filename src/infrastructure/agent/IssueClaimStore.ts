@@ -34,8 +34,7 @@ export type ClaimsDocument = z.infer<typeof ClaimsDocumentSchema>;
 
 /** The outcome of {@link IssueClaimStore.acquire}. */
 export type ClaimAcquisition =
-  | { acquired: true; claim: IssueClaim }
-  | { acquired: false; holder: IssueClaim };
+  { acquired: true; claim: IssueClaim } | { acquired: false; holder: IssueClaim };
 
 /** Where and how `claims.json` is stored; {@link AgentStore.branchFile} adds the branch bootstrap. */
 export const issueClaimsFileOptions: Omit<

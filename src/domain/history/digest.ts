@@ -70,10 +70,7 @@ export type DailyDigest = z.infer<typeof DailyDigestSchema>;
 
 /** Numeric per-day metrics `deltaVsPrevious` can compare. */
 export type DigestMetric =
-  | keyof DailyDigest["counts"]
-  | "closedToday"
-  | "mergedPrsToday"
-  | "cycleP50Hours";
+  keyof DailyDigest["counts"] | "closedToday" | "mergedPrsToday" | "cycleP50Hours";
 
 const DAY_MS = 86_400_000;
 

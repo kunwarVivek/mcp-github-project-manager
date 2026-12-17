@@ -170,12 +170,7 @@ export type GraphQLViewLayout = "BOARD_LAYOUT" | "TABLE_LAYOUT" | "ROADMAP_LAYOU
  * built-in fields GitHub adds to every project; the API cannot create them.
  */
 export type GraphQLFieldType =
-  | "TEXT"
-  | "NUMBER"
-  | "DATE"
-  | "SINGLE_SELECT"
-  | "MULTI_SELECT"
-  | "ITERATION";
+  "TEXT" | "NUMBER" | "DATE" | "SINGLE_SELECT" | "MULTI_SELECT" | "ITERATION";
 
 /**
  * Maps domain view layout to GitHub GraphQL layout

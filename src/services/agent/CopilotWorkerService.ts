@@ -223,10 +223,7 @@ export interface CopilotFailure {
 }
 
 export type CopilotSyncStep =
-  | "work_product_recorded"
-  | "submitted_for_review"
-  | "completed"
-  | "released";
+  "work_product_recorded" | "submitted_for_review" | "completed" | "released";
 
 export interface CopilotSyncResult {
   status: CopilotStatus;
@@ -255,12 +252,10 @@ export type CopilotDelegateResult =
     };
 
 export type CopilotStatusResult =
-  | { ok: true; status: CopilotStatus }
-  | { ok: false; code: CopilotRefusalCode; message: string };
+  { ok: true; status: CopilotStatus } | { ok: false; code: CopilotRefusalCode; message: string };
 
 export type CopilotSyncOutcome =
-  | ({ ok: true } & CopilotSyncResult)
-  | { ok: false; code: CopilotRefusalCode; message: string };
+  ({ ok: true } & CopilotSyncResult) | { ok: false; code: CopilotRefusalCode; message: string };
 
 export interface CopilotDelegateOptions {
   /** Project whose board holds the issue; defaults to the server's `PROJECT_ID`, else the call fails `PROJECT_REQUIRED`. */

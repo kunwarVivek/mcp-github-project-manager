@@ -287,5 +287,5 @@ Before a production release, verify:
 5. **Docs and lockfiles agree**: `npm run check:docs` (tool/action counts in README, TOOLS.md, architecture.md, AGENTS.md vs the registry) and `npm run check:lockfiles`
 6. **Skipped tests documented**: every skipped suite has a justification (this file)
 
-The gate runs in that order, and CI runs it on Node 22.x and 24.x under **both**
+The gate runs in that order, and CI runs it on Node 22.x, 24.x and 26.x under **both**
 npm and pnpm.

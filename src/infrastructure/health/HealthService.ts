@@ -35,12 +35,7 @@ export interface RateLimitBucketHealth {
 
 /** Why the GitHub probe failed, so an operator can tell the causes apart. */
 export type GitHubFailureKind =
-  | "not_configured"
-  | "bad_credentials"
-  | "missing_scope"
-  | "rate_limited"
-  | "network"
-  | "unknown";
+  "not_configured" | "bad_credentials" | "missing_scope" | "rate_limited" | "network" | "unknown";
 
 export interface GitHubFailureHealth {
   kind: GitHubFailureKind;

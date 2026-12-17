@@ -94,10 +94,7 @@ export function getMyStateAction(agentId: string, reason: string): NextAction {
 
 /** Refusals of `agent_work` that come from `register` rather than the task lifecycle. */
 type RegisterRefusalCode =
-  | "PARENT_NOT_FOUND"
-  | "HIERARCHY_TOO_DEEP"
-  | "TOO_MANY_SUBAGENTS"
-  | "PRINCIPAL_AGENT_LIMIT";
+  "PARENT_NOT_FOUND" | "HIERARCHY_TOO_DEEP" | "TOO_MANY_SUBAGENTS" | "PRINCIPAL_AGENT_LIMIT";
 
 /** `get_my_state` was given both or neither of `agentId` and `name`. */
 type StateRefusalCode = "AGENT_REF_INVALID";

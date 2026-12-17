@@ -4,12 +4,7 @@
  * protocol-neutral so the service layer carries no SDK types.
  */
 export type PoolTaskState =
-  | "submitted"
-  | "working"
-  | "input_required"
-  | "completed"
-  | "canceled"
-  | "rejected";
+  "submitted" | "working" | "input_required" | "completed" | "canceled" | "rejected";
 
 export function isTerminalPoolState(state: PoolTaskState): boolean {
   return state === "completed" || state === "canceled" || state === "rejected";
