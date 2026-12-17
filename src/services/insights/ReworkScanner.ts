@@ -1,4 +1,8 @@
-import { type IssueCommentPageReader, REJECTION_MARKER } from "../../domain/insights/rework";
+import {
+  type IssueCommentPageReader,
+  REJECTION_MARKER,
+  reworkKey,
+} from "../../domain/insights/rework";
 import type { SnapshotItem } from "../../domain/insights/snapshot";
 
 export interface ReworkScannerOptions {
@@ -12,8 +16,8 @@ export interface ReworkScannerOptions {
 
 /** What a scan learned about the items it was asked about. */
 export interface ReworkScanResult {
-  /** Exact rejection counts by issue number: the whole thread was paged. */
-  counts: Map<number, number>;
+  /** Exact rejection counts by `reworkKey(item)` (repository + number): the whole thread was paged. */
+  counts: Map<string, number>;
   /** In-review items the budget left uncounted. */
   skipped: number;
 }
@@ -32,7 +36,7 @@ const CACHE_LIMIT = 500;
  * one scan; items the budget cannot finish are reported in `skipped`, never counted partially.
  */
 export class ReworkScanner {
-  private readonly cache = new Map<number, { updatedAt: string; count: number }>();
+  private readonly cache = new Map<string, { updatedAt: string; count: number }>();
   private readonly maxPages: number;
   private readonly pageSize: number;
   private readonly concurrency: number;
@@ -47,11 +51,11 @@ export class ReworkScanner {
   }
 
   async scan(items: readonly SnapshotItem[]): Promise<ReworkScanResult> {
-    const counts = new Map<number, number>();
+    const counts = new Map<string, number>();
     const pending: SnapshotItem[] = [];
     for (const item of items) {
-      const hit = this.cache.get(item.number);
-      if (hit && hit.updatedAt === item.updatedAt) counts.set(item.number, hit.count);
+      const hit = this.cache.get(reworkKey(item));
+      if (hit && hit.updatedAt === item.updatedAt) counts.set(reworkKey(item), hit.count);
       else pending.push(item);
     }
 
@@ -66,7 +70,11 @@ export class ReworkScanner {
         let outcome: "done" | "gone" | "budget" = "budget";
         while (pagesLeft > 0) {
           pagesLeft--;
-          const page = await this.comments.readPage(item.number, after, this.pageSize);
+          const page = await this.comments.readPage(
+            { repository: item.repository, number: item.number },
+            after,
+            this.pageSize
+          );
           if (page === undefined) {
             outcome = "gone";
             break;
@@ -79,8 +87,8 @@ export class ReworkScanner {
           after = page.endCursor;
         }
         if (outcome === "done") {
-          counts.set(item.number, count);
-          this.remember(item.number, item.updatedAt, count);
+          counts.set(reworkKey(item), count);
+          this.remember(reworkKey(item), item.updatedAt, count);
         } else if (outcome === "budget") {
           skipped++;
         }
@@ -90,9 +98,9 @@ export class ReworkScanner {
     return { counts, skipped };
   }
 
-  private remember(number: number, updatedAt: string, count: number): void {
-    this.cache.delete(number);
-    this.cache.set(number, { updatedAt, count });
+  private remember(key: string, updatedAt: string, count: number): void {
+    this.cache.delete(key);
+    this.cache.set(key, { updatedAt, count });
     if (this.cache.size > CACHE_LIMIT) {
       const oldest = this.cache.keys().next().value;
       if (oldest !== undefined) this.cache.delete(oldest);

@@ -6,6 +6,7 @@ import {
   type AgentBudget,
   AgentBudgetSchema,
   AgentSchema,
+  agentKey,
 } from "../../domain/agent-orchestration-types.js";
 import { spentTokens } from "../../domain/claim-state-machine.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
@@ -82,6 +83,24 @@ export class AgentAlreadyExistsError extends Error {
     this.name = "AgentAlreadyExistsError";
     this.agentId = agentId;
   }
+}
+
+/** A create-only registration found another record already holding the same identity (`agentKey`). */
+export class AgentKeyInUseError extends Error {
+  readonly agentKey: string;
+  readonly existingId: string;
+
+  constructor(key: string, existingId: string) {
+    super(`Agent identity ${key} is already registered as ${existingId}`);
+    this.name = "AgentKeyInUseError";
+    this.agentKey = key;
+    this.existingId = existingId;
+  }
+}
+
+/** The identity of a stored record; a record from before identities derives it from its name, runtime and owner. */
+export function agentKeyOf(agent: Agent): string {
+  return agent.agentKey ?? agentKey(agent.name, agent.runtime, agent.ownerPrincipal ?? "local");
 }
 
 /**
@@ -535,6 +554,9 @@ export class AgentStore {
    * Add a new agent. Create-only: an existing `id` is never replaced.
    *
    * @throws {AgentAlreadyExistsError} when an agent with this id is registered.
+   * @throws {AgentKeyInUseError} when another record already has this `agentKey`: decided on the
+   *   fresh registry inside the compare-and-swap, so two processes registering one identity at the
+   *   same time cannot both create it.
    */
   async createAgent(agent: Agent): Promise<void> {
     // An identity that was deregistered with spend on its budget gets that budget back: removal
@@ -545,6 +567,10 @@ export class AgentStore {
       if (agents.some((a) => a.id === record.id)) {
         throw new AgentAlreadyExistsError(record.id);
       }
+      const holder = record.agentKey
+        ? agents.find((a) => agentKeyOf(a) === record.agentKey)
+        : undefined;
+      if (holder) throw new AgentKeyInUseError(record.agentKey as string, holder.id);
       agents.push(record);
       return agents;
     });

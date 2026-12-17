@@ -40,8 +40,10 @@ export enum MCPErrorCode {
   GITHUB_FORBIDDEN = -31004,
   GITHUB_VALIDATION_ERROR = -31005,
   GITHUB_SERVER_ERROR = -31006,
-  /** The network path to GitHub failed (DNS, refused, reset, timeout): GitHub was never reached. */
+  /** The network path to GitHub failed before the request was sent (DNS, refused, no route): GitHub was never reached. */
   GITHUB_UNREACHABLE = -31007,
+  /** A write's connection failed after the request may have been sent (reset, timeout): it may have landed; not replayed. */
+  GITHUB_OUTCOME_UNKNOWN = -31008,
 
   // Protocol Errors
   PROTOCOL_VERSION_MISMATCH = -31100,

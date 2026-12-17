@@ -382,6 +382,16 @@ describe("GitHubProjectSnapshotRepository", () => {
     expect(parsed.error).toBeUndefined();
   });
 
+  it("carries the repository each board item's issue lives in", async () => {
+    const other = issueItem(5, { repository: { nameWithOwner: "o/other" } });
+    const { repo, graphql } = harness({ items: [{ nodes: [other], hasNext: false }] });
+    const data = await repo.read("PVT_1");
+
+    expect(data.items[0]?.repository).toBe("o/other");
+    const itemCall = graphql.mock.calls.find(([q]) => q.includes("query SnapshotItems"));
+    expect(itemCall?.[0]).toMatch(/repository \{ nameWithOwner \}/);
+  });
+
   it("fails clearly when the project does not exist", async () => {
     const graphql = vi.fn(async () => ({ rateLimit: rate(1), node: null }));
     const repo = new GitHubProjectSnapshotRepository(

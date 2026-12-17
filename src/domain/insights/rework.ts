@@ -8,10 +8,21 @@ export interface CommentPage {
   endCursor: string | null;
 }
 
+/** An issue to scan: `repository` is its `owner/name`; undefined = the configured repository. */
+export interface ReworkIssueRef {
+  repository?: string;
+  number: number;
+}
+
+/** Identity of an issue across allow-listed repositories (numbers alone collide). */
+export function reworkKey(issue: ReworkIssueRef): string {
+  return `${(issue.repository ?? "").toLowerCase()}#${issue.number}`;
+}
+
 /** Port: reads an issue's comments page by page (`undefined` = the issue does not exist). */
 export interface IssueCommentPageReader {
   readPage(
-    issueNumber: number,
+    issue: ReworkIssueRef,
     after: string | null,
     pageSize: number
   ): Promise<CommentPage | undefined>;

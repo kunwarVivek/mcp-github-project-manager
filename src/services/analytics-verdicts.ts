@@ -84,7 +84,7 @@ export function burndownVerdict(r: Figures<SprintBurndownResult>): AnalyticsVerd
   const verdict =
     today === undefined || today.remaining === null
       ? `${r.iteration.title} has not started: ${r.totalScope} ${r.unit} in scope.`
-      : `${r.iteration.title}: ${today.remaining} of ${r.totalScope} ${r.unit} remain against an ideal ${today.ideal} (${today.remaining <= today.ideal ? "on or ahead of the line" : "behind the line"}).`;
+      : `${r.iteration.title}: ${today.remaining} of ${r.totalScope} ${r.unit} remain against an ideal ${today.ideal} (${today.remaining <= today.ideal ? "on or ahead of the line" : "behind the line"})${r.scopeAdded > 0 ? `; ${r.scopeAdded} ${r.unit} of the scope was added after the start` : ""}.`;
   return {
     verdict,
     caveats: caveatsFor(r),

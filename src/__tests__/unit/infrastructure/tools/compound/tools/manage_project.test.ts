@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
+import { GitHubApiError } from "../../../../../../domain/errors";
 import { ResourceStatus, ResourceType } from "../../../../../../domain/resource-types";
 import type { CustomField, Project, ProjectItem } from "../../../../../../domain/types";
 import { clearBoardFieldMaps } from "../../../../../../infrastructure/agent/BoardGateway";
@@ -94,7 +95,11 @@ describe("manage_project", () => {
     listFields: vi.fn(),
   };
   const linkingRepo = { listItemsPage: vi.fn(), linkRepository: vi.fn() };
-  const templateRepo = { listOrganizationTemplates: vi.fn() };
+  const templateRepo = {
+    listOrganizationTemplates: vi.fn(),
+    markAsTemplate: vi.fn(),
+    unmarkAsTemplate: vi.fn(),
+  };
   const fieldValueRepo = { setValue: vi.fn() };
   const graphql = vi.fn();
 
@@ -312,6 +317,54 @@ describe("manage_project", () => {
       expect(second.items.map((i) => i.id)).toEqual(["PVTI_3"]);
       expect(second.pageInfo.hasMore).toBe(false);
       expect(searchRepo.listProjectItems).toHaveBeenLastCalledWith("PVT_1", 2, "cursor-1");
+    });
+  });
+
+  describe("template flag refusals", () => {
+    const unprocessable = new GitHubApiError(
+      "GitHub GraphQL error while executing GraphQL query [UNPROCESSABLE] at markProjectV2AsTemplate: Only projects owned by an Organization can be marked as a template.",
+      undefined,
+      "UNPROCESSABLE"
+    );
+
+    it.each([
+      ["mark_as_template", "markAsTemplate"],
+      ["unmark_as_template", "unmarkAsTemplate"],
+    ] as const)(
+      "%s on a user-owned project is a typed refusal, not an internal error",
+      async (action, method) => {
+        templateRepo[method].mockRejectedValue(unprocessable);
+
+        const outcome = await executeManageProject({ action, projectId: "PVT_1" });
+
+        expect(outcome).toMatchObject({
+          ok: false,
+          code: "VALIDATION_FAILED",
+          state: { message: expect.stringContaining("Organization"), hint: expect.any(String) },
+        });
+      }
+    );
+
+    it("mark_as_template on an unknown project id is NOT_FOUND with a hint", async () => {
+      templateRepo.markAsTemplate.mockRejectedValue(
+        new GitHubApiError(
+          "Resource not found: Could not resolve to a node",
+          undefined,
+          "NOT_FOUND"
+        )
+      );
+
+      expect(
+        await executeManageProject({ action: "mark_as_template", projectId: "PVT_404" })
+      ).toMatchObject({ ok: false, code: "NOT_FOUND", state: { hint: expect.any(String) } });
+    });
+
+    it("a failure that is not a refusal still surfaces as an error", async () => {
+      templateRepo.markAsTemplate.mockRejectedValue(new Error("socket hang up"));
+
+      await expect(
+        executeManageProject({ action: "mark_as_template", projectId: "PVT_1" })
+      ).rejects.toThrow(/socket hang up/);
     });
   });
 

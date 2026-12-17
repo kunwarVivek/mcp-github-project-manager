@@ -1,4 +1,5 @@
 import {
+  AGENT_FIELDS,
   AGENT_REGISTRY_BRANCH,
   type Agent,
   type AgentHeartbeat,
@@ -36,6 +37,7 @@ import {
   type ClaimPool,
   type IssueWithProject,
   MAX_OTHER_BOARD_CHECKS,
+  tasksBarredFromReview,
   tasksReservedForOthers,
 } from "./ClaimPool";
 import { PROCESS_INSTANCE_ID } from "./ProcessInstance";
@@ -111,6 +113,13 @@ export class ClaimLifecycle {
 
       if (agent.currentTaskId) {
         const heldNumber = parseTaskId(agent.currentTaskId);
+        // A crash between the registry commit and the board projection left a claim the board
+        // does not show: the caller's retry restores the projection instead of being refused.
+        const heal =
+          heldNumber === undefined
+            ? undefined
+            : await this.restoreHeldProjection(agent, heldNumber, issueClaims);
+        if (heal) return heal;
         return {
           success: false,
           code: "TASK_ALREADY_HELD",
@@ -170,6 +179,12 @@ export class ClaimLifecycle {
       if (!options.issueNumber) {
         const held = tasksReservedForOthers(registry, agentId);
         if (held.size > 0) issues = issues.filter((i) => !held.has(i.number));
+        // The review queue offers only what the caller may give a verdict on: the oldest item
+        // it submitted (or its own subagent tree did) must not hide the ones behind it.
+        if (options.reviewQueue) {
+          const barred = tasksBarredFromReview(registry, agentId);
+          if (barred.size > 0) issues = issues.filter((i) => !barred.has(i.number));
+        }
       }
 
       // An issue with a LIVE claim in the registry is not offered, whatever the board says: the
@@ -431,6 +446,19 @@ export class ClaimLifecycle {
           success: false,
           code: "NOT_TASK_OWNER",
           message: `Agent ${agentId} does not own task ${taskId}`,
+        };
+      }
+
+      // A submission awaiting review is not a claim to give back: a reviewer may hold the issue,
+      // and dropping the submitter's pointer would leave the task in review with no submitter.
+      // Taking it back is withdraw_submission.
+      if (agent.status === "needs_review") {
+        return {
+          success: false,
+          code: "CLAIM_HELD",
+          message:
+            `Task ${taskId} is submitted for review by ${agentId} and cannot be released: the review decides it. ` +
+            `To take it back and keep working, call withdraw_submission (refused once a reviewer has claimed it).`,
         };
       }
 
@@ -777,7 +805,7 @@ export class ClaimLifecycle {
       // next working beat. Only a change is written; the registry status
       // tells what the board was last told.
       const taskState = claimStateOf(agent.status === "blocked" ? "blocked" : "in_progress");
-      const boardStatus =
+      let boardStatus: "blocked" | "in_progress" | undefined =
         agent.status === "budget_exhausted"
           ? undefined
           : heartbeat.status === "blocked" && canTransition(taskState, "block")
@@ -789,10 +817,19 @@ export class ClaimLifecycle {
       const taskId = heartbeat.taskId ?? agent.currentTaskId;
       const issueNumber = parseTaskId(taskId);
       if (issueNumber !== undefined) {
+        const byId = new Map(registry.map((a) => [a.id, a]));
+        const claimantIds = claimantChain(agent, byId);
+        // A reviewer's claim leaves the item in `review`: a beat only keeps it alive, it never
+        // moves the item to blocked or in_progress. The kind is the registry's, read only when a
+        // status would be written.
+        if (boardStatus !== undefined) {
+          const claim = await this.agentStore.getIssueClaim(issueNumber);
+          if (claim?.kind === "review") boardStatus = undefined;
+        }
         const write = () =>
           this.heartbeats.writeHeartbeat({
             issueNumber,
-            claimantIds: claimantChain(agent, new Map(registry.map((a) => [a.id, a]))),
+            claimantIds,
             timestamp: heartbeat.timestamp,
             progress: heartbeat.progress,
             workBranch: heartbeat.currentBranch,
@@ -802,12 +839,21 @@ export class ClaimLifecycle {
           try {
             await write();
           } catch (error) {
-            if (!(error instanceof MissingAgentFieldError)) throw error;
-            // A legacy project: create the missing fields (additive), drop the
-            // cached target that lacks them, and write once more.
-            await this.fieldProvisioner.heal(error.projectId);
-            this.heartbeats.forget(issueNumber);
-            await write();
+            if (
+              error instanceof ClaimNotHeldError &&
+              (await this.restoreProjection(issueNumber, claimantIds))
+            ) {
+              // The registry says the claim is the caller's and the board lost it (a crash
+              // between the registry commit and the board write): the projection is restored.
+              await write();
+            } else {
+              if (!(error instanceof MissingAgentFieldError)) throw error;
+              // A legacy project: create the missing fields (additive), drop the
+              // cached target that lacks them, and write once more.
+              await this.fieldProvisioner.heal(error.projectId);
+              this.heartbeats.forget(issueNumber);
+              await write();
+            }
           }
         } catch (error) {
           if (
@@ -892,6 +938,73 @@ export class ClaimLifecycle {
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
+  }
+
+  /**
+   * Put the board projection of a registry claim back when the board no longer shows it. The
+   * registry decides who holds an issue; the board is only its projection, and a crash between
+   * the registry commit and the board write leaves the claim unprojected.
+   *
+   * @returns whether the registry claim names one of `claimantIds` and was re-projected.
+   */
+  private async restoreProjection(
+    issueNumber: number,
+    claimantIds: readonly string[]
+  ): Promise<boolean> {
+    const claim = await this.agentStore.getIssueClaim(issueNumber);
+    if (!claim?.itemId || !claim.projectId || !claimantIds.includes(claim.agentId)) return false;
+    await this.ctx.projectClaim(
+      { id: claim.itemId, project: { id: claim.projectId } },
+      issueNumber,
+      claim.agentId,
+      claim.claimedAt,
+      claim.kind
+    );
+    return true;
+  }
+
+  /**
+   * `checkout_task` from an agent that already holds `issueNumber`: when the registry claim is the
+   * agent's but its board item shows no claimant (a crash between the registry commit and the
+   * board projection), the projection is restored and the held task is answered as a successful
+   * checkout. `undefined` in every other case: the caller gets the ordinary `TASK_ALREADY_HELD`.
+   */
+  private async restoreHeldProjection(
+    agent: Agent,
+    issueNumber: number,
+    issueClaims: readonly IssueClaim[]
+  ): Promise<TaskCheckoutResult | undefined> {
+    const claim = issueClaims.find((c) => c.issueNumber === issueNumber && c.agentId === agent.id);
+    if (!claim?.projectId || agent.status === "needs_review") return undefined;
+    const config = this.factory.getConfig();
+    const pool = await this.pool.readClaimPool(config.owner, config.repo, {
+      projectId: claim.projectId,
+      issueNumber,
+    });
+    const issue = pool.issues.find((i) => i.number === issueNumber);
+    const item = issue && this.pool.selectProjectItem(issue, claim.projectId);
+    if (!issue || !item) return undefined;
+    const claimedBy = item.fieldValues.nodes.find(
+      (fv) => fv.field?.name === AGENT_FIELDS.CLAIMED_BY
+    )?.text;
+    if (claimedBy) return undefined;
+
+    await this.ctx.projectClaim(item, issueNumber, agent.id, claim.claimedAt, claim.kind);
+    const labels = issue.labels.nodes.map((l) => l.name);
+    const branchSuggestion = buildBranchName(issue.number, issue.title);
+    return {
+      success: true,
+      issueId: issue.id,
+      issueNumber: issue.number,
+      issueTitle: issue.title,
+      issueBody: issue.body ?? "",
+      labels,
+      milestone: issue.milestone?.title,
+      branchSuggestion,
+      claimedAt: claim.claimedAt,
+      reworkFeedback: await this.reworkFeedback(issue.number).catch(() => undefined),
+      message: `Task #${issue.number} was already yours: its board claim was missing and has been restored`,
+    };
   }
 
   /** Refresh the registry `lastHeartbeat` of an agent that holds no task, when it has gone stale. */

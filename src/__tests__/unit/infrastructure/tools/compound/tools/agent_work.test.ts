@@ -506,6 +506,32 @@ describe("agent_work register", () => {
     ]);
   });
 
+  it("with no server default project, every register outcome's nextActions are sendable calls", async () => {
+    holder.defaultProject = undefined;
+    const input = {
+      action: "register",
+      name: "sendable",
+      role: "engineer",
+      runtime: "claude-code",
+      capabilities: [] as string[],
+    } as const;
+    const fresh = await outcomeOf(input);
+    const resumed = await outcomeOf(input);
+    const refused = await outcomeOf({ ...input, name: "kid", parentAgentId: "ghost" });
+
+    for (const outcome of [fresh, resumed, refused]) {
+      expect(outcome.nextActions.length).toBeGreaterThan(0);
+      for (const next of outcome.nextActions) {
+        // agent_work calls name their action; discover_tools has no action discriminator.
+        if (next.tool === "agent_work") {
+          expect(next.args.action, JSON.stringify(next)).toEqual(expect.any(String));
+        }
+      }
+      expectSendable(outcome.nextActions);
+    }
+    expect(fresh.nextActions[0]).toMatchObject({ tool: "discover_tools" });
+  });
+
   it("refuses a subagent of an unknown parent with PARENT_NOT_FOUND and creates nothing", async () => {
     const outcome = await outcomeOf({
       action: "register",

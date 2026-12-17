@@ -62,7 +62,20 @@ export function postedRisks(body: string): string[] {
 /** A risk of this draft with the stable phrase its line carries, to match it against a posted body. */
 interface RiskEntry {
   key?: string;
+  /** The key is a phrase inside the line, not its leading subject (the open-blocker sentence). */
+  infix?: boolean;
   line: string;
+}
+
+/**
+ * Whether a posted risk line is about `risk`. A subject matches only whole: `milestone v1` is not
+ * `milestone v1.1`, and `#1 CI` is not `#12 CI`.
+ */
+function postedAbout(posted: string, risk: { key: string; infix?: boolean }): boolean {
+  if (risk.infix) return posted.includes(risk.key);
+  return (
+    posted === risk.key || posted.startsWith(`${risk.key}:`) || posted.startsWith(`${risk.key} `)
+  );
 }
 
 /**
@@ -83,8 +96,8 @@ function statusDelta(input: {
     .sort((a, b) => (b.closedAt ?? "").localeCompare(a.closedAt ?? ""));
   const prior = postedRisks(last.body);
   const current = input.risks.filter((r): r is RiskEntry & { key: string } => r.key !== undefined);
-  const newRisks = current.filter((r) => !prior.some((p) => p.includes(r.key))).map((r) => r.line);
-  const resolvedRisks = prior.filter((p) => !current.some((r) => p.includes(r.key)));
+  const newRisks = current.filter((r) => !prior.some((p) => postedAbout(p, r))).map((r) => r.line);
+  const resolvedRisks = prior.filter((p) => !current.some((r) => postedAbout(p, r)));
   const slipped = input.milestones.flatMap((m) =>
     m.daysOverdue !== undefined &&
     m.milestone.dueOn !== undefined &&
@@ -207,6 +220,7 @@ export async function statusUpdateDraft(
       ? [
           {
             key: "on an open blocker",
+            infix: true,
             line: `${countOf(blocked.length, "open item")} ${plural(blocked.length, "waits", "wait")} on an open blocker (${blocked
               .slice(0, LIST_CAP)
               .map((i) => issueRef(i.number))

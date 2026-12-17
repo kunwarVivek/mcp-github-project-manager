@@ -1,4 +1,4 @@
-import { act, addToProject, dataOf, int, listAll, send, str } from "../journeys/support";
+import { act, addToProject, dataOf, int, listAll, report, send, str } from "../journeys/support";
 import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { runLabel } from "../runtime/context";
@@ -178,29 +178,35 @@ async function slipFixtures(ctx: SeedContext): Promise<void> {
     [overdue, OVERDUE_OPEN_ISSUES, 0],
     [tight, TIGHT_OPEN_ISSUES, TIGHT_CLOSED_ISSUES],
   ] as const) {
-    const m = dataOf(
-      await act(ctx, "manage_milestones", {
-        action: "get_metrics",
-        milestoneId: String(ref.number),
-      }),
-      "manage_milestones/get_metrics"
-    );
+    const m = await report(ctx, "manage_milestones", {
+      action: "get_metrics",
+      milestoneId: String(ref.number),
+    });
     if (m.openIssues !== open || m.closedIssues !== closed) {
       throw new Error(
         `slip fixture "${ref.title}": expected ${open} open / ${closed} closed, observed ${String(m.openIssues)} / ${String(m.closedIssues)}`
       );
     }
-  }
-  if (
-    dataOf(
-      await act(ctx, "manage_milestones", {
-        action: "get_metrics",
-        milestoneId: String(overdue.number),
-      }),
-      "manage_milestones/get_metrics"
-    ).isOverdue !== true
-  ) {
-    throw new Error(`overdue fixture "${overdue.title}" is not reported overdue by the product`);
+    const expectedPct = Math.round((closed / (open + closed)) * 100);
+    if (
+      m.totalIssues !== open + closed ||
+      Math.round(Number(m.completionPercentage)) !== expectedPct
+    ) {
+      throw new Error(
+        `slip fixture "${ref.title}": expected ${open + closed} total at ${expectedPct}% complete, observed ${String(m.totalIssues)} at ${String(m.completionPercentage)}%`
+      );
+    }
+    // Only the overdue fixture is overdue; the tight one is not yet past due.
+    if (m.isOverdue !== (ref === overdue)) {
+      throw new Error(
+        `slip fixture "${ref.title}": isOverdue should be ${String(ref === overdue)}, got ${String(m.isOverdue)}`
+      );
+    }
+    if (ref === overdue && !(Number(m.daysOverdue) >= OVERDUE_DAYS_AGO - 1)) {
+      throw new Error(
+        `overdue fixture "${ref.title}": daysOverdue should be about ${OVERDUE_DAYS_AGO}, got ${String(m.daysOverdue)}`
+      );
+    }
   }
 }
 

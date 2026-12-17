@@ -270,6 +270,47 @@ describe("BriefService.sprintHealth", () => {
     expectValidActions(brief.nextActions);
   });
 
+  describe("a sprint that already ended", () => {
+    const day = (offset: number) =>
+      new Date(NOW.getTime() + offset * DAY).toISOString().slice(0, 10);
+    function endedSnap(withNext: boolean) {
+      const start = day(-20);
+      const items = Array.from({ length: 6 }, (_, i) =>
+        item(i + 1, {
+          state: i < 2 ? "closed" : "open",
+          createdAt: ago(25 * DAY),
+          sprint: { iterationId: "IT_1", title: "S1", startDate: start, durationDays: 10 },
+        })
+      );
+      return snap({
+        items,
+        iterations: [
+          { id: "IT_1", title: "S1", startDate: start, durationDays: 10, done: true },
+          ...(withNext
+            ? [{ id: "IT_2", title: "S2", startDate: day(-10), durationDays: 10, done: false }]
+            : []),
+        ],
+      });
+    }
+
+    it("never proposes cutting scope; it carries the open work over to the next sprint", async () => {
+      const brief = await service(endedSnap(true)).sprintHealth("PVT_1", "IT_1");
+      expect(brief.nextActions.some((a) => a.args.action === "remove_issues")).toBe(false);
+      const carry = brief.nextActions.find((a) => a.args.action === "add_issues");
+      expect(carry).toMatchObject({
+        tool: "manage_sprints",
+        effect: "write",
+        args: { projectId: "PVT_1", sprintId: "IT_2", issueIds: ["3", "4", "5", "6"] },
+      });
+      expectValidActions(brief.nextActions);
+    });
+
+    it("proposes no write at all when there is no later sprint to carry to", async () => {
+      const brief = await service(endedSnap(false)).sprintHealth("PVT_1", "IT_1");
+      expect(brief.nextActions.filter((a) => a.effect === "write")).toEqual([]);
+    });
+  });
+
   it("never reports a scope-removed figure it cannot know, and says what scopeAdded counts", async () => {
     const brief = await service(sprintSnap(1)).sprintHealth("PVT_1");
     expect(brief.health.scopeRemoved).toBeUndefined();

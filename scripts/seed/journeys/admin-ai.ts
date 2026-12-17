@@ -9,7 +9,7 @@ import { arr, entity, expectCode, rec, registerAgent, send, str } from "./suppor
 import {
   AI_CALL_TIMEOUT_MS,
   aiRead,
-  aiRefused,
+  aiWithoutModel,
   expectModelAnswered,
   fakeStats,
   isFakeMode,
@@ -91,15 +91,14 @@ export const journey = defineJourney({
             j.expect(str(none?.fix, "fix").length > 0, "and the capability says how to fix it");
 
             // The refusal of an AI call on that server is typed, not a crash.
-            const refused = await aiRefused({ ...ctx, client: bare }, "ai_plan", {
+            const answer = await aiWithoutModel({ ...ctx, client: bare }, "ai_plan", {
               action: "prioritize_backlog",
               backlogItems: ITEMS(ctx),
               sprintCapacity: 8,
             });
-            j.expect(!refused.ok, "an AI call without a model is refused");
             j.expect(
-              typeof refused.code === "string" && refused.code.length > 0,
-              `the refusal has a code: ${String(refused.code)}`
+              Boolean(answer.refusedWith) || answer.degradedReason !== undefined,
+              "an AI call without a model is refused with a code, or answers flagged degraded"
             );
           } finally {
             await bare.close();
@@ -139,6 +138,18 @@ export const journey = defineJourney({
             agentId: meter.agentId,
           });
           const used = expectModelAnswered(j, ranked, "prioritize_backlog");
+          const order = arr(ranked.prioritizedItems, "prioritizedItems").map((p) =>
+            rec(p, "prioritized item")
+          );
+          j.equal(
+            order.map((p) => String(p.itemId)).sort(),
+            ["m1", "m2"],
+            "every backlog item is ranked once"
+          );
+          j.expect(
+            order.every((p, n) => n === 0 || Number(order[n - 1].score) >= Number(p.score)),
+            `the ranking is ordered by score: ${JSON.stringify(order.map((p) => p.score))}`
+          );
           const afterModel = await usedTokens(ctx, meter.agentId);
           j.expect(afterModel > before, "the agent's used tokens went up");
           if (exact && stats) {

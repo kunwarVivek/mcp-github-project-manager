@@ -223,7 +223,10 @@ export class StepRefused extends Error {
 function toNextAction(value: unknown, what: string): NextAction {
   const na = rec(value, what);
   const args = rec(na.args, `${what}.args`);
-  if (typeof args.action !== "string") throw new Error(`${what}.args has no action`);
+  // `discover_tools` is the one tool without an action discriminator (its `action` is a filter).
+  if (na.tool !== "discover_tools" && typeof args.action !== "string") {
+    throw new Error(`${what}.args has no action`);
+  }
   if (na.effect !== "read" && na.effect !== "write" && na.effect !== "destructive") {
     throw new Error(
       `${what}.effect should be read|write|destructive, got ${JSON.stringify(na.effect)}`
@@ -321,6 +324,16 @@ export function send(
   args: Record<string, unknown>
 ): Promise<RawReply> {
   return ctx.client.invoke(tool, args);
+}
+
+/** A read that answers a bare report (not an ActionOutcome); an error result fails the step. */
+export async function report(
+  ctx: SeedContext,
+  tool: string,
+  args: Record<string, unknown>
+): Promise<Json> {
+  const { data } = await ctx.client.call(tool, args);
+  return rec(data, `${tool}/${String(args.action)} report`);
 }
 
 /** A write that must succeed: an `ok:false` outcome (or any error result) fails the step. */

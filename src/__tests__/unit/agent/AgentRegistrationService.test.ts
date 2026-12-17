@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type Agent,
+  DEFAULT_AGENT_BUDGET_TOKENS,
   MAX_AGENT_CHILDREN,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../../domain/agent-orchestration-types";
@@ -178,6 +179,20 @@ describe("AgentRegistrationService budgetTokens (AG-08)", () => {
     );
 
     expect(result.ok && result.agent.budget?.totalTokens).toBe(1_000);
+  });
+
+  it("a remote worker that omits budgetTokens is capped too: the record always carries an explicit budget", async () => {
+    const result = await withCaller("worker", () => service(cascadingStore([])).register(input()));
+
+    expect(result.ok && result.agent.budget).toMatchObject({ totalTokens: 1_000, hardStop: true });
+  });
+
+  it("an orchestrator or stdio caller that omits budgetTokens gets the standard budget, explicitly", async () => {
+    const boss = await withCaller("boss", () => service(cascadingStore([])).register(input()));
+    const stdio = await withCaller(undefined, () => service(cascadingStore([])).register(input()));
+
+    expect(boss.ok && boss.agent.budget?.totalTokens).toBe(DEFAULT_AGENT_BUDGET_TOKENS);
+    expect(stdio.ok && stdio.agent.budget?.totalTokens).toBe(DEFAULT_AGENT_BUDGET_TOKENS);
   });
 
   it("leaves orchestrators and stdio uncapped", async () => {

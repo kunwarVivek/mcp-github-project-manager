@@ -15,8 +15,9 @@ closed**; keep it that way. Full var list: `docs/CONFIGURATION.md`.
   unless `WEBHOOK_ALLOW_UNSIGNED=true` (trusted dev only). Bad signature → 401.
 - A webhook delivery is deduplicated only **after** its events are stored (store failure → 500,
   the retry is processed). An unhandled type (`ping`, `push`) or a repository outside
-  configured repo + `GITHUB_REPO_ALLOWLIST` is `200 skipped`, never 4xx/5xx (GitHub disables
-  hooks that fail). There is no outbound webhook transport: subscriptions are `sse` or `internal`.
+  configured repo + `GITHUB_REPO_ALLOWLIST`, or a signed payload whose shape is unusable, is
+  `200 skipped`, never 4xx/5xx; only 401/415/413/unparseable-body failures count toward the
+  failure budget (GitHub never retries a 429, and disables hooks that fail). There is no outbound webhook transport: subscriptions are `sse` or `internal`.
 - A route that streams (SSE) calls `ctx.keepOpen()` before writing headers: the server-wide
   `HTTP_TIMEOUT_MS` socket timeout would otherwise destroy a quiet stream.
 - Bind: `HTTP_HOST` defaults to `127.0.0.1`. Body limit 1 MB.

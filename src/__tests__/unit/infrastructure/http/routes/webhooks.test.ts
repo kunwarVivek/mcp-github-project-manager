@@ -151,6 +151,13 @@ describe("POST /webhooks/github", () => {
       expect(await stored()).toHaveLength(1);
     });
 
+    it("acknowledges a signed delivery with an unusable payload shape as 200 skipped, never 400", async () => {
+      const res = await deliver("projects_v2", { repository });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ skipped: "invalid_payload_structure" });
+      expect(await stored()).toEqual([]);
+    });
+
     it("still answers 400 for malformed JSON and 401 for a bad signature", async () => {
       const bad = await deliver("issues", undefined, {
         rawBody: "{not json",

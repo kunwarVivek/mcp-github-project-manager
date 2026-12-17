@@ -1,3 +1,4 @@
+import type { SprintBurndownResult, SprintVelocityResult } from "../../domain/analytics-types";
 import type {
   AgentScorecardsBrief,
   AssignmentPlanBrief,
@@ -36,7 +37,13 @@ import { assignmentPlanBrief } from "./assignment-plan";
 import { backlogHealth } from "./backlog-health";
 import { bottlenecksBrief } from "./bottlenecks";
 import { capacityBrief } from "./capacity";
-import { burndownChartBrief, cycleTimeChartBrief, velocityChartBrief } from "./charts";
+import {
+  burndownChartBrief,
+  cycleTimeChartBrief,
+  sprintBurndownReport,
+  sprintVelocityReport,
+  velocityChartBrief,
+} from "./charts";
 import { criticalPathBrief } from "./critical-path";
 import { execSummary } from "./exec-summary";
 import { fleetBudget } from "./fleet-budget";
@@ -249,5 +256,21 @@ export class BriefService {
     ...rest: BriefArgs<typeof cycleTimeChartBrief>
   ): Promise<CycleTimeChartBrief> {
     return cycleTimeChartBrief(this.deps, projectId, ...rest);
+  }
+
+  /** `analytics.sprint_velocity`: the velocity chart as a report with item and point totals. */
+  sprintVelocityReport(
+    projectId: string,
+    ...rest: BriefArgs<typeof sprintVelocityReport>
+  ): Promise<SprintVelocityResult> {
+    return sprintVelocityReport(this.deps, projectId, ...rest);
+  }
+
+  /** `analytics.sprint_burndown`: the burndown chart as a report against today's scope. */
+  sprintBurndownReport(
+    projectId: string,
+    ...rest: BriefArgs<typeof sprintBurndownReport>
+  ): Promise<SprintBurndownResult> {
+    return sprintBurndownReport(this.deps, projectId, ...rest);
   }
 }

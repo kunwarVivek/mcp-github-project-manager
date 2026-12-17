@@ -93,7 +93,7 @@ export interface HttpServerOptions {
 
 const DEFAULT_SHUTDOWN_GRACE_MS = 2000;
 
-/** Responses of an exempt route that count against the caller's failure budget (415 wrong type, 400 malformed, 401 bad signature). */
+/** Responses of an exempt route that count against the caller's failure budget (415 wrong type, 400 missing event header / unparseable body, 401 bad signature). A signed delivery the route cannot use is a 200 skip and never counts. */
 const FAILED_DELIVERY_STATUSES = new Set([400, 401, 415]);
 
 /** True when `origin` names the host the request was sent to (same scheme-less authority). */

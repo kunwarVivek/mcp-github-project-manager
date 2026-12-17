@@ -59,6 +59,22 @@ export interface EndClaimParams {
   boardStatus: EndedClaimStatus | "released";
   /** Pure function of the fresh record; `undefined` refuses the whole end (nothing is written). */
   mutateAgent: (fresh: Agent, held: IssueClaim | undefined) => Agent | undefined;
+  /**
+   * Win the guard first. Without it the board is cleared BEFORE the registry commit (a failed
+   * board write leaves the claim for a retry). With it the registry commit comes first, so a
+   * refusal (`ended: false`) touches NOTHING else: a rival verdict or a holder that moved on
+   * has not had its board item rewritten. After a win, `afterCommit` runs, then the board is
+   * cleared; if either fails `undo` puts the registry back and the error is rethrown.
+   */
+  guarded?: {
+    /** Runs between the winning commit and the board clear (approve closes the issue here). */
+    afterCommit?: () => Promise<void>;
+    /** Restore the registry after `afterCommit` or the board clear failed. Best effort. */
+    undo: (dropped: {
+      claim?: IssueClaim;
+      item?: { id: string; projectId: string };
+    }) => Promise<void>;
+  };
 }
 
 /**
@@ -158,7 +174,7 @@ export class ClaimContext {
    * @throws {ClaimLostError} when somebody other than `holders` holds the issue.
    */
   async endClaim(params: EndClaimParams): Promise<{ ended: boolean; projectId?: string }> {
-    const { issueNumber, holders, agentIds, boardStatus, mutateAgent } = params;
+    const { issueNumber, holders, agentIds, boardStatus, mutateAgent, guarded } = params;
     const { record, item } = await this.resolveClaimItem(issueNumber, holders);
     const status: EndedClaimStatus =
       boardStatus === "released"
@@ -166,6 +182,32 @@ export class ClaimContext {
           ? "review"
           : "unclaimed"
         : boardStatus;
+
+    if (guarded) {
+      const won = await this.agentStore.releaseIssueClaimWithAgent(
+        issueNumber,
+        holders,
+        agentIds,
+        mutateAgent
+      );
+      if (!won.ended) return { ended: false, projectId: item?.projectId };
+      this.heartbeats.forget(issueNumber);
+      try {
+        await guarded.afterCommit?.();
+        if (item) await this.board.clearClaim(item.projectId, item.id, status);
+      } catch (error) {
+        await guarded
+          .undo({ claim: won.claim, item })
+          .catch((undoError) =>
+            this.logger.warn(
+              `Could not restore the registry after #${issueNumber} failed to end; the claim needs a manual reclaim`,
+              undoError
+            )
+          );
+        throw error;
+      }
+      return { ended: true, projectId: item?.projectId };
+    }
 
     if (item) await this.board.clearClaim(item.projectId, item.id, status);
     this.heartbeats.forget(issueNumber);
@@ -183,15 +225,24 @@ export class ClaimContext {
    * An agent whose claim on `taskId` is gone (somebody else holds the issue) still has the task
    * in its own record. Drop that pointer so it is not stuck with a task it can neither work on
    * nor release; the holder is untouched.
+   *
+   * A submitter awaiting review (`needs_review`) keeps its pointer: it has no claim by design
+   * (a reviewer may hold the issue), and the pointer is the registry's only record of the
+   * submission. Dropping it would leave the task in review with nobody to give a verdict on.
+   *
+   * @returns whether the pointer was dropped.
    */
-  async dropLostTaskPointer(agentId: string, taskId: string): Promise<void> {
+  async dropLostTaskPointer(agentId: string, taskId: string): Promise<boolean> {
+    let dropped = false;
     await this.agentStore
-      .updateAgent(agentId, (fresh) =>
-        fresh.currentTaskId === taskId ? withoutTask(fresh) : fresh
-      )
+      .updateAgent(agentId, (fresh) => {
+        dropped = fresh.currentTaskId === taskId && fresh.status !== "needs_review";
+        return dropped ? withoutTask(fresh) : fresh;
+      })
       .catch((error) => {
         if (!(error instanceof AgentNotFoundError)) throw error;
       });
+    return dropped;
   }
 
   /** Ids of the agents that may hold `taskId`'s claim during a review verdict: every agent pointing at it, plus `extra`. */
@@ -209,13 +260,15 @@ export class ClaimContext {
     taskId: string,
     tail: string
   ): Promise<LifecycleRefusal> {
-    await this.dropLostTaskPointer(agentId, taskId);
+    const dropped = await this.dropLostTaskPointer(agentId, taskId);
     return {
       success: false,
       code: "CLAIM_LOST",
       message:
         `Task ${taskId} is held by ${error.holder}, not by ${agentId}: ${tail} ` +
-        `and ${agentId} no longer holds the task.`,
+        (dropped
+          ? `and ${agentId} no longer holds the task.`
+          : `${agentId}'s submission of the task is still awaiting review.`),
     };
   }
 }

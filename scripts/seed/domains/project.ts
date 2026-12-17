@@ -559,7 +559,6 @@ export const coverage = defineDomain({
       // User-owned projects: templates, teams and team roles do not exist; the product says so with a typed code.
       const refusals: Array<[string, string, Record<string, unknown>]> = [
         ["manage_project", "mark_as_template", { action: "mark_as_template", projectId }],
-        ["manage_project", "unmark_as_template", { action: "unmark_as_template", projectId }],
         ["manage_project", "list_templates", { action: "list_templates", org: ctx.owner }],
         [
           "manage_project",
@@ -608,6 +607,20 @@ export const coverage = defineDomain({
           expectTyped(await send(ctx, tool, args));
         });
       }
+      // GitHub's unmarkProjectV2AsTemplate is idempotent: on a project that is no template it
+      // succeeds and leaves it one, so the product answers an outcome, not a refusal.
+      await checks.run(
+        "user-owned project: unmark_as_template succeeds idempotently and leaves it no template",
+        async () => {
+          const done = await act(ctx, "manage_project", {
+            action: "unmark_as_template",
+            projectId,
+          });
+          if (dataOf(done, "unmark_as_template").isTemplate !== false) {
+            throw new Error(`unmark_as_template answered ${JSON.stringify(done.data)}`);
+          }
+        }
+      );
     } else {
       await orgChecks(ctx, checks, projectId);
     }

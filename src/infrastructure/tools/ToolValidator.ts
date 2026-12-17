@@ -140,6 +140,8 @@ const ERROR_HINTS: Partial<Record<MCPErrorCode, string>> = {
     "It already exists: list the resources and reuse the existing one, or pick a different name.",
   [MCPErrorCode.GITHUB_UNREACHABLE]:
     "GitHub was not reached (network or DNS failure). Transient: retry shortly once connectivity to api.github.com is back.",
+  [MCPErrorCode.GITHUB_OUTCOME_UNKNOWN]:
+    "The write may have landed: read the resource back and check before retrying; a blind retry can duplicate it.",
   [MCPErrorCode.GITHUB_SERVER_ERROR]: "GitHub-side failure. Transient: retry shortly.",
   [MCPErrorCode.GITHUB_RATE_LIMITED]: "Wait for the rate limit to reset, then retry.",
   [MCPErrorCode.GITHUB_VALIDATION_ERROR]:

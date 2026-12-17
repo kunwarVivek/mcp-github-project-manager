@@ -168,7 +168,7 @@ export class StaleReaper {
           continue;
         }
 
-        const outcome = await this.reclaimOne(agent, taskId, limit, failures);
+        const outcome = await this.reclaimOne(agent, taskId, limit, agents, failures);
         if (outcome === "skipped") continue;
 
         details.push(detail);
@@ -191,6 +191,7 @@ export class StaleReaper {
     agent: Agent,
     taskId: string,
     limit: number,
+    registry: Agent[],
     failures: ReclaimResult["failures"]
   ): Promise<"reclaimed" | "skipped"> {
     const stillStale = (fresh: Agent): boolean =>
@@ -204,10 +205,18 @@ export class StaleReaper {
       status: agentStatusAfterReclaim(fresh),
     });
 
-    // The board is cleared before the guarded registry commit, so the agent is re-read first:
-    // one that moved on since it was judged stale keeps its claim.
+    // The agent is re-read first, and its board item re-read with it: one that moved on, or
+    // beat on its item (the hot path writes no registry record) since it was judged stale
+    // keeps its claim.
     const current = await this.agentStore.getAgent(agent.id);
     if (!current || !stillStale(current)) return "skipped";
+    const beat = (
+      await this.ctx.heartbeatResolver.resolve(
+        registry.map((a) => (a.id === current.id ? current : a)),
+        [current]
+      )
+    ).get(current.id)?.lastHeartbeat;
+    if (ageMs(beat ?? current.lastHeartbeat, Date.now()) < limit * 60_000) return "skipped";
 
     const issueNumber = parseTaskId(taskId);
     if (issueNumber === undefined) {
@@ -230,6 +239,36 @@ export class StaleReaper {
         agentIds: [agent.id],
         boardStatus: "released",
         mutateAgent: (fresh) => (stillStale(fresh) ? released(fresh) : undefined),
+        // The guard is won in the registry before the board item is touched: a refused reclaim
+        // (the agent moved on) leaves the board exactly as the live holder keeps it. If the board
+        // clear then fails the claim and the pointer are put back, so the next sweep retries.
+        guarded: {
+          undo: async ({ claim }) => {
+            const restore = (fresh: Agent): Agent => ({
+              ...fresh,
+              currentTaskId: taskId,
+              currentTaskTitle: current.currentTaskTitle,
+              status: current.status,
+              lastHeartbeat: current.lastHeartbeat,
+            });
+            if (claim) {
+              await this.agentStore.acquireIssueClaimWithAgent(claim, (fresh) =>
+                fresh.currentTaskId === undefined
+                  ? restore(fresh)
+                  : {
+                      refuse: {
+                        code: "TASK_ALREADY_HELD",
+                        message: `${fresh.id} moved on to ${fresh.currentTaskId}`,
+                      },
+                    }
+              );
+            } else {
+              await this.agentStore.updateAgent(agent.id, (fresh) =>
+                fresh.currentTaskId === undefined ? restore(fresh) : fresh
+              );
+            }
+          },
+        },
       });
       if (!end.ended) return "skipped";
     } catch (error) {

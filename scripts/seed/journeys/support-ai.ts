@@ -59,13 +59,35 @@ export async function aiRead(
   return rec(data, `${tool}/${String(args.action)}`);
 }
 
-/** A model-backed call that is expected to be refused with `code`. */
-export async function aiRefused(
+/**
+ * What a model-backed call answers where no model is configured: a typed refusal (stable code), or a
+ * report whose `meta` says it is degraded and why. Never a silent success without that flag.
+ */
+export interface NoModelAnswer {
+  refusedWith?: string;
+  degradedReason?: string;
+}
+
+export async function aiWithoutModel(
   ctx: SeedContext,
   tool: string,
   args: Record<string, unknown>
-): Promise<Outcome> {
-  return outcome(await ctx.client.invoke(tool, args, { timeoutMs: AI_CALL_TIMEOUT_MS }));
+): Promise<NoModelAnswer> {
+  const reply = await ctx.client.invoke(tool, args, { timeoutMs: AI_CALL_TIMEOUT_MS });
+  if (reply.isError) {
+    const refused = outcome(reply);
+    if (refused.ok || !refused.code) {
+      throw new Error(`${tool}/${String(args.action)}: an error result must carry a stable code`);
+    }
+    return { refusedWith: refused.code };
+  }
+  const meta = metaOf(reply.body, `${tool}/${String(args.action)}`);
+  if (!meta.degraded) {
+    throw new Error(
+      `${tool}/${String(args.action)} without a model answered as if a model had: meta.degraded is not true`
+    );
+  }
+  return { degradedReason: meta.degradedReason ?? "" };
 }
 
 export interface UsedMeta {

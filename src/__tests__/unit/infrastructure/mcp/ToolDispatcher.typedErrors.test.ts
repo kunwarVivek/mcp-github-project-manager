@@ -154,14 +154,14 @@ describe("refusals reach the client with a stable code and a hint, never -32000"
 });
 
 describe("unnamed failures are still typed at the dispatcher", () => {
-  it("a GraphQL NOT_FOUND from an action without its own refusal is RESOURCE_NOT_FOUND with a hint", async () => {
+  it("a GraphQL NOT_FOUND from an action without its own refusal is NOT_FOUND with a hint", async () => {
     pms.labels.listLabelsPage.mockRejectedValue(surfaced(graphqlNotFound()));
 
     const result = await dispatcher.dispatch("manage_labels", { action: "list" });
 
     expect(result.isError).toBe(true);
-    expect(errorOf(result).code).toBe(MCPErrorCode.RESOURCE_NOT_FOUND);
-    expect(errorOf(result).data?.hint).toBeTruthy();
+    expect(errorOf(result).code).toBe("NOT_FOUND");
+    expect(errorOf(result).hint).toBeTruthy();
   });
 
   it("a network failure is transient GITHUB_UNREACHABLE and never claims a GitHub 500", async () => {

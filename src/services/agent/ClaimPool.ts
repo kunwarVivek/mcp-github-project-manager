@@ -4,6 +4,7 @@ import {
   type CheckoutStrategy,
   type TaskRefusalCode,
 } from "../../domain/agent-orchestration-types";
+import { selfReviewRefusal } from "../../domain/claim-state-machine";
 import {
   BOARD_PAGE_VALUE_FRAGMENTS,
   type BoardItemFieldsNode,
@@ -773,6 +774,29 @@ export class ClaimPool {
     }
     return undefined;
   }
+}
+
+/**
+ * The issues in review whose verdict `reviewerId` may not give: it submitted them, or is an
+ * ancestor or descendant of the submitter (`selfReviewRefusal`). The review queue skips them so
+ * the oldest such item does not stand in front of every reviewable one.
+ */
+export function tasksBarredFromReview(agents: readonly Agent[], reviewerId: string): Set<number> {
+  const submittersByTask = new Map<string, string[]>();
+  for (const agent of agents) {
+    if (agent.status !== "needs_review" || agent.currentTaskId === undefined) continue;
+    submittersByTask.set(agent.currentTaskId, [
+      ...(submittersByTask.get(agent.currentTaskId) ?? []),
+      agent.id,
+    ]);
+  }
+  const barred = new Set<number>();
+  for (const [taskId, submitterIds] of submittersByTask) {
+    if (!selfReviewRefusal(reviewerId, submitterIds, agents, taskId)) continue;
+    const issueNumber = parseTaskId(taskId);
+    if (issueNumber !== undefined) barred.add(issueNumber);
+  }
+  return barred;
 }
 
 /** The issues held for the rework of another agent (an unexpired rejection hold). */

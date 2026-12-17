@@ -1,5 +1,5 @@
 import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
-import { ResourceNotFoundError } from "../../../../../domain/errors";
+import { GitHubApiError, ResourceNotFoundError } from "../../../../../domain/errors";
 import type {
   LinkedRepository,
   LinkedTeam,
@@ -12,9 +12,10 @@ import {
   type FilteredProjectItem,
   ProjectSearchService,
 } from "../../../../../services/ProjectSearchService";
+import { ToolFailure } from "../../../../../services/utils/ErrorMapper";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusable, unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
 import { toPlain } from "../../shared/serialization";
 import { getPMS, getRepoFactory } from "../../shared/services";
@@ -71,6 +72,34 @@ export function executeManageProject(args: ManageProjectArgs): Promise<unknown> 
     );
   }
   return dispatchManageProject(args);
+}
+
+/**
+ * Runs a template flag change. GitHub answers a project it cannot flag with a GraphQL
+ * `UNPROCESSABLE` ("Only projects owned by an Organization can be marked as a template"),
+ * which carries no HTTP status and would surface as an internal error; it is a refusal, as is an
+ * unknown project id.
+ */
+async function templateFlag<T>(fn: () => Promise<T>): Promise<T | ActionOutcome<never>> {
+  try {
+    return await refusable(fn, {
+      NOT_FOUND: {
+        code: "NOT_FOUND",
+        hint: "Check the project id (manage_project list shows the ids of this owner's projects)",
+      },
+    });
+  } catch (error) {
+    const cause = error instanceof ToolFailure ? error.cause : error;
+    if (cause instanceof GitHubApiError && cause.code === "UNPROCESSABLE") {
+      return failedOutcome("VALIDATION_FAILED", {
+        state: {
+          message: cause.message,
+          hint: "Only organization-owned projects can be templates; a user-owned project cannot be flagged",
+        },
+      });
+    }
+    throw error;
+  }
 }
 
 async function createField(args: Args<"create_field">): Promise<ActionOutcome<CustomField>> {
@@ -330,15 +359,19 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
 
     // ── Templates ────────────────────────────────────────────────
     case "mark_as_template": {
-      const { id, title, url } = await svc.templates.markProjectAsTemplate({
-        projectId: args.projectId,
-      });
+      const marked = await templateFlag(() =>
+        svc.templates.markProjectAsTemplate({ projectId: args.projectId })
+      );
+      if ("ok" in marked) return marked;
+      const { id, title, url } = marked;
       return okOutcome({ id, title, isTemplate: true, url });
     }
     case "unmark_as_template": {
-      const { id, title, url } = await svc.templates.unmarkProjectAsTemplate({
-        projectId: args.projectId,
-      });
+      const unmarked = await templateFlag(() =>
+        svc.templates.unmarkProjectAsTemplate({ projectId: args.projectId })
+      );
+      if ("ok" in unmarked) return unmarked;
+      const { id, title, url } = unmarked;
       return okOutcome({ id, title, isTemplate: false, url });
     }
     case "copy_from_template": {

@@ -1,6 +1,11 @@
 import { vi } from "vitest";
 import type { Agent } from "../../domain/agent-orchestration-types";
-import { AgentAlreadyExistsError, AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
+import {
+  AgentAlreadyExistsError,
+  AgentKeyInUseError,
+  AgentNotFoundError,
+  agentKeyOf,
+} from "../../infrastructure/agent/AgentStore";
 import {
   type AtomicAcquisition,
   applyAtomicAcquire,
@@ -97,6 +102,10 @@ export class InMemoryAgentStore {
 
   readonly createAgent = vi.fn(async (agent: Agent): Promise<void> => {
     if (this.agents.has(agent.id)) throw new AgentAlreadyExistsError(agent.id);
+    const holder = agent.agentKey
+      ? [...this.agents.values()].find((a) => agentKeyOf(a) === agent.agentKey)
+      : undefined;
+    if (holder) throw new AgentKeyInUseError(agent.agentKey as string, holder.id);
     this.agents.set(agent.id, structuredClone(agent));
     this.writes.push(structuredClone(agent));
   });

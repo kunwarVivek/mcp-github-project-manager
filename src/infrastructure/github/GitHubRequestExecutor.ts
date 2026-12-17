@@ -93,7 +93,8 @@ export class GitHubRequestExecutor {
         ) {
           throw this.errorHandler.handleError(
             error,
-            isLastAttempt && attempt > 0 ? `${context} (max retries exceeded)` : context
+            isLastAttempt && attempt > 0 ? `${context} (max retries exceeded)` : context,
+            idempotent
           );
         }
         if (unreachable) {

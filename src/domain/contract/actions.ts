@@ -40,7 +40,12 @@ export interface ActionOutcome<T = unknown> {
   data?: T;
   failures?: ActionFailure[];
   nextActions: NextAction[];
+  /** Envelope marker: this is the recorded outcome of an earlier call with the same `idempotencyKey`. */
+  replayed?: boolean;
 }
+
+/** `replayed` is part of the envelope, so every outcome variant admits it (idempotent replay). */
+const replayedField = z.boolean().optional();
 
 export function actionOutcomeSchema<T extends z.ZodType>(data: T) {
   return z
@@ -51,6 +56,7 @@ export function actionOutcomeSchema<T extends z.ZodType>(data: T) {
       data: data.optional(),
       failures: z.array(ActionFailureSchema).optional(),
       nextActions: z.array(NextActionSchema),
+      replayed: replayedField,
     })
     .superRefine((v, ctx) => {
       if (v.ok && v.code !== undefined) {
@@ -82,6 +88,7 @@ export const ActionRefusalSchema = z.object({
   data: z.unknown().optional(),
   failures: z.array(ActionFailureSchema).optional(),
   nextActions: z.array(NextActionSchema),
+  replayed: replayedField,
 });
 
 export function okOutcome<T>(

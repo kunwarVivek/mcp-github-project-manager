@@ -217,13 +217,33 @@ export class GitHubErrorHandler {
   /**
    * Handle GitHub API errors by converting them to structured error types
    */
-  handleError(error: unknown, context?: string): Error {
+  handleError(error: unknown, context?: string, idempotent = false): Error {
     // Already structured (by the executor or a repository): its code must reach the caller.
     if (error instanceof GitHubApiError || error instanceof ResourceNotFoundError) return error;
     const unreachable = this.unreachableCodeOf(error);
     if (unreachable) {
+      const where = context ? ` while ${context}` : "";
+      if (!GitHubErrorHandler.preSendCodes.has(unreachable)) {
+        // The connection broke after the request may have left: it may have been executed.
+        if (!idempotent) {
+          return new GitHubApiError(
+            `The connection to GitHub failed${where} (${unreachable}) after the request may have been sent: the outcome is unknown. Check whether the write landed (read the resource back) before retrying; retrying blindly can duplicate it.`,
+            undefined,
+            "GITHUB_OUTCOME_UNKNOWN",
+            MCPErrorCode.GITHUB_OUTCOME_UNKNOWN,
+            { networkCode: unreachable, outcomeUnknown: true }
+          );
+        }
+        return new GitHubApiError(
+          `The connection to GitHub failed${where} (${unreachable}). This is a read: it is safe to retry once connectivity to api.github.com is back.`,
+          undefined,
+          "GITHUB_UNREACHABLE",
+          MCPErrorCode.GITHUB_UNREACHABLE,
+          { networkCode: unreachable }
+        );
+      }
       return new GitHubApiError(
-        `GitHub is unreachable${context ? ` while ${context}` : ""} (${unreachable}). The request never reached GitHub: check network and DNS access to api.github.com, then retry.`,
+        `GitHub is unreachable${where} (${unreachable}). The request never reached GitHub: check network and DNS access to api.github.com, then retry.`,
         undefined,
         "GITHUB_UNREACHABLE",
         MCPErrorCode.GITHUB_UNREACHABLE,

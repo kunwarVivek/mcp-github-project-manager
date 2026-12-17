@@ -3,30 +3,23 @@ import type {
   AnalyticsItemSet,
   AnalyticsResultBase,
   AnalyticsUnit,
-  BurndownDay,
   CycleTimeResult,
   DurationStats,
-  IterationVelocity,
   OverdueMilestone,
   ProjectSummaryResult,
-  SprintBurndownResult,
-  SprintVelocityResult,
   ThroughputBucket,
   ThroughputPoint,
   ThroughputResult,
 } from "../domain/analytics-types";
-import { burndownChart, type ChartItem, cycleTimeChart, velocityChart } from "../domain/briefs";
-import type { SnapshotIteration } from "../domain/insights/snapshot";
+import { type ChartItem, cycleTimeChart } from "../domain/briefs";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubProjectAnalyticsRepository } from "../infrastructure/github/repositories/GitHubProjectAnalyticsRepository";
 
 import {
   type AnalyticsVerdict,
-  burndownVerdict,
   cycleTimeVerdict,
   summaryVerdict,
   throughputVerdict,
-  velocityVerdict,
 } from "./analytics-verdicts";
 
 const DAY_MS = 86_400_000;
@@ -42,10 +35,6 @@ function round2(value: number): number {
 
 function isoDate(date: Date): string {
   return date.toISOString().slice(0, 10);
-}
-
-function parseDate(value: string): Date {
-  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value);
 }
 
 /** An item is done when its issue/PR is closed or merged, or its status reads as finished. */
@@ -67,19 +56,6 @@ export function chooseUnit(items: AnalyticsItem[]): AnalyticsUnit {
   return items.some((item) => item.points !== null) ? "points" : "items";
 }
 
-function iterationStart(iteration: { startDate: string }): Date {
-  return parseDate(iteration.startDate);
-}
-
-/** Exclusive end: the instant the iteration's last day finishes. */
-function iterationEnd(iteration: { startDate: string; duration: number }): Date {
-  return new Date(iterationStart(iteration).getTime() + iteration.duration * DAY_MS);
-}
-
-function lastDay(iteration: { startDate: string; duration: number }): string {
-  return isoDate(new Date(iterationEnd(iteration).getTime() - DAY_MS));
-}
-
 /** The project item as the shared chart functions read it: done = closed, at its completion time. */
 function chartItem(item: AnalyticsItem): ChartItem {
   const done = completionDate(item);
@@ -88,109 +64,6 @@ function chartItem(item: AnalyticsItem): ChartItem {
     createdAt: item.createdAt,
     ...(done ? { closedAt: done.toISOString() } : {}),
     ...(item.points === null ? {} : { points: item.points }),
-    ...(item.iteration
-      ? {
-          sprint: {
-            iterationId: item.iteration.id,
-            title: item.iteration.title,
-            startDate: item.iteration.startDate,
-            durationDays: item.iteration.duration,
-          },
-        }
-      : {}),
-  };
-}
-
-function chartIteration(iteration: NonNullable<AnalyticsItem["iteration"]>): SnapshotIteration {
-  return {
-    id: iteration.id,
-    title: iteration.title,
-    startDate: iteration.startDate,
-    durationDays: iteration.duration,
-    done: false,
-  };
-}
-
-/**
- * Velocity (committed vs completed work) of the last `lastN` iterations that have started. The
- * series is the shared `velocityChart`, drawn once per unit so both item and point totals are
- * reported.
- */
-export function computeVelocity(
-  items: AnalyticsItem[],
-  lastN: number,
-  now: Date
-): { unit: AnalyticsUnit; iterations: IterationVelocity[]; averageCompleted: number | null } {
-  const unit = chooseUnit(items);
-  const chartItems = items.map(chartItem);
-  const iterations = new Map<string, SnapshotIteration>();
-  for (const item of items) {
-    if (item.iteration) iterations.set(item.iteration.id, chartIteration(item.iteration));
-  }
-  const byItems = velocityChart(chartItems, [...iterations.values()], lastN, now, "items");
-  const byPoints = velocityChart(chartItems, [...iterations.values()], lastN, now, "points");
-  const averaged = unit === "points" ? byPoints : byItems;
-  return {
-    unit,
-    iterations: byItems.sprints.map((sprint, index) => ({
-      iterationId: sprint.id,
-      title: sprint.title,
-      startDate: sprint.startDate,
-      endDate: sprint.endDate,
-      inProgress: sprint.inProgress,
-      committedItems: sprint.committed,
-      completedItems: sprint.completed,
-      committedPoints: byPoints.sprints[index].committed,
-      completedPoints: byPoints.sprints[index].completed,
-    })),
-    averageCompleted: averaged.averageCompleted ?? null,
-  };
-}
-
-/** The iteration a burndown is drawn for: the named one, else the current, else the latest started. */
-export function selectIteration(
-  items: AnalyticsItem[],
-  sprintId: string | undefined,
-  now: Date
-): NonNullable<AnalyticsItem["iteration"]> | null {
-  const unique = new Map<string, NonNullable<AnalyticsItem["iteration"]>>();
-  for (const item of items) {
-    if (item.iteration) unique.set(item.iteration.id, item.iteration);
-  }
-  const all = [...unique.values()];
-
-  if (sprintId) {
-    const wanted = sprintId.toLowerCase();
-    return all.find((i) => i.id === sprintId || i.title.toLowerCase() === wanted) ?? null;
-  }
-
-  const t = now.getTime();
-  const current = all.find(
-    (i) => iterationStart(i).getTime() <= t && t < iterationEnd(i).getTime()
-  );
-  if (current) return current;
-
-  const started = all
-    .filter((i) => iterationStart(i).getTime() <= t)
-    .sort((a, b) => iterationStart(b).getTime() - iterationStart(a).getTime());
-  return started[0] ?? null;
-}
-
-/**
- * Remaining work at the end of each day of the iteration; future days are `null`. Drawn by the
- * shared `burndownChart`: `totalScope` is the scope when the sprint started.
- */
-export function computeBurndown(
-  items: AnalyticsItem[],
-  iteration: NonNullable<AnalyticsItem["iteration"]>,
-  now: Date
-): { unit: AnalyticsUnit; totalScope: number; days: BurndownDay[] } {
-  const unit = chooseUnit(items.filter((item) => item.iteration?.id === iteration.id));
-  const chart = burndownChart(items.map(chartItem), chartIteration(iteration), now, unit);
-  return {
-    unit,
-    totalScope: chart.startScope,
-    days: chart.days.map((d) => ({ date: d.date, remaining: d.remaining ?? null, ideal: d.ideal })),
   };
 }
 
@@ -341,8 +214,9 @@ function requirePositiveInt(value: number, name: string): number {
 }
 
 /**
- * Minimal analytics & reporting over Projects v2 items: sprint velocity and
- * burndown, cycle time, throughput and a project summary. Every call reads the
+ * Minimal analytics & reporting over Projects v2 items: cycle time, throughput and a
+ * project summary. (Sprint velocity and burndown are drawn from the project snapshot by
+ * `BriefService`, the same source as the dashboard charts.) Every call reads the
  * project's items once (page-capped; `truncated` is set when the cap is hit).
  */
 type ReportBase = Omit<AnalyticsResultBase, keyof AnalyticsVerdict>;
@@ -369,46 +243,6 @@ export class AnalyticsService {
         snapshot: { takenAt: this.clock().toISOString(), complete: !set.truncated },
       },
     };
-  }
-
-  async sprintVelocity(params: {
-    projectId: string;
-    lastN?: number;
-  }): Promise<SprintVelocityResult> {
-    const lastN = requirePositiveInt(params.lastN ?? 6, "lastN");
-    const { set, base } = await this.load(params.projectId);
-    const result = { ...base, ...computeVelocity(set.items, lastN, this.clock()) };
-    return { ...result, ...velocityVerdict({ ...result }) };
-  }
-
-  async sprintBurndown(params: {
-    projectId: string;
-    sprintId?: string;
-  }): Promise<SprintBurndownResult> {
-    const { set, base } = await this.load(params.projectId);
-    const now = this.clock();
-    const iteration = selectIteration(set.items, params.sprintId, now);
-    if (!iteration) {
-      const none = {
-        ...base,
-        unit: chooseUnit(set.items),
-        iteration: null,
-        totalScope: 0,
-        days: [],
-      };
-      return { ...none, ...burndownVerdict({ ...none }) };
-    }
-    const result = {
-      ...base,
-      iteration: {
-        id: iteration.id,
-        title: iteration.title,
-        startDate: iteration.startDate,
-        endDate: lastDay(iteration),
-      },
-      ...computeBurndown(set.items, iteration, now),
-    };
-    return { ...result, ...burndownVerdict({ ...result }) };
   }
 
   async cycleTime(params: { projectId: string; sinceDays?: number }): Promise<CycleTimeResult> {

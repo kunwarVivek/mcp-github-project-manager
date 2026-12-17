@@ -120,6 +120,44 @@ describe("AgentRegistrationService: stable identity", () => {
     expect(intruder).toMatchObject({ ok: false, code: "AGENT_KEY_IN_USE" });
   });
 
+  it("a registration that lost the create race to another process resumes its record (refused while it is live)", async () => {
+    const store = new InMemoryAgentStore();
+    const winner = await processOf(store, "proc-b").register(input);
+    if (!winner.ok) throw new Error("register failed");
+    await store.updateAgent(winner.agent.id, (a) => ({ ...a, lastHeartbeat: T0.toISOString() }));
+    // The loser looked the registry up before the winner created the record.
+    store.listAgents.mockResolvedValueOnce([]);
+
+    const loser = await processOf(store, "proc-a").register(input);
+
+    expect(loser).toMatchObject({ ok: false, code: "AGENT_KEY_IN_USE" });
+    expect(store.agents.size).toBe(1);
+  });
+
+  it("a takeover loses to a process that took the identity since the stale record was read", async () => {
+    const store = new InMemoryAgentStore();
+    const first = await processOf(store, "proc-a").register(input);
+    if (!first.ok) throw new Error("register failed");
+    await store.updateAgent(first.agent.id, (a) => ({ ...a, lastHeartbeat: T0.toISOString() }));
+    const later = minutesAfter(90);
+    const update = store.updateAgent.getMockImplementation();
+    if (!update) throw new Error("updateAgent has no implementation");
+    store.updateAgent.mockImplementationOnce(async (id, mutator) => {
+      // proc-c takes the identity between proc-b's read and its commit.
+      store.agents.set(id, {
+        ...(store.agents.get(id) as Agent),
+        instanceId: "proc-c",
+        lastHeartbeat: later.toISOString(),
+      });
+      return update(id, mutator);
+    });
+
+    const taken = await processOf(store, "proc-b", later).register(input);
+
+    expect(taken).toMatchObject({ ok: false, code: "AGENT_KEY_IN_USE" });
+    expect(store.agents.get(first.agent.id)?.instanceId).toBe("proc-c");
+  });
+
   it("a record gone stale is taken over: same agent, new process, claim kept and not instantly reclaimable", async () => {
     const store = new InMemoryAgentStore();
     const first = await processOf(store, "proc-a").register(input);

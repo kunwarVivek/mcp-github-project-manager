@@ -3,6 +3,7 @@ import {
   type AgentRole,
   type AgentRuntime,
   agentKey,
+  DEFAULT_AGENT_BUDGET_TOKENS,
   MAX_AGENT_CHILDREN,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../domain/agent-orchestration-types";
@@ -15,7 +16,11 @@ import {
 } from "../../domain/policy";
 import { countOf } from "../../domain/text";
 import { getAgentRegisterBudgetCapTokens, getRemoteOrchestratorPrincipals } from "../../env";
-import type { AgentStore } from "../../infrastructure/agent/AgentStore";
+import {
+  AgentKeyInUseError,
+  type AgentStore,
+  agentKeyOf,
+} from "../../infrastructure/agent/AgentStore";
 import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
 import type { AgentHeartbeatResolver } from "./AgentHeartbeatResolver";
 import { isAgentStale, isBudgetExhausted, staleThresholdMs } from "./AgentStaleness";
@@ -144,25 +149,31 @@ export class AgentRegistrationService {
         staleThresholdMs(limitMinutes),
         lastSeen
       );
-      if (live && existing.instanceId !== undefined) {
-        return {
-          ok: false,
-          code: "AGENT_KEY_IN_USE",
-          message:
-            `Agent "${input.name}" (${input.runtime}) is in use by another live process: its heartbeat is ` +
-            `within the ${limitMinutes} min stale limit. Read its state with get_my_state by name, ` +
-            `register under a different name, or wait until it goes stale.`,
-        };
-      }
+      const inUse = (): RegisterResult => ({
+        ok: false,
+        code: "AGENT_KEY_IN_USE",
+        message:
+          `Agent "${input.name}" (${input.runtime}) is in use by another live process: its heartbeat is ` +
+          `within the ${limitMinutes} min stale limit. Read its state with get_my_state by name, ` +
+          `register under a different name, or wait until it goes stale.`,
+      });
+      if (live && existing.instanceId !== undefined) return inUse();
       // Takeover: the caller owns the identity now. The registry beat is refreshed so reclaim
-      // does not judge the held task stale before the caller's first heartbeat.
+      // does not judge the held task stale before the caller's first heartbeat. Decided on the
+      // fresh record inside the commit: a process that took the identity since it was read
+      // (its instance differs from the one judged stale) wins, and this caller is refused.
       const timestamp = this.now().toISOString();
-      const taken = await this.store.updateAgent(existing.id, (fresh) => ({
-        ...fresh,
-        agentKey: fresh.agentKey ?? this.keyFor(input),
-        instanceId: this.instanceId,
-        lastHeartbeat: timestamp,
-      }));
+      const taken = await this.store.updateAgent(existing.id, (fresh) =>
+        fresh.instanceId !== existing.instanceId
+          ? fresh
+          : {
+              ...fresh,
+              agentKey: fresh.agentKey ?? this.keyFor(input),
+              instanceId: this.instanceId,
+              lastHeartbeat: timestamp,
+            }
+      );
+      if (taken.instanceId !== this.instanceId) return inUse();
       return { ok: true, agent: taken, resumed: true };
     }
     return { ok: true, agent: existing, resumed: true };
@@ -176,9 +187,7 @@ export class AgentRegistrationService {
   }
 
   private async registerLocked(input: RegisterAgentInput, key: string): Promise<RegisterResult> {
-    const existing = (await this.store.listAgents()).find(
-      (a) => (a.agentKey ?? agentKey(a.name, a.runtime, a.ownerPrincipal ?? "local")) === key
-    );
+    const existing = (await this.store.listAgents()).find((a) => agentKeyOf(a) === key);
     if (existing) return this.resume(existing, input);
 
     let parent: Agent | undefined;
@@ -228,16 +237,19 @@ export class AgentRegistrationService {
       // Only a NEW identity gets a budget from here (`resume` never touches one). A remote caller
       // that is not an orchestrator cannot grant itself more than the cap; the store hands a
       // re-registered identity its remembered spend (see `AgentStore.createAgent`).
-      budget: input.budgetTokens
-        ? {
-            totalTokens: this.cappedBudget(input.budgetTokens),
-            meteredTokens: 0,
-            reportedTokens: 0,
-            usedTokens: 0,
-            warningFraction: 0.8,
-            hardStop: true,
-          }
-        : undefined,
+      // A root ALWAYS gets an explicit budget: one left unset would fall back to the standard
+      // agent budget at the first debit, outside the cap. A subagent has none unless it asks.
+      budget:
+        parent && !input.budgetTokens
+          ? undefined
+          : {
+              totalTokens: this.cappedBudget(input.budgetTokens || DEFAULT_AGENT_BUDGET_TOKENS),
+              meteredTokens: 0,
+              reportedTokens: 0,
+              usedTokens: 0,
+              warningFraction: 0.8,
+              hardStop: true,
+            },
     };
     // A subagent works on its parent's task.
     if (parent) {
@@ -245,7 +257,15 @@ export class AgentRegistrationService {
       agent.currentTaskTitle = parent.currentTaskTitle;
     }
 
-    await this.store.createAgent(agent);
+    try {
+      await this.store.createAgent(agent);
+    } catch (error) {
+      if (!(error instanceof AgentKeyInUseError)) throw error;
+      // Another process registered this identity between the lookup and the create: it is the
+      // record now, so resume it (or refuse as in use) instead of creating a second one.
+      const winner = await this.store.getAgent(error.existingId);
+      return winner ? this.resume(winner, input) : this.registerLocked(input, key);
+    }
     domainEventBus.publish(
       AgentRegisteredEvent.create({
         agentId: agent.id,

@@ -1,4 +1,9 @@
-import type { CommentPage, IssueCommentPageReader } from "../../domain/insights/rework";
+import type {
+  CommentPage,
+  IssueCommentPageReader,
+  ReworkIssueRef,
+} from "../../domain/insights/rework";
+import { parseRepoRef } from "../../domain/repo-ref";
 import type { GitHubRepositoryFactory } from "./GitHubRepositoryFactory";
 
 const COMMENTS_QUERY = `
@@ -30,15 +35,17 @@ export class IssueCommentScanReader implements IssueCommentPageReader {
   constructor(private readonly factory: GitHubRepositoryFactory) {}
 
   async readPage(
-    issueNumber: number,
+    issue: ReworkIssueRef,
     after: string | null,
     pageSize: number
   ): Promise<CommentPage | undefined> {
-    const { owner, repo } = this.factory.getConfig();
+    const ref = issue.repository ? parseRepoRef(issue.repository) : this.factory.getConfig();
+    if (!ref) return undefined;
+    const { owner, repo } = ref;
     const page = await this.factory.graphql<CommentsResponse>(COMMENTS_QUERY, {
       owner,
       repo,
-      number: issueNumber,
+      number: issue.number,
       first: pageSize,
       after,
     });

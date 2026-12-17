@@ -291,6 +291,14 @@ describe("BriefService.statusUpdateDraft since the last update", () => {
     expect(brief.delta?.statusChange).toBeUndefined();
   });
 
+  it("matches a risk on its whole subject: `milestone v1` is not `milestone v1.1`", async () => {
+    const s = snap({ milestones: [lateMilestone(ago(10 * DAY))] });
+    const body = "## Risks\n- milestone v1.1: 4 days late\n\n## Asks\n- x";
+    const brief = await service(s, last(body, "OFF_TRACK")).statusUpdateDraft("PVT_1");
+    expect(brief.delta?.newRisks.map((r) => r.slice(0, 13))).toEqual(["milestone v1:"]);
+    expect(brief.delta?.resolvedRisks).toEqual(["milestone v1.1: 4 days late"]);
+  });
+
   it("says so when no status was posted before, and when the last one cannot be read", async () => {
     const none = service(snap(), { lastStatusUpdate: async () => undefined });
     const first = await none.statusUpdateDraft("PVT_1");

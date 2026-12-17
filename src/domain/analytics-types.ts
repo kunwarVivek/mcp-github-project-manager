@@ -106,7 +106,10 @@ export interface BurndownDay {
 export interface SprintBurndownResult extends AnalyticsResultBase {
   unit: AnalyticsUnit;
   iteration: { id: string; title: string; startDate: string; endDate: string } | null;
+  /** Scope today (the last day that has started); the ideal line burns down the starting scope. */
   totalScope: number;
+  /** Work that entered the sprint after it started, in `unit`. */
+  scopeAdded: number;
   days: BurndownDay[];
 }
 

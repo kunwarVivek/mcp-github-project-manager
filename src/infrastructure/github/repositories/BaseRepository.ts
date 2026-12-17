@@ -8,6 +8,9 @@ import { RepoNotAllowedError } from "../RepoNotAllowedError";
 import type { OctokitInstance } from "../types";
 import { type ConnectionPage, collectConnection } from "../util/paginate";
 
+/** GitHub's cap on ids in one `nodes(ids:)` query. */
+const NODES_QUERY_LIMIT = 100;
+
 /** Parameters every repository-scoped REST endpoint takes; `rest()` fills them in. */
 type RepoScopedParams = { owner: string; repo: string };
 
@@ -35,14 +38,18 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
   /**
    * Refuse node ids that belong to a repository outside the allow-list, before any
    * mutation uses them. Node ids bypass `forRepo()` (they name their repository
-   * implicitly), so the policy is enforced here: one `nodes(ids:)` query for the
-   * ids not seen before. Nodes without a repository (users, projects) are not repo-scoped.
+   * implicitly), so the policy is enforced here: `nodes(ids:)` queries (at most 100 ids
+   * each) for the ids not seen before. Nodes without a repository (users, projects) are
+   * not repo-scoped.
    *
    * @throws RepoNotAllowedError for the first node outside the allow-list
    */
   protected async assertNodesInAllowedRepos(nodeIds: readonly string[]): Promise<void> {
     const unknown = [...new Set(nodeIds)].filter((id) => !this.nodeRepositories.has(id));
-    if (unknown.length > 0) {
+    // Bounded cache, cleared before the lookups so a batch never evicts ids this call still checks.
+    if (unknown.length > 0 && this.nodeRepositories.size > 1000) this.nodeRepositories.clear();
+    // GitHub accepts at most 100 ids per `nodes(ids:)` query.
+    for (let start = 0; start < unknown.length; start += NODES_QUERY_LIMIT) {
       const response = await this.graphql<{
         nodes: ({ id?: string; repository?: { nameWithOwner: string } } | null)[];
       }>(
@@ -53,9 +60,8 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
             ... on PullRequest { id repository { nameWithOwner } }
           }
         }`,
-        { ids: unknown }
+        { ids: unknown.slice(start, start + NODES_QUERY_LIMIT) }
       );
-      if (this.nodeRepositories.size > 1000) this.nodeRepositories.clear();
       for (const node of response.nodes) {
         if (node?.id && node.repository) {
           this.nodeRepositories.set(node.id, node.repository.nameWithOwner);

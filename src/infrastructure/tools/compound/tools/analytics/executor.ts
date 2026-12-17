@@ -8,9 +8,9 @@ import type { AnalyticsArgs } from "./schema";
 export async function executeAnalytics(args: AnalyticsArgs): Promise<unknown> {
   switch (args.action) {
     case "sprint_velocity":
-      return new AnalyticsService(createGitHubFactory()).sprintVelocity(args);
+      return getBriefService().sprintVelocityReport(args.projectId, { lastN: args.lastN });
     case "sprint_burndown":
-      return new AnalyticsService(createGitHubFactory()).sprintBurndown(args);
+      return getBriefService().sprintBurndownReport(args.projectId, args.sprintId);
     case "cycle_time":
       return new AnalyticsService(createGitHubFactory()).cycleTime(args);
     case "throughput":

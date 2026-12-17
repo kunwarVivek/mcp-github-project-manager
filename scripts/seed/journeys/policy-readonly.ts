@@ -19,6 +19,8 @@ interface ActionRow {
   action: string;
   effect: Effect;
   required: string[];
+  /** Optional parameters this action itself declares (the tool schema is the union of all its actions). */
+  optional: string[];
 }
 
 type Schema = Json;
@@ -55,7 +57,7 @@ async function actionTable(
   }
 
   const overview = rec((await client.call("discover_tools", {})).data, "discover_tools");
-  const published = new Map<string, { effect: Effect; required: string[] }>();
+  const published = new Map<string, { effect: Effect; required: string[]; optional: string[] }>();
   for (const domain of Object.keys(overview)) {
     if (domain === "aiStatus" || domain === "hint") continue;
     const full = rec((await client.call("discover_tools", { domain })).data, `catalog.${domain}`);
@@ -72,6 +74,7 @@ async function actionTable(
         published.set(`${tool}.${str(d.action, "action")}`, {
           effect,
           required: arr(d.required, "required").map(String),
+          optional: arr(d.optional, "optional").map(String),
         });
       }
     }
@@ -96,8 +99,9 @@ async function actionTable(
 
 /**
  * The smallest arguments the input schema accepts for a row: every required parameter, valued
- * from its published JSON schema. Ids point at nothing real and `dryRun` is set where it exists,
- * so a call that was wrongly let through cannot touch anything of the seed's.
+ * from its published JSON schema. Ids point at nothing real and `dryRun` is set only where the
+ * action itself declares it, so a call that was wrongly let through cannot touch anything of the
+ * seed's, and every call is valid for its action: only the policy can refuse it.
  */
 function minimalArgs(row: ActionRow, schemas: Map<string, Json>, marker: string): Json {
   const props = schemas.get(row.tool) ?? {};
@@ -133,7 +137,7 @@ function minimalArgs(row: ActionRow, schemas: Map<string, Json>, marker: string)
     else if (prop.format === "date-time") args[name] = new Date().toISOString();
     else args[name] = marker;
   }
-  if ("dryRun" in props && !row.required.includes("dryRun")) args.dryRun = true;
+  if (row.optional.includes("dryRun") && !row.required.includes("dryRun")) args.dryRun = true;
   return args;
 }
 

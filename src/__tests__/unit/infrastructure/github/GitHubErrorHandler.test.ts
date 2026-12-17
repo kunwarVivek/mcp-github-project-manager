@@ -91,6 +91,36 @@ describe("GitHubErrorHandler GraphQL errors", () => {
     expect(err.message).toContain("doesn't exist on type");
   });
 
+  it("pre-send network failures say the request never reached GitHub and to retry", () => {
+    const err = handler.handleError(
+      Object.assign(new Error("dns"), { code: "ENOTFOUND" }),
+      "creating issue"
+    );
+    expect(err).toMatchObject({ code: "GITHUB_UNREACHABLE" });
+    expect(err.message).toMatch(/never reached GitHub/);
+  });
+
+  it.each(["ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_SOCKET", "SOCKET_TIMEOUT"])(
+    "%s on a write is an unknown outcome: check before retrying, never 'never reached'",
+    (code) => {
+      const err = handler.handleError(Object.assign(new Error("x"), { code }), "creating issue");
+      expect(err).toMatchObject({ code: "GITHUB_OUTCOME_UNKNOWN" });
+      expect(err.message).not.toMatch(/never reached/);
+      expect(err.message).toMatch(/outcome is unknown/);
+      expect(err.message).toMatch(/before retrying/);
+    }
+  );
+
+  it("a connection drop on a read is safe to retry", () => {
+    const err = handler.handleError(
+      Object.assign(new Error("x"), { code: "ECONNRESET" }),
+      "listing issues",
+      true
+    );
+    expect(err).toMatchObject({ code: "GITHUB_UNREACHABLE" });
+    expect(err.message).not.toMatch(/never reached/);
+  });
+
   it("keeps REST messages unchanged", () => {
     const rest = Object.assign(new Error("Not Found"), { status: 404 });
     expect(handler.handleError(rest).message).toBe("Resource not found: Not Found");

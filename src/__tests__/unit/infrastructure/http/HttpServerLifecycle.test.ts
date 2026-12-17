@@ -218,6 +218,25 @@ describe("HttpServer lifecycle and webhook ingestion", () => {
     expect(await from("198.51.100.7")).toBe(200);
   });
 
+  it("never throttles GitHub's address for 200 signed deliveries it cannot use, while bad signatures still do", async () => {
+    const { base } = await start({ trustedProxies: ["127.0.0.1"] });
+    const body = Buffer.from(JSON.stringify({ repository: { full_name: "a/b" } }));
+    const from = (bad = false) =>
+      postWebhook(base, body, [body], {
+        "X-Forwarded-For": "203.0.113.50",
+        "X-GitHub-Event": "projects_v2",
+        ...(bad ? { "X-Hub-Signature-256": "sha256=deadbeef" } : {}),
+      });
+
+    const statuses: number[] = [];
+    for (let i = 0; i < 200; i++) statuses.push(await from());
+    expect(statuses.filter((s) => s !== 200)).toEqual([]);
+
+    const flood: number[] = [];
+    for (let i = 0; i < 7; i++) flood.push(await from(true));
+    expect(flood).toEqual([401, 401, 401, 401, 401, 429, 429]);
+  }, 30_000);
+
   it("shuts down within the grace period while an A2A stream is open", async () => {
     const github = new FakePoolGitHub();
     const port = await freePort();

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import { RepoNotAllowedError } from "../../../../../infrastructure/github/RepoNotAllowedError";
+import { BaseGitHubRepository } from "../../../../../infrastructure/github/repositories/BaseRepository";
 import { GitHubIssueDependencyRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueDependencyRepository";
 import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
 import { GitHubMilestoneRepository } from "../../../../../infrastructure/github/repositories/GitHubMilestoneRepository";
@@ -94,10 +95,27 @@ describe("GITHUB_REPO_ALLOWLIST holds for node ids", () => {
     expect(graphql).toHaveBeenCalledTimes(2);
   });
 
+  it("looks node ids up in chunks of at most 100 and still refuses a foreign node in a later chunk", async () => {
+    class Probe extends BaseGitHubRepository {
+      check(ids: readonly string[]) {
+        return this.assertNodesInAllowedRepos(ids);
+      }
+    }
+    const ids = Array.from({ length: 250 }, (_, i) => `I_${i}`);
+    const repoOf = Object.fromEntries(ids.map((id) => [id, "acme/main"]));
+    repoOf.I_240 = "evil/secrets";
+    const { octokit, graphql } = fakeGitHub(repoOf);
+    const probe = new Probe(octokit, config);
+
+    await expect(probe.check(ids)).rejects.toBeInstanceOf(RepoNotAllowedError);
+
     const sizes = graphql.mock.calls.map(([, vars]) => {
       const ids = vars?.ids;
       return Array.isArray(ids) ? ids.length : 0;
     });
+    expect(sizes).toEqual([100, 100, 50]);
+  });
+
   it("without an allow-list only the configured repository is accepted", async () => {
     const { octokit } = fakeGitHub({ I_other: "acme/other" });
     const repository = new GitHubIssueDependencyRepository(

@@ -6,14 +6,11 @@ import {
   AnalyticsService,
   bucketStart,
   chooseUnit,
-  computeBurndown,
   computeCycleTime,
   computeSummary,
   computeThroughput,
-  computeVelocity,
   isItemDone,
   percentile,
-  selectIteration,
 } from "../../../services/AnalyticsService";
 import { partialFake } from "../../helpers/aiFakes";
 
@@ -65,107 +62,6 @@ describe("percentile", () => {
     expect(percentile([], 50)).toBeNull();
     expect(percentile([1, 2, 3, 4, 10], 50)).toBe(3);
     expect(percentile([1, 2, 3, 4, 10], 90)).toBeCloseTo(7.6);
-  });
-});
-
-describe("computeVelocity", () => {
-  const items = [
-    closed("2026-03-05T00:00:00Z", { points: 3, iteration: S1 }),
-    closed("2026-03-10T00:00:00Z", { points: 5, iteration: S1 }),
-    item({ points: 2, iteration: S1 }),
-    closed("2026-03-17T10:00:00Z", { points: 4, iteration: S2 }),
-    item({ points: 1, iteration: S2 }),
-    item({ points: 9 }),
-    item({ points: 7, iteration: { ...S1, id: "it-3", title: "Future", startDate: "2026-04-01" } }),
-  ];
-
-  it("reports committed and completed per started iteration, oldest first", () => {
-    const result = computeVelocity(items, 6, NOW);
-
-    expect(result.unit).toBe("points");
-    expect(result.iterations).toEqual([
-      expect.objectContaining({
-        iterationId: "it-1",
-        inProgress: false,
-        endDate: "2026-03-15",
-        committedItems: 3,
-        completedItems: 2,
-        committedPoints: 10,
-        completedPoints: 8,
-      }),
-      expect.objectContaining({
-        iterationId: "it-2",
-        inProgress: true,
-        committedItems: 2,
-        completedItems: 1,
-        committedPoints: 5,
-        completedPoints: 4,
-      }),
-    ]);
-    expect(result.averageCompleted).toBe(8);
-  });
-
-  it("keeps only the last N iterations", () => {
-    const result = computeVelocity(items, 1, NOW);
-    expect(result.iterations.map((i) => i.iterationId)).toEqual(["it-2"]);
-    expect(result.averageCompleted).toBeNull();
-  });
-
-  it("falls back to item counts without a points field", () => {
-    const plain = [closed("2026-03-05T00:00:00Z", { iteration: S1 }), item({ iteration: S1 })];
-    const result = computeVelocity(plain, 6, NOW);
-    expect(result.unit).toBe("items");
-    expect(result.averageCompleted).toBe(1);
-  });
-
-  it("is empty for no data", () => {
-    expect(computeVelocity([], 6, NOW)).toEqual({
-      unit: "items",
-      iterations: [],
-      averageCompleted: null,
-    });
-  });
-});
-
-describe("selectIteration / computeBurndown", () => {
-  const items = [
-    closed("2026-03-17T10:00:00Z", { points: 4, iteration: S2 }),
-    item({ points: 1, iteration: S2 }),
-    item({ points: 8, iteration: S1 }),
-  ];
-
-  it("selects the current iteration by default and by id or title", () => {
-    expect(selectIteration(items, undefined, NOW)?.id).toBe("it-2");
-    expect(selectIteration(items, "it-1", NOW)?.id).toBe("it-1");
-    expect(selectIteration(items, "sprint 1", NOW)?.id).toBe("it-1");
-    expect(selectIteration(items, "nope", NOW)).toBeNull();
-    expect(selectIteration([], undefined, NOW)).toBeNull();
-  });
-
-  it("falls back to the latest started iteration between sprints", () => {
-    expect(selectIteration(items, undefined, new Date("2026-04-20T00:00:00Z"))?.id).toBe("it-2");
-  });
-
-  it("burns remaining work per day and leaves future days null", () => {
-    const { unit, totalScope, days } = computeBurndown(items, S2, NOW);
-
-    expect(unit).toBe("points");
-    expect(totalScope).toBe(5);
-    expect(days).toHaveLength(14);
-    expect(days.slice(0, 4).map((d) => [d.date, d.remaining])).toEqual([
-      ["2026-03-16", 5],
-      ["2026-03-17", 1],
-      ["2026-03-18", 1],
-      ["2026-03-19", null],
-    ]);
-    expect(days[0].ideal).toBeCloseTo(4.64);
-    expect(days[13]).toMatchObject({ date: "2026-03-29", ideal: 0, remaining: null });
-  });
-
-  it("returns zero scope for an iteration without items", () => {
-    const { totalScope, days } = computeBurndown([], S2, NOW);
-    expect(totalScope).toBe(0);
-    expect(days.every((d) => d.ideal === 0)).toBe(true);
   });
 });
 
@@ -302,14 +198,12 @@ describe("AnalyticsService", () => {
       true
     );
 
-    const velocity = await service.sprintVelocity({ projectId: "P1" });
-    const burndown = await service.sprintBurndown({ projectId: "P1" });
     const cycle = await service.cycleTime({ projectId: "P1" });
     const throughput = await service.throughput({ projectId: "P1" });
     const summary = await service.projectSummary({ projectId: "P1" });
 
     expect(listItems).toHaveBeenCalledWith("P1");
-    for (const result of [velocity, burndown, cycle, throughput, summary]) {
+    for (const result of [cycle, throughput, summary]) {
       expect(result).toMatchObject({
         projectId: "P1",
         truncated: true,
@@ -319,22 +213,11 @@ describe("AnalyticsService", () => {
     }
     expect(cycle.sinceDays).toBe(30);
     expect(throughput.bucket).toBe("week");
-    expect(burndown.iteration?.id).toBe("it-2");
-  });
-
-  it("returns an empty burndown when the project has no iterations", async () => {
-    const { service } = serviceWith([], false);
-    expect(await service.sprintBurndown({ projectId: "P1" })).toMatchObject({
-      iteration: null,
-      days: [],
-      truncated: false,
-    });
   });
 
   it("rejects non-positive windows", async () => {
     const { service } = serviceWith([], false);
     await expect(service.cycleTime({ projectId: "P1", sinceDays: 0 })).rejects.toThrow("sinceDays");
-    await expect(service.sprintVelocity({ projectId: "P1", lastN: -1 })).rejects.toThrow("lastN");
   });
 });
 
@@ -352,8 +235,6 @@ describe("AnalyticsService report envelope", () => {
   it("every report carries a verdict, snapshot, caveats and next actions", async () => {
     const service = serviceWith([closed("2026-03-17T10:00:00Z", { iteration: S1, points: 2 })]);
     const reports = [
-      await service.sprintVelocity({ projectId: "P1" }),
-      await service.sprintBurndown({ projectId: "P1" }),
       await service.cycleTime({ projectId: "P1" }),
       await service.throughput({ projectId: "P1" }),
       await service.projectSummary({ projectId: "P1" }),

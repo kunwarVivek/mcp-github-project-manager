@@ -2248,7 +2248,7 @@ describe("TaskCheckoutService", () => {
       expect(graphqlMock).not.toHaveBeenCalled();
     });
 
-    it("looks up all stale candidates in ONE batched GraphQL request", async () => {
+    it("looks up all stale candidates in ONE batched GraphQL request, then re-checks each one's item before reclaiming it", async () => {
       for (const [id, task] of [
         ["agent-1", "42"],
         ["agent-2", "43"],
@@ -2265,8 +2265,15 @@ describe("TaskCheckoutService", () => {
       const result = await service.reclaimStaleTasks(30);
 
       expect(result.reclaimed).toBe(3);
-      expect(batchReads()).toHaveLength(1);
-      expect(String(batchReads()[0][0])).toContain("issue(number: 44)");
+      // The lookup is one request for every candidate; each reclaim then re-reads only its own
+      // item, so a beat that landed since the lookup keeps the claim.
+      expect(batchReads()).toHaveLength(1 + 3);
+      for (const number of [42, 43, 44]) {
+        expect(String(batchReads()[0][0])).toContain(`issue(number: ${number})`);
+      }
+      for (const recheck of batchReads().slice(1)) {
+        expect(String(recheck[0]).match(/issue\(number: /g)).toHaveLength(1);
+      }
     });
 
     it("reclaims nothing when the board cannot be read: staleness is unproven", async () => {

@@ -10,6 +10,9 @@ import { envelope, requireIteration } from "./shared";
 import { GROUP_CAP, groupSprintItems } from "./sprint-groups";
 import type { BriefDeps } from "./types";
 
+/** add_issues takes at most 200 issues per call. */
+const CARRY_OVER_CAP = 200;
+
 /** Burndown verdict for `sprintId`, or the iteration running now. */
 export async function sprintHealth(
   deps: BriefDeps,
@@ -50,7 +53,12 @@ export async function sprintHealth(
     }
   }
   return {
-    ...envelope(snapshot, now, caveats, sprintNextActions(snapshot, health, items, size)),
+    ...envelope(
+      snapshot,
+      now,
+      caveats,
+      sprintNextActions(snapshot, health, items, size, now.getTime())
+    ),
     health: {
       ...health,
       ...(goal ? { goal } : {}),
@@ -64,7 +72,8 @@ function sprintNextActions(
   snapshot: ProjectSnapshot,
   health: SprintHealth,
   items: SnapshotItem[],
-  size: (i: SnapshotItem) => number
+  size: (i: SnapshotItem) => number,
+  nowMs: number
 ): NextAction[] {
   const base = { projectId: snapshot.meta.projectId, sprintId: health.sprint.id };
   if (health.verdict === "on_track" || health.verdict === "done") return [];
@@ -76,6 +85,29 @@ function sprintNextActions(
       reason: health.rationale,
     },
   ];
+  if (nowMs >= Date.parse(health.sprint.endsAt)) {
+    // The sprint is over: cutting scope cannot land it; the open work moves to the next sprint.
+    const next = snapshot.iterations
+      .filter((i) => dayStart(i.startDate) >= Date.parse(health.sprint.endsAt))
+      .sort((a, b) => dayStart(a.startDate) - dayStart(b.startDate))[0];
+    const open = items.filter((i) => i.state === "open").slice(0, CARRY_OVER_CAP);
+    if (next !== undefined && open.length > 0) {
+      actions.push({
+        tool: "manage_sprints",
+        args: {
+          action: "add_issues",
+          projectId: snapshot.meta.projectId,
+          sprintId: next.id,
+          issueIds: open.map((i) => String(i.number)),
+        },
+        effect: "write",
+        reason: `${health.sprint.id} has ended with ${open.length} open ${open.length === 1 ? "item" : "items"}; carrying ${open
+          .map((i) => issueRef(i.number))
+          .join(", ")} over to ${next.title}.`,
+      });
+    }
+    return actions;
+  }
   if (health.projectedSpill > 0) {
     // Least urgent open, unstarted work first: that is what to cut to land the sprint.
     const cuttable = items

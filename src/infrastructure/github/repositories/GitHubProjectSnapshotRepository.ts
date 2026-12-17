@@ -84,6 +84,7 @@ const ITEMS_QUERY = `
                 blockedBy(first: 20) { nodes { number state } }
                 parent { number }
                 issueType { name }
+                repository { nameWithOwner }
                 comments(last: 10) { totalCount nodes { body } }
               }
             }
@@ -233,6 +234,7 @@ interface ItemNode extends Omit<BoardItemFieldsNode, "fieldValues"> {
     blockedBy?: { nodes: Array<{ number: number; state: string } | null> };
     parent?: { number: number } | null;
     issueType?: { name: string } | null;
+    repository?: { nameWithOwner: string } | null;
     comments?: { totalCount?: number; nodes: Array<{ body?: string } | null> };
   } | null;
   fieldValues?: {
@@ -418,6 +420,7 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     itemId: node.id,
     number: content.number,
     nodeId: content.id ?? "",
+    repository: content.repository?.nameWithOwner,
     title: content.title ?? "",
     url: content.url ?? "",
     state: content.state === "CLOSED" ? "closed" : "open",

@@ -59,6 +59,8 @@ export const SnapshotItemSchema = z.object({
   /** Issue number; items that are draft issues or PRs have no issue number and are skipped by the repository. */
   number: z.number().int().positive(),
   nodeId: z.string(),
+  /** `owner/name` of the repository the issue lives in (board items may come from any allow-listed repository); absent on older snapshots. */
+  repository: z.string().optional(),
   title: z.string(),
   url: z.string(),
   state: z.enum(["open", "closed"]),

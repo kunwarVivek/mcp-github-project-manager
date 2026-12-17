@@ -1,4 +1,5 @@
 import type { Agent } from "../../domain/agent-orchestration-types";
+import { reworkKey } from "../../domain/insights/rework";
 import type {
   ProjectSnapshot,
   SnapshotAgent,
@@ -231,7 +232,7 @@ export class ProjectSnapshotService {
       result = { counts: new Map(), skipped: overflowed.length };
     }
     const exact = items.map((item) => {
-      const count = result.counts.get(item.number);
+      const count = result.counts.get(reworkKey(item));
       if (count === undefined) return item;
       const { rejectionsPartial: _partial, ...counted } = item;
       return { ...counted, rejectionCount: count };

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { type CallToolResult, METHOD_NOT_FOUND, ProtocolError } from "@modelcontextprotocol/server";
+import type { NextAction } from "../../domain/contract/actions";
 import { ProjectRequiredError } from "../../domain/errors";
-import { MCPContentType } from "../../domain/mcp-types";
+import { MCPContentType, MCPErrorCode } from "../../domain/mcp-types";
 import { type ActionPolicy, actionDenialReason, DEFAULT_ACTION_POLICY } from "../../domain/policy";
 import { ResourceType } from "../../domain/resource-types";
 import {
@@ -21,6 +22,7 @@ import { PRDStoreError } from "../../services/ai/context/PRDStore";
 import { AIServiceError } from "../../services/ai/context/response-meta";
 import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
 import { resolveProjectId } from "../../services/project/default-project";
+import { ToolFailure } from "../../services/utils/ErrorMapper";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
 import { RepoNotAllowedError } from "../github/RepoNotAllowedError";
@@ -49,6 +51,52 @@ export const AGENT_ID_REQUIRED_CODE = "AgentIdRequired";
 
 /** Error code reported when the permission policy refuses a call. */
 export const POLICY_DENIED_CODE = "PolicyDenied";
+
+/** Error code of a GitHub not-found that no executor turned into an entity-specific code. */
+export const NOT_FOUND_CODE = "NOT_FOUND";
+
+/** The root cause behind a `ToolFailure` wrapper chain. */
+function rootCause(error: unknown): unknown {
+  let current = error;
+  while (current instanceof ToolFailure && current.cause !== undefined) current = current.cause;
+  return current;
+}
+
+function rootMessage(error: unknown): string {
+  const cause = rootCause(error);
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function isNotFound(error: unknown): boolean {
+  const cause = rootCause(error);
+  if (cause instanceof ProtocolError) return false;
+  const code = ToolValidator.classifyError(cause, "").code;
+  return (
+    code === MCPErrorCode.RESOURCE_NOT_FOUND ||
+    code === MCPErrorCode.GITHUB_NOT_FOUND ||
+    /Could not resolve to a node with the global id/i.test(rootMessage(error))
+  );
+}
+
+/** First identifying argument's value (`PVT_x`, `42`), for a hint when the error text names no id. */
+function firstIdArg(args: unknown): string | undefined {
+  const bag = asArgs(args);
+  for (const key of TARGET_KEYS) {
+    const value = bag[key];
+    if (typeof value === "string" || typeof value === "number") return String(value);
+  }
+  return undefined;
+}
+
+/**
+ * Whether the call names an action the tool declares. An unknown action is an argument error
+ * (validation reports the valid ones), so the policy does not pre-empt it.
+ */
+function knowsAction(tool: ToolDefinition<unknown>, args: unknown): boolean {
+  if (!tool.actionEffects) return true;
+  const action = asArgs(args).action;
+  return typeof action === "string" && Object.hasOwn(tool.actionEffects, action);
+}
 
 /** Argument keys that identify the target of a mutation, most specific first. */
 const TARGET_KEYS = [
@@ -307,6 +355,7 @@ export class ToolDispatcher {
           this.deps.logger.error(`Tool execution error (${toolName}):`, error);
           return stamp(
             this.typedErrorResult(error) ??
+              this.notFoundRefusal(error, toolName, tool, args) ??
               ToolResultFormatter.formatError(ToolValidator.handleToolError(error, toolName))
           );
         }
@@ -321,6 +370,15 @@ export class ToolDispatcher {
     traceparent?: TraceParent
   ): Promise<CallToolResult> {
     const start = Date.now();
+    // Policy answers before argument validation: a write the policy forbids is PolicyDenied
+    // whatever its arguments look like. Only an unknown action stays an argument error.
+    const policyDenied = knowsAction(tool, args)
+      ? this.policyGate(toolName, tool, args, agentIdOf(args))
+      : undefined;
+    if (policyDenied) {
+      ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
+      return policyDenied;
+    }
     const validatedArgs = ToolValidator.validate(
       toolName,
       withDefaultProject(tool, args),
@@ -331,6 +389,8 @@ export class ToolDispatcher {
     // caller that names none is charged to the agent its principal registered.
     const named = agentIdOf(validatedArgs);
 
+    // An unknown action passed the check above unjudged; validation did not reject it, so the
+    // policy still sees it (its effect is unknown, hence treated as a write).
     const denied =
       this.policyGate(toolName, tool, validatedArgs, named) ??
       (await this.principalGate(toolName, tool, validatedArgs));
@@ -386,21 +446,46 @@ export class ToolDispatcher {
         },
         () => this.deps.registry.execute(toolName, validatedArgs)
       );
-    const result = isMutatingCall(tool, validatedArgs)
-      ? await this.deps.audit.trackMutation(
-          {
-            tool: toolName,
-            action: actionOf(validatedArgs),
-            target: targetOf(toolName, validatedArgs),
-            args: validatedArgs,
-            actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
-            principal: currentPrincipal(),
-          },
-          execute,
-          // A refusal (`ok: false`) returns instead of throwing; it is still not a success.
-          (outcome) => failureCodeOf(outcome)
-        )
-      : await execute();
+    // Debit once per tool call, not per AI call: AgentStore is GitHub-backed,
+    // so every debit is a read plus a compare-and-swap commit. It runs in a `finally`: tokens
+    // an AI call spent before it threw or timed out were paid to the provider all the same.
+    // The debit is retried once; one that still cannot be written never fails the tool call
+    // that already ran - it is parked in the unpaid-debit ledger, logged and reported in
+    // `_meta` (on the success path; a thrown call has no response to carry it).
+    let budgetWarningLine: string | undefined;
+    let debitFailure: BudgetDebitFailure | undefined;
+    let result: unknown;
+    try {
+      result = isMutatingCall(tool, validatedArgs)
+        ? await this.deps.audit.trackMutation(
+            {
+              tool: toolName,
+              action: actionOf(validatedArgs),
+              target: targetOf(toolName, validatedArgs),
+              args: validatedArgs,
+              actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
+              principal: currentPrincipal(),
+            },
+            execute,
+            // A refusal (`ok: false`) returns instead of throwing; it is still not a success.
+            (outcome) => failureCodeOf(outcome)
+          )
+        : await execute();
+    } finally {
+      if (agentId && usage.tokens > 0) {
+        const outcome = await this.deps.budget().debitMeteredWithRetry(agentId, usage.tokens);
+        if (outcome.ok) {
+          if (outcome.status.isWarning) {
+            budgetWarningLine = `⚠️ Agent budget at ${outcome.status.usagePercent.toFixed(1)}% — consider wrapping up.`;
+          }
+        } else {
+          debitFailure = outcome.failure;
+          this.deps.logger.error(
+            `Failed to debit ${outcome.failure.tokens} tokens to agent ${outcome.failure.agentId} after a retry; held as an unpaid debit: ${outcome.failure.error}`
+          );
+        }
+      }
+    }
     if (
       isMutatingCall(tool, validatedArgs) &&
       asArgs(validatedArgs).dryRun !== true &&
@@ -419,27 +504,6 @@ export class ToolDispatcher {
       });
     }
     ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, false);
-
-    // Debit once per tool call, not per AI call: AgentStore is GitHub-backed,
-    // so every debit is a read plus a compare-and-swap commit. The debit is
-    // retried once; one that still cannot be written never fails the tool call
-    // that already ran - it is parked in the unpaid-debit ledger, logged and
-    // reported in `_meta`.
-    let budgetWarningLine: string | undefined;
-    let debitFailure: BudgetDebitFailure | undefined;
-    if (agentId && usage.tokens > 0) {
-      const outcome = await this.deps.budget().debitMeteredWithRetry(agentId, usage.tokens);
-      if (outcome.ok) {
-        if (outcome.status.isWarning) {
-          budgetWarningLine = `⚠️ Agent budget at ${outcome.status.usagePercent.toFixed(1)}% — consider wrapping up.`;
-        }
-      } else {
-        debitFailure = outcome.failure;
-        this.deps.logger.error(
-          `Failed to debit ${outcome.failure.tokens} tokens to agent ${outcome.failure.agentId} after a retry; held as an unpaid debit: ${outcome.failure.error}`
-        );
-      }
-    }
 
     const formatted = ToolResultFormatter.formatSuccess(toolName, result, {
       contentType: MCPContentType.JSON,
@@ -513,6 +577,43 @@ export class ToolDispatcher {
       };
     }
     return undefined;
+  }
+
+  /**
+   * A GitHub "not found" (unknown node id, missing resource) that no executor turned into its own
+   * typed refusal: `{ok:false, code:"NOT_FOUND", state:{hint}, nextActions}` as an `isError`
+   * result, the same answer from every tool, instead of a protocol-level numeric code.
+   */
+  private notFoundRefusal(
+    error: unknown,
+    toolName: string,
+    tool: ToolDefinition<unknown>,
+    args: unknown
+  ): CallToolResult | undefined {
+    if (!isNotFound(error)) return undefined;
+    const message = error instanceof Error ? error.message : String(error);
+    const id =
+      /global id '([^']+)'/.exec(rootMessage(error))?.[1] ??
+      /(?:id|node)[^'"]*['"]([^'"]+)['"]/i.exec(message)?.[1] ??
+      firstIdArg(args);
+    const hint = `${id ? `Nothing matches id "${id}"` : "The id you passed matches nothing"}: it may be misspelled, deleted, or in another repository or project. List the resource to find a valid id, then retry.`;
+    const nextActions: NextAction[] = [
+      {
+        tool: "discover_tools",
+        args: { tool: toolName },
+        effect: "read",
+        reason: "Find the action that lists this resource and its valid ids.",
+      },
+    ];
+    const outcome = { ok: false, code: NOT_FOUND_CODE, state: { hint }, nextActions };
+    return {
+      content: [
+        { type: "text", text: `${hint} ${ToolValidator.mapGitHubError(error, toolName).message}` },
+      ],
+      ...(tool.outputSchema ? { structuredContent: outcome } : {}),
+      isError: true,
+      _meta: { error: { code: NOT_FOUND_CODE, hint } },
+    };
   }
 
   /**
@@ -661,7 +762,24 @@ export class ToolDispatcher {
         ),
       };
     }
-    if (owned.length === 0) return { agentId: undefined };
+    if (owned.length === 0) {
+      // No agent, no budget to charge: an unbound remote call would spend outside every budget.
+      const nextActions: NextAction[] = [
+        {
+          tool: "agent_work",
+          args: { action: "register" },
+          effect: "write",
+          reason: "Register your agent so AI calls are charged to its budget.",
+        },
+      ];
+      return {
+        refusal: this.budgetRefusal(
+          "This principal has no registered agent, so the call cannot be charged to a budget. Register one with agent_work register, then retry.",
+          AGENT_ID_REQUIRED_CODE,
+          { nextActions }
+        ),
+      };
+    }
     if (owned.length === 1) return { agentId: owned[0] };
     return {
       refusal: this.budgetRefusal(

@@ -185,7 +185,10 @@ export const sprintBurndownOutput = analyticsBase.extend({
   iteration: z
     .object({ id: z.string(), title: z.string(), startDate: z.string(), endDate: z.string() })
     .nullable(),
+  /** Scope today (the last day that has started); the ideal line burns down the starting scope. */
   totalScope: z.number(),
+  /** Work that entered the sprint after it started, in `unit`. */
+  scopeAdded: z.number(),
   days: z.array(
     z.object({ date: z.string(), remaining: z.number().nullable(), ideal: z.number() })
   ),

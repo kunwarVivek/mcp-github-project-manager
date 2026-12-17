@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { aiServerEnv } from "../runtime/ai-mode";
 import type { Json, SeedClient } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
@@ -252,12 +253,23 @@ export const journey = defineJourney({
         async () => {
           const bin = join(process.cwd(), "build", "bin.js");
           j.expect(existsSync(bin), "build/bin.js exists (the seed spawns it)");
-          const env = {
-            ...process.env,
-            GITHUB_OWNER: ctx.owner,
-            GITHUB_REPO: ctx.repo,
+          // The CLI runs with the environment the tool server gets: the AI settings the seed
+          // gives every server (fake LLM) and the same overlay, so their verdicts can agree.
+          const overlay: Record<string, string | undefined> = {
+            SSE_ENABLED: "false",
+            AGENT_RECLAIM_ENABLED: "false",
+            ...aiServerEnv(),
             ...BARE_ENV,
           };
+          const env: Record<string, string> = {};
+          for (const [key, value] of Object.entries({
+            ...process.env,
+            ...overlay,
+            GITHUB_OWNER: ctx.owner,
+            GITHUB_REPO: ctx.repo,
+          })) {
+            if (value !== undefined) env[key] = value;
+          }
           const server = await sibling(BARE_ENV);
           const fromTool = capabilitiesOf(
             await entity({ ...ctx, client: server }, "system", { action: "setup_readiness" }),

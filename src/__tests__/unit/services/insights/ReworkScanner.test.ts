@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Agent } from "../../../../domain/agent-orchestration-types";
+import { reworkKey } from "../../../../domain/insights/rework";
 import type { SnapshotItem } from "../../../../domain/insights/snapshot";
 import type { AgentStore } from "../../../../infrastructure/agent/AgentStore";
 import type {
@@ -16,17 +17,20 @@ const REJECTED = { body: "## Agent Work Rejected\n\n**Feedback:** no" };
 const CHATTER = { body: "looks fine" };
 
 /** A fake comment port: `threads[number]` is the issue's whole comment list. */
-function github(threads: Record<number, Array<{ body: string }>>) {
-  const readPage = vi.fn(async (number: number, after: string | null, first: number) => {
-    const all = threads[number] ?? [];
-    const start = after ? Number(after) : 0;
-    const end = Math.min(start + first, all.length);
-    return {
-      bodies: all.slice(start, end).map((c) => c.body),
-      hasNextPage: end < all.length,
-      endCursor: String(end),
-    };
-  });
+function github(threads: Record<number | string, Array<{ body: string }>>) {
+  const readPage = vi.fn(
+    async (issue: { repository?: string; number: number }, after: string | null, first: number) => {
+      const all =
+        threads[issue.repository ? `${issue.repository}#${issue.number}` : issue.number] ?? [];
+      const start = after ? Number(after) : 0;
+      const end = Math.min(start + first, all.length);
+      return {
+        bodies: all.slice(start, end).map((c) => c.body),
+        hasNextPage: end < all.length,
+        endCursor: String(end),
+      };
+    }
+  );
   return { readPage };
 }
 
@@ -60,7 +64,7 @@ describe("ReworkScanner", () => {
 
     const result = await scanner.scan([item(7)]);
 
-    expect(result.counts.get(7)).toBe(15);
+    expect(result.counts.get(reworkKey({ number: 7 }))).toBe(15);
     expect(result.skipped).toBe(0);
     expect(gh.readPage).toHaveBeenCalledTimes(3);
   });
@@ -84,9 +88,30 @@ describe("ReworkScanner", () => {
 
     const result = await scanner.scan([item(1), item(2)]);
 
-    expect(result.counts.get(1)).toBe(30);
-    expect(result.counts.has(2)).toBe(false);
+    expect(result.counts.get(reworkKey({ number: 1 }))).toBe(30);
+    expect(result.counts.has(reworkKey({ number: 2 }))).toBe(false);
     expect(result.skipped).toBe(1);
+  });
+
+  it("reads each item from its own repository and keeps same-numbered issues apart", async () => {
+    const gh = github({
+      "o/r#7": [REJECTED],
+      "o/other#7": [REJECTED, REJECTED, REJECTED],
+    });
+    const scanner = new ReworkScanner(gh);
+    const a = item(7, { repository: "o/r" });
+    const b = item(7, { repository: "o/other" });
+
+    const result = await scanner.scan([a, b]);
+
+    expect(result.counts.get(reworkKey(a))).toBe(1);
+    expect(result.counts.get(reworkKey(b))).toBe(3);
+    expect(gh.readPage.mock.calls.map(([issue]) => issue.repository).sort()).toEqual([
+      "o/other",
+      "o/r",
+    ]);
+    await scanner.scan([a, b]);
+    expect(gh.readPage).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -117,7 +142,7 @@ describe("ProjectSnapshotService rework scan", () => {
 
   it("scans only in-review items whose thread outgrew the snapshot window", async () => {
     const scan = vi.fn(async (items: readonly SnapshotItem[]) => ({
-      counts: new Map(items.map((i) => [i.number, 15])),
+      counts: new Map(items.map((i) => [reworkKey(i), 15])),
       skipped: 0,
     }));
     const inReview = item(1);

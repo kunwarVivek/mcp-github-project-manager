@@ -6,6 +6,7 @@ import {
   TaskSubmittedForReviewEvent,
 } from "../../domain/events";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
 import { MissingAgentFieldError } from "../../infrastructure/agent/BoardGateway";
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
@@ -99,6 +100,17 @@ export class ReviewWorkflow {
           success: false,
           code: "NOT_TASK_OWNER",
           message: `Agent ${agentId} does not own task ${taskId}`,
+        };
+      }
+      // A retry of a submission that already landed (the reply was lost, or a reviewer has
+      // claimed the task since): the registry already says so, nothing is written. Going on
+      // would fail on the reviewer's claim and could strand the submission.
+      if (agent.status === "needs_review") {
+        return {
+          success: true,
+          message: `Task ${taskId} is already submitted for review by ${agentId}${
+            agent.reviewSubmittedAt ? ` (since ${agent.reviewSubmittedAt})` : ""
+          }; nothing changed`,
         };
       }
 
@@ -310,42 +322,56 @@ export class ReviewWorkflow {
       }
 
       const config = this.factory.getConfig();
-      try {
-        await this.factory.getOctokit().rest.issues.update({
-          owner: config.owner,
-          repo: config.repo,
-          issue_number: issueNumber,
-          state: "closed",
-        });
-      } catch (error) {
-        return {
-          success: false,
-          code: "CLOSE_FAILED",
-          message:
-            `Task ${taskId} NOT approved: issue #${issueNumber} could not be closed (${reasonOf(error)}). ` +
-            `Nothing was changed; retry approve_task.`,
-        };
-      }
-
+      // The verdict is won in the registry FIRST (the submitter must still be `needs_review` on
+      // this task, decided on the fresh records inside the atomic commit), only then is the issue
+      // closed and the board cleared. A concurrent approve/reject therefore loses before it
+      // touches GitHub. If the close or the board clear fails after the win, the submission is
+      // restored (`restoreSubmission`) so the verdict can be retried: nothing is stranded.
       let projectId: string | undefined;
-      const { holders, owners } = await this.verdictParties(taskId, reviewerId);
+      let closeError: unknown;
+      const { holders, owners, snapshots } = verdictParties(reviewable.agents, taskId, reviewerId);
       try {
-        projectId = (
-          await this.ctx.endClaim({
-            issueNumber,
-            holders,
-            agentIds: holders,
-            boardStatus: "completed",
-            mutateAgent: (fresh) => (fresh.currentTaskId === taskId ? withoutTask(fresh) : fresh),
-          })
-        ).projectId;
+        const end = await this.ctx.endClaim({
+          issueNumber,
+          holders,
+          agentIds: holders,
+          boardStatus: "completed",
+          mutateAgent: verdictGuard(taskId, reviewable.submitterIds, withoutTask),
+          guarded: {
+            afterCommit: async () => {
+              try {
+                await this.factory.getOctokit().rest.issues.update({
+                  owner: config.owner,
+                  repo: config.repo,
+                  issue_number: issueNumber,
+                  state: "closed",
+                });
+              } catch (error) {
+                closeError = error;
+                throw error;
+              }
+            },
+            undo: (dropped) => this.restoreSubmission(snapshots, reviewerId, dropped),
+          },
+        });
+        if (!end.ended) return { success: false, ...verdictLost(taskId) };
+        projectId = end.projectId;
       } catch (error) {
+        if (closeError !== undefined) {
+          return {
+            success: false,
+            code: "CLOSE_FAILED",
+            message:
+              `Task ${taskId} NOT approved: issue #${issueNumber} could not be closed (${reasonOf(closeError)}). ` +
+              `The submission was put back in review; retry approve_task.`,
+          };
+        }
         return {
           success: false,
           code: error instanceof ClaimLostError ? "CLAIM_LOST" : "CLAIM_CLEAR_FAILED",
           message:
-            `Task ${taskId} NOT fully approved: issue #${issueNumber} is closed but its claim could not be ended (${reasonOf(error)}). ` +
-            `Retry approve_task.`,
+            `Task ${taskId} NOT approved: its claim could not be ended (${reasonOf(error)}). ` +
+            `The submission was put back in review; retry approve_task.`,
         };
       }
 
@@ -440,31 +466,33 @@ export class ReviewWorkflow {
         Date.now() + REWORK_RESERVATION_MINUTES * 60_000
       ).toISOString();
       let projectId: string | undefined;
-      const { holders, owners } = await this.verdictParties(taskId, reviewerId);
+      const { holders, owners, snapshots } = verdictParties(reviewable.agents, taskId, reviewerId);
       try {
-        projectId = (
-          await this.ctx.endClaim({
-            issueNumber,
-            holders,
-            agentIds: holders,
-            boardStatus: "unclaimed",
-            mutateAgent: (fresh) => {
-              if (fresh.currentTaskId !== taskId) return fresh;
-              const reserve = fresh.id !== reviewerId && fresh.status === "needs_review";
-              return {
-                ...withoutTask(fresh),
-                ...(reserve ? { reworkReservation: { taskId, until: reservedUntil } } : {}),
-              };
-            },
-          })
-        ).projectId;
+        // Registry first, guarded: a rival verdict that already landed is refused before this one
+        // rewrites the board item the rival just set.
+        const end = await this.ctx.endClaim({
+          issueNumber,
+          holders,
+          agentIds: holders,
+          boardStatus: "unclaimed",
+          mutateAgent: verdictGuard(taskId, reviewable.submitterIds, (fresh) => {
+            const reserve = fresh.id !== reviewerId && fresh.status === "needs_review";
+            return {
+              ...withoutTask(fresh),
+              ...(reserve ? { reworkReservation: { taskId, until: reservedUntil } } : {}),
+            };
+          }),
+          guarded: { undo: (dropped) => this.restoreSubmission(snapshots, reviewerId, dropped) },
+        });
+        if (!end.ended) return { success: false, ...verdictLost(taskId) };
+        projectId = end.projectId;
       } catch (error) {
         return {
           success: false,
           code: error instanceof ClaimLostError ? "CLAIM_LOST" : "CLAIM_CLEAR_FAILED",
           message:
             `Task ${taskId} NOT returned to the pool: its claim could not be ended (${reasonOf(error)}). ` +
-            `Retry reject_task.`,
+            `The submission was put back in review; retry reject_task.`,
         };
       }
 
@@ -483,16 +511,42 @@ export class ReviewWorkflow {
   }
 
   /**
-   * The agents a verdict touches: every agent whose record points at the task (`owners`, the
-   * ones the verdict releases) plus the reviewer, who may hold a reviewer claim (`holders`).
+   * Put the submission back after a verdict that won the registry could not finish (the issue
+   * would not close, the board would not clear): every released agent that still has no task
+   * points at the task again with the status it had, so the task is `needs_review` once more and
+   * the verdict can be retried. The reviewer's own record is left released (its review claim was
+   * dropped with the verdict) and its board claim, if it had one, is returned to the queue.
    */
-  private async verdictParties(
-    taskId: string,
-    reviewerId: string
-  ): Promise<{ holders: string[]; owners: string[] }> {
-    const agents = await this.agentStore.listAgents();
-    const owners = agents.filter((a) => a.currentTaskId === taskId).map((a) => a.id);
-    return { holders: [...new Set([reviewerId, ...owners])], owners };
+  private async restoreSubmission(
+    snapshots: readonly Agent[],
+    reviewerId: string,
+    dropped: { claim?: IssueClaim; item?: { id: string; projectId: string } }
+  ): Promise<void> {
+    await Promise.all(
+      snapshots
+        .filter((s) => s.id !== reviewerId)
+        .map((s) =>
+          this.agentStore
+            .updateAgent(s.id, (fresh) =>
+              fresh.currentTaskId === undefined
+                ? {
+                    ...fresh,
+                    currentTaskId: s.currentTaskId,
+                    currentTaskTitle: s.currentTaskTitle,
+                    status: s.status,
+                    reviewSubmittedAt: s.reviewSubmittedAt,
+                    reworkReservation: s.reworkReservation,
+                  }
+                : fresh
+            )
+            .catch((error) => {
+              if (!(error instanceof AgentNotFoundError)) throw error;
+            })
+        )
+    );
+    if (dropped.claim && dropped.item) {
+      await this.ctx.board.clearClaim(dropped.item.projectId, dropped.item.id, "review");
+    }
   }
 
   /**
@@ -528,11 +582,12 @@ export class ReviewWorkflow {
    * be awaiting review in the REGISTRY (a submitter's record is `needs_review` on it): the board
    * status `review` alone is never accepted. The reviewer must not be a submitter, an ancestor or
    * a descendant of one, and (with `workLoop.reviewerRoleRequired`) must have the reviewer role.
+   * `agents` is the registry as read for the check; the verdict is guarded again on fresh records.
    */
   private async checkReviewable(
     reviewer: Agent,
     taskId: string
-  ): Promise<{ refusal: Refusal } | { submitterIds: string[] }> {
+  ): Promise<{ refusal: Refusal } | { submitterIds: string[]; agents: Agent[] }> {
     const roleGate = (await this.ctx.opsPolicy.get()).workLoop.reviewerRoleRequired;
     if (roleGate && reviewer.role !== "reviewer") {
       return {
@@ -559,6 +614,47 @@ export class ReviewWorkflow {
       };
     }
     const self = selfReviewRefusal(reviewer.id, submitterIds, agents, taskId);
-    return self ? { refusal: self } : { submitterIds };
+    return self ? { refusal: self } : { submitterIds, agents };
   }
+}
+
+/** The agents a verdict touches: those pointing at the task (`owners`, released; `snapshots` their records) plus the reviewer, who may hold a review claim (`holders`). */
+function verdictParties(
+  agents: readonly Agent[],
+  taskId: string,
+  reviewerId: string
+): { holders: string[]; owners: string[]; snapshots: Agent[] } {
+  const snapshots = agents.filter((a) => a.currentTaskId === taskId);
+  const owners = snapshots.map((a) => a.id);
+  return { holders: [...new Set([reviewerId, ...owners])], owners, snapshots };
+}
+
+/**
+ * The agent mutator of a verdict: the submitters must STILL be `needs_review` on this task on the
+ * fresh record, else the whole end is refused (a rival verdict or a withdrawal got there first).
+ */
+function verdictGuard(
+  taskId: string,
+  submitterIds: readonly string[],
+  apply: (fresh: Agent) => Agent
+): (fresh: Agent) => Agent | undefined {
+  return (fresh) => {
+    if (
+      submitterIds.includes(fresh.id) &&
+      !(fresh.currentTaskId === taskId && fresh.status === "needs_review")
+    ) {
+      return undefined;
+    }
+    return fresh.currentTaskId === taskId ? apply(fresh) : fresh;
+  };
+}
+
+/** The refusal of a verdict that found the submission decided or withdrawn. */
+function verdictLost(taskId: string): { code: TaskRefusalCode; message: string } {
+  return {
+    code: "NOT_IN_REVIEW",
+    message:
+      `Task ${taskId} is no longer awaiting review: a verdict was recorded (or the submission withdrawn) first. ` +
+      `Nothing was changed.`,
+  };
 }

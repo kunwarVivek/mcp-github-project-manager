@@ -12,8 +12,10 @@ const MAX_DELIVERY_CACHE = 10_000;
  * POST /webhooks/github — authenticated by its HMAC signature, not by inbound credentials.
  *
  * Answers, in order: 415 wrong content type, 400 missing event header, 200 already-processed
- * delivery, 401 bad signature, 400 malformed JSON / payload, 200 `skipped` for a repository
- * outside the allow-list or an event type with nothing to record (`ping`, `push`, ...),
+ * delivery, 401 bad signature, 400 malformed JSON, 200 `skipped` for a signed payload this
+ * server cannot use, a repository outside the allow-list or an event type with nothing to
+ * record (`ping`, `push`, ...); only 401 / 415 / 413 / unparseable-body 400 count against
+ * the caller's failure budget,
  * 500 when the event could not be stored or converted (the delivery is NOT remembered, so a
  * retry of the same delivery id is processed), 200 stored.
  *
@@ -92,8 +94,17 @@ export function webhookRoutes(
       return;
     }
 
+    // Signed and well-formed JSON, but a shape this server cannot use: acknowledge it. A 4xx
+    // would count against GitHub's delivery address (-> 429 on every later delivery, which
+    // GitHub never retries) and a retry of the same bytes cannot succeed.
     if (!webhookHandler.validateWebhookPayload(eventType, payload)) {
-      ctx.error(400, "Invalid payload structure");
+      logger.debug(`Dropping ${eventType} delivery ${delivery}: unusable payload structure`);
+      ctx.json(200, {
+        success: true,
+        skipped: "invalid_payload_structure",
+        eventsGenerated: 0,
+        reason: "invalid_payload_structure",
+      });
       return;
     }
 
