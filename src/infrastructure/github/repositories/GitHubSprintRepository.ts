@@ -431,8 +431,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
       throw new Error(`Iteration "${data.title}" was not found after creation`);
     }
 
-    const sprint = this.toSprint(created, projectId, []);
-    return { ...sprint, description: data.description || "" };
+    return this.toSprint(created, projectId, []);
   }
 
   /** Find or create the iteration field on the given project. */
@@ -628,7 +627,9 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     return {
       id: iteration.id,
       title: iteration.title,
-      description: "Sprint created from GitHub Projects iteration", // Default description
+      // An iteration has no description. The goal lives in a project status update that
+      // SprintPlanningService reads back; an empty string means "not read here", never text.
+      description: "",
       startDate: startDate.toISOString(),
       endDate: endDate.toISOString(),
       status: this.determineSprintStatus(startDate, endDate),

@@ -585,6 +585,16 @@ describe("GitHubSprintRepository", () => {
       expect(calls.some((c) => c.query.includes("updateProjectV2Field"))).toBe(false);
     });
 
+    it("never answers placeholder text as the goal: an iteration carries no description", async () => {
+      const { repository } = twoSprints();
+
+      const byId = await repository.findById("b2", "PVT_1");
+      const all = await repository.findAll(undefined, "PVT_1");
+
+      expect(byId?.description).toBe("");
+      expect(all.map((s) => s.description)).toEqual(all.map(() => ""));
+    });
+
     it("replaces sprint membership with the issues list", async () => {
       const { repository, projects } = makeGitHub({
         PVT_1: {

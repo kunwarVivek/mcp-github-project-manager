@@ -77,12 +77,16 @@ export interface ProjectCollaboratorGrant {
 }
 
 // Issue-related types
+
+/** GitHub's issue states, lowercased: the one status vocabulary of issues (filters and outputs). */
+export type IssueStatus = "open" | "closed";
+
 export interface Issue {
   id: IssueId;
   number: number;
   title: string;
   description: string;
-  status: ResourceStatus;
+  status: IssueStatus;
   assignees: string[];
   labels: string[];
   milestoneId?: MilestoneId;
@@ -142,7 +146,7 @@ export interface CreateIssue {
   assignees?: string[];
   labels?: string[];
   milestoneId?: MilestoneId;
-  status?: ResourceStatus;
+  status?: IssueStatus;
   priority?: string;
   issueType?: string;
 }
@@ -153,7 +157,7 @@ export interface IssueRepository {
   delete(id: IssueId): Promise<void>;
   findById(id: IssueId): Promise<Issue | null>;
   findByMilestone(milestoneId: MilestoneId): Promise<Issue[]>;
-  findAll(options?: { status?: ResourceStatus }): Promise<Issue[]>;
+  findAll(options?: { status?: IssueStatus }): Promise<Issue[]>;
 
   // ── Native issue dependencies ("blocked by" edges) ────────────────────
   /** The issues that block the given issue. */

@@ -14,6 +14,7 @@ import {
   ProjectSearchService,
 } from "../../../../../services/ProjectSearchService";
 import type { SubIssueService } from "../../../../../services/SubIssueService";
+import { refusalOf } from "../../../../../services/utils/refusal";
 import type { IssueComment } from "../../../../github/repositories/GitHubIssueCommentRepository";
 import type { SubIssueListItem } from "../../../../github/repositories/types";
 import { createGitHubFactory } from "../../../tool-factory";
@@ -128,6 +129,67 @@ function droppedLabelOutcome(
       )
     ),
   };
+}
+
+/**
+ * Makes an issue blocked by another. GitHub validates the edge: a cycle (the blocking issue is
+ * already blocked by this one, directly or through a chain), a self-block and a duplicate are
+ * refused as `VALIDATION_FAILED`, with GitHub's reason and the edges to read.
+ */
+async function addBlocker(
+  args: Args<"add_blocker">
+): Promise<ActionOutcome<IssueDependency> | ActionOutcome<never>> {
+  try {
+    const edge = await getPMS(repoScopeOf(args)).issues.addIssueBlocker(
+      args.issueId,
+      args.blockingIssueId
+    );
+    return okOutcome(edge, {
+      nextActions: [
+        nextAction(
+          manageIssuesTool,
+          {
+            action: "list_dependencies",
+            issueId: args.issueId,
+            dependencyDirection: "blocked_by",
+            ...repoScopeArgs(args),
+          },
+          "Review everything that blocks the issue now"
+        ),
+      ],
+    });
+  } catch (error) {
+    const refusal = refusalOf(error);
+    if (refusal?.code !== "VALIDATION_FAILED") throw error;
+    return failedOutcome("VALIDATION_FAILED", {
+      state: {
+        message: refusal.message,
+        hint: `GitHub refuses this 'blocked by' edge: it would create a cycle (${args.blockingIssueId} is already blocked by ${args.issueId}, directly or through a chain), block an issue by itself, or already exists. Read the edges of ${args.blockingIssueId} to find the reverse edge.`,
+      },
+      nextActions: [
+        nextAction(
+          manageIssuesTool,
+          {
+            action: "list_dependencies",
+            issueId: args.blockingIssueId,
+            dependencyDirection: "blocked_by",
+            ...repoScopeArgs(args),
+          },
+          `List what blocks ${args.blockingIssueId}: an edge back to ${args.issueId} is the cycle`
+        ),
+        nextAction(
+          manageIssuesTool,
+          {
+            action: "list_dependencies",
+            issueId: args.issueId,
+            dependencyDirection: "blocked_by",
+            ...repoScopeArgs(args),
+          },
+          `List what already blocks ${args.issueId} (the edge may exist)`
+        ),
+      ],
+    });
+  }
 }
 
 async function createIssue(args: Args<"create">): Promise<ActionOutcome<Issue>> {
@@ -434,31 +496,25 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
       const page = await svc.listIssueBlockersPage(args.issueId, args.dependencyDirection);
       return projectList(page, args.view, toDependencySummary);
     }
-    case "add_blocker": {
-      const edge = await svc.addIssueBlocker(args.issueId, args.blockingIssueId);
-      return okOutcome(edge, {
-        nextActions: [
-          nextAction(
-            manageIssuesTool,
-            {
-              action: "list_dependencies",
-              issueId: args.issueId,
-              dependencyDirection: "blocked_by",
-              ...repoScopeArgs(args),
-            },
-            "Review everything that blocks the issue now"
-          ),
-        ],
-      });
-    }
-    case "remove_blocker": {
-      await svc.removeIssueBlocker(args.issueId, args.blockingIssueId);
-      return okOutcome({
-        issueId: args.issueId,
-        blockingIssueId: args.blockingIssueId,
-        message: "Blocker removed",
-      });
-    }
+    case "add_blocker":
+      return addBlocker(args);
+    case "remove_blocker":
+      return refusable(
+        async () => {
+          await svc.removeIssueBlocker(args.issueId, args.blockingIssueId);
+          return okOutcome({
+            issueId: args.issueId,
+            blockingIssueId: args.blockingIssueId,
+            message: "Blocker removed",
+          });
+        },
+        {
+          NOT_FOUND: {
+            code: "DEPENDENCY_NOT_FOUND",
+            hint: "No such 'blocked by' edge (an issue is missing or the edge is already removed): list the edges with list_dependencies.",
+          },
+        }
+      );
     case "list_issue_types":
       return projectList(await svc.listIssueTypesPage(), args.view, toIssueTypeSummary);
     default:

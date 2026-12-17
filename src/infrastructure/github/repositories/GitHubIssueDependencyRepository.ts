@@ -1,3 +1,5 @@
+import { ResourceNotFoundError } from "../../../domain/errors";
+import { ResourceType } from "../../../domain/resource-types";
 import { BaseGitHubRepository } from "./BaseRepository";
 
 // ============================================================================
@@ -195,11 +197,23 @@ export class GitHubIssueDependencyRepository extends BaseGitHubRepository {
   /**
    * Removes a "blocked by" edge.
    *
+   * GitHub's `removeBlockedBy` succeeds when the edge does not exist, so the
+   * edge is read first: removing one that is not there is a truthful refusal
+   * (`ResourceNotFoundError`), like removing a project item twice.
+   *
    * @param issueNodeId - Node id of the blocked issue
    * @param blockingNodeId - Node id of the issue that blocks it
+   * @throws ResourceNotFoundError if the issue is not blocked by `blockingNodeId`
    */
   async removeBlocker(issueNodeId: string, blockingNodeId: string): Promise<void> {
     await this.assertNodesInAllowedRepos([issueNodeId, blockingNodeId]);
+    const blockers = await this.listBlockers(issueNodeId);
+    if (!blockers.some((blocker) => blocker.id === blockingNodeId)) {
+      throw new ResourceNotFoundError(
+        ResourceType.RELATIONSHIP,
+        `${issueNodeId} blocked by ${blockingNodeId}`
+      );
+    }
     await this.graphql<RemoveBlockedByResponse>(REMOVE_BLOCKED_BY_MUTATION, {
       input: {
         issueId: issueNodeId,

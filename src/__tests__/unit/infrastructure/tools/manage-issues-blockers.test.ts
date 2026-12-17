@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GitHubApiError } from "../../../../domain/errors";
 import {
   executeManageIssues,
   manageIssuesTool,
@@ -40,6 +41,40 @@ describe("manage_issues blocker actions", () => {
       ok: true,
       data: { issueId: "I_blocked", blockingIssueId: "I_blocker", message: "Blocker removed" },
     });
+  });
+
+  it("add_blocker that GitHub refuses as a cycle is a typed VALIDATION_FAILED with the edges to read", async () => {
+    addIssueBlocker.mockRejectedValue(
+      new GitHubApiError(
+        "Validation error while executing GraphQL query: this dependency would create a cycle",
+        422,
+        "VALIDATION_FAILED"
+      )
+    );
+
+    const result = await executeManageIssues({
+      action: "add_blocker",
+      issueId: "7",
+      blockingIssueId: "8",
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "VALIDATION_FAILED",
+      state: { message: expect.stringContaining("cycle"), hint: expect.stringContaining("cycle") },
+      nextActions: [
+        { tool: "manage_issues", args: { action: "list_dependencies", issueId: "8" } },
+        { tool: "manage_issues", args: { action: "list_dependencies", issueId: "7" } },
+      ],
+    });
+  });
+
+  it("add_blocker rethrows a failure that is not a validation refusal", async () => {
+    addIssueBlocker.mockRejectedValue(new Error("boom"));
+
+    await expect(
+      executeManageIssues({ action: "add_blocker", issueId: "7", blockingIssueId: "8" })
+    ).rejects.toThrow("boom");
   });
 
   it("remove_blocker is only callable with both issues", () => {

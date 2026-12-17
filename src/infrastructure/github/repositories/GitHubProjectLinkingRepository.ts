@@ -32,6 +32,22 @@ const ADD_ITEM_MUTATION = `
   }
 `;
 
+/**
+ * GitHub's `items.totalCount` is a counter that runs ahead of or behind the nodes it lists (it
+ * still counts an item just removed, and items the list hides). What this read enumerated is the
+ * truth where it can be checked: a first page with no successor IS the whole board, so its total
+ * is its length; a first page with a successor holds at least one more than it lists.
+ */
+function truthfulTotal(
+  counted: number | undefined,
+  listed: number,
+  pageInfo: { hasNextPage: boolean },
+  after: string | undefined
+): number {
+  if (after !== undefined) return counted ?? listed;
+  return pageInfo.hasNextPage ? Math.max(counted ?? 0, listed + 1) : listed;
+}
+
 const REMOVE_ITEM_MUTATION = `
   mutation($input: DeleteProjectV2ItemInput!) {
     deleteProjectV2Item(input: $input) {
@@ -383,10 +399,12 @@ export class GitHubProjectLinkingRepository
     if (!items?.nodes) {
       return { nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, totalCount: 0 };
     }
+    const nodes = this.mapItems(projectId, items.nodes);
+    const pageInfo = items.pageInfo ?? { hasNextPage: false, endCursor: null };
     return {
-      nodes: this.mapItems(projectId, items.nodes),
-      pageInfo: items.pageInfo ?? { hasNextPage: false, endCursor: null },
-      totalCount: items.totalCount ?? items.nodes.length,
+      nodes,
+      pageInfo,
+      totalCount: truthfulTotal(items.totalCount, nodes.length, pageInfo, options.after),
     };
   }
 

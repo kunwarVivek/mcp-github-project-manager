@@ -89,6 +89,24 @@ describe("GitHubErrorHandler GraphQL errors", () => {
     expect(err.message).toContain("Only projects owned by an Organization");
   });
 
+  it("classifies a GraphQL VALIDATION error (a mutation's own validation) as the 422 validation failure", () => {
+    const err = handler.handleError(
+      new FakeGraphqlResponseError([
+        {
+          type: "VALIDATION",
+          path: ["addBlockedBy"],
+          message:
+            "Validation failed: this dependency would create a cycle where the target is already blocked by the source",
+        },
+      ]),
+      "executing GraphQL query"
+    ) as GitHubApiError;
+    expect(err.status).toBe(422);
+    expect(err.code).toBe("VALIDATION_FAILED");
+    expect(err.mcpErrorCode).toBe(MCPErrorCode.VALIDATION_ERROR);
+    expect(err.message).toContain("would create a cycle");
+  });
+
   it("names the code and path of a status-less schema validation error", () => {
     const err = handler.handleError(
       new FakeGraphqlResponseError([

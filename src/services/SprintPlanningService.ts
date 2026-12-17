@@ -148,28 +148,59 @@ export class SprintPlanningService {
    * set (or it was cleared). Reads the project's most recent status updates.
    */
   async getSprintGoal(sprintId: string, projectId: string): Promise<string | undefined> {
-    return safeCall(async () => {
-      let after: string | undefined;
-      for (let page = 0; page < GOAL_SCAN_PAGES; page++) {
-        const result = await this.statusRepo.listStatusUpdates(
-          projectId,
-          GOAL_SCAN_PAGE_SIZE,
-          after
-        );
-        for (const update of result.statusUpdates) {
-          const marker = GOAL_MARKER_PATTERN.exec(update.body);
-          if (marker?.[1] !== sprintId) continue;
-          const text = update.body
-            .replace(GOAL_MARKER_PATTERN, "")
-            .replace(GOAL_HEADER_PATTERN, "")
-            .trim();
-          return text.length > 0 ? text : undefined;
-        }
-        if (!result.pageInfo.hasNextPage) return undefined;
-        after = result.pageInfo.endCursor;
+    return safeCall(async () => (await this.scanSprintGoals(projectId, sprintId)).get(sprintId));
+  }
+
+  /**
+   * Every sprint's newest goal from one scan of the project's status updates, keyed by
+   * sprint id; a sprint with no goal (never set, or cleared) is absent. With `only` the
+   * scan stops as soon as that sprint's goal is found.
+   */
+  private async scanSprintGoals(
+    projectId: string,
+    only?: string
+  ): Promise<Map<string, string | undefined>> {
+    const goals = new Map<string, string | undefined>();
+    let after: string | undefined;
+    for (let page = 0; page < GOAL_SCAN_PAGES; page++) {
+      const result = await this.statusRepo.listStatusUpdates(projectId, GOAL_SCAN_PAGE_SIZE, after);
+      for (const update of result.statusUpdates) {
+        const sprintId = GOAL_MARKER_PATTERN.exec(update.body)?.[1];
+        // Newest first: the first update seen for a sprint is its current goal.
+        if (sprintId === undefined || goals.has(sprintId)) continue;
+        const text = update.body
+          .replace(GOAL_MARKER_PATTERN, "")
+          .replace(GOAL_HEADER_PATTERN, "")
+          .trim();
+        goals.set(sprintId, text.length > 0 ? text : undefined);
+        if (sprintId === only) return goals;
       }
-      return undefined;
-    });
+      if (!result.pageInfo.hasNextPage) break;
+      after = result.pageInfo.endCursor;
+    }
+    return goals;
+  }
+
+  /**
+   * `sprints` with their stored goals as `description`, read in one scan; a goal that
+   * cannot be read is reported on every sprint (`goalFailure`), not hidden.
+   */
+  private async withGoals(
+    sprints: Sprint[],
+    projectId: string | undefined
+  ): Promise<UpdatedSprint[]> {
+    const project = projectId ?? sprints.find((sprint) => sprint.projectId)?.projectId;
+    if (!project || sprints.length === 0) {
+      return sprints.map((sprint) => ({ ...sprint, description: "" }));
+    }
+    try {
+      const goals = await this.scanSprintGoals(project);
+      return sprints.map((sprint) => ({ ...sprint, description: goals.get(sprint.id) ?? "" }));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      Logger.getInstance().warn(`Could not read the sprint goals of ${project}: ${reason}`);
+      return sprints.map((sprint) => ({ ...sprint, description: "", goalFailure: reason }));
+    }
   }
 
   /** `sprint` with its stored goal as `description`; a goal that cannot be read is reported, not hidden. */
@@ -295,7 +326,7 @@ export class SprintPlanningService {
       if (hasIterationChange || goal === undefined) {
         updated = await this.updateIteration(iterationFields);
       }
-      if (goal === undefined) return updated as Sprint;
+      if (goal === undefined) return this.withGoal(updated as Sprint, data.projectId);
       const sprint = updated ?? (await this.sprintRepo.findById(data.sprintId, data.projectId));
       if (!sprint) throw new ResourceNotFoundError(ResourceType.SPRINT, data.sprintId);
       return this.saveGoal(sprint, goal, data.projectId);
@@ -577,17 +608,17 @@ export class SprintPlanningService {
    * @returns Array of sprints
    */
   async listSprints(status: string = "all", projectId?: string): Promise<Sprint[]> {
-    return safeCall(async () => {
-      const sprints = await this.sprintRepo.findAll(undefined, projectId);
+    return safeCall(async () =>
+      this.withGoals(await this.sprintsWithStatus(status, projectId), projectId)
+    );
+  }
 
-      if (status !== "all") {
-        const targetStatus = parseResourceStatus(status, "sprint");
-        return sprints.filter((sprint) => sprint.status === targetStatus);
-      }
-
-      // Return plain objects for MCP compatibility
-      return sprints;
-    });
+  /** The project's sprints in `status`, straight from its iterations (no goals: `description` is empty). */
+  private async sprintsWithStatus(status: string, projectId?: string): Promise<Sprint[]> {
+    const sprints = await this.sprintRepo.findAll(undefined, projectId);
+    if (status === "all") return sprints;
+    const targetStatus = parseResourceStatus(status, "sprint");
+    return sprints.filter((sprint) => sprint.status === targetStatus);
   }
 
   /**
@@ -604,9 +635,13 @@ export class SprintPlanningService {
   }): Promise<ListResult<Sprint>> {
     return safeCall(async () => {
       const page = restPageFromCursor(data.cursor);
-      const sprints = await this.listSprints(data.status ?? "all", data.projectId);
+      const sprints = await this.sprintsWithStatus(data.status ?? "all", data.projectId);
       const start = (page - 1) * data.limit;
-      return listFromRestPage(sprints.slice(start, start + data.limit), {
+      const pageSprints = sprints.slice(start, start + data.limit);
+      // The goals are only shown by the detail view: the summary does not pay for the scan.
+      const shown =
+        data.view === "detail" ? await this.withGoals(pageSprints, data.projectId) : pageSprints;
+      return listFromRestPage(shown, {
         page,
         perPage: data.limit,
         hasNext: start + data.limit < sprints.length,

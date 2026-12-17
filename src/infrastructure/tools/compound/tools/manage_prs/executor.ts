@@ -7,7 +7,7 @@ import {
 import type { Attempt } from "../../../../../services/utils/refusal";
 import type { PullRequestDetails } from "../../../../github/repositories/GitHubPullRequestRepository";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { notFoundGuidance, unknownAction } from "../../shared/errors";
 import { repoScopeArgs, repoScopeOf } from "../../shared/repo-scope";
 import { getPMS } from "../../shared/services";
 import { type ManagePrsArgs, managePrsTool } from "./schema";
@@ -30,9 +30,31 @@ const reviewSummary = ({ id, user, state }: { id: number; user: string; state: s
 /** The refusal of a failed attempt as an `ok:false` outcome (GitHub's explanation in `state.message`). */
 function refused<T>(
   result: Extract<Attempt<unknown>, { ok: false }>,
+  args: ManagePrsArgs,
   nextActions: NextAction[] = []
 ): ActionOutcome<T> {
-  return failedOutcome(result.code, { state: { message: result.message }, nextActions });
+  if (result.code !== "NOT_FOUND") {
+    return failedOutcome(result.code, { state: { message: result.message }, nextActions });
+  }
+  const id = "pullNumber" in args ? args.pullNumber : undefined;
+  const guidance = notFoundGuidance("manage_prs", id);
+  return failedOutcome(result.code, {
+    state: {
+      message: result.message,
+      hint:
+        id === undefined
+          ? "GitHub found no such repository, branch or pull request: check head, base and the repository, then retry."
+          : `No pull request #${id} exists in this repository: it may be misspelled or in another repository. List the pull requests to find a valid number, then retry.`,
+    },
+    nextActions: [
+      nextAction(
+        managePrsTool,
+        { action: "list", state: "all", ...repoScopeArgs(args) },
+        "List the pull requests to find a valid number"
+      ),
+      ...guidance.nextActions,
+    ],
+  });
 }
 
 export async function executeManagePrs(args: ManagePrsArgs): Promise<unknown> {
@@ -48,7 +70,7 @@ export async function executeManagePrs(args: ManagePrsArgs): Promise<unknown> {
         base: args.base,
         draft: args.draft,
       });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args);
       return okOutcome(result.value, {
         nextActions: [
           nextAction(
@@ -76,7 +98,7 @@ export async function executeManagePrs(args: ManagePrsArgs): Promise<unknown> {
         body: args.body,
         state: args.state,
       });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args);
       return okOutcome(result.value, {
         nextActions: [
           nextAction(
@@ -101,7 +123,7 @@ export async function executeManagePrs(args: ManagePrsArgs): Promise<unknown> {
         { action: "get", pullNumber: args.pullNumber, ...scope },
         "Inspect the pull request's state and head"
       );
-      if (!result.ok) return refused(result, [inspect]);
+      if (!result.ok) return refused(result, args, [inspect]);
       if (result.value.dryRun) {
         return okOutcome(result.value, {
           nextActions: result.value.wouldMerge
@@ -139,7 +161,7 @@ export async function executeManagePrs(args: ManagePrsArgs): Promise<unknown> {
         body: args.body,
         comments: args.comments,
       });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args);
       return okOutcome(result.value, {
         nextActions: [
           nextAction(

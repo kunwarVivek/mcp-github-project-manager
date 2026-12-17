@@ -21,7 +21,7 @@ describe("domain entities fit their published output schema", () => {
       number: 1,
       title: "t",
       description: "d",
-      status: ResourceStatus.ACTIVE,
+      status: "open",
       assignees: ["a"],
       labels: ["l"],
       milestoneId: "M_1",

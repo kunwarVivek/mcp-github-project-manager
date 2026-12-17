@@ -87,6 +87,18 @@ describe("manage_releases", () => {
     github.octokit = asOctokit({ rest: { repos } });
   });
 
+  it("answers an unknown release as NOT_FOUND with a hint naming the id and next actions", async () => {
+    repos.deleteRelease.mockRejectedValueOnce(httpError(404, "Not Found"));
+    const outcome = (await executeManageReleases({
+      action: "delete",
+      releaseId: 999999,
+      dryRun: false,
+    })) as ActionOutcome;
+    expect(outcome).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect((outcome.state as { hint?: string }).hint).toContain("999999");
+    expect(outcome.nextActions.map((n) => n.tool)).toContain("discover_tools");
+  });
+
   it("lists every release exactly once by following nextCursor, in the summary view", async () => {
     const seen: number[] = [];
     let cursor: string | undefined;

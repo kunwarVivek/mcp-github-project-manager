@@ -139,6 +139,30 @@ describe("IssueTriagingService", () => {
       expect(written).not.toContain("invented");
     });
 
+    it("writes a status action as GitHub's open/closed state and discards any other value", async () => {
+      generate.mockResolvedValue(
+        modelResult(
+          triage([
+            { type: "status", value: " Closed " },
+            { type: "status", value: "active" },
+          ])
+        )
+      );
+
+      const result = await make().triageIssue(params({ apply: true }));
+
+      expect(result.actions).toEqual([
+        expect.objectContaining({ type: "status", value: "closed" }),
+      ]);
+      expect(result.discardedActions).toEqual([
+        expect.objectContaining({ type: "status", value: "active" }),
+      ]);
+      expect(fake.issues.updateIssue).toHaveBeenCalledWith(
+        "I_node_1",
+        expect.objectContaining({ status: "closed" })
+      );
+    });
+
     it("does not claim success or post the audit comment when the update failed", async () => {
       fake.issues.updateIssue.mockRejectedValue(new Error("422 validation failed"));
       generate.mockResolvedValue(modelResult(triage()));

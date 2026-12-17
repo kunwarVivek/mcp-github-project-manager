@@ -1,7 +1,7 @@
 import { connectionAfterFromCursor, type ListResult, listFromConnection } from "../domain/contract";
 import { ResourceNotFoundError } from "../domain/errors";
-import { type ResourceStatus, ResourceType } from "../domain/resource-types";
-import type { Issue } from "../domain/types";
+import { ResourceType } from "../domain/resource-types";
+import type { Issue, IssueStatus } from "../domain/types";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubIssueRepository } from "../infrastructure/github/repositories/GitHubIssueRepository";
 import type { GitHubMilestoneRepository } from "../infrastructure/github/repositories/GitHubMilestoneRepository";
@@ -11,6 +11,7 @@ import type {
 } from "../infrastructure/github/repositories/GitHubSubIssueRepository";
 import type {
   ParentIssueResult,
+  ReprioritizeSubIssueResult,
   SubIssueListItem,
   SubIssueListResult,
   SubIssueResult,
@@ -140,7 +141,7 @@ export class SubIssueService {
     parentIssueNumber: number,
     subIssueNumber: number,
     afterIssueNumber?: number
-  ): Promise<SubIssueResult> {
+  ): Promise<ReprioritizeSubIssueResult> {
     return safeCall(async () => {
       const repo = this.subIssueRepo;
       const [parentId, subIssueId, afterId] = await Promise.all([
@@ -174,7 +175,7 @@ export class SubIssueService {
    * @returns The updated issue
    * @throws ResourceNotFoundError if the issue doesn't exist
    */
-  async updateIssueStatus(issueId: string, status: ResourceStatus): Promise<Issue> {
+  async updateIssueStatus(issueId: string, status: IssueStatus): Promise<Issue> {
     return safeCall(async () => {
       const issue = await this.issueRepo.findById(issueId);
       if (!issue) {

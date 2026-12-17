@@ -38,6 +38,7 @@ function fakeRepository() {
       items: all.slice((page - 1) * perPage, page * perPage),
       hasNext: page * perPage < all.length,
     })),
+    update: vi.fn(),
     merge: vi.fn(),
     getMergeability: vi.fn(),
     createReview: vi.fn(),
@@ -110,6 +111,38 @@ describe("manage_prs", () => {
     expect(page.items[0]).toMatchObject({ body: "body 1", head: "feature", base: "main" });
     expect(repo.listPage).toHaveBeenCalledWith({ state: "all", page: 1, perPage: 5 });
   });
+
+  it.each([
+    ["update", { action: "update", pullNumber: 999999, title: "x" }, "update"],
+    ["merge", { action: "merge", pullNumber: 999999, dryRun: false }, "merge"],
+    ["dry-run merge", { action: "merge", pullNumber: 999999, dryRun: true }, "merge"],
+    [
+      "create_review",
+      { action: "create_review", pullNumber: 999999, event: "APPROVE" },
+      "create_review",
+    ],
+  ] as const)(
+    "answers %s on an unknown pull request as NOT_FOUND with state.hint and nextActions",
+    async (_n, call, action) => {
+      const notFound = new GitHubApiError("Not Found", 404, "API_ERROR");
+      repo.update.mockRejectedValue(notFound);
+      repo.merge.mockRejectedValue(notFound);
+      repo.getMergeability.mockRejectedValue(notFound);
+      repo.createReview.mockRejectedValue(notFound);
+
+      const outcome = (await executeManagePrs(call as never)) as ActionOutcome;
+
+      expect(outputOf(action).safeParse(outcome).success).toBe(true);
+      expect(outcome).toMatchObject({ ok: false, code: "NOT_FOUND" });
+      expect(outcome.state?.hint).toMatch(/999999/);
+      expect(outcome.nextActions.length).toBeGreaterThan(0);
+      expect(outcome.nextActions.map((n) => n.tool)).toContain("discover_tools");
+      expectValidNextActions({
+        ...outcome,
+        nextActions: outcome.nextActions.filter((n) => n.tool === "manage_prs"),
+      });
+    }
+  );
 
   it("answers a merge GitHub refuses as ok:false NOT_MERGEABLE with GitHub's reason and a way to look closer", async () => {
     repo.merge.mockRejectedValueOnce(

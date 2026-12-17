@@ -236,7 +236,7 @@ export class PRDStore {
       url: issue.url,
       title: issue.title,
       markdown: issue.description,
-      state: ["closed", "completed", "archived"].includes(String(issue.status)) ? "closed" : "open",
+      state: issue.status,
       updatedAt: issue.updatedAt,
     };
   }

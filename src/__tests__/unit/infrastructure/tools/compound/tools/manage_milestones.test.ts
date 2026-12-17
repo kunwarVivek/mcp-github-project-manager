@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
 import { ResourceStatus } from "../../../../../../domain/resource-types";
-import type { Issue, Milestone } from "../../../../../../domain/types";
+import type { Issue, IssueStatus, Milestone } from "../../../../../../domain/types";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
 import { executeManageMilestones } from "../../../../../../infrastructure/tools/compound/tools/manage_milestones/executor";
 import {
@@ -67,7 +67,7 @@ function fakeMilestoneRepo() {
   };
 }
 
-const issue = (id: string, status: ResourceStatus, milestoneId: string): Issue => ({
+const issue = (id: string, status: IssueStatus, milestoneId: string): Issue => ({
   id,
   number: Number(id.replace("I_", "")),
   title: id,
@@ -89,8 +89,8 @@ describe("manage_milestones", () => {
     repo = fakeMilestoneRepo();
     issueRepo = {
       findByMilestone: vi.fn(async () => [
-        issue("I_1", ResourceStatus.ACTIVE, "MI_1"),
-        issue("I_2", ResourceStatus.CLOSED, "MI_1"),
+        issue("I_1", "open", "MI_1"),
+        issue("I_2", "closed", "MI_1"),
       ]),
       findAll: vi.fn(async () => []),
     };
@@ -143,7 +143,7 @@ describe("manage_milestones", () => {
     });
 
     it("closes an empty milestone without confirm", async () => {
-      issueRepo.findByMilestone.mockResolvedValue([issue("I_2", ResourceStatus.CLOSED, "MI_1")]);
+      issueRepo.findByMilestone.mockResolvedValue([issue("I_2", "closed", "MI_1")]);
 
       const outcome = await run(closeArgs);
 

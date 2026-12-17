@@ -45,11 +45,6 @@ const STATUS_MAPPINGS: Record<string, StatusMapping> = {
     planned: "planned",
     completed: "completed",
   },
-  /** GitHub API uses uppercase for issues */
-  githubIssue: {
-    active: "OPEN",
-    closed: "CLOSED",
-  },
   /** GitHub API uses lowercase for milestones */
   githubMilestone: {
     active: "open",
@@ -137,9 +132,6 @@ export function parseResourceStatus(
  *
  * // Convert to project status string
  * toStatusString(ResourceStatus.ACTIVE, 'project'); // 'active'
- *
- * // Convert to GitHub issue state
- * toStatusString(ResourceStatus.ACTIVE, 'githubIssue'); // 'OPEN'
  * ```
  */
 export function toStatusString(

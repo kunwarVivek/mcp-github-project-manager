@@ -1,4 +1,4 @@
-import { type ActionOutcome, failedOutcome } from "../../../../domain/contract";
+import { type ActionOutcome, failedOutcome, type NextAction } from "../../../../domain/contract";
 import { refusalOf } from "../../../../services/utils/refusal";
 
 /**
@@ -58,4 +58,48 @@ export async function refusable<T>(
 /** Throws a consistent error for unrecognised actions. */
 export function unknownAction(tool: string, action: string): never {
   throw new Error(`Unknown ${tool} action: ${action}`);
+}
+
+/**
+ * What to tell a caller whose id matched nothing: the hint (naming the id when known) and a
+ * `discover_tools` next action. The one NOT_FOUND text shared by the dispatcher and the executors.
+ */
+export function notFoundGuidance(
+  toolName: string,
+  id?: string | number
+): { hint: string; nextActions: NextAction[] } {
+  const named =
+    id === undefined ? "The id you passed matches nothing" : `Nothing matches id "${id}"`;
+  return {
+    hint: `${named}: it may be misspelled, deleted, or in another repository or project. List the resource to find a valid id, then retry.`,
+    nextActions: [
+      {
+        tool: "discover_tools",
+        args: { tool: toolName },
+        effect: "read",
+        reason: "Find the action that lists this resource and its valid ids.",
+      },
+    ],
+  };
+}
+
+/**
+ * A failed attempt as an `ok:false` outcome. A NOT_FOUND carries the same `state.hint` and
+ * `nextActions` the dispatcher gives an unknown id elsewhere (ADR-007), so a missing target is
+ * recoverable from every tool. `id` is the missing target, named in the hint.
+ */
+export function refusedOutcome(
+  result: { code: string; message: string },
+  tool: string,
+  id?: string | number,
+  nextActions: NextAction[] = []
+): ActionOutcome<never> {
+  if (result.code !== "NOT_FOUND") {
+    return failedOutcome(result.code, { state: { message: result.message }, nextActions });
+  }
+  const guidance = notFoundGuidance(tool, id);
+  return failedOutcome(result.code, {
+    state: { message: result.message, hint: guidance.hint },
+    nextActions: [...nextActions, ...guidance.nextActions],
+  });
 }

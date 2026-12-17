@@ -11,6 +11,8 @@ import { executeManageIssues } from "../../../../infrastructure/tools/compound/t
 import { manageIssuesTool } from "../../../../infrastructure/tools/compound/tools/manage_issues/schema";
 import { executeManageLabels } from "../../../../infrastructure/tools/compound/tools/manage_labels/executor";
 import { manageLabelsTool } from "../../../../infrastructure/tools/compound/tools/manage_labels/schema";
+import { executeManagePrs } from "../../../../infrastructure/tools/compound/tools/manage_prs/executor";
+import { managePrsTool } from "../../../../infrastructure/tools/compound/tools/manage_prs/schema";
 import { executeManageSprints } from "../../../../infrastructure/tools/compound/tools/manage_sprints/executor";
 import { manageSprintsTool } from "../../../../infrastructure/tools/compound/tools/manage_sprints/schema";
 import { executeManageStatusUpdates } from "../../../../infrastructure/tools/compound/tools/manage_status_updates/executor";
@@ -23,7 +25,8 @@ import { partialFake } from "../../../helpers/aiFakes";
 const pms = vi.hoisted(() => ({
   labels: { createLabel: vi.fn(), listLabelsPage: vi.fn() },
   sprints: { deleteSprint: vi.fn() },
-  issues: { deleteDraftIssue: vi.fn() },
+  issues: { deleteDraftIssue: vi.fn(), removeIssueBlocker: vi.fn() },
+  pullRequests: { getPullRequest: vi.fn() },
   projects: { getStatusUpdate: vi.fn() },
 }));
 vi.mock("../../../../infrastructure/tools/compound/shared/services", () => ({
@@ -38,15 +41,21 @@ vi.mock("../../../../infrastructure/tools/compound/shared/runtime", () => ({
 const meta = { title: "t", description: "d", group: "core" } as const;
 const executors: Record<string, (args: never) => Promise<unknown>> = {
   manage_labels: executeManageLabels,
+  manage_prs: executeManagePrs,
   manage_sprints: executeManageSprints,
   manage_issues: executeManageIssues,
   manage_status_updates: executeManageStatusUpdates,
   system: executeSystem,
 };
 const tools = Object.fromEntries(
-  [manageLabelsTool, manageSprintsTool, manageIssuesTool, manageStatusUpdatesTool, systemTool].map(
-    (t) => [t.name, specToolDefinition(t, meta)]
-  )
+  [
+    manageLabelsTool,
+    managePrsTool,
+    manageSprintsTool,
+    manageIssuesTool,
+    manageStatusUpdatesTool,
+    systemTool,
+  ].map((t) => [t.name, specToolDefinition(t, meta)])
 );
 
 const dispatcher = new ToolDispatcher({
@@ -91,6 +100,20 @@ describe("refusals reach the client with a stable code and a hint, never -32000"
     expect(result.isError).toBe(true);
     expect(errorOf(result).code).toBe("STATUS_UPDATE_NOT_FOUND");
     expect(JSON.stringify(result.content)).toContain("manage_status_updates list");
+  });
+
+  it("manage_prs get on an unknown pull request is a typed NOT_FOUND naming the id", async () => {
+    pms.pullRequests.getPullRequest.mockRejectedValue(
+      surfaced(new GitHubApiError("Not Found", 404, "API_ERROR"))
+    );
+
+    const result = await dispatcher.dispatch("manage_prs", { action: "get", pullNumber: 999999 });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    const outcome = result.structuredContent as { state: { hint: string }; nextActions: unknown[] };
+    expect(outcome.state.hint).toContain("999999");
+    expect(outcome.nextActions.length).toBeGreaterThan(0);
   });
 
   it("manage_labels create for an existing label is LABEL_EXISTS", async () => {
@@ -150,6 +173,21 @@ describe("refusals reach the client with a stable code and a hint, never -32000"
 
     expect(result.isError).toBe(true);
     expect(errorOf(result).code).toBe("DRAFT_NOT_FOUND");
+  });
+
+  it("manage_issues remove_blocker of an edge that is not there is DEPENDENCY_NOT_FOUND", async () => {
+    pms.issues.removeIssueBlocker.mockRejectedValue(
+      surfaced(new ResourceNotFoundError(ResourceType.RELATIONSHIP, "I_1 blocked by I_2"))
+    );
+
+    const result = await dispatcher.dispatch("manage_issues", {
+      action: "remove_blocker",
+      issueId: "I_1",
+      blockingIssueId: "I_2",
+    });
+
+    expect(result.isError).toBe(true);
+    expect(errorOf(result).code).toBe("DEPENDENCY_NOT_FOUND");
   });
 });
 

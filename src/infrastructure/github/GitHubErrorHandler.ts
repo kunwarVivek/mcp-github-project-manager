@@ -208,10 +208,11 @@ export class GitHubErrorHandler {
         details
       );
     }
-    if (types.has("UNPROCESSABLE")) {
-      // GraphQL's 422: GitHub understood the request and refuses it. Classified as the REST 422 is.
+    if (types.has("UNPROCESSABLE") || types.has("VALIDATION")) {
+      // GraphQL's 422 (`UNPROCESSABLE`; `VALIDATION` for a mutation's own validation, e.g. a
+      // dependency cycle): GitHub understood the request and refuses it. Classified as the REST 422 is.
       return new GitHubApiError(
-        `Validation error${contextMessage}: ${entries.find((e) => e.type === "UNPROCESSABLE")?.message ?? error.message}`,
+        `Validation error${contextMessage}: ${entries.find((e) => e.type === "UNPROCESSABLE" || e.type === "VALIDATION")?.message ?? error.message}`,
         422,
         "VALIDATION_FAILED",
         MCPErrorCode.VALIDATION_ERROR,

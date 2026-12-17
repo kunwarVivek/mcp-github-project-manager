@@ -129,6 +129,17 @@ describe("manage_branches", () => {
     expect(outcome).toMatchObject({ ok: false, code: "NOT_FOUND" });
   });
 
+  it("names the unknown branch in the NOT_FOUND hint and offers next actions", async () => {
+    repos.getBranchProtection.mockRejectedValueOnce(httpError(404, "Branch not found"));
+    const outcome = (await executeManageBranches({
+      action: "get_protection",
+      branch: "nope",
+    })) as ActionOutcome;
+    expect(outcome).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect((outcome.state as { hint?: string }).hint).toContain("nope");
+    expect(outcome.nextActions.map((n) => n.tool)).toContain("discover_tools");
+  });
+
   it("a partial update keeps every rule it was not asked to change, including nested ones", async () => {
     const outcome = (await executeManageBranches({
       action: "update_protection",

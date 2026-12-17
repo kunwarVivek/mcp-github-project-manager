@@ -121,6 +121,38 @@ describe("GitHubMilestoneRepository", () => {
       });
     });
 
+    it.each([
+      ["2026-03-17", "2026-03-17T00:00:00Z"],
+      ["2026-03-17T09:30:00", "2026-03-17T09:30:00Z"],
+      ["2026-03-17T09:30:00.250Z", "2026-03-17T09:30:00Z"],
+      ["2026-03-17T09:30:00+02:00", "2026-03-17T07:30:00Z"],
+      ["2026-03-31T00:00:00Z", "2026-03-31T00:00:00Z"],
+    ])("sends due date %s to GitHub as the full timestamp %s", async (dueDate, dueOn) => {
+      mockOctokit.rest.issues.createMilestone.mockRejectedValueOnce(new Error("stop"));
+
+      await expect(repository.create({ title: "T", description: "", dueDate })).rejects.toThrow();
+
+      expect(mockOctokit.rest.issues.createMilestone).toHaveBeenCalledWith(
+        expect.objectContaining({ due_on: dueOn })
+      );
+    });
+
+    it("sends a date-only due date as a full timestamp on update, and no due_on when none is given", async () => {
+      mockOctokit.rest.issues.updateMilestone.mockRejectedValue(new Error("stop"));
+
+      await expect(repository.update("5", { dueDate: "2026-04-01" })).rejects.toThrow();
+      await expect(repository.update("5", { title: "T" })).rejects.toThrow();
+
+      expect(mockOctokit.rest.issues.updateMilestone).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ due_on: "2026-04-01T00:00:00Z" })
+      );
+      expect(mockOctokit.rest.issues.updateMilestone).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ due_on: undefined })
+      );
+    });
+
     it("should throw error if milestone creation fails", async () => {
       // Arrange
       const milestoneData: CreateMilestone = {
@@ -215,7 +247,7 @@ describe("GitHubMilestoneRepository", () => {
               number: 42,
               title: "Test Issue",
               description: "Description",
-              status: ResourceStatus.ACTIVE,
+              status: "open",
               assignees: ["user1"],
               labels: ["bug"],
               createdAt: "2023-01-01T00:00:00Z",

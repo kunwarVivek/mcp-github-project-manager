@@ -24,7 +24,7 @@ describe("AIContextLoader", () => {
     );
 
     expect(ctx.text).toContain('Current sprint "Sprint 7"');
-    expect(ctx.text).toContain("#12 [active] Login fails on Safari");
+    expect(ctx.text).toContain("#12 [open] Login fails on Safari");
     expect(ctx.text).toContain("#13");
     expect(ctx.text).toContain("bug — Something broken");
     expect(ctx.labelCatalog).toEqual(["bug", "feature"]);

@@ -159,15 +159,49 @@ describe("GitHubFieldValueRepository", () => {
       expect(select.type).toBe("SINGLE_SELECT");
     });
 
-    it("returns a null unknown value when the field is not among the item's values", async () => {
-      graphql.mockResolvedValueOnce(nodes({ field: { id: "other", name: "O" }, text: "v" }));
+    it("answers an unset field with null and the field's own name and type", async () => {
+      graphql
+        .mockResolvedValueOnce(nodes({ field: { id: "other", name: "O" }, text: "v" }))
+        .mockResolvedValueOnce({ node: { id: fieldId, name: "Points", dataType: "NUMBER" } });
 
       expect(await repository.getValue({ itemId, fieldId })).toEqual({
         fieldId,
-        fieldName: "unknown",
+        fieldName: "Points",
         value: null,
-        type: "unknown",
+        type: "NUMBER",
       });
+    });
+
+    it("refuses a field that does not exist instead of answering unknown", async () => {
+      graphql.mockResolvedValueOnce(nodes()).mockResolvedValueOnce({ node: {} });
+
+      await expect(repository.getValue({ itemId, fieldId })).rejects.toThrow(ResourceNotFoundError);
+    });
+
+    it("refuses a built-in column it cannot decode instead of answering null", async () => {
+      graphql
+        .mockResolvedValueOnce(nodes())
+        .mockResolvedValueOnce({ node: { id: fieldId, name: "Labels", dataType: "LABELS" } });
+
+      await expect(repository.getValue({ itemId, fieldId })).rejects.toThrow(ValidationError);
+    });
+
+    it("finds a value that sits past the first page of the item's field values", async () => {
+      graphql
+        .mockResolvedValueOnce({
+          node: {
+            fieldValues: {
+              pageInfo: { hasNextPage: true, endCursor: "c1" },
+              nodes: [{ field: { id: "other", name: "O" }, text: "v" }],
+            },
+          },
+        })
+        .mockResolvedValueOnce(nodes({ field: { id: fieldId, name: "P" }, number: 0 }));
+
+      const found = await repository.getValue({ itemId, fieldId });
+
+      expect(found).toEqual({ fieldId, fieldName: "P", value: 0, type: "NUMBER" });
+      expect(graphql.mock.calls[1][1]).toEqual(expect.objectContaining({ itemId, after: "c1" }));
     });
 
     it("throws when the item has no fieldValues", async () => {

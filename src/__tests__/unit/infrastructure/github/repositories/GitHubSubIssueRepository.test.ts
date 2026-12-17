@@ -317,25 +317,12 @@ describe("GitHubSubIssueRepository", () => {
   describe("reprioritizeSubIssue", () => {
     it("moves to beginning when afterId is null", async () => {
       mockGraphql.mockResolvedValueOnce({
-        reprioritizeSubIssue: {
-          issue: {
-            id: "I_parent",
-            title: "Parent",
-          },
-          subIssue: {
-            id: "I_sub",
-            number: 123,
-            title: "Sub Issue",
-            state: "OPEN",
-            url: "http://url",
-          },
-        },
+        reprioritizeSubIssue: { issue: { id: "I_parent", title: "Parent" } },
       });
 
       const result = await repository.reprioritizeSubIssue("I_parent", "I_sub");
 
-      expect(result.issue.id).toBe("I_parent");
-      expect(result.subIssue.id).toBe("I_sub");
+      expect(result).toEqual({ issue: { id: "I_parent", title: "Parent" } });
 
       const callArgs = mockGraphql.mock.calls[0][1];
       expect(callArgs.input.afterId).toBeNull();
@@ -343,36 +330,35 @@ describe("GitHubSubIssueRepository", () => {
 
     it("moves after specific issue", async () => {
       mockGraphql.mockResolvedValueOnce({
-        reprioritizeSubIssue: {
-          issue: {
-            id: "I_parent",
-            title: "Parent",
-          },
-          subIssue: {
-            id: "I_sub2",
-            number: 200,
-            title: "Second Sub",
-            state: "CLOSED",
-            url: "http://url2",
-          },
-        },
+        reprioritizeSubIssue: { issue: { id: "I_parent", title: "Parent" } },
       });
 
-      const result = await repository.reprioritizeSubIssue("I_parent", "I_sub2", "I_sub1");
-
-      expect(result.subIssue.id).toBe("I_sub2");
-      expect(result.subIssue.number).toBe(200);
+      await repository.reprioritizeSubIssue("I_parent", "I_sub2", "I_sub1");
 
       const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.input.afterId).toBe("I_sub1");
+      expect(callArgs.input).toEqual({
+        issueId: "I_parent",
+        subIssueId: "I_sub2",
+        afterId: "I_sub1",
+      });
+    });
+
+    it("selects only the fields ReprioritizeSubIssuePayload has (issue; it has no subIssue)", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        reprioritizeSubIssue: { issue: { id: "I_p", title: "P" } },
+      });
+
+      await repository.reprioritizeSubIssue("I_p", "I_s");
+
+      const query: string = mockGraphql.mock.calls[0][0];
+      const selection = query.slice(query.indexOf("reprioritizeSubIssue(input: $input)"));
+      expect(selection).toMatch(/issue\s*\{\s*id\s*title\s*\}/);
+      expect(selection).not.toContain("subIssue");
     });
 
     it("sends no GraphQL-Features preview header (sub-issues are GA)", async () => {
       mockGraphql.mockResolvedValueOnce({
-        reprioritizeSubIssue: {
-          issue: { id: "I_p", title: "P" },
-          subIssue: { id: "I_s", number: 1, title: "S", state: "OPEN", url: "http://u" },
-        },
+        reprioritizeSubIssue: { issue: { id: "I_p", title: "P" } },
       });
 
       await repository.reprioritizeSubIssue("I_p", "I_s");

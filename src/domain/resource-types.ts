@@ -9,6 +9,7 @@ export enum ResourceType {
   LABEL = "label",
   VIEW = "view",
   FIELD = "field",
+  PROJECT_ITEM = "project_item",
   COMMENT = "comment",
   WORKFLOW = "workflow",
   // AI-related resource types

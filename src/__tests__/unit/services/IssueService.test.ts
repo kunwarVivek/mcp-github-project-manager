@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, type Mocked, vi } from "vitest";
 import { UnknownIssueTypeError } from "../../../domain/errors";
-import { ResourceStatus } from "../../../domain/resource-types";
 import type { Issue } from "../../../domain/types";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import type { GitHubDraftIssueRepository } from "../../../infrastructure/github/repositories/GitHubDraftIssueRepository";
@@ -29,7 +28,7 @@ describe("IssueService", () => {
     number: 1,
     title: "Test Issue",
     description: "Test description",
-    status: ResourceStatus.ACTIVE,
+    status: "open",
     labels: ["bug", "priority:high"],
     assignees: ["user1"],
     milestoneId: "milestone-1",
@@ -43,7 +42,7 @@ describe("IssueService", () => {
     id: "issue-2",
     number: 2,
     title: "Closed Issue",
-    status: ResourceStatus.CLOSED,
+    status: "closed",
     url: "https://github.com/test-owner/test-repo/issues/2",
   };
 
@@ -297,7 +296,7 @@ describe("IssueService", () => {
         status: "closed",
       });
 
-      expect(result.status).toBe(ResourceStatus.CLOSED);
+      expect(result.status).toBe("closed");
     });
 
     it("should handle milestone removal", async () => {

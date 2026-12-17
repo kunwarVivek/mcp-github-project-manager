@@ -1,5 +1,4 @@
 import { UnknownIssueTypeError } from "../../../domain/errors";
-import { ResourceStatus } from "../../../domain/resource-types";
 import type {
   CreateIssue,
   Issue,
@@ -11,7 +10,6 @@ import type {
   IssueRepository,
   IssueTypeDefinition,
 } from "../../../domain/types";
-import { parseResourceStatus, toStatusString } from "../../../domain/utils/StatusParser";
 import { type ConnectionPage, collectConnection } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
 import {
@@ -267,7 +265,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
       number: parseInt(githubIssue.number.toString(), 10),
       title: githubIssue.title,
       description: githubIssue.body || "",
-      status: parseResourceStatus(githubIssue.state, "githubIssue"),
+      status: githubIssue.state === "OPEN" ? "open" : "closed",
       assignees: githubIssue.assignees.nodes.map((node) => node.login),
       labels: githubIssue.labels.nodes.map((node) => node.name),
       milestoneId: githubIssue.milestone?.id,
@@ -366,7 +364,10 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
         body: data.description,
         // Only touch the state when the caller asked for one: editing a closed
         // issue's labels must not re-open it.
-        state: data.status === undefined ? undefined : toStatusString(data.status, "githubIssue"),
+        state:
+          data.status === undefined
+            ? undefined
+            : (data.status.toUpperCase() as GitHubIssue["state"]),
         assigneeIds,
         labelIds,
         milestoneId: data.milestoneId,
@@ -377,7 +378,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   }
 
   async delete(id: IssueId): Promise<void> {
-    await this.update(id, { status: ResourceStatus.DELETED });
+    await this.update(id, { status: "closed" });
   }
 
   /** Resolve any issue ID format to its GraphQL node ID. */

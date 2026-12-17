@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
 import { UnknownIssueTypeError } from "../../../../../../domain/errors";
-import { ResourceStatus } from "../../../../../../domain/resource-types";
 import type { Issue, IssueDependency } from "../../../../../../domain/types";
 import type { IssueComment } from "../../../../../../infrastructure/github/repositories/GitHubIssueCommentRepository";
 import { explainInvalidCall } from "../../../../../../infrastructure/tools/compound/shared/spec";
@@ -27,7 +26,7 @@ const issue = (number: number, extra: Partial<Issue> = {}): Issue => ({
   number,
   title: `Issue ${number}`,
   description: `Body ${number}`,
-  status: ResourceStatus.ACTIVE,
+  status: "open",
   assignees: ["octocat"],
   labels: ["bug"],
   createdAt: "2026-01-01T00:00:00Z",

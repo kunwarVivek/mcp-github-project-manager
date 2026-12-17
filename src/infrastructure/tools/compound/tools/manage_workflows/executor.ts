@@ -1,4 +1,4 @@
-import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { type ActionOutcome, okOutcome } from "../../../../../domain/contract";
 import { WorkflowService } from "../../../../../services/WorkflowService";
 import {
   GitHubWorkflowRepository,
@@ -6,7 +6,7 @@ import {
   type WorkflowRun,
 } from "../../../../github/repositories/GitHubWorkflowRepository";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusedOutcome, unknownAction } from "../../shared/errors";
 import { getRepoFactory } from "../../shared/services";
 import { type ManageWorkflowsArgs, manageWorkflowsTool } from "./schema";
 
@@ -32,8 +32,10 @@ function workflowService(args: { owner?: string; repo?: string }): WorkflowServi
   );
 }
 
-const refused = (result: { code: string; message: string }): ActionOutcome<never> =>
-  failedOutcome(result.code, { state: { message: result.message } });
+const refused = (
+  result: { code: string; message: string },
+  id: string | number
+): ActionOutcome<never> => refusedOutcome(result, "manage_workflows", id);
 
 export async function executeManageWorkflows(args: ManageWorkflowsArgs): Promise<unknown> {
   const svc = workflowService(args);
@@ -53,7 +55,7 @@ export async function executeManageWorkflows(args: ManageWorkflowsArgs): Promise
         ref: args.ref,
         inputs: args.inputs,
       });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args.workflowId);
       return okOutcome(result.value, {
         nextActions: [
           nextAction(
@@ -78,11 +80,11 @@ export async function executeManageWorkflows(args: ManageWorkflowsArgs): Promise
     }
     case "get_run_logs": {
       const result = await svc.getRunLogsUrl(args.runId);
-      return result.ok ? okOutcome(result.value) : refused(result);
+      return result.ok ? okOutcome(result.value) : refused(result, args.runId);
     }
     case "cancel_run": {
       const result = await svc.cancelRun(args.runId, { dryRun: args.dryRun });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args.runId);
       const { value } = result;
       return okOutcome(value, {
         nextActions:

@@ -82,7 +82,7 @@ describe("PRDGenerationService — PRD as a GitHub issue", () => {
     const sent = processor.generatePRDFromIdea.mock.calls[0][0].projectIdea as string;
     expect(sent).toContain("A faster checkout");
     expect(sent).toContain("EXISTING WORK IN THE REPOSITORY");
-    expect(sent).toContain("#5 [active] Existing cart work");
+    expect(sent).toContain("#5 [open] Existing cart work");
   });
 
   it("with apply: true stores the PRD as a `prd`-labelled issue and returns its number as the PRD id", async () => {

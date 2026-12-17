@@ -2,6 +2,7 @@ import { collectConnection } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
 import type {
   ParentIssueResult,
+  ReprioritizeSubIssueResult,
   SubIssueListItem,
   SubIssueListResult,
   SubIssueResult,
@@ -38,18 +39,13 @@ interface RemoveSubIssueResponse {
   };
 }
 
+// `ReprioritizeSubIssuePayload` carries only the parent `issue` (verified against the live
+// schema: clientMutationId, issue). Unlike add/removeSubIssue it has no `subIssue` field.
 interface ReprioritizeSubIssueResponse {
   reprioritizeSubIssue: {
     issue: {
       id: string;
       title: string;
-    };
-    subIssue: {
-      id: string;
-      number: number;
-      title: string;
-      state: "OPEN" | "CLOSED";
-      url: string;
     };
   };
 }
@@ -131,13 +127,6 @@ const REPRIORITIZE_SUB_ISSUE_MUTATION = `
       issue {
         id
         title
-      }
-      subIssue {
-        id
-        number
-        title
-        state
-        url
       }
     }
   }
@@ -391,13 +380,13 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
    * @param parentIssueId - Node ID of the parent issue
    * @param subIssueId - Node ID of the sub-issue to move
    * @param afterId - Node ID of the sub-issue to place after, or null/undefined to move to beginning
-   * @returns The reprioritized sub-issue relationship
+   * @returns The parent issue whose sub-issue list was reordered
    */
   async reprioritizeSubIssue(
     parentIssueId: string,
     subIssueId: string,
     afterId?: string
-  ): Promise<SubIssueResult> {
+  ): Promise<ReprioritizeSubIssueResult> {
     await this.assertNodesInAllowedRepos([parentIssueId, subIssueId]);
     const response = await this.graphql<ReprioritizeSubIssueResponse>(
       REPRIORITIZE_SUB_ISSUE_MUTATION,
@@ -414,13 +403,6 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
       issue: {
         id: response.reprioritizeSubIssue.issue.id,
         title: response.reprioritizeSubIssue.issue.title,
-      },
-      subIssue: {
-        id: response.reprioritizeSubIssue.subIssue.id,
-        number: response.reprioritizeSubIssue.subIssue.number,
-        title: response.reprioritizeSubIssue.subIssue.title,
-        state: response.reprioritizeSubIssue.subIssue.state,
-        url: response.reprioritizeSubIssue.subIssue.url,
       },
     };
   }

@@ -239,6 +239,18 @@ describe("manage_workflows", () => {
     expect(available.data?.url).toBe("https://logs.example/zip");
   });
 
+  it("names the unknown run in the NOT_FOUND hint and offers next actions", async () => {
+    actions.getWorkflowRun.mockRejectedValueOnce(httpError(404, "Not Found"));
+    const outcome = (await executeManageWorkflows({
+      action: "cancel_run",
+      runId: 987654,
+      dryRun: true,
+    })) as ActionOutcome;
+    expect(outcome).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect((outcome.state as { hint?: string }).hint).toContain("987654");
+    expect(outcome.nextActions.map((n) => n.tool)).toContain("discover_tools");
+  });
+
   it("rejects the old page parameter and a missing ref, naming what is valid", () => {
     expect(explainInvalidCall(manageWorkflowsTool, { action: "list_runs", page: 2 })).toContain(
       "Unknown parameter 'page'"

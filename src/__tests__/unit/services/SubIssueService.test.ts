@@ -35,7 +35,7 @@ describe("SubIssueService", () => {
     number: 1,
     title: "Test Issue",
     description: "Test description",
-    status: ResourceStatus.ACTIVE,
+    status: "open",
     labels: [],
     assignees: [],
     createdAt: "2024-01-01T00:00:00Z",
@@ -402,7 +402,7 @@ describe("SubIssueService", () => {
     });
 
     it("reprioritizeSubIssue resolves the optional after-issue only when given", async () => {
-      mockSubIssueRepo.reprioritizeSubIssue.mockResolvedValue(subIssueResult);
+      mockSubIssueRepo.reprioritizeSubIssue.mockResolvedValue({ issue: subIssueResult.issue });
 
       await service.reprioritizeSubIssue(1, 2);
       await service.reprioritizeSubIssue(1, 2, 3);

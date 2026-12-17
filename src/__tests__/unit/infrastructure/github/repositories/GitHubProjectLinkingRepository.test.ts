@@ -442,6 +442,39 @@ describe("GitHubProjectLinkingRepository", () => {
       expect(page.nodes[0].fieldValuesByName).toEqual({ Status: "Todo" });
     });
 
+    it("totals a complete first page by what it lists, not by a counter that lags the removal", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        node: {
+          items: {
+            totalCount: 3,
+            pageInfo: { hasNextPage: false, endCursor: "end" },
+            nodes: [itemNode("PVTI_1"), itemNode("PVTI_2")],
+          },
+        },
+      });
+
+      const page = await repository.listItemsPage("PROJECT_1", { limit: 100 });
+
+      expect(page.nodes).toHaveLength(2);
+      expect(page.totalCount).toBe(2);
+    });
+
+    it("never totals a first page that has a successor below what it lists", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        node: {
+          items: {
+            totalCount: 1,
+            pageInfo: { hasNextPage: true, endCursor: "next" },
+            nodes: [itemNode("PVTI_1")],
+          },
+        },
+      });
+
+      const page = await repository.listItemsPage("PROJECT_1", { limit: 1 });
+
+      expect(page.totalCount).toBe(2);
+    });
+
     it("treats an unknown project as an empty, complete page", async () => {
       mockGraphql.mockResolvedValueOnce({ node: null });
 

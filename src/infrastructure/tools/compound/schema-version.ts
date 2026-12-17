@@ -14,7 +14,7 @@ export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   manage_sprints: "3.3.0",
   manage_labels: "2.1.0",
   manage_automation: "2.1.0",
-  manage_events: "3.0.0",
+  manage_events: "3.1.0",
   manage_status_updates: "2.1.0",
   ai_generate: "2.3.0",
   ai_analyze: "4.0.0",

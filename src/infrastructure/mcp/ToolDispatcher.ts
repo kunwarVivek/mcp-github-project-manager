@@ -35,6 +35,7 @@ import type { MutationAuditLog } from "../observability/MutationAuditLog";
 import { withSpan } from "../observability/otel";
 import { isAiSpendingTool } from "../tools/ai-spending-tools";
 import { TOOL_SCHEMA_VERSIONS } from "../tools/compound/schema-version";
+import { notFoundGuidance } from "../tools/compound/shared/errors";
 import { ToolResultFormatter } from "../tools/ToolResultFormatter";
 import { ToolTelemetry } from "../tools/ToolTelemetry";
 import { type ToolDefinition, ToolValidator } from "../tools/ToolValidator";
@@ -661,15 +662,7 @@ export class ToolDispatcher {
       /global id '([^']+)'/.exec(rootMessage(error))?.[1] ??
       /(?:id|node)[^'"]*['"]([^'"]+)['"]/i.exec(message)?.[1] ??
       firstIdArg(args);
-    const hint = `${id ? `Nothing matches id "${id}"` : "The id you passed matches nothing"}: it may be misspelled, deleted, or in another repository or project. List the resource to find a valid id, then retry.`;
-    const nextActions: NextAction[] = [
-      {
-        tool: "discover_tools",
-        args: { tool: toolName },
-        effect: "read",
-        reason: "Find the action that lists this resource and its valid ids.",
-      },
-    ];
+    const { hint, nextActions } = notFoundGuidance(toolName, id);
     const outcome = { ok: false, code: NOT_FOUND_CODE, state: { hint }, nextActions };
     return {
       content: [

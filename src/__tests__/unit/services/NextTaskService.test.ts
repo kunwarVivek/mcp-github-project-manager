@@ -351,7 +351,7 @@ describe("NextTaskService", () => {
       number: n,
       title: `Issue ${n}`,
       description: `Body ${n}`,
-      status: ResourceStatus.ACTIVE,
+      status: "open",
       assignees: [],
       labels: [],
       createdAt: `2026-01-0${n}T00:00:00Z`,

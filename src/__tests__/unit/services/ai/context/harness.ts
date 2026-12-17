@@ -1,6 +1,5 @@
 import type { LanguageModel } from "ai";
 import { type Mock, vi } from "vitest";
-import { ResourceStatus } from "../../../../../domain/resource-types";
 import type { Issue } from "../../../../../domain/types";
 import type { ProjectManagementService } from "../../../../../services/ProjectManagementService";
 import { partialFake } from "../../../../helpers/aiFakes";
@@ -36,7 +35,7 @@ export function makeIssue(number: number, overrides: Partial<Issue> = {}): Issue
     number,
     title: `Issue ${number}`,
     description: `Body of issue ${number}`,
-    status: ResourceStatus.ACTIVE,
+    status: "open",
     assignees: [],
     labels: [],
     createdAt: "2026-01-01T00:00:00Z",

@@ -112,9 +112,7 @@ export class MilestoneService {
     issues: Issue[],
     includeIssues: boolean
   ): MilestoneMetrics {
-    const closedIssues = issues.filter(
-      (issue) => issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
-    ).length;
+    const closedIssues = issues.filter((issue) => issue.status === "closed").length;
     return this.metricsFromCounts(
       milestone,
       issues.length,
@@ -448,9 +446,7 @@ export class MilestoneService {
         milestone.status === ResourceStatus.CLOSED || milestone.status === ResourceStatus.COMPLETED;
       const open = alreadyClosed
         ? []
-        : (await this.issueRepo.findByMilestone(milestone.id)).filter(
-            (i) => i.status !== ResourceStatus.CLOSED && i.status !== ResourceStatus.COMPLETED
-          );
+        : (await this.issueRepo.findByMilestone(milestone.id)).filter((i) => i.status === "open");
       return {
         title: milestone.title,
         alreadyClosed,

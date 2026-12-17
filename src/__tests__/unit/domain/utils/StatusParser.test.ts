@@ -71,16 +71,6 @@ describe("StatusParser", () => {
       });
     });
 
-    describe("githubIssue resource type", () => {
-      it('should parse "OPEN" to ACTIVE', () => {
-        expect(parseResourceStatus("OPEN", "githubIssue")).toBe(ResourceStatus.ACTIVE);
-      });
-
-      it('should parse "CLOSED" to CLOSED', () => {
-        expect(parseResourceStatus("CLOSED", "githubIssue")).toBe(ResourceStatus.CLOSED);
-      });
-    });
-
     describe("githubMilestone resource type", () => {
       it('should parse "open" to ACTIVE', () => {
         expect(parseResourceStatus("open", "githubMilestone")).toBe(ResourceStatus.ACTIVE);
@@ -151,16 +141,6 @@ describe("StatusParser", () => {
 
       it('should convert CLOSED to "closed"', () => {
         expect(toStatusString(ResourceStatus.CLOSED, "sprint")).toBe("closed");
-      });
-    });
-
-    describe("githubIssue resource type", () => {
-      it('should convert ACTIVE to "OPEN"', () => {
-        expect(toStatusString(ResourceStatus.ACTIVE, "githubIssue")).toBe("OPEN");
-      });
-
-      it('should convert CLOSED to "CLOSED"', () => {
-        expect(toStatusString(ResourceStatus.CLOSED, "githubIssue")).toBe("CLOSED");
       });
     });
 
@@ -284,7 +264,6 @@ describe("StatusParser", () => {
       expect(mappings.project).toBeDefined();
       expect(mappings.milestone).toBeDefined();
       expect(mappings.sprint).toBeDefined();
-      expect(mappings.githubIssue).toBeDefined();
       expect(mappings.githubMilestone).toBeDefined();
     });
   });
@@ -316,13 +295,6 @@ describe("StatusParser", () => {
         const converted = toStatusString(parsed, "sprint");
         expect(converted).toBe(expected);
       });
-    });
-
-    it("should maintain consistency for GitHub issue states", () => {
-      const original = "OPEN";
-      const parsed = parseResourceStatus(original, "githubIssue");
-      const converted = toStatusString(parsed, "githubIssue");
-      expect(converted).toBe(original);
     });
 
     it("should maintain consistency for GitHub milestone states", () => {

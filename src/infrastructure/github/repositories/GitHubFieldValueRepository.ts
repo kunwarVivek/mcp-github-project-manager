@@ -104,11 +104,14 @@ const FIELD_QUERY = `
   }
 `;
 
+// An item carries a value for every built-in column (repository, labels, milestone, ...) besides
+// the custom ones, so its values are paged: a field's value past the first page must still be found.
 const ITEM_FIELD_VALUES_QUERY = `
-  query($itemId: ID!) {
+  query($itemId: ID!, $after: String) {
     node(id: $itemId) {
       ... on ProjectV2Item {
-        fieldValues(first: 50) {
+        fieldValues(first: 50, after: $after) {
+          pageInfo { hasNextPage endCursor }
           nodes {
             ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2Field { id name } } }
             ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2Field { id name } } }
@@ -131,6 +134,16 @@ const CLEAR_FIELD_VALUE_MUTATION = `
   }
 `;
 
+/** Data types whose item value `getValue` decodes. */
+const READABLE_DATA_TYPES: ReadonlySet<string> = new Set([
+  "TEXT",
+  "NUMBER",
+  "DATE",
+  "SINGLE_SELECT",
+  "MULTI_SELECT",
+  "ITERATION",
+]);
+
 interface FieldQueryResponse {
   node: {
     id?: string;
@@ -144,8 +157,9 @@ interface FieldQueryResponse {
 interface FieldValueResponse {
   node: {
     fieldValues: {
+      pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
       nodes: Array<{
-        field: { id: string; name: string };
+        field?: { id: string; name: string };
         text?: string;
         number?: number;
         date?: string;
@@ -198,18 +212,43 @@ export class GitHubFieldValueRepository extends BaseGitHubRepository {
     return field.name;
   }
 
+  /**
+   * One field's value of an item. A field the item holds no value for reads `null` with the
+   * field's own name and data type; an item or field that does not exist is a
+   * `ResourceNotFoundError`, never a silent `unknown`.
+   */
   async getValue(data: { itemId: string; fieldId: string }): Promise<ProjectItemFieldValue> {
-    const response = await this.graphql<FieldValueResponse>(ITEM_FIELD_VALUES_QUERY, {
-      itemId: data.itemId,
-    });
+    let fieldValue:
+      | NonNullable<FieldValueResponse["node"]>["fieldValues"]["nodes"][number]
+      | undefined;
+    let after: string | null = null;
+    do {
+      const response: FieldValueResponse = await this.graphql<FieldValueResponse>(
+        ITEM_FIELD_VALUES_QUERY,
+        { itemId: data.itemId, after }
+      );
+      const values = response.node?.fieldValues;
+      if (!values?.nodes) {
+        throw new ResourceNotFoundError(ResourceType.PROJECT_ITEM, data.itemId);
+      }
+      fieldValue = values.nodes.find((fv) => fv.field?.id === data.fieldId);
+      after = values.pageInfo?.hasNextPage ? (values.pageInfo.endCursor ?? null) : null;
+    } while (!fieldValue && after);
 
-    if (!response.node?.fieldValues?.nodes) {
-      throw new ResourceNotFoundError(ResourceType.FIELD, data.itemId);
-    }
-
-    const fieldValue = response.node.fieldValues.nodes.find((fv) => fv.field?.id === data.fieldId);
     if (!fieldValue) {
-      return { fieldId: data.fieldId, fieldName: "unknown", value: null, type: "unknown" };
+      const fieldResponse = await this.graphql<FieldQueryResponse>(FIELD_QUERY, {
+        fieldId: data.fieldId,
+      });
+      const field = fieldResponse.node;
+      if (!field?.id) throw new ResourceNotFoundError(ResourceType.FIELD, data.fieldId);
+      // Built-in columns (labels, milestone, repository, ...) are not decoded: null would
+      // misreport them as empty.
+      if (!READABLE_DATA_TYPES.has(field.dataType)) {
+        throw new ValidationError(
+          `Field ${field.name} (${field.dataType}) is a built-in column: only text, number, date, single select, multi select and iteration fields can be read`
+        );
+      }
+      return { fieldId: data.fieldId, fieldName: field.name, value: null, type: field.dataType };
     }
 
     let value: unknown = null;
@@ -235,7 +274,12 @@ export class GitHubFieldValueRepository extends BaseGitHubRepository {
       type = "ITERATION";
     }
 
-    return { fieldId: data.fieldId, fieldName: fieldValue.field?.name || "unknown", value, type };
+    return {
+      fieldId: data.fieldId,
+      fieldName: fieldValue.field?.name ?? data.fieldId,
+      value,
+      type,
+    };
   }
 
   async clearValue(data: { projectId: string; itemId: string; fieldId: string }): Promise<void> {

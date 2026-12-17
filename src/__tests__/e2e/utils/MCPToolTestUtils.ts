@@ -18,7 +18,7 @@ export interface McpIssueState {
   id: string;
   number: number;
   title: string;
-  /** Resource status: "active" for an open issue, "closed" for a closed one. */
+  /** Issue status: "open" or "closed". */
   status: string;
 }
 

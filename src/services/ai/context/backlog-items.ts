@@ -64,7 +64,7 @@ export async function loadBacklogItems(
 
 /** Project a real issue onto the input of duplicate detection / related-issue linking. */
 export function issueToIssueInput(issue: Issue): IssueInput {
-  const closed = ["closed", "completed", "archived"].includes(String(issue.status));
+  const closed = issue.status === "closed";
   return {
     id: issue.id,
     number: issue.number,

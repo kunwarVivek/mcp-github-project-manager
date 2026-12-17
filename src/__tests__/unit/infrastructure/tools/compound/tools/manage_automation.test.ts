@@ -145,6 +145,8 @@ describe("manage_automation", () => {
       dryRun: false,
     })) as ActionOutcome;
     expect(missing).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect((missing.state as { hint?: string }).hint).toContain("PVW_404");
+    expect(missing.nextActions.map((n) => n.tool)).toContain("discover_tools");
     expect(repo.delete).toHaveBeenCalledTimes(1);
   });
 

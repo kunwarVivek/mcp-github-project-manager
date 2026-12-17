@@ -1,7 +1,7 @@
-import { failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { okOutcome } from "../../../../../domain/contract";
 import type { ProjectWorkflowDTO } from "../../../../../services/ProjectAutomationService";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusedOutcome, unknownAction } from "../../shared/errors";
 import { getPMS } from "../../shared/services";
 import { type ManageAutomationArgs, manageAutomationTool } from "./schema";
 
@@ -27,7 +27,7 @@ export async function executeManageAutomation(args: ManageAutomationArgs): Promi
       return svc.getWorkflowDTO(args.workflowId);
     case "delete_workflow": {
       const result = await svc.deleteWorkflow(args.workflowId, { dryRun: args.dryRun });
-      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      if (!result.ok) return refusedOutcome(result, "manage_automation", args.workflowId);
       return okOutcome(result.value, {
         nextActions: result.value.dryRun
           ? [

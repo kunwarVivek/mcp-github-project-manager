@@ -2,7 +2,7 @@ import { Output } from "ai";
 import { z } from "zod";
 import type { ActionFailure } from "../domain/contract";
 import { reportProgress } from "../domain/progress";
-import type { Issue } from "../domain/types";
+import type { Issue, IssueStatus } from "../domain/types";
 import { getLogger, type ILogger } from "../infrastructure/logger";
 import type { AIServiceFactory } from "./ai/AIServiceFactory";
 import { AIContextLoader, type GroundedContext } from "./ai/context/AIContextLoader";
@@ -88,6 +88,8 @@ const TriageSchema = z.object({
 });
 
 const WRITABLE_ACTIONS = ["label", "assignee", "status"];
+const isIssueStatus = (value: string): value is IssueStatus =>
+  value === "open" || value === "closed";
 
 export class IssueTriagingService {
   private readonly logger: ILogger;
@@ -295,6 +297,12 @@ export class IssueTriagingService {
             value: action.value,
             reason: "unsupported action type (supported: label, assignee, status)",
           });
+        } else if (action.type === "status" && !isIssueStatus(action.value.trim().toLowerCase())) {
+          discardedActions.push({
+            type: action.type,
+            value: action.value,
+            reason: "a status action must be open or closed (GitHub's issue states)",
+          });
         } else if (action.type === "label" && catalog && !catalog.has(action.value)) {
           discardedActions.push({
             type: action.type,
@@ -302,7 +310,11 @@ export class IssueTriagingService {
             reason: "label does not exist in the repository; it would be silently dropped",
           });
         } else {
-          actions.push({ ...action, applied: false });
+          actions.push({
+            ...action,
+            value: action.type === "status" ? action.value.trim().toLowerCase() : action.value,
+            applied: false,
+          });
         }
       }
 
@@ -361,7 +373,9 @@ export class IssueTriagingService {
         ...actions.filter((a) => a.type === "assignee").map((a) => a.value),
       ]),
     ];
-    const status = actions.find((a) => a.type === "status")?.value;
+    const statusValue = actions.find((a) => a.type === "status")?.value;
+    const status =
+      statusValue !== undefined && isIssueStatus(statusValue) ? statusValue : undefined;
 
     const patch: Record<string, unknown> = { labels, assignees };
     if (status) patch.status = status;

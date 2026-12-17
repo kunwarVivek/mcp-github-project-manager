@@ -28,8 +28,8 @@
     "hash": "4f52d3aed79dfb73e361b7faac4a1e2ae8c5d63675669bc46e5170e478deb1f0"
   },
   "manage_events": {
-    "version": "3.0.0",
-    "hash": "f97a0e38f201d2a3fdc445938542dd839a2ec64dffc884e8dd4ab28ec9694ce4"
+    "version": "3.1.0",
+    "hash": "0237a129ef1db328bd6ba2686c8f3d805cf80eb10d1406bb034f0e87c9b0f2bf"
   },
   "manage_status_updates": {
     "version": "2.1.0",

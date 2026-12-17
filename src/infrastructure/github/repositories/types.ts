@@ -68,7 +68,7 @@ export interface SubIssueListResult {
 }
 
 /**
- * Result of add/reprioritize sub-issue operations
+ * Result of the add sub-issue operation
  */
 export interface SubIssueResult {
   issue: {
@@ -76,6 +76,16 @@ export interface SubIssueResult {
     title: string;
   };
   subIssue: SubIssueListItem;
+}
+
+/**
+ * Result of the reprioritize sub-issue operation: GitHub answers with the parent issue only.
+ */
+export interface ReprioritizeSubIssueResult {
+  issue: {
+    id: string;
+    title: string;
+  };
 }
 
 /**

@@ -946,7 +946,7 @@ describe("Agent Orchestration Tools E2E", () => {
     expect(completion.nextActions.map((a) => (a.args as { action?: string }).action)).toContain(
       "submit_for_review"
     );
-    expect((await utils.getIssue(happyIssueId))?.status).toBe("active");
+    expect((await utils.getIssue(happyIssueId))?.status).toBe("open");
     expect((await registryEntry(utils, engineerAgentId))?.currentTaskId).toBe(happyTaskId);
 
     // A work product without a PR that closes the issue is not accepted either.
@@ -1636,7 +1636,7 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(Date.parse(rejected.reservedUntil)).toBeGreaterThan(Date.now());
 
       // The issue is NOT closed — the work is still owed.
-      expect((await utils.getIssue(task.id))?.status).toBe("active");
+      expect((await utils.getIssue(task.id))?.status).toBe("open");
 
       // The claim is cleared and the task is back on the board.
       const fields = await utils.getProjectItemFieldValues(productProjectId, task.id);
@@ -2109,7 +2109,7 @@ describe("Agent Orchestration Tools E2E", () => {
       fields = await utils.getProjectItemFieldValues(rebalanceProjectId, task.id);
       expect(fields?.agent_claimed_by).toBe(idleAgentId);
       expect(fields?.agent_status).toBe("in_progress");
-      expect((await utils.getIssue(task.id))?.status).toBe("active");
+      expect((await utils.getIssue(task.id))?.status).toBe("open");
 
       // Registry: both records agree with the claim.
       const previousOwner = await registryEntry(utils, staleOwnerId);
@@ -2204,7 +2204,7 @@ describe("Agent Orchestration Tools E2E", () => {
       );
 
       // ── reject path: stays open, claim cleared, feedback on the issue ──
-      expect((await utils.getIssue(failing.id))?.status).toBe("active");
+      expect((await utils.getIssue(failing.id))?.status).toBe("open");
       const rejectedFields = await utils.getProjectItemFieldValues(convergeProjectId, failing.id);
       expect(rejectedFields?.agent_status).toBe("unclaimed");
       expect(rejectedFields?.agent_claimed_by).toBeUndefined();
@@ -2309,7 +2309,7 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(approvedComments.some((c) => c.body.includes("## Agent Work Approved"))).toBe(false);
 
       // Rejected: stays open, claim cleared back to the pool, findings recorded.
-      expect((await utils.getIssue(failing.id))?.status).toBe("active");
+      expect((await utils.getIssue(failing.id))?.status).toBe("open");
       const rejectedFields = await utils.getProjectItemFieldValues(fallbackProjectId, failing.id);
       expect(rejectedFields?.agent_status).toBe("unclaimed");
       expect(rejectedFields?.agent_claimed_by).toBeUndefined();

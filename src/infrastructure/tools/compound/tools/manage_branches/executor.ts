@@ -1,4 +1,4 @@
-import { type ActionOutcome, failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { type ActionOutcome, okOutcome } from "../../../../../domain/contract";
 import { countOf } from "../../../../../domain/text";
 import {
   BranchProtectionService,
@@ -9,7 +9,7 @@ import {
   GitHubBranchProtectionRepository,
 } from "../../../../github/repositories/GitHubBranchProtectionRepository";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusedOutcome, unknownAction } from "../../shared/errors";
 import { getRepoFactory } from "../../shared/services";
 import { type ManageBranchesArgs, manageBranchesTool } from "./schema";
 
@@ -26,8 +26,8 @@ function protectionService(args: { owner?: string; repo?: string }): BranchProte
   );
 }
 
-const refused = (result: { code: string; message: string }): ActionOutcome<never> =>
-  failedOutcome(result.code, { state: { message: result.message } });
+const refused = (result: { code: string; message: string }, branch: string): ActionOutcome<never> =>
+  refusedOutcome(result, "manage_branches", branch);
 
 export async function executeManageBranches(args: ManageBranchesArgs): Promise<unknown> {
   const svc = protectionService(args);
@@ -39,7 +39,7 @@ export async function executeManageBranches(args: ManageBranchesArgs): Promise<u
   switch (args.action) {
     case "get_protection": {
       const result = await svc.getProtection(args.branch);
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args.branch);
       return okOutcome(result.value, {
         nextActions: result.value.protected
           ? []
@@ -61,7 +61,7 @@ export async function executeManageBranches(args: ManageBranchesArgs): Promise<u
     case "update_protection": {
       const { action: _action, owner: _owner, repo: _repo, branch, dryRun, ...rules } = args;
       const result = await svc.updateProtection(branch, rules as ProtectionRules, { dryRun });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args.branch);
       const changed = Object.keys(result.value.changes).length > 0;
       return okOutcome(result.value, {
         nextActions: result.value.dryRun
@@ -85,7 +85,7 @@ export async function executeManageBranches(args: ManageBranchesArgs): Promise<u
     }
     case "delete_protection": {
       const result = await svc.deleteProtection(args.branch, { dryRun: args.dryRun });
-      if (!result.ok) return refused(result);
+      if (!result.ok) return refused(result, args.branch);
       return okOutcome(result.value, {
         nextActions: result.value.dryRun
           ? [

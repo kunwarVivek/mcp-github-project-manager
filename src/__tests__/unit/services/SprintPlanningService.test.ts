@@ -45,7 +45,7 @@ describe("SprintPlanningService", () => {
     number: 1,
     title: "Test Issue",
     description: "Test description",
-    status: ResourceStatus.ACTIVE,
+    status: "open",
     labels: [],
     assignees: [],
     createdAt: "2024-01-01T00:00:00Z",
@@ -365,6 +365,64 @@ describe("SprintPlanningService", () => {
 
       expect(result.title).toBe("Renamed");
       expect(result.goalFailure).toContain("FORBIDDEN");
+    });
+
+    it("list (detail) shows each sprint's own goal, from one scan of the status updates", async () => {
+      const a = { ...planned, id: "a", title: "A" };
+      const b = { ...planned, id: "b", title: "B" };
+      const c = { ...planned, id: "c", title: "C" };
+      mockSprintRepo.create.mockResolvedValueOnce(a).mockResolvedValueOnce(b);
+      await service.planSprint(plan("Goal of A"));
+      await service.planSprint(plan("Old goal of B"));
+      mockSprintRepo.findById.mockResolvedValue(b);
+      await service.updateSprint({ sprintId: "b", description: "Goal of B", projectId: "PVT_1" });
+      mockSprintRepo.findAll.mockResolvedValue([a, b, c]);
+      const statusRepo = mockFactory.createStatusUpdateRepository();
+      vi.mocked(statusRepo.listStatusUpdates).mockClear();
+
+      const page = await service.listSprintsPage({ projectId: "PVT_1", limit: 10, view: "detail" });
+
+      expect(page.items.map((s) => s.description)).toEqual(["Goal of A", "Goal of B", ""]);
+      expect(statusRepo.listStatusUpdates).toHaveBeenCalledTimes(1);
+    });
+
+    it("list (summary) does not scan the status updates", async () => {
+      mockSprintRepo.findAll.mockResolvedValue([{ ...planned, id: "a" }]);
+      const statusRepo = mockFactory.createStatusUpdateRepository();
+      vi.mocked(statusRepo.listStatusUpdates).mockClear();
+
+      await service.listSprintsPage({ projectId: "PVT_1", limit: 10, view: "summary" });
+
+      expect(statusRepo.listStatusUpdates).not.toHaveBeenCalled();
+    });
+
+    it("list reports a goal it cannot read on every sprint instead of an empty or placeholder goal", async () => {
+      mockSprintRepo.findAll.mockResolvedValue([{ ...planned, id: "a" }]);
+      vi.mocked(mockFactory.createStatusUpdateRepository().listStatusUpdates).mockRejectedValueOnce(
+        new Error("rate limited")
+      );
+
+      const page = await service.listSprintsPage({ projectId: "PVT_1", limit: 10, view: "detail" });
+
+      expect(page.items[0]).toMatchObject({
+        description: "",
+        goalFailure: expect.stringContaining("rate limited"),
+      });
+    });
+
+    it("update without a description still returns the stored goal", async () => {
+      mockSprintRepo.create.mockResolvedValue(planned);
+      await service.planSprint(plan("Keep this goal"));
+      mockSprintRepo.update.mockResolvedValue({ ...planned, title: "Renamed" });
+
+      const updated = await service.updateSprint({
+        sprintId: "sprint-1",
+        title: "Renamed",
+        projectId: "PVT_1",
+      });
+
+      expect(updated.title).toBe("Renamed");
+      expect(updated.description).toBe("Keep this goal");
     });
 
     it("get_current reports a goal it cannot read instead of silently showing none", async () => {

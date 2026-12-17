@@ -306,11 +306,11 @@ Every issue, comment, sub-issue, dependency and issue-type action takes optional
 | `add_sub_issue` | write | `parentIssueNumber` (req), `subIssueNumber` (req), `replaceParent`, `owner`, `repo`, `idempotencyKey` | Make an existing issue a sub-issue of a parent (both by number); replaceParent moves one that already has a parent |
 | `list_sub_issues` | read | `issueNumber` (req), `owner`, `repo`, `limit`, `cursor`, `view` | List a parent issue's sub-issues in order, one page at a time (number, title, state) |
 | `get_parent_issue` | read | `issueNumber` (req), `owner`, `repo` | Get the parent of an issue; parent is null when it has none |
-| `reprioritize_sub_issue` | write | `parentIssueNumber` (req), `subIssueNumber` (req), `afterIssueNumber`, `owner`, `repo` | Move a sub-issue within its parent's list: after afterIssueNumber, or to the top when omitted |
+| `reprioritize_sub_issue` | write | `parentIssueNumber` (req), `subIssueNumber` (req), `afterIssueNumber`, `owner`, `repo` | Move a sub-issue within its parent's list: after afterIssueNumber, or to the top when omitted; returns the parent `{issue: {id, title}}` (GitHub's payload has no sub-issue) |
 | `remove_sub_issue` | destructive | `parentIssueNumber` (req), `subIssueNumber` (req), `owner`, `repo` | Unlink a sub-issue from its parent (the issue itself stays) |
 | `list_dependencies` | read | `issueId` (req), `dependencyDirection`, `owner`, `repo`, `view` | List every blocking edge of an issue: blocked_by = the issues that block it, blocking = the issues it blocks (complete list of GitHub's native dependency edges) |
-| `add_blocker` | write | `issueId` (req), `blockingIssueId` (req), `owner`, `repo` | Record that an issue is blocked by another (native 'blocked by' edge) and return the edge; an edge that already exists is refused by GitHub |
-| `remove_blocker` | destructive | `issueId` (req), `blockingIssueId` (req), `owner`, `repo` | Remove a 'blocked by' edge between two issues |
+| `add_blocker` | write | `issueId` (req), `blockingIssueId` (req), `owner`, `repo` | Record that an issue is blocked by another (native 'blocked by' edge) and return the edge; GitHub refuses a cycle, a self-block or an existing edge as ok:false VALIDATION_FAILED (nextActions list the edges) |
+| `remove_blocker` | destructive | `issueId` (req), `blockingIssueId` (req), `owner`, `repo` | Remove a 'blocked by' edge between two issues; removing an edge that is not there is ok:false DEPENDENCY_NOT_FOUND (see `list_dependencies`) |
 | `list_issue_types` | read | `owner`, `repo`, `view` | List the native issue types of the repository's owner, user or organization (use a name as `type` in create / update) |
 
 ### Examples
@@ -416,7 +416,7 @@ Every action requires `projectId`: a sprint is an iteration of that project's it
 | Action | Effect | Parameters | Result |
 |--------|--------|------------|--------|
 | `create` | write | `projectId`, `title`, `startDate`, `endDate` (all req), `description` (the sprint goal), `issueIds` (1-200 issue numbers), `owner`, `repo`, `idempotencyKey` | `ActionOutcome` with the sprint; issues that could not be assigned, or a goal that could not be saved, make it `ok:false` `PARTIAL_FAILURE`, one failure per issue / per target `goal` (the sprint exists) |
-| `list` | read | `projectId`, `status` (`planned` \| `active` \| `completed` \| `all`, default `all`), `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of sprints (`{id, title, startDate, endDate, status, issueCount}`; `detail` = full sprint) |
+| `list` | read | `projectId`, `status` (`planned` \| `active` \| `completed` \| `all`, default `all`), `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of sprints (`{id, title, startDate, endDate, status, issueCount}`; `detail` = full sprint, each with its own goal as `description`, read in one scan, and `goalFailure` on every sprint when the goals could not be read) |
 | `get_current` | read | `projectId`, `includeIssues` (default `false`), `owner`, `repo` | `ActionOutcome` with the sprint and its goal as `description` (`goalFailure` when the goal could not be read); no running sprint is `ok:false` `NO_ACTIVE_SPRINT` with a `list` next action |
 | `update` | write | `projectId`, `sprintId` (req), `title`, `description`, `startDate`, `endDate`, `status` (`planned` \| `active` \| `completed`), `owner`, `repo` | `ActionOutcome` with the sprint; no field given is `ok:false` `NO_CHANGES`; `description: ""` clears the goal; a goal that cannot be saved is `ok:false` `GOAL_NOT_SAVED` (the other fields were saved) with a retry call. Rejects overlapping dates and a `status` that contradicts the dates |
 | `add_issues` | write | `projectId`, `sprintId`, `issueIds` (req, 1-200 issue numbers), `owner`, `repo` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per issue |
@@ -429,7 +429,7 @@ Every action requires `projectId`: a sprint is an iteration of that project's it
 | `find_by_date` | read | `projectId`, `date` (req), `fieldName` | `ActionOutcome` with the iteration containing the date; none is `ok:false` `NO_ITERATION_FOR_DATE` |
 | `assign_items` | write | `projectId`, `sprintId`, `itemIds` (req, 1-200 project item IDs `PVTI_…`), `fieldName` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per item |
 
-**Sprint goal.** GitHub iterations have no description, so `description` (for `plan`: `sprint.goals` joined, or `description`) is stored as a project status update dated to the sprint (start and target date = the sprint's dates) and read back by `get_current`. A newer goal wins. `list`, `get_current`, `update`, `get_metrics`, `delete` and `list_items` accept `owner` / `repo` and keep the repository in their next calls.
+**Sprint goal.** GitHub iterations have no description, so `description` (for `plan`: `sprint.goals` joined, or `description`) is stored as a project status update dated to the sprint (start and target date = the sprint's dates) and read back by `get_current`, `list` with `view: "detail"` and `update` (an empty `description` means no goal is stored; it is never placeholder text). A newer goal wins. `list`, `get_current`, `update`, `get_metrics`, `delete` and `list_items` accept `owner` / `repo` and keep the repository in their next calls.
 
 Pass `pageInfo.nextCursor` back as `cursor` to get the next page; a cursor is opaque and only valid for the action that produced it.
 

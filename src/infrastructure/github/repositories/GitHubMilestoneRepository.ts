@@ -75,6 +75,24 @@ interface ListMilestonesPageResponse {
   } | null;
 }
 
+/**
+ * GitHub's REST `due_on` takes a full `YYYY-MM-DDTHH:MM:SSZ` timestamp and refuses a
+ * bare date ("2026-03-31 is not a valid date-time"). A due date is accepted as any
+ * string `Date.parse` reads (the tool schema checks that); a date-only or zone-less
+ * value is read as UTC, so the same input names the same instant on every machine.
+ */
+export function toGitHubDueOn(dueDate: string): string {
+  const text = dueDate.trim();
+  const utcText = /^\d{4}-\d{2}-\d{2}$/.test(text)
+    ? `${text}T00:00:00Z`
+    : /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text)
+      ? `${text.replace(" ", "T")}Z`
+      : text;
+  const instant = new Date(utcText);
+  if (Number.isNaN(instant.getTime())) throw new Error(`Invalid milestone due date: ${dueDate}`);
+  return instant.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 export class GitHubMilestoneRepository extends BaseGitHubRepository implements MilestoneRepository {
   private readonly factory: { createIssueRepository: () => GitHubIssueRepository };
 
@@ -135,7 +153,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
       {
         title: data.title,
         description: data.description,
-        due_on: data.dueDate,
+        due_on: data.dueDate === undefined ? undefined : toGitHubDueOn(data.dueDate),
         state: "open",
       }
     );
@@ -154,7 +172,7 @@ export class GitHubMilestoneRepository extends BaseGitHubRepository implements M
         milestone_number: milestoneNumber,
         title: data.title,
         description: data.description,
-        due_on: data.dueDate,
+        due_on: data.dueDate === undefined ? undefined : toGitHubDueOn(data.dueDate),
         // Only touch the state when the caller asked for one: editing a closed
         // milestone's title must not re-open it.
         state:

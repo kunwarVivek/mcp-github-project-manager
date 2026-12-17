@@ -1,6 +1,5 @@
 import type { ActionOutcome } from "../../../../../domain/contract";
 import type { IssueInput } from "../../../../../domain/issue-intelligence-types";
-import { ResourceStatus } from "../../../../../domain/resource-types";
 import { countOf } from "../../../../../domain/text";
 import type { Issue } from "../../../../../domain/types";
 import { AIServiceFactory } from "../../../../../services/ai/AIServiceFactory";
@@ -43,10 +42,7 @@ const toIssueInput = (issue: Issue): IssueInput => ({
   title: issue.title,
   body: issue.description ?? "",
   labels: issue.labels,
-  state:
-    issue.status === ResourceStatus.CLOSED || issue.status === ResourceStatus.COMPLETED
-      ? "closed"
-      : "open",
+  state: issue.status,
   createdAt: issue.createdAt,
   updatedAt: issue.updatedAt,
 });

@@ -1,11 +1,11 @@
-import { failedOutcome, okOutcome } from "../../../../../domain/contract";
+import { okOutcome } from "../../../../../domain/contract";
 import { ReleaseService } from "../../../../../services/ReleaseService";
 import {
   GitHubReleaseRepository,
   type Release,
 } from "../../../../github/repositories/GitHubReleaseRepository";
 import { nextAction, projectList } from "../../shared/contract";
-import { unknownAction } from "../../shared/errors";
+import { refusedOutcome, unknownAction } from "../../shared/errors";
 import { getRepoFactory } from "../../shared/services";
 import { type ManageReleasesArgs, manageReleasesTool } from "./schema";
 
@@ -46,7 +46,7 @@ export async function executeManageReleases(args: ManageReleasesArgs): Promise<u
         prerelease: args.prerelease,
         generateReleaseNotes: args.generateReleaseNotes,
       });
-      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      if (!result.ok) return refusedOutcome(result, "manage_releases", args.tagName);
       return okOutcome(result.value, {
         nextActions: [
           nextAction(
@@ -72,7 +72,7 @@ export async function executeManageReleases(args: ManageReleasesArgs): Promise<u
         draft: args.draft,
         prerelease: args.prerelease,
       });
-      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      if (!result.ok) return refusedOutcome(result, "manage_releases", args.releaseId);
       return okOutcome(result.value, {
         nextActions: [
           nextAction(
@@ -85,7 +85,7 @@ export async function executeManageReleases(args: ManageReleasesArgs): Promise<u
     }
     case "delete": {
       const result = await svc.deleteRelease(args.releaseId, { dryRun: args.dryRun });
-      if (!result.ok) return failedOutcome(result.code, { state: { message: result.message } });
+      if (!result.ok) return refusedOutcome(result, "manage_releases", args.releaseId);
       return okOutcome(result.value, {
         nextActions: result.value.dryRun
           ? [

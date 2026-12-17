@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { UnknownIssueTypeError } from "../../../../../domain/errors";
+import { ResourceNotFoundError, UnknownIssueTypeError } from "../../../../../domain/errors";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
 import type { OctokitInstance } from "../../../../../infrastructure/github/types";
@@ -208,6 +208,15 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
 
   it("removes a blocker with the native mutation", async () => {
     const { repository, calls } = makeRepository((query, variables) => {
+      if (query.includes("query ListBlockers")) {
+        return {
+          node: {
+            id: "I_7",
+            number: 7,
+            blockedBy: { nodes: [{ id: "I_3", number: 3, title: "Blocker", state: "OPEN" }] },
+          },
+        };
+      }
       if (query.includes("mutation RemoveBlockedBy")) {
         return {
           removeBlockedBy: {
@@ -226,6 +235,18 @@ describe("GitHubIssueRepository — native issue dependencies", () => {
       issueId: "I_7",
       blockingIssueId: "I_3",
     });
+  });
+
+  it("refuses to remove a blocker edge that does not exist and sends no mutation", async () => {
+    const { repository, calls } = makeRepository((query, variables) => {
+      if (query.includes("query ListBlockers")) {
+        return { node: { id: "I_7", number: 7, blockedBy: { nodes: [] } } };
+      }
+      return issueRead(variables);
+    });
+
+    await expect(repository.removeBlocker("7", "3")).rejects.toBeInstanceOf(ResourceNotFoundError);
+    expect(calls.some((call) => call.query.includes("mutation RemoveBlockedBy"))).toBe(false);
   });
 
   it("surfaces a schema error on addBlockedBy and writes no label", async () => {

@@ -1,6 +1,5 @@
 import type { Octokit } from "@octokit/rest";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import { ResourceStatus } from "../../../../../domain/resource-types";
 import { GitHubConfig } from "../../../../../infrastructure/github/GitHubConfig";
 import { GitHubIssueRepository } from "../../../../../infrastructure/github/repositories/GitHubIssueRepository";
 
@@ -140,6 +139,22 @@ describe("GitHubIssueRepository issue listing beyond one page", () => {
     expect(graphql.mock.calls[0][1].states).toBeNull();
   });
 
+  it('findPage reports an open issue as status "open" (GitHub\'s state, the filter vocabulary)', async () => {
+    graphql.mockResolvedValue({
+      repository: {
+        issues: {
+          totalCount: 1,
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [node(7, "OPEN")],
+        },
+      },
+    });
+
+    const page = await repository.findPage({ state: "open" });
+
+    expect(page.issues[0].status).toBe("open");
+  });
+
   it("findPage maps closed issues", async () => {
     graphql.mockResolvedValue({
       repository: {
@@ -153,6 +168,6 @@ describe("GitHubIssueRepository issue listing beyond one page", () => {
 
     const page = await repository.findPage({ state: "closed" });
 
-    expect(page.issues[0].status).toBe(ResourceStatus.CLOSED);
+    expect(page.issues[0].status).toBe("closed");
   });
 });

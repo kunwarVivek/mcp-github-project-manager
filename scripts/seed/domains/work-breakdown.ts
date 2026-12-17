@@ -770,19 +770,20 @@ export const coverage = defineDomain({
 
     if (itemA && itemB) {
       await checks.run("set/get/clear_field_value: the value follows the writes", async () => {
+        // A read action answers the bare value, not an ActionOutcome (see its spec).
         const read = async () =>
-          dataOf(
-            await act(ctx, "manage_project", {
-              action: "get_field_value",
-              projectId,
-              itemId: itemA,
-              fieldId: pointsField,
-            }),
-            "get_field_value"
-          );
+          entity(ctx, "manage_project", {
+            action: "get_field_value",
+            projectId,
+            itemId: itemA,
+            fieldId: pointsField,
+          });
         const before = await read();
-        if (before.value !== null)
-          throw new Error(`a fresh item has no Points, got ${JSON.stringify(before)}`);
+        if (before.value !== null || before.fieldName !== "Points" || before.type !== "NUMBER") {
+          throw new Error(
+            `a fresh item has no Points value, but the answer names the field: ${JSON.stringify(before)}`
+          );
+        }
         await act(ctx, "manage_project", {
           action: "set_field_value",
           projectId,
@@ -1050,7 +1051,8 @@ export const coverage = defineDomain({
             action: "remove_blocker",
             issueId: String(c1.number),
             blockingIssueId: String(c2.number),
-          })
+          }),
+          "DEPENDENCY_NOT_FOUND"
         );
       });
 

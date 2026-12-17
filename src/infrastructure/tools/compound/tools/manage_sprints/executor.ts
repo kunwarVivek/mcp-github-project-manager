@@ -240,7 +240,9 @@ async function updateSprint(args: Args<"update">): Promise<ActionOutcome<Sprint>
     sprintMetricsNextAction(args.projectId, args.sprintId, "Confirm the updated sprint", scope),
   ];
   const { goalFailure, ...sprint } = updated;
-  if (goalFailure !== undefined) {
+  // Without a `description` in the call nothing was written to the goal, so a goal failure
+  // is a read failure: it stays on the sprint (`goalFailure`) and must not suggest a rewrite.
+  if (goalFailure !== undefined && description !== undefined) {
     return failedOutcome("GOAL_NOT_SAVED", {
       data: sprint,
       failures: [{ target: "goal", reason: goalFailure }],
@@ -259,7 +261,9 @@ async function updateSprint(args: Args<"update">): Promise<ActionOutcome<Sprint>
       ],
     });
   }
-  return okOutcome(sprint, { nextActions });
+  return okOutcome(goalFailure === undefined ? sprint : { ...sprint, goalFailure }, {
+    nextActions,
+  });
 }
 
 async function assignIssues(

@@ -21,7 +21,8 @@ const PROJECT = "PVT_1";
 const sprint = (n: number, status = "planned", issues: string[] = []) => ({
   id: `S_${n}`,
   title: `Sprint ${n}`,
-  description: "d",
+  // An iteration has no description: the repository answers none, the goal is stored elsewhere.
+  description: "",
   startDate: "2026-01-01T00:00:00.000Z",
   endDate: "2026-01-15T00:00:00.000Z",
   status,
@@ -161,9 +162,18 @@ describe("manage_sprints list", () => {
       sprint(3, "completed"),
       sprint(4, "planned"),
     ]);
+    statusUpdates.unshift(
+      { body: "**Sprint goal: Sprint 3**\n\nShip refunds\n\n<!-- sprint-goal:S_3 -->" },
+      { body: "**Sprint goal: Sprint 1**\n\nCut p95 latency\n\n<!-- sprint-goal:S_1 -->" },
+      { body: "**Sprint goal: Sprint 1**\n\nOld goal\n\n<!-- sprint-goal:S_1 -->" }
+    );
     pms.value = {
       sprints: new SprintPlanningService(
-        asFactory({ createSprintRepository: () => repo, createIssueRepository: () => ({}) })
+        asFactory({
+          createSprintRepository: () => repo,
+          createIssueRepository: () => ({}),
+          createStatusUpdateRepository: () => statusRepository,
+        })
       ),
     };
 
@@ -177,7 +187,8 @@ describe("manage_sprints list", () => {
 
     expect(page.items.map((s) => s.id)).toEqual(["S_1", "S_3"]);
     expect(page.view).toBe("detail");
-    expect(page.items[0].description).toBe("d");
+    // The goal comes from the project's status updates (newest per sprint), never a placeholder.
+    expect(page.items.map((s) => s.description)).toEqual(["Cut p95 latency", "Ship refunds"]);
     expect(page.pageInfo.hasMore).toBe(false);
   });
 

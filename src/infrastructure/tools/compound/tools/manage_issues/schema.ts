@@ -104,6 +104,7 @@ const subIssueLinkSchema = z.object({
   issue: z.object({ id: z.string(), title: z.string() }),
   subIssue: subIssueSchema,
 });
+const reprioritizedSchema = z.object({ issue: z.object({ id: z.string(), title: z.string() }) });
 const parentSchema = z.object({ parent: subIssueSchema.omit({ position: true }).nullable() });
 
 const dependencySummarySchema = z.object({
@@ -409,7 +410,7 @@ const reprioritizeSubIssue = defineAction({
       .describe("Place after this sibling; omit for first position"),
     ...repoScopeInput,
   }),
-  output: actionOutcomeSchema(subIssueLinkSchema),
+  output: actionOutcomeSchema(reprioritizedSchema),
 });
 
 const removeSubIssue = defineAction({

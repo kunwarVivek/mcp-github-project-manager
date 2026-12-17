@@ -48,7 +48,7 @@ describe("MilestoneService", () => {
     number: 1,
     title: "Test Issue",
     description: "Test description",
-    status: ResourceStatus.ACTIVE,
+    status: "open",
     labels: [],
     assignees: [],
     milestoneId: "milestone-1",
@@ -88,7 +88,7 @@ describe("MilestoneService", () => {
 
   describe("getMilestoneMetrics", () => {
     it("should return metrics for a milestone", async () => {
-      const closedIssue = { ...mockIssue, id: "issue-2", status: ResourceStatus.CLOSED };
+      const closedIssue = { ...mockIssue, id: "issue-2", status: "closed" as const };
       mockMilestoneRepo.findById.mockResolvedValue(mockMilestone);
       mockIssueRepo.findByMilestone.mockResolvedValue([mockIssue, closedIssue]);
 

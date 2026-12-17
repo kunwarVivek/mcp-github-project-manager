@@ -6,16 +6,15 @@ import {
   makeListResult,
   restPageFromCursor,
 } from "../domain/contract";
-import { ResourceStatus } from "../domain/resource-types";
 import type {
   CreateIssue,
   Issue,
   IssueDependency,
   IssuePage,
   IssueProjectMembership,
+  IssueStatus,
   IssueTypeDefinition,
 } from "../domain/types";
-import { parseResourceStatus } from "../domain/utils/StatusParser";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
 import type {
   DraftIssue,
@@ -38,7 +37,7 @@ import { safeCall } from "./utils/safeCall";
 export type { DraftIssue, IssueComment };
 
 export interface ListIssuesOptions {
-  status?: string;
+  status?: IssueStatus | "all";
   milestone?: string;
   labels?: string[];
   assignee?: string;
@@ -205,16 +204,8 @@ export class IssueService {
         limit = 30,
       } = options;
 
-      const resourceStatus = status === "all" ? undefined : parseResourceStatus(status, "issue");
-      const state =
-        resourceStatus === undefined
-          ? "all"
-          : resourceStatus === ResourceStatus.CLOSED || resourceStatus === ResourceStatus.COMPLETED
-            ? "closed"
-            : "open";
-
       return this.issueRepo.findPage({
-        state,
+        state: status,
         labels,
         assignee,
         milestoneId: milestone,
@@ -244,7 +235,7 @@ export class IssueService {
    * (has any); a milestone is a number or a node id.
    */
   async listIssuesPaged(options: {
-    status?: string;
+    status?: IssueStatus | "all";
     milestone?: string;
     labels?: string[];
     assignee?: string;
@@ -254,16 +245,8 @@ export class IssueService {
     cursor?: string;
   }): Promise<ListResult<Issue>> {
     return safeCall(async () => {
-      const status = options.status ?? "open";
-      const resourceStatus = status === "all" ? undefined : parseResourceStatus(status, "issue");
-      const state =
-        resourceStatus === undefined
-          ? "all"
-          : resourceStatus === ResourceStatus.CLOSED || resourceStatus === ResourceStatus.COMPLETED
-            ? "closed"
-            : "open";
       const page = await this.issueRepo.findIssuePage({
-        state,
+        state: options.status ?? "open",
         labels: options.labels,
         assignee: options.assignee,
         milestoneId: options.milestone,
@@ -281,7 +264,7 @@ export class IssueService {
     updates: {
       title?: string;
       description?: string;
-      status?: string;
+      status?: IssueStatus;
       milestoneId?: string | null;
       assignees?: string[];
       labels?: string[];
@@ -293,7 +276,7 @@ export class IssueService {
       if (updates.title) data.title = updates.title;
       if (updates.description) data.description = updates.description;
       if (updates.status) {
-        data.status = parseResourceStatus(updates.status, "issue");
+        data.status = updates.status;
       }
       if (updates.assignees) data.assignees = updates.assignees;
       if (updates.labels) data.labels = updates.labels;

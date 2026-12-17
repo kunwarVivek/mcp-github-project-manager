@@ -72,7 +72,7 @@ describe("IssueEnrichmentService", () => {
       expect(prompt).toContain("Stack trace attached");
       expect(prompt).toContain("Existing repository labels");
       expect(prompt).toContain("priority:high");
-      expect(prompt).toContain("#2 [active] Autosave drops edits");
+      expect(prompt).toContain("#2 [open] Autosave drops edits");
     });
 
     it("reports what grounded the answer, the model and the token usage", async () => {
