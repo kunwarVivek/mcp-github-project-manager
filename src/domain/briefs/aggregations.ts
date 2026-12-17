@@ -171,6 +171,8 @@ export interface CycleTimeItem {
   createdAt?: string;
   /** When an agent first took the task. */
   claimedAt?: string;
+  /** When work first started; it outlives the claim, so it wins over `claimedAt` for the claimed basis. */
+  startedAt?: string;
   closedAt?: string;
 }
 
@@ -188,7 +190,7 @@ export type CycleTime = z.infer<typeof CycleTimeSchema>;
 
 /**
  * p50/p85/p95 (nearest-rank, hours) of closed-minus-start. `basis: "created"` (default)
- * measures lead time, created to closed; `"claimed"` measures work time, claimed to closed.
+ * measures lead time, created to closed; `"claimed"` measures work time, started (else claimed) to closed.
  * One basis per call, never mixed. Items missing either timestamp, or closed before they
  * started, are `skipped`.
  */
@@ -199,7 +201,9 @@ export function cycleTimePercentiles(
   const hours: number[] = [];
   let skipped = 0;
   for (const item of items) {
-    const start = Date.parse((basis === "created" ? item.createdAt : item.claimedAt) ?? "");
+    const start = Date.parse(
+      (basis === "created" ? item.createdAt : (item.startedAt ?? item.claimedAt)) ?? ""
+    );
     const end = Date.parse(item.closedAt ?? "");
     if (Number.isNaN(start) || Number.isNaN(end) || end < start) {
       skipped += 1;

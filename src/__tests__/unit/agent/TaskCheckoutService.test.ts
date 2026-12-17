@@ -164,6 +164,7 @@ const LIST_FIELDS_RESPONSE = {
       nodes: [
         { id: "f-claimed-by", name: "agent_claimed_by", dataType: "TEXT" },
         { id: "f-claimed-at", name: "agent_claimed_at", dataType: "TEXT" },
+        { id: "f-started-at", name: "agent_started_at", dataType: "TEXT" },
         {
           id: "f-status",
           name: "agent_status",

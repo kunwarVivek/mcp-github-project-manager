@@ -621,12 +621,12 @@ The remaining agent constants are compile-time (defined in
 | `AGENT_REGISTRY_FILE` | `registry.json` | Path of the registry file on that branch |
 | `AGENT_REGISTRY_LABEL` | `agent-registry` | Label of the legacy registry issue; used only to find an old registry to migrate |
 
-Agent orchestration custom fields (`agent_claimed_by`, `agent_claimed_at`, `agent_status`,
-`agent_work_branch`, `agent_pr_number`) are auto-provisioned in your GitHub Project by
+Agent orchestration custom fields (`agent_claimed_by`, `agent_claimed_at`, `agent_started_at`,
+`agent_status`, `agent_work_branch`, `agent_pr_number`) are auto-provisioned in your GitHub Project by
 `ProjectFieldSetup` when `AUTO_CREATE_PROJECT_FIELDS=true` (the default), or on demand via
 the `manage_project/setup_agent_fields` (or `agent_manage/setup_fields`) action.
 They use the field types GitHub's `ProjectV2CustomFieldType` accepts: `text`
-(`agent_claimed_by`, `agent_claimed_at`, `agent_work_branch`), `single_select`
+(`agent_claimed_by`, `agent_claimed_at`, `agent_started_at`, `agent_work_branch`), `single_select`
 (`agent_status`) and `number` (`agent_pr_number`).
 
 ---

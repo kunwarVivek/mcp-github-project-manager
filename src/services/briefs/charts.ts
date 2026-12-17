@@ -4,6 +4,7 @@ import {
   burndownChart,
   type CycleTimeChartBrief,
   cycleTimeChart,
+  itemBelongsTo,
   type VelocityChartBrief,
   velocityChart,
 } from "../../domain/briefs";
@@ -80,11 +81,22 @@ export async function cycleTimeChartBrief(
   const snapshot = await deps.snapshots.take(projectId);
   const now = deps.clock();
   const caveats = snapshotCaveats(snapshot);
-  const chart = cycleTimeChart(snapshot.items, {
-    windowDays: opts.days ?? DEFAULT_CYCLE_DAYS,
-    now,
-    ...(opts.agentId === undefined ? {} : { agentId: opts.agentId }),
-  });
+  // The agent's work is attributed as the scorecards do: closed review-loop work has no claim
+  // holder, so its hand-over comment (or the registry's task pointer) names the agent. An agent the
+  // registry no longer lists still owns the closed work its hand-overs name.
+  const agent =
+    opts.agentId === undefined
+      ? undefined
+      : (snapshot.agents.find((a) => a.id === opts.agentId) ?? { id: opts.agentId });
+  const chart = {
+    ...cycleTimeChart(
+      agent === undefined
+        ? snapshot.items
+        : snapshot.items.filter((item) => itemBelongsTo(item, agent)),
+      { windowDays: opts.days ?? DEFAULT_CYCLE_DAYS, now }
+    ),
+    ...(agent === undefined ? {} : { agentId: agent.id }),
+  };
   if (chart.skipped > 0) {
     caveats.push(
       `${countOf(chart.skipped, "closed item")} had no usable claim time and ${chart.skipped === 1 ? "is" : "are"} not in the distribution.`

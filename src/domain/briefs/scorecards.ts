@@ -1,6 +1,31 @@
 import { z } from "zod";
 import { AGENT_HEALTH_STATES } from "../agent-health";
+import type { SnapshotItem } from "../insights/snapshot";
 import { isoDateTime } from "./common";
+
+/**
+ * The agent a work item is attributed to by its own record: the claim holder, else (closed work
+ * only) the agent its newest hand-over comment names. Handing work over clears the claim, so a
+ * closed item has no holder. `undefined` = nothing on the item names one.
+ */
+export function attributedAgentId(
+  item: Pick<SnapshotItem, "claimedBy" | "state" | "deliveredBy">
+): string | undefined {
+  return item.claimedBy ?? (item.state === "closed" ? item.deliveredBy : undefined);
+}
+
+/**
+ * Whether `item` is the agent's: attributed to it, or attributed to nobody and still named by the
+ * agent's registry `currentTaskId` (a submitter keeps the pointer until a verdict). The one rule
+ * scorecards and the per-agent charts share.
+ */
+export function itemBelongsTo(
+  item: Pick<SnapshotItem, "claimedBy" | "state" | "deliveredBy" | "number">,
+  agent: { id: string; currentTaskId?: string }
+): boolean {
+  const owner = attributedAgentId(item);
+  return owner === undefined ? agent.currentTaskId === String(item.number) : owner === agent.id;
+}
 
 export const AgentScorecardSchema = z.object({
   agentId: z.string().min(1),

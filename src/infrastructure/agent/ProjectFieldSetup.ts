@@ -56,6 +56,7 @@ export class ProjectFieldSetup {
     const specs: FieldSpec[] = [
       { name: AGENT_FIELDS.CLAIMED_BY, type: "text", dataType: "TEXT" },
       { name: AGENT_FIELDS.CLAIMED_AT, type: "text", dataType: "TEXT" },
+      { name: AGENT_FIELDS.STARTED_AT, type: "text", dataType: "TEXT" },
       {
         name: AGENT_FIELDS.STATUS,
         type: "single_select",
@@ -105,6 +106,9 @@ export class ProjectFieldSetup {
       await projectRepo.createField(projectId, fieldData);
       created.push(spec.name);
     }
+
+    // A field map cached before the setup does not know the new fields: claims would skip them.
+    if (created.length > 0) await this.board.loadFieldMap(projectId, true);
 
     return { created, existing, optionsAdded };
   }

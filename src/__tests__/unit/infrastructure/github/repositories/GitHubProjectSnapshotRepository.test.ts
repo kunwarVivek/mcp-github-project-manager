@@ -190,6 +190,7 @@ describe("GitHubProjectSnapshotRepository", () => {
       [
         text("agent_claimed_by", "agent-a"),
         text("agent_claimed_at", "2026-12-06T10:00:00Z"),
+        text("agent_started_at", "2026-12-05T08:00:00Z"),
         text("agent_heartbeat_at", "2026-12-06T11:30:00Z"),
         text("Status Entered At", "2026-12-06T09:15:00Z"),
         text("agent_status", "review"),
@@ -223,6 +224,7 @@ describe("GitHubProjectSnapshotRepository", () => {
       number: 7,
       claimedBy: "agent-a",
       claimedAt: "2026-12-06T10:00:00.000Z",
+      startedAt: "2026-12-05T08:00:00.000Z",
       heartbeat: "2026-12-06T11:30:00.000Z",
       statusEnteredAt: "2026-12-06T09:15:00.000Z",
       agentStatus: "review",

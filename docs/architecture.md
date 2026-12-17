@@ -840,13 +840,14 @@ GitHub project without human dispatch. All state is stored natively in GitHub
 
 ### GitHub-Native Data Model
 
-The orchestration layer uses seven custom project fields (auto-provisioned by
+The orchestration layer uses eight custom project fields (auto-provisioned by
 `ProjectFieldSetup`):
 
 | Field | Type | Purpose |
 |-------|------|---------|
 | `agent_claimed_by` | TEXT | Agent ID that currently owns the task |
-| `agent_claimed_at` | TEXT | ISO 8601 timestamp of when the claim was made |
+| `agent_claimed_at` | TEXT | ISO 8601 timestamp of when the claim was made; after a review hand-over, the hand-over time (the review wait) |
+| `agent_started_at` | TEXT | ISO 8601 timestamp of the item's first work claim; written once, never cleared, the start of claim-to-close cycle time |
 | `agent_status` | SINGLE_SELECT | Task status: `unclaimed`, `in_progress`, `review`, `blocked`, `completed` |
 | `agent_work_branch` | TEXT | Git branch name the agent is working on |
 | `agent_pr_number` | TEXT | Pull request number for the submitted work |

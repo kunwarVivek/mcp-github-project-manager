@@ -139,7 +139,7 @@ describe("cycleTimeChart", () => {
       closedAt: new Date(NOW.getTime() - closedDaysAgo * DAY).toISOString(),
     });
 
-  it("lists every claimed-to-closed duration with p50 and p85, for the team or one agent", () => {
+  it("lists every claimed-to-closed duration with p50 and p85", () => {
     const items = [
       closedAfter(1, 2, "a"),
       closedAfter(2, 4, "a"),
@@ -155,9 +155,32 @@ describe("cycleTimeChart", () => {
     const team = cycleTimeChart(items, { windowDays: 30, now: NOW });
     expect(team.hours).toEqual([2, 4, 10]);
     expect(team).toMatchObject({ count: 3, skipped: 1, p50Hours: 4, p85Hours: 10 });
-    const a = cycleTimeChart(items, { windowDays: 30, now: NOW, agentId: "a" });
-    expect(a.agentId).toBe("a");
-    expect(a.hours).toEqual([2, 4]);
+  });
+
+  it("measures work closed through review from its first start, which the claim time no longer records", () => {
+    const closedAt = new Date(NOW.getTime() - DAY).toISOString();
+    const startedHoursBefore = (hours: number) =>
+      new Date(NOW.getTime() - DAY - hours * 3_600_000).toISOString();
+    const chart = cycleTimeChart(
+      [
+        // Approved: the claim was cleared, only the first start survives.
+        item({ number: 1, state: "closed", closedAt, startedAt: startedHoursBefore(6) }),
+        // Handed over: claimed-at is the review wait (1 h), started-at the work (8 h).
+        item({
+          number: 2,
+          state: "closed",
+          closedAt,
+          claimedAt: startedHoursBefore(1),
+          startedAt: startedHoursBefore(8),
+        }),
+        // Closed before the field existed: its claim time still counts.
+        item({ number: 3, state: "closed", closedAt, claimedAt: startedHoursBefore(2) }),
+        item({ number: 4, state: "closed", closedAt }),
+      ],
+      { windowDays: 30, now: NOW }
+    );
+    expect(chart.hours).toEqual([2, 6, 8]);
+    expect(chart).toMatchObject({ count: 3, skipped: 1 });
   });
 
   it("has no percentiles when nothing measurable closed", () => {

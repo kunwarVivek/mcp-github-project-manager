@@ -85,6 +85,8 @@ export interface BoardClaimItem {
   status?: string;
   /** `agent_claimed_at`, if set. */
   claimedAt?: string;
+  /** `agent_started_at`, if set. */
+  startedAt?: string;
   /** The item's `Estimate` number, if set. */
   estimate?: number;
 }
@@ -148,7 +150,12 @@ const ISSUE_ITEMS_QUERY = `
           nodes {
             id
             project { id }
-            ${namedFieldsSelection([...CLAIM_FIELD_NAMES, AGENT_FIELDS.CLAIMED_AT, ESTIMATE_FIELD])}
+            ${namedFieldsSelection([
+              ...CLAIM_FIELD_NAMES,
+              AGENT_FIELDS.CLAIMED_AT,
+              AGENT_FIELDS.STARTED_AT,
+              ESTIMATE_FIELD,
+            ])}
           }
         }
       }
@@ -277,13 +284,23 @@ export class BoardGateway {
    * The registry's compare-and-swap already decided who holds the issue, so there is no read
    * before or after the write to race against.
    *
+   * A work claim of an item that has no `startedAt` yet also writes `agent_started_at`: the
+   * first claim starts the work and later claims (a re-claim after a rejection, a withdrawn
+   * submission) keep it. A reviewer's claim never writes it. `startedAt` is the value the caller
+   * already holds for the item, so no read is needed here.
+   *
    * @returns the project's fields, so the first heartbeat of the task needs no field read.
    * @throws {MissingAgentFieldError} when the project has no heartbeat field: it cannot carry
    *   hot state, and silently skipping it would let reclaim treat live work as stale.
    */
   async projectClaim(
     item: { id: string; projectId: string },
-    claim: { agentId: string; claimedAt: string; kind: "work" | "review" }
+    claim: {
+      agentId: string;
+      claimedAt: string;
+      kind: "work" | "review";
+      startedAt: string | undefined;
+    }
   ): Promise<BoardField[]> {
     const { projectId } = item;
     let fields = await this.loadFieldMap(projectId);
@@ -298,6 +315,10 @@ export class BoardGateway {
     if (claimedByField) writes.push({ fieldId: claimedByField.id, text: claim.agentId });
     const claimedAtField = fields.get(AGENT_FIELDS.CLAIMED_AT);
     if (claimedAtField) writes.push({ fieldId: claimedAtField.id, text: claim.claimedAt });
+    const startedAtField = fields.get(AGENT_FIELDS.STARTED_AT);
+    if (startedAtField && claim.kind === "work" && claim.startedAt === undefined) {
+      writes.push({ fieldId: startedAtField.id, text: claim.claimedAt });
+    }
     // Reclaim reads staleness from the item, so a claim that has not beaten yet must already carry a heartbeat.
     writes.push({ fieldId: heartbeatField.id, text: claim.claimedAt });
     // A reviewer's claim leaves the item in 'review': the work is still awaiting its verdict.
@@ -318,6 +339,7 @@ export class BoardGateway {
    * Clear the claim and the hot fields of one board item and set its status, so a board never
    * shows a finished task as freshly beating. Work handed over for review keeps a timestamp in
    * claimed-at (with no claimant): the review wait is measured from the hand-over.
+   * `agent_started_at` is never cleared: it is the work's start for claim-to-close measures.
    */
   async clearClaim(
     projectId: string,
@@ -378,6 +400,7 @@ export class BoardGateway {
     return (resp.repository.issue?.projectItems.nodes ?? []).map((node) => {
       const claim = readBoardClaimFields(node);
       const claimedAt = readNamedField(node, AGENT_FIELDS.CLAIMED_AT)?.text;
+      const startedAt = readNamedField(node, AGENT_FIELDS.STARTED_AT)?.text;
       const estimate = readNamedField(node, ESTIMATE_FIELD)?.number;
       return {
         id: node.id,
@@ -385,6 +408,7 @@ export class BoardGateway {
         ...(claim.claimedBy ? { claimant: claim.claimedBy } : {}),
         ...(claim.status ? { status: claim.status } : {}),
         ...(claimedAt ? { claimedAt } : {}),
+        ...(startedAt ? { startedAt } : {}),
         ...(typeof estimate === "number" ? { estimate } : {}),
       };
     });
@@ -419,7 +443,7 @@ export class BoardGateway {
     holders: readonly string[],
     record: ClaimRecordRef | undefined,
     items: readonly BoardClaimItem[]
-  ): { id: string; projectId: string; estimate?: number } | undefined {
+  ): { id: string; projectId: string; startedAt?: string; estimate?: number } | undefined {
     if (record && !holders.includes(record.agentId)) {
       throw new ClaimLostError(issueNumber, record.agentId);
     }
@@ -436,22 +460,30 @@ export class BoardGateway {
       ? {
           id: chosen.id,
           projectId: chosen.projectId,
+          ...(chosen.startedAt === undefined ? {} : { startedAt: chosen.startedAt }),
           ...(chosen.estimate === undefined ? {} : { estimate: chosen.estimate }),
         }
       : undefined;
   }
 
-  /** The board item a work product is stamped on: the issue's first item and the time its claim began. */
+  /** The board item a work product is stamped on: the issue's first item, the time its claim began and its first work start. */
   async readWorkItem(
     issueNumber: number
-  ): Promise<{ id: string; projectId: string; claimedAt?: string } | undefined> {
+  ): Promise<
+    { id: string; projectId: string; claimedAt?: string; startedAt?: string } | undefined
+  > {
     const first = (await this.readClaimItems(issueNumber))[0];
     if (!first) return undefined;
     const claimedAt =
       first.claimedAt && !Number.isNaN(new Date(first.claimedAt).getTime())
         ? first.claimedAt
         : undefined;
-    return { id: first.id, projectId: first.projectId, ...(claimedAt ? { claimedAt } : {}) };
+    return {
+      id: first.id,
+      projectId: first.projectId,
+      ...(claimedAt ? { claimedAt } : {}),
+      ...(first.startedAt ? { startedAt: first.startedAt } : {}),
+    };
   }
 
   /** Write the work product's branch and PR number onto its board item (fields the project lacks are skipped). */

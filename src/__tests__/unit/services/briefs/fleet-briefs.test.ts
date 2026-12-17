@@ -7,6 +7,7 @@ import { agentScorecardsBrief } from "../../../../services/briefs/agent-scorecar
 import { assignmentPlanBrief } from "../../../../services/briefs/assignment-plan";
 import { bottlenecksBrief } from "../../../../services/briefs/bottlenecks";
 import { capacityBrief } from "../../../../services/briefs/capacity";
+import { cycleTimeChartBrief } from "../../../../services/briefs/charts";
 import { criticalPathBrief } from "../../../../services/briefs/critical-path";
 import { trendsBrief } from "../../../../services/briefs/trends";
 import type { BriefDeps } from "../../../../services/briefs/types";
@@ -167,6 +168,43 @@ describe("assignmentPlanBrief", () => {
   });
 });
 
+describe("cycleTimeChartBrief per agent", () => {
+  it("attributes closed review-loop work as the scorecards do: hand-over comment, else the registry task pointer", async () => {
+    const snapshot = snap({
+      items: [
+        // Closed through review: no claim holder, only the hand-over names the agent.
+        item(1, {
+          state: "closed",
+          closedAt: ago(DAY),
+          deliveredBy: "a1",
+          startedAt: ago(DAY + 4 * HOUR),
+        }),
+        // Closed, no hand-over comment, but a1's registry pointer still names it.
+        item(2, { state: "closed", closedAt: ago(DAY), startedAt: ago(DAY + 6 * HOUR) }),
+        // Another agent's delivery, and work nobody is attributed.
+        item(3, {
+          state: "closed",
+          closedAt: ago(DAY),
+          deliveredBy: "a2",
+          startedAt: ago(DAY + 9 * HOUR),
+        }),
+        item(4, { state: "closed", closedAt: ago(DAY), startedAt: ago(DAY + 12 * HOUR) }),
+      ],
+      agents: [agent("a1", { currentTaskId: "2" }), agent("a2")],
+    });
+    const deps = depsFor(snapshot);
+
+    const a1 = await cycleTimeChartBrief(deps, "PVT_1", { days: 30, agentId: "a1" });
+    const gone = await cycleTimeChartBrief(deps, "PVT_1", { days: 30, agentId: "departed" });
+    const team = await cycleTimeChartBrief(deps, "PVT_1", { days: 30 });
+
+    expect(a1).toMatchObject({ agentId: "a1", count: 2, hours: [4, 6] });
+    expect(gone).toMatchObject({ agentId: "departed", count: 0, hours: [] });
+    expect(team.hours).toEqual([4, 6, 9, 12]);
+    expect(team.agentId).toBeUndefined();
+  });
+});
+
 describe("agentScorecardsBrief", () => {
   it("computes closed, merged PRs, first-pass rate, rework, cost and p50 from the snapshot", async () => {
     const snapshot = snap({
@@ -312,6 +350,35 @@ describe("agentScorecardsBrief", () => {
       expect(card("a1")?.cycleTimeP50Hours).toBeUndefined();
       expect(brief.caveats).toContainEqual(
         expect.stringMatching(/^3 closed items have no usable claim time/)
+      );
+    });
+
+    it("measures cycle time of work closed through review from its first start", async () => {
+      const snapshot = snap({
+        items: [
+          // Closed through review: claimed-at is cleared, started-at is not.
+          item(1, {
+            state: "closed",
+            closedAt: ago(DAY),
+            deliveredBy: "a1",
+            startedAt: ago(DAY + 3 * HOUR),
+          }),
+          item(2, {
+            state: "closed",
+            closedAt: ago(DAY),
+            deliveredBy: "a1",
+            startedAt: ago(DAY + 5 * HOUR),
+          }),
+          // Closed before started-at existed: no sample, and the caveat names it.
+          item(3, { state: "closed", closedAt: ago(DAY), deliveredBy: "a1" }),
+        ],
+        agents: [agent("a1")],
+      });
+      const brief = await agentScorecardsBrief(depsFor(snapshot), "PVT_1");
+
+      expect(brief.agents.find((a) => a.agentId === "a1")?.cycleTimeP50Hours).toBe(3);
+      expect(brief.caveats).toContainEqual(
+        expect.stringMatching(/^1 closed item has no usable claim time/)
       );
     });
 

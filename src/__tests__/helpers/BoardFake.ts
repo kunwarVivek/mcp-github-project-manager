@@ -11,13 +11,14 @@ import { FakeGitHub } from "./FakeGitHub";
  * test run the real `AgentStore` and `TaskCheckoutService` against GitHub-like
  * state and interleave two agents.
  *
- * Fields are plain strings: `agent_claimed_by`, `agent_claimed_at`,
+ * Fields are plain strings: `agent_claimed_by`, `agent_claimed_at`, `agent_started_at`,
  * `agent_heartbeat_at` (text) and `agent_status` (single select name).
  */
 
 const FIELD_IDS: Record<string, string> = {
   "f-claimed-by": "agent_claimed_by",
   "f-claimed-at": "agent_claimed_at",
+  "f-started-at": "agent_started_at",
   "f-heartbeat-at": "agent_heartbeat_at",
   "f-progress": "agent_progress",
   "f-status": "agent_status",
@@ -34,6 +35,7 @@ const LIST_FIELDS_RESPONSE = {
       nodes: [
         { id: "f-claimed-by", name: "agent_claimed_by", dataType: "TEXT" },
         { id: "f-claimed-at", name: "agent_claimed_at", dataType: "TEXT" },
+        { id: "f-started-at", name: "agent_started_at", dataType: "TEXT" },
         {
           id: "f-status",
           name: "agent_status",

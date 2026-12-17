@@ -11,6 +11,7 @@ import {
   type BoardItemFieldsNode,
   boardItemFieldsSelection,
   readBoardClaimFields,
+  readNamedField,
 } from "../../infrastructure/github/board-item-fields";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import { scanPages } from "../../infrastructure/github/util/paginate";
@@ -33,6 +34,11 @@ export interface ProjectItemFieldValue {
   field?: { name: string };
   text?: string;
   name?: string; // single-select value
+}
+
+/** The item's `agent_started_at`: when its work first began, if it was ever claimed. */
+export function startedAtOf(item: ProjectItemNode): string | undefined {
+  return item.fieldValues.nodes.find((fv) => fv.field?.name === AGENT_FIELDS.STARTED_AT)?.text;
 }
 
 export interface ProjectItemNode {
@@ -123,7 +129,7 @@ const PROJECT_POOL_QUERY = `
                 projectItems(first: 1) { totalCount }
               }
             }
-            ${boardItemFieldsSelection(BOARD_PAGE_VALUE_FRAGMENTS)}
+            ${boardItemFieldsSelection(BOARD_PAGE_VALUE_FRAGMENTS, [AGENT_FIELDS.STARTED_AT])}
           }
           pageInfo { hasNextPage endCursor }
         }
@@ -187,6 +193,14 @@ function toPoolIssue(
   }
   if (claim.status && !fieldNodes.some((n) => n.field?.name === AGENT_FIELDS.STATUS && n.name)) {
     fieldNodes.push({ field: { name: AGENT_FIELDS.STATUS }, name: claim.status });
+  }
+  // The first-start stamp is written once: a page that dropped it would have a claim overwrite it.
+  const startedAt = readNamedField(
+    item as unknown as BoardItemFieldsNode,
+    AGENT_FIELDS.STARTED_AT
+  )?.text;
+  if (startedAt && !fieldNodes.some((n) => n.field?.name === AGENT_FIELDS.STARTED_AT && n.text)) {
+    fieldNodes.push({ field: { name: AGENT_FIELDS.STARTED_AT }, text: startedAt });
   }
   return {
     id: content.id ?? "",

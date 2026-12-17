@@ -588,6 +588,12 @@ export const WORK_PRODUCT_MARKER = "<!-- agent-work-product:";
 export const AGENT_FIELDS = {
   CLAIMED_BY: "agent_claimed_by",
   CLAIMED_AT: "agent_claimed_at",
+  /**
+   * ISO timestamp (TEXT) of the FIRST work claim of the item. Written once, never cleared by a
+   * release, a hand-over or a verdict, so claim-to-close work time survives the review loop
+   * (claimed-at is the current claim, or the review-wait clock after a hand-over).
+   */
+  STARTED_AT: "agent_started_at",
   STATUS: "agent_status",
   WORK_BRANCH: "agent_work_branch",
   PR_NUMBER: "agent_pr_number",

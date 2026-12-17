@@ -12,7 +12,15 @@ export type ChartUnit = "items" | "points";
  */
 export type ChartItem = Pick<
   SnapshotItem,
-  "state" | "createdAt" | "closedAt" | "claimedAt" | "claimedBy" | "points" | "estimate" | "sprint"
+  | "state"
+  | "createdAt"
+  | "closedAt"
+  | "claimedAt"
+  | "startedAt"
+  | "claimedBy"
+  | "points"
+  | "estimate"
+  | "sprint"
 >;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -197,7 +205,7 @@ export interface CycleTimeChart {
   basis: CycleTimeBasis;
   /** Look-back window of the closed work that counts. */
   windowDays: number;
-  /** The agent the distribution is about; absent = the whole team. */
+  /** The agent the distribution is about; absent = the whole team. Set by the caller that narrowed the items. */
   agentId?: string;
   count: number;
   /** Closed in the window but without a claim time (or closed before it): not measurable. */
@@ -208,10 +216,10 @@ export interface CycleTimeChart {
   hours: number[];
 }
 
-/** Claimed-to-closed durations of the work closed in the last `windowDays`, for one agent or the team. */
+/** Claimed-to-closed durations of the work closed in the last `windowDays` among `items` (narrow them to one agent's first). */
 export function cycleTimeChart(
   items: readonly ChartItem[],
-  options: { windowDays: number; now: Date; agentId?: string; basis?: CycleTimeBasis }
+  options: { windowDays: number; now: Date; basis?: CycleTimeBasis }
 ): CycleTimeChart {
   const basis = options.basis ?? "claimed";
   const from = options.now.getTime() - options.windowDays * MS_PER_DAY;
@@ -220,13 +228,14 @@ export function cycleTimeChart(
       i.state === "closed" &&
       i.closedAt !== undefined &&
       Date.parse(i.closedAt) >= from &&
-      Date.parse(i.closedAt) <= options.now.getTime() &&
-      (options.agentId === undefined || i.claimedBy === options.agentId)
+      Date.parse(i.closedAt) <= options.now.getTime()
   );
   const stats = cycleTimePercentiles(closed, basis);
   const hours = closed
     .flatMap((i) => {
-      const start = Date.parse((basis === "created" ? i.createdAt : i.claimedAt) ?? "");
+      const start = Date.parse(
+        (basis === "created" ? i.createdAt : (i.startedAt ?? i.claimedAt)) ?? ""
+      );
       const end = Date.parse(i.closedAt ?? "");
       return Number.isNaN(start) || Number.isNaN(end) || end < start
         ? []
@@ -236,7 +245,6 @@ export function cycleTimeChart(
   return {
     basis,
     windowDays: options.windowDays,
-    ...(options.agentId === undefined ? {} : { agentId: options.agentId }),
     count: stats.count,
     skipped: stats.skipped,
     ...(stats.p50Hours === undefined ? {} : { p50Hours: stats.p50Hours }),

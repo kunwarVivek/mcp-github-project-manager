@@ -153,7 +153,7 @@ With env vars:
 ### One-time project setup
 
 Before agents can claim tasks, the project needs the agent custom fields
-(`agent_claimed_by`, `agent_claimed_at`, `agent_status`, `agent_work_branch`,
+(`agent_claimed_by`, `agent_claimed_at`, `agent_started_at`, `agent_status`, `agent_work_branch`,
 `agent_pr_number`). Provision them idempotently:
 
 ```json
@@ -202,7 +202,7 @@ When a harness dies mid-task (laptop closed, process killed, context window
 hit), its heartbeats stop. Within one reclaim interval the scheduler:
 
 1. Detects the stale agent (no heartbeat for longer than the team policy's stale limit for its role).
-2. Clears the issue's `agent_claimed_by` / `agent_claimed_at` fields and sets
+2. Clears the issue's `agent_claimed_by` / `agent_claimed_at` fields (`agent_started_at` stays) and sets
    `agent_status` back to `unclaimed` — the task returns to the pool.
 3. Posts an `## Agent Task Auto-Reclaimed` comment on the issue so humans and
    other agents see why it was released.

@@ -66,6 +66,11 @@ Budget, checkout and staleness logic: `src/services/agent/CLAUDE.md`.
 - A missing field raises `MissingAgentFieldError`, which tells the user to run
   `agent_manage` action `setup_fields`. Auto-heal is in `AgentFieldProvisioner`.
 - `ProjectFieldSetup.ts` creates the fields; a type conflict is a hard error.
+- `agent_started_at` is the first work claim of an item: `BoardGateway.projectClaim` writes it
+  only for a `work` claim whose caller holds no value for the item (the pool read and
+  `readClaimItems` carry it), and `clearClaim` never clears it. `agent_claimed_at` is the current
+  claim, or the review-wait clock after a hand-over, so claim-to-close measures read
+  `startedAt ?? claimedAt` from the snapshot.
 
 ## Tests
 

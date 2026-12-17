@@ -51,7 +51,7 @@ export interface LifecycleRefusal {
 /** Where a claim lives: its registry record and the board item that carries it. */
 export interface ClaimItemResolution {
   record?: IssueClaim;
-  item?: { id: string; projectId: string; estimate?: number };
+  item?: { id: string; projectId: string; startedAt?: string; estimate?: number };
 }
 
 /** What `endClaim` needs to know about how a claim ends. */
@@ -134,19 +134,21 @@ export class ClaimContext {
 
   /**
    * Project the registry's claim onto the board item and prime the heartbeat target, so the
-   * first heartbeat of this task needs no item or field read.
+   * first heartbeat of this task needs no item or field read. `startedAt` is the item's
+   * `agent_started_at` as the caller holds it: a work claim of an item without one starts it.
    */
   async projectClaim(
     item: { id: string; project: { id: string } },
     issueNumber: number,
     agentId: string,
     claimedAt: string,
-    kind: IssueClaim["kind"]
+    kind: IssueClaim["kind"],
+    startedAt: string | undefined
   ): Promise<void> {
     const projectId = item.project.id;
     const fields = await this.board.projectClaim(
       { id: item.id, projectId },
-      { agentId, claimedAt, kind }
+      { agentId, claimedAt, kind, startedAt }
     );
     this.heartbeats.remember(issueNumber, { projectId, itemId: item.id, fields });
   }

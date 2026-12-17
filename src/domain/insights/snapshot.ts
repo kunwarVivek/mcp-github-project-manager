@@ -81,6 +81,12 @@ export const SnapshotItemSchema = z.object({
   /** Agent claim fields written by checkout (agent custom fields). */
   claimedBy: z.string().optional(),
   claimedAt: isoDate.optional(),
+  /**
+   * When an agent first started work on the item (`agent_started_at`, written by the first work
+   * claim and never cleared). Unlike `claimedAt` it survives hand-over and approval, so it is
+   * the start of claim-to-close measures; absent on items claimed before the field existed.
+   */
+  startedAt: isoDate.optional(),
   heartbeat: isoDate.optional(),
   /** When the item last entered its current status (`Status Entered At` project field); absent before the field was written. */
   statusEnteredAt: isoDate.optional(),

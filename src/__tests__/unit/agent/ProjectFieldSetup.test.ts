@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, type Mock, type Mocked, vi } from "vitest";
+import { BoardGateway, clearBoardFieldMaps } from "../../../infrastructure/agent/BoardGateway";
 import { ProjectFieldSetup } from "../../../infrastructure/agent/ProjectFieldSetup";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 
@@ -44,6 +45,7 @@ const ALL_FIELDS_RESPONSE: InspectedFieldsResponse = {
       nodes: [
         { id: "f-a", name: "agent_claimed_by", dataType: "TEXT" },
         { id: "f-b", name: "agent_claimed_at", dataType: "TEXT" },
+        { id: "f-i", name: "agent_started_at", dataType: "TEXT" },
         { id: "f-c", name: "agent_status", dataType: "SINGLE_SELECT" },
         { id: "f-d", name: "agent_work_branch", dataType: "TEXT" },
         { id: "f-e", name: "agent_pr_number", dataType: "NUMBER" },
@@ -67,6 +69,7 @@ describe("ProjectFieldSetup", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearBoardFieldMaps();
     addedOptionNames = [];
     preservedOptionIds = [];
     createField = vi.fn(async () => ({ id: "new-field" }));
@@ -86,6 +89,7 @@ describe("ProjectFieldSetup", () => {
     expect(result.existing).toEqual([
       "agent_claimed_by",
       "agent_claimed_at",
+      "agent_started_at",
       "agent_status",
       "agent_work_branch",
       "agent_pr_number",
@@ -107,12 +111,13 @@ describe("ProjectFieldSetup", () => {
 
     expect(result.created).toContain("agent_claimed_by");
     expect(result.created).toContain("agent_claimed_at");
+    expect(result.created).toContain("agent_started_at");
     expect(result.created).toContain("agent_work_branch");
     expect(result.created).toContain("agent_pr_number");
     expect(result.created).toContain("agent_heartbeat_at");
     expect(result.created).toContain("agent_progress");
     expect(result.created).toContain("Status Entered At");
-    expect(createField).toHaveBeenCalledTimes(7);
+    expect(createField).toHaveBeenCalledTimes(8);
   });
 
   it("creates agent_status with the full option set", async () => {
@@ -155,6 +160,7 @@ describe("ProjectFieldSetup", () => {
             nodes: [
               { id: "f-a", name: "agent_claimed_by", dataType: "TEXT" },
               { id: "f-b", name: "agent_claimed_at", dataType: "TEXT" },
+              { id: "f-i", name: "agent_started_at", dataType: "TEXT" },
               {
                 id: "f-c",
                 name: "agent_status",
@@ -227,5 +233,30 @@ describe("ProjectFieldSetup", () => {
       type: "text",
     });
     expect(createField.mock.calls[1][1]).toMatchObject({ name: "agent_progress", type: "number" });
+  });
+
+  it("creates agent_started_at on a project that predates it and drops the field ids cached before", async () => {
+    const legacy = (ALL_FIELDS_RESPONSE.node?.fields.nodes ?? []).filter(
+      (field) => field.name !== "agent_started_at"
+    );
+    let created = false;
+    createField.mockImplementation(async () => {
+      created = true;
+      return { id: "new-field" };
+    });
+    graphqlMock.mockImplementation(async () =>
+      created ? ALL_FIELDS_RESPONSE : { node: { fields: { nodes: legacy } } }
+    );
+    const board = new BoardGateway(mockFactory);
+    expect((await board.loadFieldMap("project-1")).has("agent_started_at")).toBe(false);
+
+    const result = await setup.ensureFields("project-1");
+
+    expect(result.created).toEqual(["agent_started_at"]);
+    expect(createField.mock.calls[0][1]).toMatchObject({ name: "agent_started_at", type: "text" });
+    // A claim in this process must see the new field, not the map cached before the setup.
+    graphqlMock.mockClear();
+    expect((await board.loadFieldMap("project-1")).has("agent_started_at")).toBe(true);
+    expect(graphqlMock).not.toHaveBeenCalled();
   });
 });

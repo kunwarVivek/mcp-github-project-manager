@@ -463,6 +463,7 @@ const createdProjectIds: string[] = [];
 const AGENT_FIELD_NAMES = [
   "agent_claimed_by",
   "agent_claimed_at",
+  "agent_started_at",
   "agent_status",
   "agent_work_branch",
   "agent_pr_number",
@@ -2192,6 +2193,8 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(approvedFields?.agent_status).toBe("completed");
       expect(approvedFields?.agent_claimed_by).toBeUndefined();
       expect(approvedFields?.agent_claimed_at).toBeUndefined();
+      // The first claim time outlives the verdict: claim-to-close measures need it.
+      expect(String(approvedFields?.agent_started_at)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       const passingWorker = await registryEntry(utils, passingWorkerId);
       expect(passingWorker?.status).toBe("idle");
       expect(passingWorker?.currentTaskId).toBeUndefined();
@@ -2299,6 +2302,8 @@ describe("Agent Orchestration Tools E2E", () => {
       expect(approvedFields?.agent_status).toBe("completed");
       expect(approvedFields?.agent_claimed_by).toBeUndefined();
       expect(approvedFields?.agent_claimed_at).toBeUndefined();
+      // The first claim time outlives the verdict: claim-to-close measures need it.
+      expect(String(approvedFields?.agent_started_at)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       const passingWorker = await registryEntry(utils, passingWorkerId);
       expect(passingWorker?.status).toBe("idle");
       expect(passingWorker?.currentTaskId).toBeUndefined();

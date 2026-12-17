@@ -1,14 +1,15 @@
 import {
   type AgentScorecard,
   type AgentScorecardsBrief,
+  attributedAgentId,
   buildAgentScorecards,
   costPerMergedPr,
   cycleTimePercentiles,
+  itemBelongsTo,
   ratio,
 } from "../../domain/briefs";
 import { orderedSeries } from "../../domain/history";
 import { classifySnapshotAgent } from "../../domain/insights/fleet-health";
-import type { SnapshotItem } from "../../domain/insights/snapshot";
 import { countOf, plural } from "../../domain/text";
 import { isInReview, MS_PER_DAY, snapshotCaveats } from "./helpers";
 import { envelope } from "./shared";
@@ -39,17 +40,8 @@ export async function agentScorecardsBrief(
 
   // An item belongs to the agent holding its claim. Handing work over clears the claim and
   // approving or completing it clears the agent's current task, so a closed item belongs to
-  // the agent its hand-over comment names.
-  const attributedTo = (item: SnapshotItem): string | undefined =>
-    item.claimedBy ?? (item.state === "closed" ? item.deliveredBy : undefined);
-  const byAgent = new Map<string, SnapshotItem[]>();
-  for (const item of snapshot.items) {
-    const agentId = attributedTo(item);
-    if (agentId === undefined) continue;
-    const held = byAgent.get(agentId);
-    if (held === undefined) byAgent.set(agentId, [item]);
-    else held.push(item);
-  }
+  // the agent its hand-over comment names (`attributedAgentId`, shared with the per-agent charts).
+  const attributedTo = attributedAgentId;
   const registered = new Set(snapshot.agents.map((a) => a.id));
   const awaitingTasks = new Set(snapshot.agents.flatMap((a) => a.currentTaskId ?? []));
   const closedInWindow = snapshot.items.filter((i) => i.state === "closed" && inWindow(i.closedAt));
@@ -92,10 +84,7 @@ export async function agentScorecardsBrief(
 
   const agents: AgentScorecard[] = snapshot.agents.map((agent) => {
     // Handing work over for review clears the claim: the registry's current task still names the submitter.
-    const awaiting = snapshot.items.filter(
-      (i) => attributedTo(i) === undefined && agent.currentTaskId === String(i.number)
-    );
-    const items = [...(byAgent.get(agent.id) ?? []), ...awaiting];
+    const items = snapshot.items.filter((i) => itemBelongsTo(i, agent));
     const closed = items.filter((i) => i.state === "closed" && inWindow(i.closedAt));
     const closedNumbers = new Set(items.map((i) => i.number));
     const mergedPrs = snapshot.pullRequests.filter(
@@ -181,7 +170,7 @@ export async function agentScorecardsBrief(
   }
   if (withoutClaimTime > 0) {
     caveats.push(
-      `${countOf(withoutClaimTime, "closed item")} ${plural(withoutClaimTime, "has", "have")} no usable claim time (it is cleared when work is closed through review), so ${plural(withoutClaimTime, "it is", "they are")} left out of cycleTimeP50Hours.`
+      `${countOf(withoutClaimTime, "closed item")} ${plural(withoutClaimTime, "has", "have")} no usable claim time (no \`agent_started_at\`, and claimed-at is cleared when work is closed through review), so ${plural(withoutClaimTime, "it is", "they are")} left out of cycleTimeP50Hours.`
     );
   }
   caveats.push(

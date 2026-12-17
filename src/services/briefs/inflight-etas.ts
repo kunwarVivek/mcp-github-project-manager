@@ -48,13 +48,15 @@ export async function inflightEtasBrief(
     .filter(
       (i) =>
         i.state === "closed" &&
-        i.claimedAt !== undefined &&
+        (i.startedAt ?? i.claimedAt) !== undefined &&
         i.closedAt !== undefined &&
         Date.parse(i.closedAt) >= since &&
-        Date.parse(i.closedAt) >= Date.parse(i.claimedAt)
+        Date.parse(i.closedAt) >= Date.parse((i.startedAt ?? i.claimedAt) as string)
     )
     .map(
-      (i) => (Date.parse(i.closedAt as string) - Date.parse(i.claimedAt as string)) / MS_PER_HOUR
+      (i) =>
+        (Date.parse(i.closedAt as string) - Date.parse((i.startedAt ?? i.claimedAt) as string)) /
+        MS_PER_HOUR
     );
 
   let basis: EtaBasis | undefined;
@@ -71,14 +73,17 @@ export async function inflightEtasBrief(
     );
   }
   caveats.push(
-    "Cycle time runs from claim to close, review included. A claim time rewritten at review hand-over shortens it, so estimates lean early."
+    "Cycle time runs from the first claim to close, review included. An item without a recorded first claim (it was claimed before `agent_started_at` existed) is measured from its claim time, which a review hand-over rewrites, so those estimates lean early."
   );
 
   const flying = snapshot.items.filter(inFlight);
   const owners = new Map<number, string | undefined>();
   const items: InflightEta[] = flying.map((item) => {
     owners.set(item.number, ownerOf(item));
-    const startedAt = (item.claimedAt ?? item.statusEnteredAt ?? item.updatedAt) as string;
+    const startedAt = (item.startedAt ??
+      item.claimedAt ??
+      item.statusEnteredAt ??
+      item.updatedAt) as string;
     const startMs = Date.parse(startedAt);
     const spent = Math.max(0, now.getTime() - startMs) / MS_PER_HOUR;
     const base = { task: refOfItem(item), startedAt, spentHours: round1(spent) };

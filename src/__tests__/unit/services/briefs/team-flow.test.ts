@@ -103,6 +103,35 @@ describe("BriefService.inflightEtas", () => {
     expect(brief.items.map((i) => i.task.number)).toEqual([2, 1]);
   });
 
+  it("builds the basis from work closed through review (started-at kept, claimed-at cleared)", async () => {
+    const reviewed = [2, 4, 4, 6, 8, 20].map((hours, i) =>
+      item(200 + i, {
+        state: "closed",
+        startedAt: ago(5 * DAY + hours * HOUR),
+        closedAt: ago(5 * DAY),
+      })
+    );
+    const s = snap({
+      items: [
+        ...reviewed,
+        // Re-claimed after a rejection 1 h ago; the work began 10 h ago.
+        item(1, {
+          claimedBy: "a1",
+          startedAt: ago(10 * HOUR),
+          claimedAt: ago(1 * HOUR),
+          status: "In Progress",
+        }),
+      ],
+    });
+    const brief = await service(s).inflightEtas("PVT_1");
+    expect(brief.basis).toMatchObject({ sampleSize: 6, p50Hours: 4, p85Hours: 20 });
+    expect(brief.items.find((i) => i.task.number === 1)).toMatchObject({
+      pace: "past_typical",
+      spentHours: 10,
+      startedAt: ago(10 * HOUR),
+    });
+  });
+
   it("gives no date past the slow tail and none to blocked work", async () => {
     const s = snap({
       items: [

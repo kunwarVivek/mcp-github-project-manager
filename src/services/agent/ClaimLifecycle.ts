@@ -41,6 +41,7 @@ import {
   type ClaimPool,
   type IssueWithProject,
   MAX_OTHER_BOARD_CHECKS,
+  startedAtOf,
   tasksBarredFromReview,
   tasksReservedForOthers,
 } from "./ClaimPool";
@@ -425,7 +426,14 @@ export class ClaimLifecycle {
       const reworkRead = this.reworkFeedback(candidate.issue.number).catch(() => undefined);
 
       try {
-        await this.ctx.projectClaim(projectItem, issueNumber, agentId, claimedAt, claim.kind);
+        await this.ctx.projectClaim(
+          projectItem,
+          issueNumber,
+          agentId,
+          claimedAt,
+          claim.kind,
+          startedAtOf(projectItem)
+        );
       } catch (error) {
         // One commit drops the claim and the task pointer together.
         await this.abandonClaim(issueNumber, agentId, String(issueNumber));
@@ -1046,12 +1054,19 @@ export class ClaimLifecycle {
   ): Promise<boolean> {
     const claim = await this.agentStore.getIssueClaim(issueNumber);
     if (!claim?.itemId || !claim.projectId || !claimantIds.includes(claim.agentId)) return false;
+    // The board lost the claim, not necessarily the item's first start: read it before writing one.
+    const startedAt =
+      claim.kind === "work"
+        ? (await this.ctx.board.readClaimItems(issueNumber)).find((i) => i.id === claim.itemId)
+            ?.startedAt
+        : undefined;
     await this.ctx.projectClaim(
       { id: claim.itemId, project: { id: claim.projectId } },
       issueNumber,
       claim.agentId,
       claim.claimedAt,
-      claim.kind
+      claim.kind,
+      startedAt
     );
     return true;
   }
@@ -1082,7 +1097,14 @@ export class ClaimLifecycle {
     )?.text;
     if (claimedBy) return undefined;
 
-    await this.ctx.projectClaim(item, issueNumber, agent.id, claim.claimedAt, claim.kind);
+    await this.ctx.projectClaim(
+      item,
+      issueNumber,
+      agent.id,
+      claim.claimedAt,
+      claim.kind,
+      startedAtOf(item)
+    );
     const labels = issue.labels.nodes.map((l) => l.name);
     const branchSuggestion = buildBranchName(issue.number, issue.title);
     return {

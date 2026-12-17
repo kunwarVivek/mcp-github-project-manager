@@ -234,7 +234,7 @@ export class ReviewWorkflow {
         };
       }
 
-      let item: { id: string; projectId: string } | undefined;
+      let item: { id: string; projectId: string; startedAt?: string } | undefined;
       try {
         item = (await this.ctx.resolveClaimItem(issueNumber, [agentId])).item;
       } catch (error) {
@@ -289,7 +289,8 @@ export class ReviewWorkflow {
           issueNumber,
           agentId,
           claimedAt,
-          "work"
+          "work",
+          item.startedAt
         );
       } catch (error) {
         // Put the registry back: still submitted, claim dropped, in one commit.

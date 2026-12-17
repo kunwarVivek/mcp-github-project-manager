@@ -420,6 +420,7 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
 
   const claimedBy = pickText(fields, AGENT_FIELDS.CLAIMED_BY);
   const claimedAt = toIso(pickText(fields, AGENT_FIELDS.CLAIMED_AT));
+  const startedAt = toIso(pickText(fields, AGENT_FIELDS.STARTED_AT));
   return {
     itemId: node.id,
     number: content.number,
@@ -442,6 +443,7 @@ export function toSnapshotItem(node: ItemNode): SnapshotItem | undefined {
     sprint,
     claimedBy,
     claimedAt,
+    startedAt,
     heartbeat: toIso(pickText(fields, AGENT_FIELDS.HEARTBEAT_AT)),
     statusEnteredAt: toIso(pickText(fields, AGENT_FIELDS.STATUS_ENTERED_AT)),
     agentStatus,
