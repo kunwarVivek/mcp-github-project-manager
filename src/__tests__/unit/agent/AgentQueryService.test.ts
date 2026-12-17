@@ -293,9 +293,10 @@ describe("AgentQueryService.getAgentState: review wait", () => {
     agent("w1", { status: "needs_review", currentTaskId: "42", ...over });
 
   it("reports how long the submission has waited against the SLA", async () => {
-    const { svc } = service([reviewing({ reviewSubmittedAt: minutesAgo(90) })], {
-      reviewSlaMinutes: 60,
-    });
+    const { svc } = service(
+      [reviewing({ reviewSubmittedAt: minutesAgo(90), lastHeartbeat: minutesAgo(2) })],
+      { reviewSlaMinutes: 60 }
+    );
 
     const state = await svc.getAgentState("w1");
 
@@ -304,7 +305,19 @@ describe("AgentQueryService.getAgentState: review wait", () => {
       waitingMinutes: 90,
       slaMinutes: 60,
       overSla: true,
+      silentMinutes: 2,
+      submitterSilent: false,
     });
+  });
+
+  it("tells a silent submitter from a live one", async () => {
+    const { svc } = service([
+      reviewing({ reviewSubmittedAt: minutesAgo(90), lastHeartbeat: minutesAgo(45) }),
+    ]);
+
+    const review = (await svc.getAgentState("w1"))?.review;
+
+    expect(review).toMatchObject({ silentMinutes: 45, submitterSilent: true });
   });
 
   it("a wait inside the SLA is not over it, and the default SLA is the review-queue threshold", async () => {
@@ -320,7 +333,8 @@ describe("AgentQueryService.getAgentState: review wait", () => {
 
     const state = await svc.getAgentState("w1");
 
-    expect(state?.review).toEqual({ slaMinutes: 24 * 60, overSla: false });
+    expect(state?.review).toMatchObject({ slaMinutes: 24 * 60, overSla: false });
+    expect(state?.review?.waitingMinutes).toBeUndefined();
     expect(state?.caveats.join(" ")).toContain("submission time");
   });
 

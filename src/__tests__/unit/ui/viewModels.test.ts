@@ -196,6 +196,32 @@ describe("brief view models", () => {
     expect(groups[0]?.items[0]?.action?.tool).toBe("manage_issues");
   });
 
+  it("notes slip and scope growth only when history recorded them", () => {
+    const base = {
+      milestone: { number: 4, title: "v2", dueOn: "2026-03-20T00:00:00Z" },
+      verdict: "at_risk" as const,
+      rationale: "x",
+      progress: { open: 5, closed: 5, percent: 50 },
+      nextActions: [],
+    };
+    const [bare] = milestoneRows([base]);
+    expect(bare?.history).toEqual([]);
+    const [withHistory] = milestoneRows([
+      {
+        ...base,
+        slipDelta7d: 3,
+        scopeAddedSinceBaseline: 2,
+        scopeBaselineDay: "2026-03-01",
+        originalDueOn: "2026-03-10T00:00:00Z",
+      },
+    ]);
+    expect(withHistory?.history).toEqual([
+      "Slipped 3 days in the last 7 days",
+      "Scope +2 since Mar 1, 2026",
+      "Originally due Mar 10, 2026",
+    ]);
+  });
+
   it("describes overdue and late milestones in words", () => {
     const [row] = milestoneRows([
       {

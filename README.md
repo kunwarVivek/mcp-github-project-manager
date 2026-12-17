@@ -46,20 +46,25 @@ Full list: [CHANGELOG](CHANGELOG.md#600---2026-12-08).
 Requires Node.js **>= 22.15.0** (Node 24 recommended).
 
 ```bash
-# 1. Install (global, or use npx / pnpm dlx / docker compose — see below)
+# 0. Install (global, or use npx / pnpm dlx / docker compose — see below)
 npm install -g mcp-github-project-manager
 
-# 2. Configure — pick ONE credential (GITHUB_TOKEN is not required)
-export GITHUB_TOKEN="ghp_..."            # a PAT, or
-# mcp-github-project-manager auth login --gh   # zero registration: sets up the GitHub CLI login, or
+# 1. Authenticate — pick ONE credential (GITHUB_TOKEN is not required)
+mcp-github-project-manager auth login --gh   # zero registration: drives the GitHub CLI login, or
+# export GITHUB_TOKEN="ghp_..."              # a PAT, or
 # GITHUB_OAUTH_CLIENT_ID=<id> mcp-github-project-manager auth login   # OAuth device flow, or
-# nothing at all if `gh auth login` is already done (needs the `project` scope: `gh auth refresh -h github.com -s project`)
-export GITHUB_OWNER="your-org-or-user"
-export GITHUB_REPO="your-repo"
+# nothing at all if `gh auth login` is already done
 
-# 3. Run the MCP stdio server
-mcp-github-project-manager
+# 2. Init — infers GITHUB_OWNER/GITHUB_REPO from `git remote origin`, checks the
+#    credential, lists your projects (PROJECT_ID) and prints the client config
+mcp-github-project-manager init
+
+# 3. Doctor — verify before you connect a client: credentials and scopes,
+#    rate limits, project, agent registry, with a verdict per capability
+mcp-github-project-manager doctor
 ```
+
+Then register the server with your MCP client (`init` prints these blocks ready to paste). Running `mcp-github-project-manager` with no subcommand starts the stdio server.
 
 Register it with an MCP client:
 
@@ -99,7 +104,7 @@ Bind-mounting a host directory at `/data` requires it to be owned by uid `10001`
 
 Install paths: `npm install -g mcp-github-project-manager`, `npx -y mcp-github-project-manager`, `pnpm dlx mcp-github-project-manager`, or `docker compose up --build`.
 
-A GitHub token (if you use a PAT) needs `repo`, `project`, and `write:org` scopes. Prefer not to create one? Run `mcp-github-project-manager auth login --gh` (no OAuth app needed; it drives the GitHub CLI login and checks the `project` scope), or sign in with your own account via the OAuth device flow (`GITHUB_OAUTH_CLIENT_ID=<id> mcp-github-project-manager auth login`; see [OAuth device flow](docs/CONFIGURATION.md#oauth-device-flow-auth-login)). Full setup options live in the [Deployment Guide](docs/deployment.md) and the [Getting Started tutorial](docs/tutorials/getting-started.md).
+**Token scopes.** The credential needs `repo` and `project` (classic PAT, or `gh auth refresh -h github.com -s project`); add `read:org` for organization-owned projects. `doctor` checks exactly these. A fine-grained token cannot be scope-checked: give it repository contents, issues and pull requests (write) plus Projects (write). Prefer not to create one? Run `mcp-github-project-manager auth login --gh` (no OAuth app needed; it drives the GitHub CLI login and checks the `project` scope), or sign in with your own account via the OAuth device flow (`GITHUB_OAUTH_CLIENT_ID=<id> mcp-github-project-manager auth login`; see [OAuth device flow](docs/CONFIGURATION.md#oauth-device-flow-auth-login)). Full setup options live in the [Deployment Guide](docs/deployment.md) and the [Getting Started tutorial](docs/tutorials/getting-started.md).
 
 Works with any stdio MCP client — Claude Desktop, Claude Code, Codex, Cursor, Windsurf, Roo Code, VS Code + Copilot, OpenCode, and custom harnesses.
 

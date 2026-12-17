@@ -10,7 +10,65 @@ import { assessMergeability, hasMergeBlocker } from "../../domain/pull-requests/
 import { countOf, plural } from "../../domain/text";
 import { isComplete, issueRef, priorityRank, snapshotCaveats } from "./helpers";
 import { envelope, hoursSince, LIST_CAP, nearestDueMilestone, requireMilestone } from "./shared";
-import type { BriefDeps } from "./types";
+import type { BriefDeps, ReleaseNotesRef } from "./types";
+
+const normalizeVersion = (s: string): string =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/^v(?=\d)/, "");
+
+/** The release shipping the milestone: its tag or name matches the title/version, else the newest draft. */
+function releaseFor(
+  releases: readonly ReleaseNotesRef[],
+  title: string
+): ReleaseNotesRef | undefined {
+  const wanted = normalizeVersion(title);
+  const named =
+    wanted === ""
+      ? undefined
+      : releases.find((r) =>
+          [r.tagName, r.name].some((s) => {
+            const n = normalizeVersion(s);
+            return n !== "" && (n === wanted || n.includes(wanted) || wanted.includes(n));
+          })
+        );
+  return named ?? releases.find((r) => r.draft);
+}
+
+/** The `missing_notes` blocker for the milestone, none when notes exist; undefined read = unreadable. */
+function notesBlocker(
+  releases: readonly ReleaseNotesRef[],
+  milestone: { number: number; title: string }
+): GateBlocker | undefined {
+  const release = releaseFor(releases, milestone.title);
+  if (release === undefined) {
+    return {
+      kind: "missing_notes",
+      ref: `milestone:${milestone.number}`,
+      reason: `No release exists for "${milestone.title}", so there are no release notes.`,
+      next: {
+        tool: "manage_releases",
+        args: { action: "list" },
+        effect: "read",
+        reason: "See which releases exist, then draft the one for this milestone.",
+      },
+    };
+  }
+  if (release.body.trim() !== "") return undefined;
+  const label = release.name.trim() !== "" ? release.name : release.tagName;
+  return {
+    kind: "missing_notes",
+    ref: `release:${release.tagName}`,
+    reason: `Release "${label}" (${release.tagName}${release.draft ? ", draft" : ""}) has no release notes.`,
+    next: {
+      tool: "manage_releases",
+      args: { action: "get", releaseId: release.id },
+      effect: "read",
+      reason: "Open the release, then write its notes.",
+    },
+  };
+}
 
 /**
  * Is the milestone shippable? Blocks on open issues (GitHub's own open count
@@ -141,16 +199,34 @@ export async function releaseReadiness(
     }
   }
 
-  const complete = isComplete(snapshot) && snapshot.platform.registryError === undefined;
+  let notesRead = true;
+  const caveats = snapshotCaveats(snapshot);
+  if (deps.releases !== undefined) {
+    try {
+      const missing = notesBlocker(await deps.releases.recent(), m);
+      if (missing !== undefined) blocking.push(missing);
+    } catch (error) {
+      notesRead = false;
+      caveats.push(
+        `The release notes could not be read (${error instanceof Error ? error.message : String(error)}): the notes gate is unknown.`
+      );
+    }
+  }
+
+  const snapshotComplete = isComplete(snapshot) && snapshot.platform.registryError === undefined;
+  const complete = snapshotComplete && notesRead;
   const plain: ReleaseBlocker[] = blocking.map(({ priority: _p, ageHours: _a, ...rest }) => rest);
   const readiness = buildReleaseReadiness(
     plain,
     now,
     m.title,
     complete,
-    buildReleaseGates(blocking, complete)
+    buildReleaseGates(
+      blocking,
+      snapshotComplete,
+      deps.releases === undefined ? snapshotComplete : notesRead
+    )
   );
-  const caveats = snapshotCaveats(snapshot);
   if (chosen !== undefined) {
     caveats.unshift(
       `No milestone was named: judged the ${chosen.dueOn === undefined ? "open milestone with the most open issues" : "nearest-due open milestone"} "${chosen.title}" (#${chosen.number}). Pass a milestone to judge another.`

@@ -386,6 +386,7 @@ const RESOLVING_CALL: Record<InsightType, readonly string[] | typeof HUMAN_DECIS
   agent_blocked: HUMAN_DECISION,
   review_pending: ["agent_work.checkout_task"],
   review_queue_aging: ["agent_work.checkout_task"],
+  review_submitter_silent: ["agent_work.checkout_task", "agent_work.register"],
   pr_ci_red: HUMAN_DECISION,
   pr_stale: HUMAN_DECISION,
   pr_merged_unsettled: ["agent_work.approve_task"],
@@ -586,5 +587,58 @@ describe("headlines from a capped closed history are flagged as lower bounds", (
     };
     expect(detect(base, "throughput_drop")[0]?.headline).not.toMatch(/lower bound/);
     expect(detect(capped, "throughput_drop")[0]?.headline).toMatch(/lower bound/);
+  });
+});
+
+describe("review_submitter_silent", () => {
+  const submitted = (silentMinutes: number, over: { role?: string; status?: string } = {}) =>
+    withHealthy({
+      agents: [
+        agent({
+          id: "w1",
+          role: over.role ?? "engineer",
+          status: over.status ?? "needs_review",
+          currentTaskId: "452",
+          lastHeartbeat: ago(silentMinutes * MIN),
+        }),
+      ],
+      items: [
+        ...healthySnapshot().items,
+        item({
+          number: 452,
+          status: "Review",
+          reviewState: "awaiting_review",
+          updatedAt: ago(60 * MIN),
+        }),
+      ],
+    });
+
+  it("fires only once the submitter is silent past its stale limit", () => {
+    expect(detect(submitted(20), "review_submitter_silent")).toEqual([]);
+    const [found] = detect(submitted(45), "review_submitter_silent");
+    expect(found?.subject.ref).toBe("#452");
+    expect(found?.roles).toEqual(["em", "orchestrator"]);
+    expect(found?.agentIds).toEqual(["w1"]);
+    expect(found?.evidence[0]).toMatchObject({ value: 45, threshold: 30 });
+  });
+
+  it("judges the submitter by its role's limit", () => {
+    const policy = resolveInsightPolicy({
+      stale: { defaultMinutes: 30, perRole: { engineer: 120 } },
+    });
+    expect(detect(submitted(45), "review_submitter_silent", policy)).toEqual([]);
+    expect(detect(submitted(150), "review_submitter_silent", policy)).toHaveLength(1);
+  });
+
+  it("is silent for an agent not awaiting review (agent_stale owns a working one)", () => {
+    expect(detect(submitted(45, { status: "working" }), "review_submitter_silent")).toEqual([]);
+  });
+
+  it("offers a verdict path that does not need the submitter", () => {
+    const [found] = detect(submitted(45), "review_submitter_silent");
+    expect(found?.next.map((n) => (n.args as { action: string }).action)).toEqual([
+      "register",
+      "get_my_state",
+    ]);
   });
 });

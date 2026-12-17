@@ -22,6 +22,7 @@ import {
   TaskReleasedEvent,
 } from "../../domain/events";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import { staleMinutesFor } from "../../domain/policy";
 import { countOf } from "../../domain/text";
 import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
 import { MissingAgentFieldError } from "../../infrastructure/agent/BoardGateway";
@@ -42,6 +43,12 @@ import {
 } from "./ClaimPool";
 import { PROCESS_INSTANCE_ID } from "./ProcessInstance";
 import { invalidTaskId, parseTaskId } from "./task-id";
+
+/**
+ * Registry liveness beats of an agent whose beat the registry judges (submitter awaiting review,
+ * owner of a rework hold) per stale limit: a live agent is refreshed at least this often.
+ */
+const REGISTRY_BEATS_PER_LIMIT = 3;
 
 /** The newest rejection feedback recorded on a task's own issue, if any. */
 export type ReworkFeedbackReader = (
@@ -177,7 +184,11 @@ export class ClaimLifecycle {
       // A rejected task is held for its author while the window lasts: the
       // pool does not offer it to anyone else. A direct assignment is exempt.
       if (!options.issueNumber) {
-        const held = tasksReservedForOthers(registry, agentId);
+        const held = tasksReservedForOthers(
+          registry,
+          agentId,
+          (await this.ctx.opsPolicy.get()).stale
+        );
         if (held.size > 0) issues = issues.filter((i) => !held.has(i.number));
         // The review queue offers only what the caller may give a verdict on: the oldest item
         // it submitted (or its own subagent tree did) must not hide the ones behind it.
@@ -791,13 +802,15 @@ export class ClaimLifecycle {
       }
 
       // A task submitted for review has no claim on the board by design: the
-      // reviewer owns the next step. Beats are accepted, not recorded, and
-      // must not reset the agent's needs_review status.
+      // reviewer owns the next step. The beat is the submitter's liveness (a
+      // crashed submitter must be told from a live one); it never changes the
+      // agent's needs_review status nor touches the review item.
       if (agent.status === "needs_review" && agent.currentTaskId) {
+        await this.recordSubmitterBeat(agent, heartbeat.timestamp);
         return {
           success: true,
           message: `Heartbeat acknowledged for agent ${heartbeat.agentId}`,
-          notice: `Task ${agent.currentTaskId} is awaiting review; nothing was recorded. Wait for the verdict.`,
+          notice: `Task ${agent.currentTaskId} is awaiting review; your liveness was recorded. Wait for the verdict.`,
         };
       }
 
@@ -872,6 +885,12 @@ export class ClaimLifecycle {
       }
 
       const staleMs = DEFAULT_HEARTBEAT_TIMEOUT_MINUTES * 60_000;
+      // An agent whose rework hold is open keeps its registry beat fresh: the pool judges the
+      // hold by it, and an idle agent's beat would otherwise land only every `staleMs`.
+      const holdRefreshMs = agent.reworkReservation
+        ? (staleMinutesFor((await this.ctx.opsPolicy.get()).stale, agent.role) * 60_000) /
+          REGISTRY_BEATS_PER_LIMIT
+        : undefined;
       // What this beat changes on the registry record. An exhausted budget is
       // not the agent's to overwrite: only a budget change clears it.
       const registryChange = (current: Agent): { exhausted: boolean; next?: Agent } => {
@@ -880,11 +899,15 @@ export class ClaimLifecycle {
         const coldChanged = current.status !== status;
         const holdsTask = (heartbeat.taskId ?? current.currentTaskId) !== undefined;
         const idleStale = !holdsTask && ageMs(current.lastHeartbeat, Date.now()) >= staleMs;
+        const holdStale =
+          holdRefreshMs !== undefined &&
+          current.reworkReservation !== undefined &&
+          ageMs(current.lastHeartbeat, Date.now()) >= holdRefreshMs;
         // A record another process registered is this process's now that it beats for it
         // (a record without an instance, from before identities, is left alone).
         const instanceChanged =
           current.instanceId !== undefined && current.instanceId !== PROCESS_INSTANCE_ID;
-        return coldChanged || idleStale || instanceChanged
+        return coldChanged || idleStale || holdStale || instanceChanged
           ? {
               exhausted,
               next: {
@@ -938,6 +961,22 @@ export class ClaimLifecycle {
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
+  }
+
+  /**
+   * Record the beat of a submitter awaiting review as its liveness on the registry record (the
+   * review item has no claim to carry it). Written only when the stored beat is older than a
+   * fraction of the role's stale limit, so steady beats cost few registry commits; guarded so a
+   * verdict or withdrawal that landed meanwhile keeps its record untouched.
+   */
+  private async recordSubmitterBeat(agent: Agent, timestamp: string): Promise<void> {
+    const limitMs = staleMinutesFor((await this.ctx.opsPolicy.get()).stale, agent.role) * 60_000;
+    if (ageMs(agent.lastHeartbeat, Date.now()) < limitMs / REGISTRY_BEATS_PER_LIMIT) return;
+    await this.agentStore.updateAgent(agent.id, (fresh) =>
+      fresh.status === "needs_review" && fresh.currentTaskId === agent.currentTaskId
+        ? { ...fresh, lastHeartbeat: timestamp }
+        : fresh
+    );
   }
 
   /**

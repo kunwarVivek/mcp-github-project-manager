@@ -50,6 +50,11 @@ export const COVERAGE: Record<InsightType, Coverage> = {
   agent_blocked: { by: "catalogue" },
   review_pending: { by: "catalogue" },
   review_queue_aging: { by: "preventive" },
+  review_submitter_silent: {
+    by: "skip",
+    reason:
+      "needs a submitter whose registry beat is older than its role's stale limit (30 min by default) while its task waits in review; a scratch repo run cannot age a heartbeat without waiting that long, so the unit detector and ClaimLifecycle tests prove it",
+  },
   pr_merged_unsettled: { by: "catalogue" },
   pr_ci_red: { by: "catalogue" },
   pr_stale: { by: "catalogue" },

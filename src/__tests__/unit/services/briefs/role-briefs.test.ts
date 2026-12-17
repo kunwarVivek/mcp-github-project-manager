@@ -572,12 +572,17 @@ describe("BriefService.releaseReadiness gates", () => {
       items: [item(1, { milestoneNumber: 1, state: "closed", closedAt: ago(DAY) })],
     });
     const ok = await service(clean).releaseReadiness("PVT_1", 1);
-    expect(ok.readiness.gates?.map((g) => g.status)).toEqual(["pass", "pass", "pass"]);
+    expect(ok.readiness.gates?.map((g) => g.status)).toEqual(["pass", "pass", "pass", "pass"]);
     const capped = await service({
       ...clean,
       meta: { ...clean.meta, truncation: { ...clean.meta.truncation, items: true } },
     }).releaseReadiness("PVT_1", 1);
-    expect(capped.readiness.gates?.map((g) => g.status)).toEqual(["unknown", "unknown", "unknown"]);
+    expect(capped.readiness.gates?.map((g) => g.status)).toEqual([
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+    ]);
   });
 
   it("judges the nearest-due open milestone when none is named, and says which", async () => {

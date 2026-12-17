@@ -93,6 +93,7 @@ export class BriefService {
       history: options.history,
       insights: options.insights,
       assignment: options.assignment,
+      releases: options.releases,
     };
   }
 

@@ -114,6 +114,56 @@ describe("BriefService.milestoneHealth", () => {
     });
   }
 
+  it("adds commitment baseline, 7-day slip and scope growth from the recorded series", async () => {
+    const m = (dueOn: string, open: number, closed: number, forecastAt: string) => ({
+      number: 1,
+      title: "v1",
+      dueOn,
+      open,
+      closed,
+      forecastAt,
+      verdict: "at_risk" as const,
+    });
+    const day = (d: string, milestone: ReturnType<typeof m>) => ({
+      projectId: "PVT_1",
+      day: d,
+      generatedAt: `${d}T08:00:00.000Z`,
+      truncated: false,
+      counts: { open: 0, closed: 0, inProgress: 0, inReview: 0, blocked: 0, ready: 0 },
+      closedToday: 0,
+      mergedPrsToday: 0,
+      milestones: [milestone],
+      budgets: [],
+      insights: [],
+    });
+    const series = [
+      day("2026-11-30", m("2026-12-15T00:00:00.000Z", 6, 4, "2026-12-14T00:00:00.000Z")),
+      day("2026-12-07", m("2026-12-20T00:00:00.000Z", 9, 4, "2026-12-21T00:00:00.000Z")),
+    ];
+    const brief = await service(milestoneSnap(10, 6, 10), {
+      history: { series: async () => series },
+    }).milestoneHealth("PVT_1", 1);
+    expect(brief.milestones[0]).toMatchObject({
+      originalDueOn: "2026-12-15T00:00:00.000Z",
+      slipDelta7d: 7,
+      scopeBaselineDay: "2026-11-30",
+      scopeAddedSinceBaseline: 10,
+    });
+  });
+
+  it("omits commitment fields and says so when no history exists", async () => {
+    const brief = await service(milestoneSnap(10, 6, 10)).milestoneHealth("PVT_1", 1);
+    expect(brief.milestones[0]?.slipDelta7d).toBeUndefined();
+    expect(brief.milestones[0]?.scopeAddedSinceBaseline).toBeUndefined();
+    expect(brief.milestones[0]?.originalDueOn).toBeUndefined();
+    expect(brief.caveats.join(" ")).toMatch(/No daily history/);
+    const empty = await service(milestoneSnap(10, 6, 10), {
+      history: { series: async () => [] },
+    }).milestoneHealth("PVT_1", 1);
+    expect(empty.milestones[0]?.scopeAddedSinceBaseline).toBeUndefined();
+    expect(empty.caveats.join(" ")).toMatch(/no recorded history/);
+  });
+
   it("on_track when the closing rate finishes before the due date", async () => {
     // 14 closed in window = 1/day; 6 open -> 6 days; due in 10.
     const brief = await service(milestoneSnap(6, 14, 10)).milestoneHealth("PVT_1", 1);

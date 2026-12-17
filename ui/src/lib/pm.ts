@@ -248,6 +248,7 @@ const GATE_LABEL: Record<ReleaseGate["gate"], string> = {
   scope: "Scope",
   ci: "CI",
   review: "Review",
+  notes: "Notes",
 };
 const GATE_STATUS: Record<ReleaseGate["status"], { label: string; tone: Tone; rank: number }> = {
   fail: { label: "Failing", tone: "bad", rank: 0 },

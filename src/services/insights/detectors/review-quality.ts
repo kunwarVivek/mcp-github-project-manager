@@ -1,3 +1,5 @@
+import { staleLimitFor } from "../../../domain/agent-health";
+import { snapshotLastSeen } from "../../../domain/insights/fleet-health";
 import { reviewWaitingSince, type SnapshotPullRequest } from "../../../domain/insights/snapshot";
 import type { Insight } from "../../../domain/insights/types";
 import { assessMergeability, hasMergeBlocker } from "../../../domain/pull-requests/mergeability";
@@ -16,6 +18,7 @@ import {
   ratio,
   reviewerAgentId,
   round,
+  taskIssueNumber,
   toolCall,
   topBy,
 } from "./support";
@@ -191,6 +194,84 @@ export const detectReviewQueueAging: Detector = (snapshot, policy, now) => {
       now
     ),
   ];
+};
+
+/**
+ * The submitter of a task in review has been silent past its role's stale limit while the review
+ * waits. A silent submitter is never reclaimed (the review stays queued), so the signal tells the
+ * EM that nobody is behind the work: a reviewer's verdict does not need the submitter, and a
+ * rejection hands the rework back to the pool once the hold's owner is silent past the limit.
+ */
+export const detectReviewSubmitterSilent: Detector = (snapshot, policy, now) => {
+  if (snapshot.platform.registryError) return [];
+  const itemsByNumber = new Map(snapshot.items.map((i) => [i.number, i]));
+  const silent = snapshot.agents
+    .filter((a) => a.status === "needs_review" && a.external !== true)
+    .flatMap((agent) => {
+      const number = taskIssueNumber(agent.currentTaskId);
+      const item = number === undefined ? undefined : itemsByNumber.get(number);
+      const seen = snapshotLastSeen(agent, snapshot);
+      if (item === undefined || !isAwaitingReview(item) || seen === undefined) return [];
+      const limit = staleLimitFor(policy.stale, agent.role);
+      const silentMinutes = minutesSince(seen, now);
+      return silentMinutes > limit ? [{ agent, item, silentMinutes, limit }] : [];
+    });
+  return topBy(silent, (s) => s.silentMinutes, policy.thresholds.maxInsightsPerType).map(
+    ({ agent, item, silentMinutes, limit }) => {
+      const waitingMinutes = minutesSince(reviewWaitingSince(item), now);
+      const reviewer = reviewerAgentId(snapshot);
+      const taskId = String(item.number);
+      return buildInsight(
+        {
+          type: "review_submitter_silent",
+          subject: issueSubject(item),
+          impact: 0.5,
+          urgency: 0.5 + 0.5 * ratio(silentMinutes - limit, limit * 3),
+          confidence: 0.85 * itemsCompleteness(snapshot),
+          headline: `${agent.name} submitted #${item.number} for review and has been silent for ${Math.floor(silentMinutes)}m (limit ${limit}m)`,
+          evidence: [
+            {
+              metric: "submitter_silent_minutes",
+              value: Math.floor(silentMinutes),
+              threshold: limit,
+            },
+            { metric: "review_waiting_minutes", value: Math.floor(waitingMinutes) },
+          ],
+          related: [{ kind: "agent" as const, ref: agent.id, title: agent.name }],
+          agentIds: [agent.id],
+          roles: ["em", "orchestrator"],
+          next: [
+            reviewer === undefined
+              ? toolCall(
+                  "agent_work",
+                  { action: "register", name: "reviewer", role: "reviewer" },
+                  "write",
+                  "No reviewer agent is registered: register one; a verdict does not need the submitter"
+                )
+              : toolCall(
+                  "agent_work",
+                  {
+                    action: "checkout_task",
+                    agentId: reviewer,
+                    projectId: snapshot.meta.projectId,
+                    reviewQueue: true,
+                  },
+                  "write",
+                  `Have ${reviewer} review #${taskId} now: approve or reject works without the submitter`
+                ),
+            toolCall(
+              "agent_work",
+              { action: "get_my_state", agentId: agent.id },
+              "read",
+              `Read ${agent.name}'s state: its beat and review wait`
+            ),
+          ],
+        },
+        policy,
+        now
+      );
+    }
+  );
 };
 
 /** Open, non-draft PR with failing CI (excluding work already reported as a failing work product). */

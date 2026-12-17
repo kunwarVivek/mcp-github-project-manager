@@ -4,14 +4,14 @@ import { NextActionSchema } from "../contract/actions";
 const GATE_BLOCKER_LIMIT = 5;
 
 export const ReleaseBlockerSchema = z.object({
-  kind: z.enum(["open_issue", "open_pr", "failing_ci", "unreviewed_pr"]),
+  kind: z.enum(["open_issue", "open_pr", "failing_ci", "unreviewed_pr", "missing_notes"]),
   ref: z.string().min(1),
   reason: z.string().min(1),
   next: NextActionSchema.optional(),
 });
 export type ReleaseBlocker = z.infer<typeof ReleaseBlockerSchema>;
 
-export const ReleaseGateNameSchema = z.enum(["scope", "ci", "review"]);
+export const ReleaseGateNameSchema = z.enum(["scope", "ci", "review", "notes"]);
 export type ReleaseGateName = z.infer<typeof ReleaseGateNameSchema>;
 
 export const ReleaseGateSchema = z.object({
@@ -44,7 +44,7 @@ export const ReleaseReadinessSchema = z
      */
     verdict: z.enum(["ready", "blocked", "unknown"]),
     blocking: z.array(ReleaseBlockerSchema),
-    /** Blockers grouped by gate (scope, ci, review). */
+    /** Blockers grouped by gate (scope, ci, review, notes). */
     gates: z.array(ReleaseGateSchema).optional(),
   })
   .refine((v) => v.ready === (v.verdict === "ready"), {
@@ -87,6 +87,7 @@ const GATE_BY_KIND: Record<ReleaseBlocker["kind"], ReleaseGateName> = {
   open_pr: "scope",
   failing_ci: "ci",
   unreviewed_pr: "review",
+  missing_notes: "notes",
 };
 
 function priorityRank(priority: string | undefined): number {
@@ -100,13 +101,16 @@ function priorityRank(priority: string | undefined): number {
 
 /**
  * One entry per gate. A gate with blockers fails and lists the top five (priority, then oldest);
- * one without passes, or is `unknown` when the read was incomplete.
+ * one without passes, or is `unknown` when the read was incomplete. The notes gate depends only
+ * on the release read (`notesRead`, default `complete`), so an unreadable release never turns the
+ * scope/ci/review gates unknown, nor a capped snapshot the notes gate.
  */
 export function buildReleaseGates(
   blockers: readonly GateBlocker[],
-  complete = true
+  complete = true,
+  notesRead = complete
 ): ReleaseGate[] {
-  const names: ReleaseGateName[] = ["scope", "ci", "review"];
+  const names: ReleaseGateName[] = ["scope", "ci", "review", "notes"];
   return names.map((gate) => {
     const mine = blockers
       .filter((b) => GATE_BY_KIND[b.kind] === gate)
@@ -116,7 +120,8 @@ export function buildReleaseGates(
           (b.ageHours ?? 0) - (a.ageHours ?? 0) ||
           a.ref.localeCompare(b.ref)
       );
-    const status = mine.length > 0 ? "fail" : complete ? "pass" : "unknown";
+    const read = gate === "notes" ? notesRead : complete;
+    const status = mine.length > 0 ? "fail" : read ? "pass" : "unknown";
     return {
       gate,
       status,

@@ -214,6 +214,27 @@ export const FIRING: Record<InsightType, () => ProjectSnapshot> = {
         }),
       ],
     }),
+  review_submitter_silent: () =>
+    withHealthy({
+      agents: [
+        agent({
+          id: "w1",
+          role: "engineer",
+          status: "needs_review",
+          currentTaskId: "452",
+          lastHeartbeat: ago(90 * MIN),
+        }),
+      ],
+      items: [
+        ...healthySnapshot().items,
+        item({
+          number: 452,
+          status: "Review",
+          reviewState: "awaiting_review",
+          updatedAt: ago(2 * 60 * MIN),
+        }),
+      ],
+    }),
   review_pending: () =>
     withHealthy({
       items: [

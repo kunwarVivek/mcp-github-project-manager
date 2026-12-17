@@ -9,8 +9,8 @@ export class ApiError extends Error {
 
 export interface ApiClientOptions {
   getToken(): string | undefined;
-  /** Called on every 401, before the error is thrown. */
-  onUnauthorized(): void;
+  /** Called on every 401, before the error is thrown, with the `WWW-Authenticate` challenge. */
+  onUnauthorized(challenge?: string | null): void;
   fetch?: typeof fetch;
   baseUrl?: string;
 }
@@ -62,7 +62,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       throw new ApiError(0, "Cannot reach the server.");
     }
     if (response.status === 401) {
-      options.onUnauthorized();
+      options.onUnauthorized(response.headers.get("WWW-Authenticate"));
       throw new ApiError(401, await errorMessage(response));
     }
     if (!response.ok) throw new ApiError(response.status, await errorMessage(response));

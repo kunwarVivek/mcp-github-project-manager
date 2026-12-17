@@ -133,7 +133,13 @@ export class ReviewWorkflow {
           boardStatus: "review",
           mutateAgent: (fresh) =>
             fresh.currentTaskId === taskId
-              ? { ...fresh, status: "needs_review", reviewSubmittedAt: submittedAt }
+              ? {
+                  ...fresh,
+                  status: "needs_review",
+                  reviewSubmittedAt: submittedAt,
+                  // The hand-over is a sign of life: the silence of a submitter is measured from it.
+                  lastHeartbeat: submittedAt,
+                }
               : fresh,
         });
       } catch (error) {

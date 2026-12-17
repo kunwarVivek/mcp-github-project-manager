@@ -380,6 +380,7 @@ describe("milestone detail", () => {
       ["ci", "fail"],
       ["scope", "fail"],
       ["review", "pass"],
+      ["notes", "pass"],
     ]);
   });
 

@@ -87,8 +87,9 @@ const GATE_TITLE: Record<ReleaseGate["gate"], string> = {
   scope: "Scope: open work",
   ci: "CI: failing checks",
   review: "Review: waiting on a reviewer",
+  notes: "Notes: release notes written",
 };
-const GATE_ORDER: ReleaseGate["gate"][] = ["ci", "review", "scope"];
+const GATE_ORDER: ReleaseGate["gate"][] = ["ci", "review", "scope", "notes"];
 const GATE_STATUS: Record<ReleaseGate["status"], { label: string; tone: Tone }> = {
   fail: { label: "Blocking", tone: "bad" },
   unknown: { label: "Not established", tone: "warn" },
@@ -99,6 +100,7 @@ const GATE_OF_KIND: Record<ReleaseBlocker["kind"], ReleaseGate["gate"]> = {
   unreviewed_pr: "review",
   open_pr: "scope",
   open_issue: "scope",
+  missing_notes: "notes",
 };
 
 function ageLabel(hours: number | undefined): string | undefined {

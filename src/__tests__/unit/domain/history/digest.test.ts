@@ -7,6 +7,7 @@ import {
   DailyDigestSchema,
   deltaVsPrevious,
   forecastDrift,
+  milestoneCommitment,
 } from "../../../../domain/history";
 
 function digest(day: string, over: Partial<DailyDigest> = {}): DailyDigest {
@@ -212,5 +213,48 @@ describe("agentKey", () => {
   it("keeps distinct identities distinct and never lets a part contain the separator", () => {
     expect(agentKey("a:b", "c", "d")).not.toBe(agentKey("a", "b:c", "d"));
     expect(agentKey("w", "codex", "alice")).not.toBe(agentKey("w", "codex", "bob"));
+  });
+});
+
+describe("milestoneCommitment", () => {
+  const row = (dueOn: string, open: number, closed: number, forecastAt?: string) => ({
+    number: 3,
+    title: "v2",
+    dueOn,
+    open,
+    closed,
+    ...(forecastAt ? { forecastAt } : {}),
+    verdict: "at_risk" as const,
+  });
+
+  it("measures a 7-day forecast slip, scope growth and keeps the earliest due date", () => {
+    const series = [
+      digest("2026-12-03", {
+        milestones: [row("2026-12-20T00:00:00.000Z", 6, 4, "2026-12-15T00:00:00.000Z")],
+      }),
+      digest("2026-12-10", {
+        milestones: [row("2026-12-27T00:00:00.000Z", 8, 5, "2026-12-22T00:00:00.000Z")],
+      }),
+    ];
+    expect(milestoneCommitment(series, 3, "2026-12-10", 13)).toEqual({
+      baselineDay: "2026-12-03",
+      originalDueOn: "2026-12-20T00:00:00.000Z",
+      slipDelta7d: 7,
+      scopeAddedSinceBaseline: 3,
+    });
+  });
+
+  it("ignores forecasts older than 7 days and is undefined without the milestone", () => {
+    const series = [
+      digest("2026-12-01", {
+        milestones: [row("2026-12-20T00:00:00.000Z", 6, 4, "2026-12-15T00:00:00.000Z")],
+      }),
+      digest("2026-12-10", {
+        milestones: [row("2026-12-20T00:00:00.000Z", 6, 4, "2026-12-22T00:00:00.000Z")],
+      }),
+    ];
+    expect(milestoneCommitment(series, 3, "2026-12-10", 10)?.slipDelta7d).toBeUndefined();
+    expect(milestoneCommitment(series, 9, "2026-12-10", 10)).toBeUndefined();
+    expect(milestoneCommitment([], 3, "2026-12-10", 10)).toBeUndefined();
   });
 });

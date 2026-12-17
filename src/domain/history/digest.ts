@@ -250,6 +250,46 @@ export function forecastDrift(
   };
 }
 
+export interface MilestoneCommitment {
+  /** First recorded day that includes the milestone: the commitment baseline. */
+  baselineDay: string;
+  /** The due date recorded on the baseline-most day that had one. */
+  originalDueOn?: string;
+  /** Days the forecast moved over the last 7 days up to `today`; absent with fewer than two forecasts in it. */
+  slipDelta7d?: number;
+  /** Items (open + closed) now minus at the baseline day. */
+  scopeAddedSinceBaseline: number;
+}
+
+/**
+ * A milestone's commitment baseline from the recorded series: its earliest recorded due date,
+ * how its forecast moved in the last 7 days (via {@link forecastDrift}) and how its scope grew
+ * since it was first recorded. `undefined` when no recorded day includes the milestone.
+ */
+export function milestoneCommitment(
+  series: readonly DailyDigest[],
+  milestoneNumber: number,
+  today: string,
+  totalNow: number
+): MilestoneCommitment | undefined {
+  const ordered = orderedSeries(series);
+  const rows = ordered
+    .map((d) => ({ day: d.day, m: d.milestones.find((x) => x.number === milestoneNumber) }))
+    .filter((r): r is { day: string; m: NonNullable<(typeof r)["m"]> } => r.m !== undefined);
+  const first = rows[0];
+  if (first === undefined) return undefined;
+  const originalDueOn = rows.find((r) => r.m.dueOn !== undefined)?.m.dueOn;
+  const from = dayIndex(today) - 7;
+  const recent = ordered.filter((d) => dayIndex(d.day) >= from);
+  const drift = forecastDrift(recent, milestoneNumber);
+  return {
+    baselineDay: first.day,
+    ...(originalDueOn !== undefined ? { originalDueOn } : {}),
+    ...(drift !== undefined ? { slipDelta7d: Math.round(drift.driftDays) } : {}),
+    scopeAddedSinceBaseline: totalNow - (first.m.open + first.m.closed),
+  };
+}
+
 export interface CostPerOutcome {
   windowDays: number;
   /** Tokens spent across all owners between recorded days of the window. */

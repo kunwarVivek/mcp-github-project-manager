@@ -175,6 +175,8 @@ export interface DashboardAgentState {
     waitingMinutes?: number;
     slaMinutes: number;
     overSla: boolean;
+    silentMinutes?: number;
+    submitterSilent?: boolean;
   };
   caveats: string[];
 }

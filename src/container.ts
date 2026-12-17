@@ -74,6 +74,7 @@ import type { GitHubAuth } from "./infrastructure/github/auth/GitHubAuth";
 import { GitHubRepositoryFactory } from "./infrastructure/github/GitHubRepositoryFactory";
 import { IssueCommentScanReader } from "./infrastructure/github/IssueCommentScanReader";
 import { GitHubProjectSnapshotRepository } from "./infrastructure/github/repositories/GitHubProjectSnapshotRepository";
+import { GitHubReleaseRepository } from "./infrastructure/github/repositories/GitHubReleaseRepository";
 import { createDoctorService } from "./infrastructure/health/createDoctorService";
 import { HealthService } from "./infrastructure/health/HealthService";
 import { calibrationLedgerFor } from "./infrastructure/history/calibrationLedgers";
@@ -118,6 +119,7 @@ import { ProjectManagementService } from "./services/ProjectManagementService";
 import { ProjectStatusService } from "./services/ProjectStatusService";
 import { ProjectTemplateService } from "./services/ProjectTemplateService";
 import { PullRequestService } from "./services/PullRequestService";
+import { ReleaseService } from "./services/ReleaseService";
 import { SprintPlanningService } from "./services/SprintPlanningService";
 import { SubIssueService } from "./services/SubIssueService";
 import { TaskGenerationService } from "./services/TaskGenerationService";
@@ -300,6 +302,16 @@ export function configureContainer(
             .getSprintGoal(sprintId, projectId),
         history: c.resolve<HistoryService>("HistoryService"),
         insights: c.resolve<InsightService>("InsightService"),
+        // The same releases service manage_releases uses; one page (newest first) is one REST call.
+        releases: {
+          recent: async () => {
+            const releaseFactory = c.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory");
+            const page = await new ReleaseService(
+              new GitHubReleaseRepository(releaseFactory.getOctokit(), releaseFactory.getConfig())
+            ).listReleasesPage({ limit: 30 });
+            return page.items;
+          },
+        },
         assignment: createAssignmentPreview(
           new AgentAssignmentService(
             c.resolve("GitHubRepositoryFactory"),

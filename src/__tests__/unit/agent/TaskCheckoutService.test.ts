@@ -1798,6 +1798,110 @@ describe("TaskCheckoutService", () => {
         expect(rival).toMatchObject({ success: true, issueNumber: 42 });
       });
 
+      it("releases the hold to the pool once its silent author is past the stale limit", async () => {
+        inReview();
+        const loop = serviceWith({});
+        await loop.rejectTask("reviewer-1", "42", "Add tests");
+        const author = mockAgentStore.agents.get("agent-1") as Agent;
+        mockAgentStore.agents.set("agent-1", { ...author, lastHeartbeat: minutesAgo(45) });
+        mockAgentStore.agents.set("rival", makeAgent("rival"));
+        issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
+
+        const rival = await loop.checkoutTask("rival", { projectId: "project-1" });
+
+        expect(rival).toMatchObject({ success: true, issueNumber: 42 });
+      });
+
+      it("keeps the hold for an author that is still beating", async () => {
+        inReview();
+        const loop = serviceWith({});
+        await loop.rejectTask("reviewer-1", "42", "Add tests");
+        const author = mockAgentStore.agents.get("agent-1") as Agent;
+        mockAgentStore.agents.set("agent-1", { ...author, lastHeartbeat: minutesAgo(5) });
+        mockAgentStore.agents.set("rival", makeAgent("rival"));
+        issuesFixture = [makeIssue({ number: 42, status: "unclaimed" })];
+
+        const rival = await loop.checkoutTask("rival", { projectId: "project-1" });
+
+        expect(rival).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
+      });
+
+      it("never reclaims a task still awaiting its verdict, however silent the submitter", async () => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "needs_review",
+            lastHeartbeat: minutesAgo(600),
+          })
+        );
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+
+        const result = await serviceWith({}).reclaimStaleTasks();
+
+        expect(result.reclaimed).toBe(0);
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({
+          currentTaskId: "42",
+          status: "needs_review",
+        });
+      });
+
+      it("a submitter's beat while it waits is its liveness; status and task are untouched", async () => {
+        const submittedAt = minutesAgo(50);
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "needs_review",
+            reviewSubmittedAt: submittedAt,
+            lastHeartbeat: minutesAgo(45),
+          })
+        );
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+        graphqlMock.mockClear();
+        const at = new Date().toISOString();
+
+        const result = await serviceWith({}).processHeartbeat({
+          agentId: "agent-1",
+          status: "working",
+          timestamp: at,
+        });
+
+        expect(result.success).toBe(true);
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({
+          status: "needs_review",
+          currentTaskId: "42",
+          lastHeartbeat: at,
+          reviewSubmittedAt: submittedAt,
+        });
+        expect(graphqlMock).not.toHaveBeenCalled();
+      });
+
+      it("a beat that lands after the verdict does not resurrect the submission", async () => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "needs_review",
+            lastHeartbeat: minutesAgo(45),
+          })
+        );
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+        const read = mockAgentStore.agents.get("agent-1") as Agent;
+        // The verdict lands between the beat's registry read and its write.
+        mockAgentStore.agents.set("agent-1", { ...read, status: "idle", currentTaskId: undefined });
+        vi.spyOn(mockAgentStore, "listAgents").mockResolvedValueOnce([read]);
+
+        await serviceWith({}).processHeartbeat({
+          agentId: "agent-1",
+          status: "working",
+          timestamp: new Date().toISOString(),
+        });
+
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({ status: "idle" });
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
+      });
+
       it("does not hold the task for the reviewer that held it through the review queue", async () => {
         inReview();
         mockAgentStore.agents.set(

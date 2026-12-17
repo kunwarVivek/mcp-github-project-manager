@@ -9904,6 +9904,7 @@
                         "agent_blocked",
                         "review_pending",
                         "review_queue_aging",
+                        "review_submitter_silent",
                         "pr_merged_unsettled",
                         "pr_ci_red",
                         "pr_stale",

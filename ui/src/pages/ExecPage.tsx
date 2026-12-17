@@ -6,6 +6,7 @@ import {
   ExecVerdictPanel,
   MilestonePanel,
   SpendPanel,
+  StatusDraftPanel,
   TrendsPanel,
   VelocityPanel,
 } from "../organisms";
@@ -39,6 +40,9 @@ export function ExecPage() {
       />
       <div className="page__wide">
         <MilestonePanel />
+      </div>
+      <div className="page__wide">
+        <StatusDraftPanel />
       </div>
       <div className="page__wide">
         <AttentionLedger

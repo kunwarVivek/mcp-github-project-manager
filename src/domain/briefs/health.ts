@@ -39,6 +39,17 @@ export const MilestoneHealthSchema = z.object({
   /** Exactly one of daysRemaining (>= 0) / daysOverdue (> 0) is present when dueOn is known. */
   daysRemaining: z.number().int().nonnegative().optional(),
   daysOverdue: z.number().int().positive().optional(),
+  /** Earliest due date recorded in the daily history: the commitment baseline. Absent without history. */
+  originalDueOn: iso.optional(),
+  /** Days the forecast moved in the last 7 days (positive = slipped); needs two recorded forecasts. */
+  slipDelta7d: z.number().int().optional(),
+  /** Items (open + closed) now minus at the first recorded day. */
+  scopeAddedSinceBaseline: z.number().int().optional(),
+  /** The first recorded day for the milestone, the date `scopeAddedSinceBaseline` counts from. */
+  scopeBaselineDay: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
 });
 export type MilestoneHealth = z.infer<typeof MilestoneHealthSchema>;
 

@@ -94,12 +94,19 @@ export interface AgentState {
   caveats: string[];
 }
 
-/** A submission's wait for a verdict. `submittedAt` is absent when the record predates the stamp. */
+/**
+ * A submission's wait for a verdict. `submittedAt` is absent when the record predates the stamp.
+ * `silentMinutes` is how long the submitter itself has been silent (its beats while waiting are
+ * recorded) and `submitterSilent` whether that is past the stale limit: a reviewer or EM reading
+ * this state tells a crashed submitter from a live one.
+ */
 export interface ReviewWait {
   submittedAt?: string;
   waitingMinutes?: number;
   slaMinutes: number;
   overSla: boolean;
+  silentMinutes?: number;
+  submitterSilent?: boolean;
 }
 
 export interface SwarmAgentStatus {
@@ -314,6 +321,21 @@ export class AgentQueryService {
 
     let review: ReviewWait | undefined;
     if (task && agent.status === "needs_review") {
+      const silent = {
+        silentMinutes: Math.max(
+          0,
+          Math.floor(
+            (now.getTime() - new Date(lastSeenAt(agent, heartbeat?.lastHeartbeat)).getTime()) /
+              60000
+          )
+        ),
+        submitterSilent: isAgentStale(
+          agent,
+          now.getTime(),
+          staleThresholdMs(staleAfterMinutes),
+          heartbeat?.lastHeartbeat
+        ),
+      };
       const slaMinutes =
         this.deps.reviewSlaMinutes ??
         effectiveInsightThresholds((await this.policy()).insights.thresholds).reviewQueueHours * 60;
@@ -322,7 +344,7 @@ export class AgentQueryService {
         : Number.NaN;
       if (Number.isNaN(submittedMs)) {
         caveats.push("The submission time is not recorded: the review wait cannot be measured.");
-        review = { slaMinutes, overSla: false };
+        review = { slaMinutes, overSla: false, ...silent };
       } else {
         const waitingMinutes = Math.max(0, Math.floor((now.getTime() - submittedMs) / 60000));
         review = {
@@ -330,6 +352,7 @@ export class AgentQueryService {
           waitingMinutes,
           slaMinutes,
           overSla: waitingMinutes > slaMinutes,
+          ...silent,
         };
       }
     }

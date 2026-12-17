@@ -5,6 +5,7 @@ import {
   type TaskRefusalCode,
 } from "../../domain/agent-orchestration-types";
 import { selfReviewRefusal } from "../../domain/claim-state-machine";
+import { type StalePolicy, staleMinutesFor } from "../../domain/policy";
 import {
   BOARD_PAGE_VALUE_FRAGMENTS,
   type BoardItemFieldsNode,
@@ -15,8 +16,9 @@ import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHub
 import type { AIServiceFactory } from "../ai/AIServiceFactory";
 import { trackedGenerateText } from "../ai/context/response-meta";
 import { InputSanitizer } from "../utils/InputSanitizer";
+import { isExternalWorker } from "./AgentStaleness";
 import { isWorkContainer } from "./ClaimableWork";
-import { reasonOf } from "./ClaimContext";
+import { ageMs, reasonOf } from "./ClaimContext";
 import { labelPriorityScore } from "./priority";
 import { hasOpenBlocker as issueHasOpenBlocker } from "./TaskBlockers";
 import { parseTaskId } from "./task-id";
@@ -799,14 +801,29 @@ export function tasksBarredFromReview(agents: readonly Agent[], reviewerId: stri
   return barred;
 }
 
-/** The issues held for the rework of another agent (an unexpired rejection hold). */
-export function tasksReservedForOthers(agents: readonly Agent[], agentId: string): Set<number> {
+/**
+ * The issues held for the rework of another agent (an unexpired rejection hold). A hold whose
+ * owner has been silent past its role's stale limit is released: a crashed submitter must not
+ * strand the rework (single-owner claims: the task is unclaimed, only the hold keeps it back).
+ */
+export function tasksReservedForOthers(
+  agents: readonly Agent[],
+  agentId: string,
+  stale: StalePolicy
+): Set<number> {
   const now = Date.now();
   const held = new Set<number>();
   for (const other of agents) {
     const reservation = other.reworkReservation;
     if (other.id === agentId || !reservation) continue;
     if (new Date(reservation.until).getTime() <= now) continue;
+    if (
+      !isExternalWorker(other) &&
+      other.lastHeartbeat !== undefined &&
+      ageMs(other.lastHeartbeat, now) >= staleMinutesFor(stale, other.role) * 60_000
+    ) {
+      continue;
+    }
     const issueNumber = parseTaskId(reservation.taskId);
     if (issueNumber !== undefined) held.add(issueNumber);
   }

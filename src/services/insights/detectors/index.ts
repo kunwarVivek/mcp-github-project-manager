@@ -44,6 +44,7 @@ import {
   detectRejectionLoop,
   detectReviewPending,
   detectReviewQueueAging,
+  detectReviewSubmitterSilent,
   detectWorkProductFailing,
 } from "./review-quality";
 
@@ -69,6 +70,7 @@ export const DETECTORS: Record<InsightType, Detector> = {
   agent_blocked: detectAgentBlocked,
   review_pending: detectReviewPending,
   review_queue_aging: detectReviewQueueAging,
+  review_submitter_silent: detectReviewSubmitterSilent,
   pr_merged_unsettled: detectPrMergedUnsettled,
   pr_ci_red: detectPrCiRed,
   pr_stale: detectPrStale,

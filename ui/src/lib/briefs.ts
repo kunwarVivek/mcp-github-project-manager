@@ -43,7 +43,31 @@ export interface MilestoneRowModel {
   verdict: HealthVerdict;
   rationale: string;
   slip?: string;
+  /** Commitment notes from recorded history; empty when none is recorded. */
+  history: string[];
   actions: ToolCallModel[];
+}
+
+function commitmentNotes(m: MilestoneHealth): string[] {
+  const notes: string[] = [];
+  if (m.slipDelta7d !== undefined && m.slipDelta7d > 0) {
+    notes.push(`Slipped ${pluralize(m.slipDelta7d, "day")} in the last 7 days`);
+  }
+  if (
+    m.scopeAddedSinceBaseline !== undefined &&
+    m.scopeAddedSinceBaseline > 0 &&
+    m.scopeBaselineDay !== undefined
+  ) {
+    notes.push(`Scope +${m.scopeAddedSinceBaseline} since ${formatDate(m.scopeBaselineDay)}`);
+  }
+  if (
+    m.originalDueOn !== undefined &&
+    m.milestone.dueOn !== undefined &&
+    m.originalDueOn !== m.milestone.dueOn
+  ) {
+    notes.push(`Originally due ${formatDate(m.originalDueOn)}`);
+  }
+  return notes;
 }
 
 export function milestoneRows(
@@ -67,6 +91,7 @@ export function milestoneRows(
       m.slipDays !== undefined && m.slipDays > 0 && m.projectedFinish !== undefined
         ? `Projected ${formatDate(m.projectedFinish)}, ${pluralize(m.slipDays, "day")} late`
         : undefined,
+    history: commitmentNotes(m),
     actions: m.nextActions.map(toolCallModel),
   }));
 }
@@ -82,11 +107,18 @@ const BLOCKER_LABEL: Record<ReleaseBlocker["kind"], string> = {
   open_pr: "Open pull requests",
   failing_ci: "Failing CI",
   unreviewed_pr: "Unreviewed pull requests",
+  missing_notes: "Missing release notes",
 };
 
 /** Blockers grouped by kind, groups in the order a release manager clears them. */
 export function groupBlockers(blocking: readonly ReleaseBlocker[]): BlockerGroupModel[] {
-  const order: ReleaseBlocker["kind"][] = ["failing_ci", "unreviewed_pr", "open_pr", "open_issue"];
+  const order: ReleaseBlocker["kind"][] = [
+    "failing_ci",
+    "unreviewed_pr",
+    "open_pr",
+    "open_issue",
+    "missing_notes",
+  ];
   return order
     .map((kind) => ({
       kind,

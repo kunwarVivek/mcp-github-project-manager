@@ -27,6 +27,8 @@ export interface BriefServiceOptions {
   history?: HistorySource;
   insights?: InsightSource;
   assignment?: AssignmentPreviewSource;
+  /** Reads the milestone's release notes; absent = the notes gate is not checked. */
+  releases?: ReleaseSource;
 }
 
 /** A project status update as posted, newest-first reads reduce to this. */
@@ -71,6 +73,20 @@ export interface AssignmentPreviewSource {
   ): Promise<{ proposals: AssignmentProposal[]; rebalance: AssignmentRebalance[] }>;
 }
 
+/** A release as the notes gate needs it. */
+export interface ReleaseNotesRef {
+  id: number;
+  tagName: string;
+  name: string;
+  body: string;
+  draft: boolean;
+}
+
+/** The repository's recent releases, newest first, in one read; it throws when they cannot be read. */
+export interface ReleaseSource {
+  recent(): Promise<ReleaseNotesRef[]>;
+}
+
 /** Resolved collaborators every brief module takes; `BriefService` builds it once from its options. */
 export interface BriefDeps {
   snapshots: SnapshotSource;
@@ -84,4 +100,5 @@ export interface BriefDeps {
   history?: HistorySource;
   insights?: InsightSource;
   assignment?: AssignmentPreviewSource;
+  releases?: ReleaseSource;
 }

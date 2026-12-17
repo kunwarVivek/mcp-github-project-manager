@@ -34,6 +34,7 @@ export const INSIGHT_FAMILY_BY_TYPE = {
   agent_blocked: "agent_health",
   review_pending: "review_quality",
   review_queue_aging: "review_quality",
+  review_submitter_silent: "review_quality",
   pr_merged_unsettled: "review_quality",
   pr_ci_red: "review_quality",
   pr_stale: "review_quality",

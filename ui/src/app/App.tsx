@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DashboardMeta } from "../../../src/domain/dashboard/api";
 import { Button, Skeleton } from "../atoms";
 import { createApiClient } from "../lib/api";
-import { createTokenStore } from "../lib/auth";
+import { type AuthChallenge, createTokenStore, parseChallenge } from "../lib/auth";
 import { getMeta } from "../lib/endpoints";
 import {
   addressFor,
@@ -38,8 +38,10 @@ export function App() {
   const tokenRef = useRef<string | undefined>(tokens.get());
   const [prompt, setPrompt] = useState<"none" | "required" | "rejected">("none");
   const [authEpoch, setAuthEpoch] = useState(0);
+  const [challenge, setChallenge] = useState<AuthChallenge>({ mode: "token" });
 
-  const onUnauthorized = useCallback(() => {
+  const onUnauthorized = useCallback((header?: string | null) => {
+    if (header !== undefined) setChallenge(parseChallenge(header));
     const hadToken = tokenRef.current !== undefined;
     tokenRef.current = undefined;
     tokens.clear();
@@ -61,7 +63,11 @@ export function App() {
   return (
     <ApiContext.Provider value={{ api, authEpoch }}>
       {prompt !== "none" ? (
-        <TokenPrompt rejected={prompt === "rejected"} onSubmit={submitToken} />
+        <TokenPrompt
+          rejected={prompt === "rejected"}
+          challenge={challenge}
+          onSubmit={submitToken}
+        />
       ) : (
         <Connected
           getToken={() => tokenRef.current}

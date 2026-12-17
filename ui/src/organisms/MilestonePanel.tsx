@@ -68,6 +68,11 @@ export function MilestonePanel() {
                       <td data-label="Verdict">
                         <VerdictBadge verdict={row.verdict} />
                         {row.slip ? <span className="table__sub">{row.slip}</span> : null}
+                        {row.history.map((note) => (
+                          <span key={note} className="table__sub">
+                            {note}
+                          </span>
+                        ))}
                       </td>
                     </tr>
                   ))}
