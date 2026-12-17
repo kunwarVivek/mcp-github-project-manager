@@ -253,6 +253,35 @@ describe("GitHubRequestExecutor", () => {
       expect(graphql.mock.calls.length).toBeGreaterThan(1);
     });
 
+    it("replays a mutation whose HTTP/2 stream GitHub refused before processing it", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const refused = Object.assign(
+        new Error("Stream closed with error code NGHTTP2_REFUSED_STREAM"),
+        {
+          status: 500,
+          response: { status: 500, headers: {} },
+          cause: Object.assign(new Error("Stream closed with error code NGHTTP2_REFUSED_STREAM"), {
+            code: "ERR_HTTP2_STREAM_ERROR",
+          }),
+        }
+      );
+      const graphql = vi
+        .fn()
+        .mockRejectedValueOnce(refused)
+        .mockResolvedValueOnce({ deleteProjectV2Item: { deletedItemId: "PVTI_1" } });
+
+      const result = executor.graphql(
+        octokitWith(graphql),
+        "mutation($input: DeleteProjectV2ItemInput!) { deleteProjectV2Item(input: $input) { deletedItemId } }",
+        {},
+        "deleting"
+      );
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toEqual({ deleteProjectV2Item: { deletedItemId: "PVTI_1" } });
+      expect(graphql).toHaveBeenCalledTimes(2);
+    });
+
     it("replays a write that provably never left the machine (DNS failure)", async () => {
       const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
       const write = vi

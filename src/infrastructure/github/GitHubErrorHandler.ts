@@ -104,6 +104,8 @@ export class GitHubErrorHandler {
     }
     // GitHub refused the write itself and asks for a retry: replaying cannot apply it twice.
     if (this.isTemporaryConflict(error)) return true;
+    // HTTP/2 REFUSED_STREAM: GitHub closed the stream before processing it (RFC 9113 §8.7).
+    if (this.isRefusedStream(error)) return true;
     // GitHub failed a query on its side (often its own timeout). A read is replayable; a
     // mutation is not, since GitHub may have applied it before failing.
     if (idempotent && this.isGraphqlInternalError(error)) return true;
@@ -130,6 +132,23 @@ export class GitHubErrorHandler {
    */
   isTemporaryConflict(error: unknown): boolean {
     return error instanceof Error && /temporary conflict/i.test(error.message);
+  }
+
+  /** The HTTP/2 stream was refused before GitHub processed it, so any request can be replayed. */
+  isRefusedStream(error: unknown): boolean {
+    let current: unknown = error;
+    for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+      if (
+        ("code" in current && current.code === "NGHTTP2_REFUSED_STREAM") ||
+        ("message" in current &&
+          typeof current.message === "string" &&
+          current.message.includes("NGHTTP2_REFUSED_STREAM"))
+      ) {
+        return true;
+      }
+      current = "cause" in current ? current.cause : undefined;
+    }
+    return false;
   }
 
   /** GitHub's GraphQL answered that it failed executing the query itself. */
