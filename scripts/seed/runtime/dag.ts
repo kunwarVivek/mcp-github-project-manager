@@ -40,7 +40,8 @@ function message(error: unknown): string {
  */
 export async function runDag(
   ctx: SeedContext,
-  domains: readonly SeedDomain[]
+  domains: readonly SeedDomain[],
+  options: { onResult?: (result: DomainResult) => void } = {}
 ): Promise<DomainResult[]> {
   const byName = new Map(domains.map((d) => [d.name, d]));
   const results = new Map<string, DomainResult>();
@@ -52,6 +53,7 @@ export async function runDag(
     results.set(result.name, result);
     order.push(result.name);
     pending.delete(result.name);
+    options.onResult?.(result);
   };
 
   while (pending.size > 0) {

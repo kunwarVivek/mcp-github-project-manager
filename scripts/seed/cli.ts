@@ -38,6 +38,7 @@ import {
   readCalls,
   readSummary,
   summaryPath,
+  writePartialReport,
   writeReport,
   writeSummary,
 } from "./runtime/report";
@@ -289,6 +290,8 @@ function recordAiMode(summary: RunSummary, manifest: Manifest): void {
 }
 
 const SIGNALS = ["SIGINT", "SIGTERM"] as const;
+/** Cleanup after a signal is cut off here: a container that is being stopped will not wait longer. */
+const SIGNAL_CLEANUP_MS = Number(process.env.SEED_SIGNAL_CLEANUP_MS ?? 60_000);
 
 async function cmdRun(options: Options): Promise<number> {
   const tierValue = options.tier ?? "smoke";
@@ -347,10 +350,25 @@ async function cmdRun(options: Options): Promise<number> {
     return cleaned && cleanupLeft(cleaned) > 0 ? 1 : code;
   };
 
+  /** Writes the partial report; set once the run has a manifest and a server. */
+  let checkpointNow: (() => void) | undefined;
   const onSignal = (signal: NodeJS.Signals): void => {
-    log(`${signal}: cleaning up before exit`);
     summary.fatal = `interrupted by ${signal}`;
-    void finalize()
+    // First what the run learned: the container may die before cleanup is done.
+    if (checkpointNow) checkpointNow();
+    else writePartialReport(artifactsDir, summary, manifest);
+    log(
+      `${signal}: partial report written; cleaning up before exit (at most ${SIGNAL_CLEANUP_MS}ms)`
+    );
+    const giveUp = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        log(
+          `cleanup after ${signal} did not finish in ${SIGNAL_CLEANUP_MS}ms: leaving it to \`sweep\``
+        );
+        resolve();
+      }, SIGNAL_CLEANUP_MS).unref();
+    });
+    void Promise.race([finalize().then(() => undefined), giveUp])
       .catch((error: unknown) => log(`cleanup after ${signal} failed: ${errorText(error)}`))
       .finally(() => process.exit(130));
   };
@@ -368,7 +386,21 @@ async function cmdRun(options: Options): Promise<number> {
     const ctx = makeContext(client, manifest, artifactsDir, budget);
     const start = await tryRead(budget);
 
-    summary.domains = await runDag(ctx, selected);
+    // Every verdict is written as it lands: a run that is killed keeps what it learned.
+    const checkpoint = (): void => {
+      try {
+        writePartialReport(artifactsDir, summary, manifest);
+      } catch (error) {
+        log(`could not write the partial report: ${errorText(error)}`);
+      }
+    };
+    checkpointNow = checkpoint;
+    summary.domains = await runDag(ctx, selected, {
+      onResult: (result) => {
+        summary.domains.push(result);
+        checkpoint();
+      },
+    });
     recordAiMode(summary, manifest);
 
     const succeeded = new Set(
@@ -380,9 +412,13 @@ async function cmdRun(options: Options): Promise<number> {
       succeededDomains: succeeded,
       selectedDomains,
       concurrency,
+      onResult: (result) => {
+        summary.journeys.push(result);
+        checkpoint();
+      },
       start: (journey) => {
         log(`journey ${journey.name}`);
-        return { ...ctx, client: live.scoped(`journey:${journey.name}`) };
+        return { ...ctx, client: live.scoped(`journey:${journey.name}`), log: logTo(journey.name) };
       },
     });
 
@@ -425,6 +461,7 @@ function listLeft(result: CleanupSummary): string {
 
 function finish(summary: RunSummary, artifactsDir: string, manifest: Manifest): number {
   summary.finishedAt = new Date().toISOString();
+  summary.partial = undefined;
   summary.ok = overallOk(summary.domains, summary.journeys, summary.fatal, summary.coverage);
   if (summary.cleanup && cleanupLeft(summary.cleanup) > 0) summary.ok = false;
   writeSummary(artifactsDir, summary);
@@ -478,10 +515,15 @@ async function cmdJourney(options: Options): Promise<number> {
       settled,
       start: (journey) => {
         log(`journey ${journey.name}`);
-        return { ...ctx, client: client.scoped(`journey:${journey.name}`) };
+        return {
+          ...ctx,
+          client: client.scoped(`journey:${journey.name}`),
+          log: logTo(journey.name),
+        };
       },
     });
     summary.journeys = results;
+    summary.partial = undefined;
     recordAiMode(summary, manifest);
     summary.ok = overallOk(summary.domains, summary.journeys, summary.fatal);
     writeSummary(artifactsDir, summary);

@@ -30,6 +30,8 @@ export interface RunSummary {
   finishedAt?: string;
   /** True when every domain and journey that ran passed. */
   ok: boolean;
+  /** Set while the run is still going or was killed before it finished: the verdicts so far, not a result. */
+  partial?: boolean;
   /** Failure that prevented the run (server start, preflight argument, ...). */
   fatal?: string;
   /** off | fake | claude-cli | provider (`SEED_AI`), written by preflight as shared key "preflight.aiMode". Steps that need AI are skipped (`ai-off`) when off. */
@@ -84,6 +86,21 @@ function icon(status: string): string {
   return "SKIP";
 }
 
+/**
+ * Records the verdicts so far: summary.json and report.md, marked partial. Called after every
+ * domain and journey, so a run that is killed keeps what it learned. The final `finish` writes
+ * the same files without the mark.
+ */
+export function writePartialReport(
+  artifactsDir: string,
+  summary: RunSummary,
+  manifest?: Manifest
+): void {
+  summary.partial = true;
+  writeSummary(artifactsDir, summary);
+  writeReport(artifactsDir, manifest);
+}
+
 /** Renders report.md from summary + calls + manifest and writes it. */
 export function writeReport(artifactsDir: string, manifest?: Manifest): string {
   const summary = readSummary(artifactsDir);
@@ -92,7 +109,11 @@ export function writeReport(artifactsDir: string, manifest?: Manifest): string {
 
   out.push(`# Seed run ${summary.runId}`);
   out.push("");
-  out.push(`- Result: **${summary.ok ? "PASS" : "FAIL"}**`);
+  out.push(
+    summary.partial
+      ? `- Result: **PARTIAL** (the run is still going or was killed; ${summary.domains.length} domain(s) and ${summary.journeys.length} journey(s) have a verdict so far)`
+      : `- Result: **${summary.ok ? "PASS" : "FAIL"}**`
+  );
   out.push(`- Tier: ${summary.tier}`);
   out.push(`- AI mode: ${summary.aiMode ?? "not recorded"}`);
   out.push(`- Target: ${summary.owner}/${summary.repo}`);

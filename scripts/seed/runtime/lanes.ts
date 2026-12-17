@@ -1,4 +1,4 @@
-import type { SeedContext } from "./context";
+import { logTo, type SeedContext } from "./context";
 import { type JourneyResult, runJourney, type SeedJourney } from "./journey";
 
 export const DEFAULT_CONCURRENCY = 3;
@@ -12,6 +12,19 @@ export interface LaneOptions {
   settled?: ReadonlyMap<string, JourneyResult>;
   /** Called when a journey starts; the caller scopes the client and logs. */
   start?: (journey: SeedJourney) => SeedContext;
+  /** Called with each journey's result as soon as it settles (a verdict line is logged first). */
+  onResult?: (result: JourneyResult) => void;
+}
+
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** `passed (N points)`, `FAILED: <first failure>` or `skipped: <why>`: the shape domains log. */
+export function journeyVerdict(result: JourneyResult): string {
+  if (result.status === "passed") return `passed (${result.points ?? 0} points)`;
+  if (result.status === "skipped") return `skipped: ${result.reason ?? "no reason recorded"}`;
+  const step = result.steps.find((s) => s.status === "failed");
+  const why = step ? `${step.title}: ${step.error ?? "failed"}` : (result.reason ?? "failed");
+  return `FAILED: ${oneLine(why)}`;
 }
 
 /** Parses `--concurrency` / SEED_CONCURRENCY; an absent value is the default. */
@@ -50,6 +63,12 @@ export async function runJourneyLanes(
     }
   }
 
+  const settle = (result: JourneyResult): void => {
+    results.set(result.name, result);
+    logTo(result.name)(journeyVerdict(result));
+    options.onResult?.(result);
+  };
+
   const skipped = (journey: SeedJourney, reason: string, excluded: boolean): JourneyResult => ({
     name: journey.name,
     role: journey.role,
@@ -70,8 +89,7 @@ export async function runJourneyLanes(
       for (const dep of journey.dependsOn ?? []) {
         const done = results.get(dep);
         if (!done || done.status === "passed") continue;
-        results.set(
-          name,
+        settle(
           skipped(
             journey,
             `dependency journey "${dep}" ${done.status}`,
@@ -91,9 +109,7 @@ export async function runJourneyLanes(
     if (journey.serial) serialRunning = true;
     const lane = options.start?.(journey) ?? ctx;
     const task = runJourney(lane, journey, options)
-      .then((result) => {
-        results.set(journey.name, result);
-      })
+      .then(settle)
       .finally(() => {
         running.delete(journey.name);
         if (journey.serial) serialRunning = false;

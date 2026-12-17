@@ -126,7 +126,10 @@ class Runner implements JourneyRunner {
   private blockedBy: string | undefined;
   private exhausted: string | undefined;
 
-  constructor(private readonly budget?: RateBudget) {}
+  constructor(
+    private readonly budget?: RateBudget,
+    private readonly log: (message: string) => void = () => undefined
+  ) {}
 
   /** The mid-run guard: stops the journey (later steps `blocked`) when the window is nearly spent. */
   private async floorBreached(): Promise<string | undefined> {
@@ -168,7 +171,9 @@ class Runner implements JourneyRunner {
       this.steps.push({ title, status: "passed", ms: Date.now() - started });
       return value;
     } catch (error) {
-      this.steps.push(failedStep(title, started, error));
+      const failed = failedStep(title, started, error);
+      this.steps.push(failed);
+      this.log(`RED: ${failed.title}: ${(failed.error ?? "failed").replace(/\s+/g, " ").trim()}`);
       if (options.critical) this.blockedBy = title;
       return undefined;
     }
@@ -278,7 +283,7 @@ export async function runJourney(
     }
   }
   const estimate = journey.estimatePoints ?? DEFAULT_JOURNEY_ESTIMATE;
-  const runner = new Runner(before === undefined ? undefined : ctx.budget);
+  const runner = new Runner(before === undefined ? undefined : ctx.budget, ctx.log);
   try {
     await journey.run(ctx, runner);
   } catch (error) {
