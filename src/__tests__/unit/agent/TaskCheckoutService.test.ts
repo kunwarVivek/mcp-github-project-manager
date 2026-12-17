@@ -16,6 +16,7 @@ import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import { clearProvisionedAgentProjects } from "../../../services/agent/AgentFieldProvisioner";
+import { clearPoolPageGuesses } from "../../../services/agent/ClaimPool";
 import { PROCESS_INSTANCE_ID } from "../../../services/agent/ProcessInstance";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import { CalibrationLedger } from "../../../services/ai/CalibrationLedger";
@@ -329,7 +330,7 @@ describe("TaskCheckoutService", () => {
       }
 
       // Project pool (checkout): the project's items, paged by poolPageSize
-      if (query.includes("items(first: 50") && typeof vars.projectId === "string") {
+      if (/items\(first: \d+/.test(query) && typeof vars.projectId === "string") {
         const projectItems = issuesFixture.flatMap((issue) => {
           const applied = applyPersistedFields(issue);
           const item = applied.projectItems.nodes.find((n) => n.project.id === vars.projectId);
@@ -428,6 +429,7 @@ describe("TaskCheckoutService", () => {
     fieldsResponse = structuredClone(LIST_FIELDS_RESPONSE);
     clearItemHeartbeatTargets();
     clearProvisionedAgentProjects();
+    clearPoolPageGuesses();
     createFieldMock = vi.fn(async (_projectId: string, data: { name: string }) => {
       await Promise.resolve();
       const id = CREATED_FIELD_IDS[data.name] ?? `f-${data.name}`;
@@ -791,7 +793,7 @@ describe("TaskCheckoutService", () => {
 
   describe("checkoutTask — project-scoped pool", () => {
     const poolQueries = (): unknown[][] =>
-      graphqlMock.mock.calls.filter(([query]) => String(query).includes("items(first: 50"));
+      graphqlMock.mock.calls.filter(([query]) => /items\(first: \d+/.test(String(query)));
     const repoWideQueries = (): unknown[][] =>
       graphqlMock.mock.calls.filter(([query]) => String(query).includes("issues(first: 100"));
 

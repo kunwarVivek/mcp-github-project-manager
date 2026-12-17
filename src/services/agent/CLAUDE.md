@@ -74,9 +74,22 @@ review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
 - Round trips are budgeted (`TaskCheckoutService.roundTrips.test.ts`: claim
   <= 11, heartbeat <= 2, release <= 8). Board writes go in ONE aliased mutation
   (`writeItemFields`); never add a read before or after it — the registry claim
-  already decided the winner. Field ids are cached 5 min (`loadFieldMap`);
-  checkout primes the heartbeat target (`ItemHeartbeatStore.remember`). Read the
-  registry once per call and pass the record on (`getBudgetStatus(id, known)`).
+  already decided the winner. Field ids are cached 5 min (`loadFieldMap`, which
+  joins a read already in flight); checkout primes the heartbeat target
+  (`ItemHeartbeatStore.remember`). Read the registry once per call and pass the
+  record on (`getBudgetStatus(id, known)`).
+- What a claim waits for is the sequential chain, not the request count
+  (`TaskCheckoutService.requestPlan.test.ts` pins both on a fake clock). Warm:
+  checkout = pool read -> registry commit -> board write; release = board
+  item read -> board clear -> registry commit -> comment. Each arrow is an
+  invariant (the registry decides before the board shows it; the board is
+  cleared before the registry drops the claim; the comment follows the commit),
+  so do not overlap them. What may overlap does: a board scanned before is read
+  as ONE round trip (`fetchPool` -> `scanPages` asks for the cursors the last scan
+  followed together and uses each only if it is the real cursor of the page
+  before; a wrong guess costs requests, never rows), and the field ids start
+  loading beside the registry commit (checkout) or the board item read
+  (release), never before `ensure`.
 - `checkoutTask` takes the registry claim first (`acquireIssueClaim`), then
   writes the board; a lost race is `CLAIM_CONFLICT`, a failed board write rolls
   the registry claim back. `clearClaimFields(issue, status, holders)` is owner-

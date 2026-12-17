@@ -161,10 +161,14 @@ export class ClaimContext {
     issueNumber: number,
     holders: readonly string[]
   ): Promise<ClaimItemResolution> {
-    const [record, items] = await Promise.all([
-      this.agentStore.getIssueClaim(issueNumber),
-      this.board.readClaimItems(issueNumber),
-    ]);
+    const recorded = this.agentStore.getIssueClaim(issueNumber);
+    // The claim names its board: that project's field ids, which the write ending the claim needs,
+    // are read while the item is (a cache hit within five minutes of the last read). A read that
+    // fails here is made again by that write, which reports it.
+    recorded
+      .then((claim) => (claim?.projectId ? this.board.loadFieldMap(claim.projectId) : undefined))
+      .catch(() => undefined);
+    const [record, items] = await Promise.all([recorded, this.board.readClaimItems(issueNumber)]);
     const item = this.board.pickClaimItem(issueNumber, holders, record, items);
     return { record, item };
   }

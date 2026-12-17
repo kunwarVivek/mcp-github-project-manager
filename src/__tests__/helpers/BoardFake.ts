@@ -25,6 +25,9 @@ const FIELD_IDS: Record<string, string> = {
 
 const STATUS_OPTIONS = ["unclaimed", "in_progress", "review", "completed", "blocked"];
 
+/** The most nodes GitHub returns for one connection request: a larger `first` is an error. */
+const POOL_PAGE_LIMIT = 100;
+
 const LIST_FIELDS_RESPONSE = {
   node: {
     fields: {
@@ -104,6 +107,11 @@ export class BoardFake {
       openSubIssues: seed.openSubIssues ?? 0,
       items: seed.items.map((item) => ({ ...item, fields: { ...(item.fields ?? {}) } })),
     });
+  }
+
+  /** Take an issue off the board, as if it were archived or deleted: later items move up. */
+  removeIssue(number: number): void {
+    this.issues.delete(number);
   }
 
   /** Current value of a field on an item (`undefined` when unset). */
@@ -201,7 +209,14 @@ export class BoardFake {
     }
 
     // The project's items (checkout pool).
-    if (query.includes("items(first: 50") && typeof vars.projectId === "string") {
+    const asked = /items\(first: (\d+)/.exec(query);
+    if (asked && typeof vars.projectId === "string") {
+      const first = Number(asked[1]);
+      if (first > POOL_PAGE_LIMIT) {
+        throw new Error(
+          `Requesting ${first} records on the \`items\` connection exceeds the \`first\` limit of ${POOL_PAGE_LIMIT} records.`
+        );
+      }
       const gate = this.poolGate;
       if (gate) {
         // `Promise.withResolvers` is not in this project's TS lib target.
@@ -239,7 +254,28 @@ export class BoardFake {
             fieldValues: { nodes: this.fieldNodes(item.fields) },
           }))
       );
-      return { node: { items: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } };
+      // A cursor names the item the previous page ended on, like GitHub's, so a page boundary that
+      // moved (an item taken off the board) is visible to a caller that kept the cursor.
+      const cursorOf = (node: { id: string }) => `after:${node.id}`;
+      let start = 0;
+      if (typeof vars.cursor === "string") {
+        const after = nodes.findIndex((node) => cursorOf(node) === vars.cursor);
+        if (after < 0) throw new Error(`Invalid cursor ${vars.cursor}`);
+        start = after + 1;
+      }
+      const page = nodes.slice(start, start + first);
+      const last = page[page.length - 1];
+      return {
+        node: {
+          items: {
+            nodes: page,
+            pageInfo: {
+              hasNextPage: start + page.length < nodes.length,
+              endCursor: last ? cursorOf(last) : null,
+            },
+          },
+        },
+      };
     }
 
     // A project's fields.

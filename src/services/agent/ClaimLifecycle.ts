@@ -359,6 +359,10 @@ export class ClaimLifecycle {
         }
         throw error;
       }
+      // The board's field ids are read while the registry commits (a cache hit within five minutes
+      // of the last read): the projection needs them the moment the commit answers. A read that
+      // fails here is made again by the projection, which reports it.
+      this.ctx.board.loadFieldMap(projectItem.project.id).catch(() => undefined);
       // The claim and the agent's current task are ONE registry commit, so a
       // failure can never leave one without the other. Field-level on the record
       // as stored now: a debit or budget change that landed since it was read is

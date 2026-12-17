@@ -13,6 +13,7 @@ import {
   readBoardClaimFields,
 } from "../../infrastructure/github/board-item-fields";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
+import { scanPages } from "../../infrastructure/github/util/paginate";
 import type { AIServiceFactory } from "../ai/AIServiceFactory";
 import { trackedGenerateText } from "../ai/context/response-meta";
 import { InputSanitizer } from "../utils/InputSanitizer";
@@ -225,6 +226,42 @@ const MAX_PROJECT_POOL_PAGES = 20;
  */
 const CANDIDATE_TARGET = 50;
 
+/**
+ * The cursors the last scan of a board followed, by the options that decide how deep a scan goes.
+ * The next scan of the same board asks for those pages together instead of one after the other
+ * (`scanPages` checks every cursor against the page before it), so a claim's pool read costs one
+ * page of waiting however big the board is. Process-wide like the board's field ids: a claim builds
+ * a fresh factory per call.
+ */
+const poolPageGuesses = new Map<string, string[]>();
+const MAX_POOL_PAGE_GUESSES = 64;
+
+/** Forget every remembered scan (tests; a process never needs to). */
+export function clearPoolPageGuesses(): void {
+  poolPageGuesses.clear();
+}
+
+/** The options that decide how deep a scan of the board goes (not what it returns). */
+function poolScanKey(options: CheckoutOptions, viewOrder: ViewOrder | undefined): string {
+  return JSON.stringify([
+    options.projectId,
+    viewOrder !== undefined,
+    options.reviewQueue === true,
+    options.labels ?? [],
+    options.milestone ?? null,
+    skipsBlocked(options),
+  ]);
+}
+
+function rememberPoolPages(key: string, cursors: string[]): void {
+  poolPageGuesses.delete(key);
+  poolPageGuesses.set(key, cursors);
+  if (poolPageGuesses.size > MAX_POOL_PAGE_GUESSES) {
+    const oldest = poolPageGuesses.keys().next().value;
+    if (oldest !== undefined) poolPageGuesses.delete(oldest);
+  }
+}
+
 /** Bound on re-picks after a candidate proved to be claimed on another board. */
 export const MAX_OTHER_BOARD_CHECKS = 5;
 
@@ -337,7 +374,8 @@ export class ClaimPool {
    * stops as soon as the pool can answer the request: the requested issue was
    * found, or `CANDIDATE_TARGET` claimable tasks were seen. A named view sorts
    * by a field that board order does not reflect, so it reads the whole
-   * bounded pool.
+   * bounded pool. A board scanned before is paged in parallel (`scanPages`);
+   * the result is the one a sequential scan returns.
    */
   async fetchPool(
     owner: string,
@@ -347,31 +385,36 @@ export class ClaimPool {
   ): Promise<IssueWithProject[]> {
     const { projectId } = options;
     const all: IssueWithProject[] = [];
-    let cursor: string | null | undefined;
     let claimable = 0;
+    // A direct assignment stops wherever its issue sits; only a scan the board's size decides repeats.
+    const key = options.issueNumber ? undefined : poolScanKey(options, viewOrder);
 
-    for (let page = 0; page < MAX_PROJECT_POOL_PAGES; page++) {
-      const resp = await this.factory.graphql<ProjectPoolResponse>(PROJECT_POOL_QUERY, {
-        projectId,
-        cursor: cursor ?? undefined,
-      });
-      const items = resp.node?.items;
-      if (!items) throw new Error(`Project ${projectId} not found or not accessible`);
-      const nodes = items.nodes.flatMap((item) => toPoolIssue(item, projectId, owner, repo) ?? []);
-      const pageInfo: PoolPageInfo | undefined = items.pageInfo;
-      all.push(...nodes);
-
-      if (options?.issueNumber) {
-        if (nodes.some((n) => n.number === options.issueNumber)) break;
-      } else if (!viewOrder) {
-        const open = new Set(all.map((i) => i.number));
-        claimable += nodes.filter((i) => this.isPoolCandidate(i, options, open)).length;
-        if (claimable >= CANDIDATE_TARGET) break;
-      }
-
-      if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break;
-      cursor = pageInfo.endCursor;
-    }
+    const followed = await scanPages<ProjectPoolResponse>(
+      {
+        maxPages: MAX_PROJECT_POOL_PAGES,
+        fetchPage: (cursor) =>
+          this.factory.graphql<ProjectPoolResponse>(PROJECT_POOL_QUERY, { projectId, cursor }),
+        take: (resp) => {
+          const items = resp.node?.items;
+          if (!items) throw new Error(`Project ${projectId} not found or not accessible`);
+          const nodes = items.nodes.flatMap(
+            (item) => toPoolIssue(item, projectId, owner, repo) ?? []
+          );
+          all.push(...nodes);
+          if (options.issueNumber) return nodes.some((n) => n.number === options.issueNumber);
+          if (viewOrder) return false;
+          const open = new Set(all.map((i) => i.number));
+          claimable += nodes.filter((i) => this.isPoolCandidate(i, options, open)).length;
+          return claimable >= CANDIDATE_TARGET;
+        },
+        cursorAfter: (resp) => {
+          const pageInfo = resp.node?.items?.pageInfo;
+          return pageInfo?.hasNextPage && pageInfo.endCursor ? pageInfo.endCursor : undefined;
+        },
+      },
+      key ? (poolPageGuesses.get(key) ?? []) : []
+    );
+    if (key) rememberPoolPages(key, followed);
 
     return all;
   }

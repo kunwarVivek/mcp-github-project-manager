@@ -40,3 +40,56 @@ export async function collectConnection<T>(
   );
   return all;
 }
+
+/** How {@link scanPages} reads one cursor-paginated connection. */
+export interface PageScan<Page> {
+  /** The request for the page after `after`; `undefined` asks for the first page. */
+  fetchPage: (after: string | undefined) => Promise<Page>;
+  /** Take the page in. `true` stops the scan: it has what it needs. */
+  take: (page: Page) => boolean;
+  /** The cursor that requests the page after `page`; `undefined` when `page` is the last one. */
+  cursorAfter: (page: Page) => string | undefined;
+  /** The most pages one scan reads. */
+  maxPages: number;
+}
+
+/**
+ * Read a connection page by page until `scan.take` stops it.
+ *
+ * Each page's cursor is only known from the page before it, so the pages come one request after
+ * the other, unless `guess` holds the cursors an earlier scan of the same connection followed (the
+ * value this function returned then): those pages are requested together with the first one. A
+ * request is fully determined by its cursor, so a guessed page is the page the sequential scan
+ * would ask for exactly when its cursor is the one the page before it really ended on; that is
+ * checked before the page is used. Any other guessed page (the connection changed since, the
+ * cursor is gone) is dropped unread and the scan goes on one request at a time from the real
+ * cursor. A wrong guess costs requests, never the result.
+ *
+ * @returns the cursors this scan followed, in order: the next scan's `guess`.
+ */
+export async function scanPages<Page>(
+  scan: PageScan<Page>,
+  guess: readonly string[] = []
+): Promise<string[]> {
+  interface Read {
+    after: string | undefined;
+    page: Promise<Page>;
+  }
+  const request = (after: string | undefined): Read => ({ after, page: scan.fetchPage(after) });
+  const reads = [request(undefined), ...guess.slice(0, scan.maxPages - 1).map(request)];
+  // A guess that is dropped unread must not surface as an unhandled rejection.
+  for (const read of reads.slice(1)) read.page.catch(() => undefined);
+
+  const followed: string[] = [];
+  let after: string | undefined;
+  for (let n = 0; n < scan.maxPages; n++) {
+    const guessed = reads[n];
+    const read = guessed !== undefined && guessed.after === after ? guessed : request(after);
+    const page = await read.page;
+    if (after !== undefined) followed.push(after);
+    if (scan.take(page)) break;
+    after = scan.cursorAfter(page);
+    if (after === undefined) break;
+  }
+  return followed;
+}

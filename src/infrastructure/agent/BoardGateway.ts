@@ -111,9 +111,13 @@ const ISSUE_ITEMS_PAGE_SIZE = 20;
  */
 const fieldMaps = new Map<string, { map: Map<string, BoardField>; expiresAt: number }>();
 
+/** Field reads on their way by project: a caller that needs the map meanwhile joins the read. */
+const fieldMapReads = new Map<string, Promise<Map<string, BoardField>>>();
+
 /** Drop every cached field map (tests). */
 export function clearBoardFieldMaps(): void {
   fieldMaps.clear();
+  fieldMapReads.clear();
 }
 
 function listFieldsQuery(optionSelection: string): string {
@@ -190,10 +194,24 @@ export class BoardGateway {
     return fields;
   }
 
-  /** Project fields by name; cached for a few minutes (`fresh` re-reads after a setup changed them). */
-  async loadFieldMap(projectId: string, fresh = false): Promise<Map<string, BoardField>> {
+  /**
+   * Project fields by name; cached for a few minutes. A read already on its way answers the
+   * caller too, so a claim can start it while another request is in flight (`fresh` always reads
+   * again: it follows a setup that changed the fields, which an earlier read may predate).
+   */
+  loadFieldMap(projectId: string, fresh = false): Promise<Map<string, BoardField>> {
     const cached = fieldMaps.get(projectId);
-    if (!fresh && cached && cached.expiresAt > Date.now()) return cached.map;
+    if (!fresh && cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.map);
+    const pending = fresh ? undefined : fieldMapReads.get(projectId);
+    if (pending) return pending;
+    const read: Promise<Map<string, BoardField>> = this.readFieldMap(projectId).finally(() => {
+      if (fieldMapReads.get(projectId) === read) fieldMapReads.delete(projectId);
+    });
+    fieldMapReads.set(projectId, read);
+    return read;
+  }
+
+  private async readFieldMap(projectId: string): Promise<Map<string, BoardField>> {
     const resp = await this.factory.graphql<{
       node: { fields: { nodes: BoardField[] } } | null;
     }>(LIST_FIELDS_QUERY, { projectId });
@@ -249,6 +267,7 @@ export class BoardGateway {
       );
     } catch (error) {
       fieldMaps.delete(projectId);
+      fieldMapReads.delete(projectId);
       throw error;
     }
   }
