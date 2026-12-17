@@ -478,11 +478,30 @@ export const journey = defineJourney({
             JSON.parse(
               JSON.stringify(value ?? null).replace(/At \d+ tokens\/day/g, "At <burn> tokens/day")
             );
-          for (const key of ["verdict", "headline", "reasons", "milestone"]) {
-            j.equal(
-              burnless(viaApi[key]),
-              burnless(viaTool[key]),
-              `exec_summary.${key}: HTTP equals the tool`
+          // The forecast is now plus the remaining work at the measured rate, so it moves with
+          // the clock too: compared within a minute, the rest of the milestone exactly.
+          const { forecastAt: forecastApi, ...milestoneApi } = rec(viaApi.milestone, "milestone");
+          const { forecastAt: forecastTool, ...milestoneTool } = rec(
+            viaTool.milestone,
+            "milestone"
+          );
+          for (const [key, a, b] of [
+            ["verdict", viaApi.verdict, viaTool.verdict],
+            ["headline", viaApi.headline, viaTool.headline],
+            ["reasons", viaApi.reasons, viaTool.reasons],
+            ["milestone", milestoneApi, milestoneTool],
+          ] as const) {
+            j.equal(burnless(a), burnless(b), `exec_summary.${key}: HTTP equals the tool`);
+          }
+          j.equal(
+            typeof forecastApi,
+            typeof forecastTool,
+            "forecastAt is given by both or neither"
+          );
+          if (typeof forecastApi === "string" && typeof forecastTool === "string") {
+            j.expect(
+              Math.abs(Date.parse(forecastApi) - Date.parse(forecastTool)) <= 60_000,
+              `milestone.forecastAt agrees within a minute (HTTP ${forecastApi}, tool ${forecastTool})`
             );
           }
           j.equal(
