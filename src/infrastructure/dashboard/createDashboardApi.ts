@@ -27,6 +27,7 @@ import {
   getEventStore,
   getInsightService,
   getOpsPolicyProvider,
+  getProjectScopeGuard,
 } from "../tools/compound/shared/runtime";
 import { getBriefService, getPMS, getSnapshotService } from "../tools/compound/shared/services";
 import { getAgentQueryService } from "../tools/shared-services";
@@ -57,6 +58,7 @@ export function createDashboardApi(): DashboardApi {
       },
     },
     repoAllowList: getRepoAllowList,
+    projectScope: getProjectScopeGuard,
     snapshots: getSnapshotService,
     auth: describeAuthFromEnv,
     actionPolicy: () => parseActionPolicy(MCP_READ_ONLY, MCP_DENY_ACTIONS),

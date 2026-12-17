@@ -97,6 +97,8 @@ export interface HttpRouteDeps {
   mcpServerFactory?: (preset?: ToolPreset) => McpServer;
   /** Read model of the `/api/v1` dashboard API. Absent = the dashboard API is not mounted. */
   dashboardApi?: DashboardApi;
+  /** Scope an OAuth caller needs for a dashboard write; a shared-token caller is exempt. */
+  dashboardWriteScope: string;
   /** AG-UI dashboard stream (`POST /agui`). Absent = the endpoint is not mounted. */
   agui?: AguiConfig;
   /** A2A v1 adapter (agent card + `POST /a2a`). Absent = neither is mounted. */

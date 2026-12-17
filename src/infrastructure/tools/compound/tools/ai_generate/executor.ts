@@ -18,10 +18,6 @@ import { PRDGenerationService } from "../../../../../services/PRDGenerationServi
 import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
 import { TaskMaterializationService } from "../../../../../services/TaskMaterializationService";
 import { calibrationLedgerFor } from "../../../../history/calibrationLedgers";
-import { executeAddFeature } from "../../../ai-tasks/AddFeatureTool";
-import { executeAnalyzeTaskComplexity } from "../../../ai-tasks/AnalyzeTaskComplexityTool";
-import { executeCreateTraceabilityMatrix } from "../../../ai-tasks/CreateTraceabilityMatrixTool";
-import { executeExpandTask } from "../../../ai-tasks/ExpandTaskTool";
 import { getSharedAgentStore } from "../../../shared-services";
 import { createGitHubFactory } from "../../../tool-factory";
 import { guarded, requireAIModel, runGranular, writeOutcome } from "../../shared/ai";
@@ -29,6 +25,10 @@ import { nextAction, projectList } from "../../shared/contract";
 import { unknownAction } from "../../shared/errors";
 import { route } from "../../shared/routing";
 import { memoOnPMS } from "../../shared/services";
+import { executeAddFeature } from "./add-feature";
+import { executeAnalyzeTaskComplexity } from "./analyze-complexity";
+import { executeCreateTraceabilityMatrix } from "./create-traceability-matrix";
+import { executeExpandTask } from "./expand-task";
 import { type AiGenerateArgs, aiGenerateTool } from "./schema";
 
 const getMaterializationService = memoOnPMS((pms) => new TaskMaterializationService(pms));

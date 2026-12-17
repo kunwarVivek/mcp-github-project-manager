@@ -34,6 +34,8 @@ required** — App-only, OAuth-only and `gh`-only setups boot fine.
 | `GITHUB_REPO` | Repository name | `my-project` |
 | `GITHUB_REPO_ALLOWLIST` | Optional. Comma-separated `owner/repo` or `owner/*` entries for additional repositories a call may target via `repo`. Unset = only `GITHUB_OWNER/GITHUB_REPO`. A repository outside the list is rejected before any request is made. | `acme/api,acme/*` |
 
+`GITHUB_REPO_ALLOWLIST` also fences projects: a `projectId` a call (MCP tools or the dashboard API) names must belong to `GITHUB_OWNER` or to an owner that appears in an allow-list entry (`acme/api` or `acme/*` both allow `acme`'s projects), and so must the `owner` / `org` given to `manage_project`. Anything else is refused with `PROJECT_NOT_ALLOWED` (MCP: an error result listing the allowed owners; dashboard: HTTP 403 with `code: "PROJECT_NOT_ALLOWED"`), and the dashboard project switcher lists only allowed projects. A project's owner is looked up once per process. To allow another owner's projects, add `owner/*` to `GITHUB_REPO_ALLOWLIST` and restart.
+
 #### GitHub Credential Chain
 
 Credentials are resolved per tool call; the first hit wins:
@@ -519,6 +521,7 @@ Two modes; if both are configured, either is accepted.
 | `OAUTH_JWKS_URI` | Optional. Otherwise discovered from `<issuer>/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`; the discovered issuer must match |
 | `OAUTH_REQUIRED_SCOPES` | Space-separated scopes the token must carry (`scope` string or `scp` array) |
 | `OAUTH_RESOURCE_URL` | Canonical resource URL for RFC 9728 metadata; defaults to `OAUTH_AUDIENCE` when that is a URL |
+| `DASHBOARD_WRITE_SCOPE` | Default `dashboard:write`. With OAuth, a dashboard write (insight ack, snooze, unsnooze) needs this scope on top of the read scopes; without it the API answers `403` `INSUFFICIENT_SCOPE` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` and writes nothing. The shared `EVENTS_AUTH_TOKEN` keeps write access. Published in the resource metadata `scopes_supported` while the dashboard is enabled |
 
 JWTs must use asymmetric algorithms (no `HS*`, no `none`), carry `exp`, and are
 checked with 30 s clock tolerance. Invalid OAuth config (e.g. issuer without
@@ -557,6 +560,8 @@ ignored when any credentials are configured.
 | `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*` |
 | `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. A caller authenticated by the shared secret (`EVENTS_AUTH_TOKEN`) has the fixed principal `shared-token`: it is not an orchestrator unless `shared-token` is listed here, so it may act only as agents it registered itself. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
 | `AGENT_REGISTER_BUDGET_CAP_TOKENS` | `500000` | Most tokens a remote caller that is not an orchestrator may grant a **new** agent identity with `agent_work register budgetTokens` (larger requests are capped to it). `budgetTokens` never applies to an identity that already has a record: `register` resumes it with its budget and spend, and a deregistered identity gets its remembered spend back. `agent_manage set_budget` is for orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio only |
+| `PRINCIPAL_BUDGET_TOKENS` | `4 ×` `AGENT_REGISTER_BUDGET_CAP_TOKENS` (`2000000`) | Aggregate token ceiling of one remote principal across **all** agents it owns, deregistered ones included (their remembered spend counts until their budget period resets). An AI-spending call whose principal's spend in the current budget period plus the call's reservation would exceed it is refused `PRINCIPAL_BUDGET_EXHAUSTED`, even when the calling agent has budget left; only the operator can raise it (edit this variable and restart), `agent_manage set_budget` does not. Orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio are exempt. In-flight reservations are held per process: across replicas the ceiling can be overshot by at most the calls in flight at once (`20000` tokens each) |
+| `PRINCIPAL_MAX_AGENTS` | `10` | Most live (registered, not deregistered) agents one remote principal may own. `agent_work register` of a **new** identity beyond it is refused `PRINCIPAL_AGENT_LIMIT` (next: `agent_manage deregister` one it no longer needs, or resume an existing identity); resuming an existing identity is always allowed. Counted on the fresh registry inside the commit, so concurrent registrations cannot both take the last slot. Orchestrator principals and stdio are exempt |
 | `AUDIT_LOG_PATH` | `.mcp-audit/mutations.jsonl` | Audit log file path |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP endpoint for trace export; export is active only when set |
 | `OTEL_SERVICE_NAME` | `mcp-github-project-manager` | Service name reported to OpenTelemetry |
@@ -1087,6 +1092,8 @@ LOG_FORMAT=text
 # INSIGHT_PUSH_MIN_SEVERITY=high
 # HISTORY_DIGEST_INTERVAL_MS=3600000
 # AGENT_REGISTER_BUDGET_CAP_TOKENS=500000
+# PRINCIPAL_BUDGET_TOKENS=2000000
+# PRINCIPAL_MAX_AGENTS=10
 
 # ===========================
 # Tool Exposure

@@ -22,6 +22,11 @@ import type { ProjectManagementService } from "../../../../services/ProjectManag
  * instead of a mocked SDK server — same approach as `prompts.test.ts`.
  */
 
+/** Project "3" belongs to a foreign owner; every other project is inside the fence. */
+vi.mock("../../../../infrastructure/tools/compound/shared/runtime", () => ({
+  getProjectScopeGuard: () => ({ isProjectAllowed: async (id: string) => id !== "3" }),
+}));
+
 const SERVER_VERSION = "0.0.0-test";
 
 interface ResourceReadResult {
@@ -219,6 +224,20 @@ describe("registerResources", () => {
       expect(listProjects).toHaveBeenCalledTimes(1);
       expect(Array.isArray(data)).toBe(true);
       expect(data).toEqual(projects);
+    });
+
+    it("leaves out projects owned outside the fence", async () => {
+      const listProjects = vi.fn().mockResolvedValue([
+        { id: "1", title: "Roadmap" },
+        { id: "3", title: "Foreign" },
+      ]);
+      const { server, resources } = createCapturingServer();
+      registerResources(server, makeDeps({ service: { listProjects } }));
+      const uri = new URL("github://projects");
+
+      const data = expectValidResourceResult(await getCallback(resources, "projects")(uri), uri);
+
+      expect(data).toEqual([{ id: "1", title: "Roadmap" }]);
     });
 
     it("wraps a listProjects failure in a ProtocolError", async () => {

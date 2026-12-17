@@ -151,8 +151,18 @@ function inboundAuthVerdict(context: SetupContext, report: DoctorReport): Verdic
 export class SetupReadinessService {
   constructor(private readonly deps: SetupReadinessDeps) {}
 
+  /**
+   * The doctor run every surface shares (CLI, MCP tool, dashboard): an omitted
+   * `projectId` is the server's configured `PROJECT_ID`, so each reports the
+   * same verdict for the same environment.
+   */
+  run(options: DoctorOptions = {}): Promise<DoctorReport> {
+    const projectId = options.projectId || this.deps.context().projectId || undefined;
+    return this.deps.doctor.run({ ...options, projectId });
+  }
+
   async evaluate(options: DoctorOptions = {}): Promise<SetupReadiness> {
-    return this.fromReport(await this.deps.doctor.run(options));
+    return this.fromReport(await this.run(options));
   }
 
   /** Same verdict from a report the caller already has (the CLI prints both). */
@@ -160,10 +170,15 @@ export class SetupReadinessService {
     const context = this.deps.context();
     const capabilities = (Object.keys(RULES) as SetupCapability[]).map((capability) => {
       const verdict = this.verdict(capability, report, context);
+      const rule = RULES[capability];
+      // The cause that blocks the capability is named first, then the milder ones.
+      const impactRank = (finding: DoctorFinding) => WORSE[rule(finding) ?? "ready"];
       const ordered = [...verdict.findings].sort(
-        (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
+        (a, b) =>
+          impactRank(a) - impactRank(b) || SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
       );
       const fix = ordered.find((finding) => finding.fix)?.fix;
+      const blocking = fix !== undefined && ordered[0]?.fix === fix && impactRank(ordered[0]) === 0;
       return {
         capability,
         status: verdict.status,
@@ -171,7 +186,12 @@ export class SetupReadinessService {
         ...(verdict.status === "ready"
           ? {}
           : fix
-            ? { fix: describeFix(fix) }
+            ? {
+                fix:
+                  blocking && verdict.fix
+                    ? `${describeFix(fix)} Then: ${verdict.fix}`
+                    : describeFix(fix),
+              }
             : verdict.fix
               ? { fix: verdict.fix }
               : {}),
@@ -199,11 +219,9 @@ export class SetupReadinessService {
     switch (capability) {
       case "worker_loop":
         if (context.projectId === undefined || context.projectId === "") {
-          verdict = worst(verdict, {
-            status: "degraded",
-            findings: [],
-            fix: "Set PROJECT_ID to the GitHub project node id so agent fields can be verified and tasks read.",
-          });
+          const fix =
+            "Set PROJECT_ID to the GitHub project node id so agent fields can be verified and tasks read.";
+          verdict = { ...worst(verdict, { status: "degraded", findings: [], fix }), fix };
         }
         break;
       case "events":

@@ -32,7 +32,11 @@ export interface NamedRefusal {
  */
 export async function refusable<T>(
   fn: () => Promise<T>,
-  named: { NOT_FOUND?: NamedRefusal; ALREADY_EXISTS?: NamedRefusal }
+  named: {
+    NOT_FOUND?: NamedRefusal;
+    ALREADY_EXISTS?: NamedRefusal;
+    VALIDATION_FAILED?: NamedRefusal;
+  }
 ): Promise<T | ActionOutcome<never>> {
   try {
     return await fn();
@@ -43,7 +47,9 @@ export async function refusable<T>(
         ? named.NOT_FOUND
         : refusal?.code === "ALREADY_EXISTS"
           ? named.ALREADY_EXISTS
-          : undefined;
+          : refusal?.code === "VALIDATION_FAILED"
+            ? named.VALIDATION_FAILED
+            : undefined;
     if (!refusal || !mapped) throw error;
     return failedOutcome(mapped.code, { state: { message: refusal.message, hint: mapped.hint } });
   }

@@ -15,11 +15,16 @@ import {
   staleMinutesFor,
 } from "../../domain/policy";
 import { countOf } from "../../domain/text";
-import { getAgentRegisterBudgetCapTokens, getRemoteOrchestratorPrincipals } from "../../env";
+import {
+  getAgentRegisterBudgetCapTokens,
+  getPrincipalMaxAgents,
+  getRemoteOrchestratorPrincipals,
+} from "../../env";
 import {
   AgentKeyInUseError,
   type AgentStore,
   agentKeyOf,
+  PrincipalAgentLimitError,
 } from "../../infrastructure/agent/AgentStore";
 import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
 import type { AgentHeartbeatResolver } from "./AgentHeartbeatResolver";
@@ -34,7 +39,8 @@ export type RegistrationRefusalCode =
   | "AGENT_NOT_FOUND"
   | "AGENT_HOLDS_CLAIM"
   | "BUDGET_EXHAUSTED"
-  | "AGENT_KEY_IN_USE";
+  | "AGENT_KEY_IN_USE"
+  | "PRINCIPAL_AGENT_LIMIT";
 
 export interface RegisterAgentInput {
   name: string;
@@ -51,7 +57,7 @@ export interface RegisterAgentInput {
 export type RegisterResult =
   /** `resumed`: the identity already had a record, returned with its budget, claims and task intact. */
   | { ok: true; agent: Agent; resumed: boolean }
-  | { ok: false; code: RegistrationRefusalCode; message: string };
+  | { ok: false; code: RegistrationRefusalCode; message: string; limit?: number };
 
 /** The records a deregistration removes (the agent and its subagents) or, when refused, why not. */
 export type DeregisterResult =
@@ -100,7 +106,9 @@ export class AgentRegistrationService {
     private readonly instanceId: string = PROCESS_INSTANCE_ID,
     /** Cap on `budgetTokens` for a remote caller that is not an orchestrator. */
     private readonly budgetCapTokens: () => number = getAgentRegisterBudgetCapTokens,
-    private readonly orchestrators: () => readonly string[] = getRemoteOrchestratorPrincipals
+    private readonly orchestrators: () => readonly string[] = getRemoteOrchestratorPrincipals,
+    /** Most live agents a remote principal that is not an orchestrator may own. */
+    private readonly maxAgents: () => number = getPrincipalMaxAgents
   ) {}
 
   /**
@@ -258,8 +266,19 @@ export class AgentRegistrationService {
     }
 
     try {
-      await this.store.createAgent(agent);
+      await this.store.createAgent(agent, this.agentLimit());
     } catch (error) {
+      if (error instanceof PrincipalAgentLimitError) {
+        return {
+          ok: false,
+          code: "PRINCIPAL_AGENT_LIMIT",
+          limit: error.limit,
+          message:
+            `Principal ${error.principal} already owns ${error.limit} live agents (PRINCIPAL_MAX_AGENTS). ` +
+            `Resume an existing identity (register with its name and runtime returns its record), ` +
+            `or deregister one it no longer needs; deregistering does not reset its spend.`,
+        };
+      }
       if (!(error instanceof AgentKeyInUseError)) throw error;
       // Another process registered this identity between the lookup and the create: it is the
       // record now, so resume it (or refuse as in use) instead of creating a second one.
@@ -277,6 +296,14 @@ export class AgentRegistrationService {
       })
     );
     return { ok: true, agent, resumed: false };
+  }
+
+  /** The live-agent limit that applies to this caller: none for stdio and orchestrator principals. */
+  private agentLimit(): number | undefined {
+    const principal = currentPrincipal();
+    return principal === undefined || this.orchestrators().includes(principal)
+      ? undefined
+      : this.maxAgents();
   }
 
   private cappedBudget(requested: number): number {

@@ -33,6 +33,8 @@ export interface OAuthResourceServerConfig {
   /** Explicit JWKS endpoint; discovered from the issuer's metadata when omitted. */
   jwksUri?: string;
   requiredScopes: string[];
+  /** Further scopes this server understands (e.g. the dashboard write scope); published in `scopes_supported` only. */
+  advertisedScopes?: string[];
   /** Public URL of this server, published as `resource` in RFC 9728 metadata. */
   resourceUrl?: string;
 }
@@ -112,12 +114,15 @@ export class OAuthResourceServerAuthenticator implements InboundAuthenticator {
 
     const resourceUrl =
       config.resourceUrl ?? OAuthResourceServerAuthenticator.urlOrUndefined(config.audience);
+    const scopesSupported = [
+      ...new Set([...config.requiredScopes, ...(config.advertisedScopes ?? [])]),
+    ];
     if (resourceUrl) {
       const metadata: ProtectedResourceMetadata = {
         resource: resourceUrl,
         authorization_servers: [config.issuer],
         bearer_methods_supported: ["header"],
-        ...(config.requiredScopes.length > 0 ? { scopes_supported: config.requiredScopes } : {}),
+        ...(scopesSupported.length > 0 ? { scopes_supported: scopesSupported } : {}),
       };
       const path = protectedResourcePath(resourceUrl);
       this.protectedResource = { path, url: `${new URL(resourceUrl).origin}${path}`, metadata };
@@ -192,7 +197,8 @@ export class OAuthResourceServerAuthenticator implements InboundAuthenticator {
       return { ok: false, status: 503, reason: "jwks_unavailable" };
     }
 
-    const granted = new Set(OAuthResourceServerAuthenticator.grantedScopes(payload));
+    const grantedList = OAuthResourceServerAuthenticator.grantedScopes(payload);
+    const granted = new Set(grantedList);
     const missing = this.config.requiredScopes.filter((scope) => !granted.has(scope));
     if (missing.length > 0) {
       return {
@@ -204,7 +210,13 @@ export class OAuthResourceServerAuthenticator implements InboundAuthenticator {
       };
     }
 
-    return { ok: true, method: "oauth", subject: payload.sub, expiresAt: payload.exp };
+    return {
+      ok: true,
+      method: "oauth",
+      subject: payload.sub,
+      scopes: grantedList,
+      expiresAt: payload.exp,
+    };
   }
 
   /** `scope` is a space-delimited string (RFC 9068 §2.2.3); some servers emit an `scp` array/string instead. */

@@ -10,6 +10,7 @@ import type {
   EventSubscriptionManager,
 } from "../../events/EventSubscriptionManager";
 import type { ResourceEvent } from "../../events/GitHubWebhookHandler";
+import type { ProjectScopeGuard } from "../../github/ProjectScopeGuard";
 import type { ILogger } from "../../logger/index";
 
 /** Tunables and collaborators of the AG-UI stream (`AGUI_*` env vars). */
@@ -17,6 +18,8 @@ export interface AguiConfig {
   source: DashboardStateSource;
   /** Project used when the client sends no `forwardedProps.projectId`. */
   defaultProjectId?: string;
+  /** The project fence; a project outside it is refused before any stream opens. */
+  projectScope?: Pick<ProjectScopeGuard, "assertProject">;
   /** A burst of domain events triggers one recomputation per this window. */
   debounceMs: number;
   /** Recompute this often while someone watches, even without events. 0 = events only. */

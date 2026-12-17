@@ -99,6 +99,7 @@ describe("manage_project", () => {
     listOrganizationTemplates: vi.fn(),
     markAsTemplate: vi.fn(),
     unmarkAsTemplate: vi.fn(),
+    copyFromTemplate: vi.fn(),
   };
   const fieldValueRepo = { setValue: vi.fn() };
   const graphql = vi.fn();
@@ -323,8 +324,8 @@ describe("manage_project", () => {
   describe("template flag refusals", () => {
     const unprocessable = new GitHubApiError(
       "GitHub GraphQL error while executing GraphQL query [UNPROCESSABLE] at markProjectV2AsTemplate: Only projects owned by an Organization can be marked as a template.",
-      undefined,
-      "UNPROCESSABLE"
+      422,
+      "VALIDATION_FAILED"
     );
 
     it.each([
@@ -357,6 +358,65 @@ describe("manage_project", () => {
       expect(
         await executeManageProject({ action: "mark_as_template", projectId: "PVT_404" })
       ).toMatchObject({ ok: false, code: "NOT_FOUND", state: { hint: expect.any(String) } });
+    });
+
+    const notAnOrganization = new GitHubApiError(
+      "Validation error: 'octocat' is not an organization.",
+      422,
+      "VALIDATION_FAILED",
+      undefined,
+      { reason: "OWNER_NOT_ORGANIZATION", login: "octocat" }
+    );
+
+    it("list_templates for a user owner refuses with a hint naming the owner", async () => {
+      templateRepo.listOrganizationTemplates.mockRejectedValue(notAnOrganization);
+
+      expect(
+        await executeManageProject({
+          action: "list_templates",
+          org: "octocat",
+          limit: 20,
+          view: "summary",
+        })
+      ).toMatchObject({
+        ok: false,
+        code: "VALIDATION_FAILED",
+        state: { hint: expect.stringContaining('"octocat"') },
+      });
+    });
+
+    it("copy_from_template to a user owner refuses with a hint naming the owner", async () => {
+      templateRepo.copyFromTemplate.mockRejectedValue(notAnOrganization);
+
+      expect(
+        await executeManageProject({
+          action: "copy_from_template",
+          projectId: "PVT_1",
+          targetOwner: "octocat",
+          title: "Copy",
+          includeDraftIssues: false,
+        })
+      ).toMatchObject({
+        ok: false,
+        code: "VALIDATION_FAILED",
+        state: { hint: expect.stringContaining('"octocat"') },
+      });
+    });
+
+    it("copy_from_template of an unknown project id is not the owner refusal", async () => {
+      templateRepo.copyFromTemplate.mockRejectedValue(
+        new GitHubApiError("Could not resolve to a node", undefined, "NOT_FOUND")
+      );
+
+      await expect(
+        executeManageProject({
+          action: "copy_from_template",
+          projectId: "PVT_404",
+          targetOwner: "acme",
+          title: "Copy",
+          includeDraftIssues: false,
+        })
+      ).rejects.toThrow();
     });
 
     it("a failure that is not a refusal still surfaces as an error", async () => {

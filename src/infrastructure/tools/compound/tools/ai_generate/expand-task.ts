@@ -1,4 +1,3 @@
-import { z } from "zod";
 import {
   type AcceptanceCriteria,
   type AITask,
@@ -6,53 +5,25 @@ import {
   type TaskComplexity,
   TaskPriority,
   TaskStatus,
-} from "../../../domain/ai-types.js";
-import type { MCPResponse } from "../../../domain/mcp-types.js";
-import { TaskGenerationService } from "../../../services/TaskGenerationService.js";
-import { Logger, redactSecretPatterns } from "../../logger/index.js";
-import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
+} from "../../../../../domain/ai-types";
+import type { MCPResponse } from "../../../../../domain/mcp-types";
+import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
+import { Logger, redactSecretPatterns } from "../../../../logger/index";
+import { ToolResultFormatter } from "../../../ToolResultFormatter";
+import type { AiGenerateInput, WithDefaults } from "./schema";
 
 const logger = Logger.getInstance();
 
-// Schema for expand_task tool
-const expandTaskSchema = z.object({
-  taskTitle: z.string().min(3).describe("Title of the task to expand"),
-  taskDescription: z.string().min(10).describe("Detailed description of the task"),
-  currentComplexity: z.number().min(1).max(10).describe("Current complexity score of the task"),
-  maxSubtasks: z
-    .number()
-    .min(2)
-    .max(15)
-    .default(8)
-    .describe("Maximum number of subtasks to create"),
-  maxDepth: z.number().min(1).max(3).default(2).describe("Maximum depth of subtask breakdown"),
-  targetComplexity: z
-    .number()
-    .min(1)
-    .max(5)
-    .default(3)
-    .describe("Target complexity for each subtask"),
-  includeEstimates: z
-    .boolean()
-    .default(true)
-    .describe("Whether to include effort estimates for subtasks"),
-  includeDependencies: z
-    .boolean()
-    .default(true)
-    .describe("Whether to identify dependencies between subtasks"),
-  includeAcceptanceCriteria: z
-    .boolean()
-    .default(true)
-    .describe("Whether to generate acceptance criteria for subtasks"),
-  projectType: z.string().optional().describe("Type of project (web-app, mobile-app, api, etc.)"),
-  teamSkills: z
-    .array(z.string())
-    .optional()
-    .describe("Team skills to consider for subtask assignment"),
-});
-
-export type ExpandTaskArgs = z.infer<typeof expandTaskSchema>;
+/** The action's input as the spec validated it, with the omitted flags at their defaults. */
+type ExpandTaskArgs = WithDefaults<
+  AiGenerateInput<"expand_task">,
+  | "maxSubtasks"
+  | "maxDepth"
+  | "targetComplexity"
+  | "includeEstimates"
+  | "includeDependencies"
+  | "includeAcceptanceCriteria"
+>;
 
 /** Subtask enriched with acceptance criteria, tags and priority. */
 interface EnhancedSubtask extends SubTask {
@@ -80,12 +51,16 @@ interface SubtaskMetrics {
 /**
  * Implementation function for expand_task tool
  */
-async function executeExpandTask(rawArgs: unknown): Promise<MCPResponse> {
-  const args = ToolValidator.validate(
-    "expand_task",
-    rawArgs,
-    expandTaskSchema as unknown as ToolSchema<ExpandTaskArgs>
-  );
+async function executeExpandTask(input: AiGenerateInput<"expand_task">): Promise<MCPResponse> {
+  const args: ExpandTaskArgs = {
+    ...input,
+    maxSubtasks: input.maxSubtasks ?? 8,
+    maxDepth: input.maxDepth ?? 2,
+    targetComplexity: input.targetComplexity ?? 3,
+    includeEstimates: input.includeEstimates ?? true,
+    includeDependencies: input.includeDependencies ?? true,
+    includeAcceptanceCriteria: input.includeAcceptanceCriteria ?? true,
+  };
   const taskService = new TaskGenerationService();
 
   try {

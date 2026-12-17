@@ -63,8 +63,8 @@ export function closestToolNames(
  */
 export function unknownToolError(name: string, publicToolNames: readonly string[]): ProtocolError {
   const replacement = findToolReplacement(name);
-  if (replacement && publicToolNames.includes(replacement.replacementTool)) {
-    const { replacementTool, replacementAction, note } = replacement;
+  if (replacement && publicToolNames.includes(replacement.tool)) {
+    const { tool: replacementTool, action: replacementAction, note } = replacement;
     const data: UnknownToolData = {
       tool: name,
       replacementTool,

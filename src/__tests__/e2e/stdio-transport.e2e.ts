@@ -148,7 +148,7 @@ describe("Stdio Transport Layer Tests", () => {
           jsonrpc: "2.0",
           id: 2,
           method: "tools/call",
-          params: { name: "create_roadmap", arguments: { title: "Test Roadmap" } },
+          params: { name: "generate_roadmap", arguments: { title: "Test Roadmap" } },
         });
 
         // Error messages should be in stderr, not stdout

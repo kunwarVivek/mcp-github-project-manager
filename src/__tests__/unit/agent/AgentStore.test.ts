@@ -9,6 +9,7 @@ import {
   AgentAlreadyExistsError,
   AgentNotFoundError,
   AgentStore,
+  PrincipalAgentLimitError,
 } from "../../../infrastructure/agent/AgentStore";
 import { FakeGitHub } from "../../helpers/FakeGitHub";
 
@@ -119,6 +120,47 @@ describe("AgentStore", () => {
 
       expect(github.contentWrites).toHaveLength(0);
       expect(github.commitCount(AGENT_REGISTRY_BRANCH)).toBe(before);
+    });
+  });
+
+  describe("principal ownership", () => {
+    const owned = (id: string, owner: string, extra: Partial<Agent> = {}) =>
+      makeAgent(id, { ownerPrincipal: owner, agentKey: `${id}:claude-code:${owner}`, ...extra });
+
+    it("refuses a create beyond maxOwnedAgents decided on the fresh registry, leaving it unchanged", async () => {
+      github.seedRegistry([owned("a1", "alice"), owned("a2", "alice"), owned("b1", "bob")]);
+
+      await expect(store.createAgent(owned("a3", "alice"), 2)).rejects.toThrow(
+        PrincipalAgentLimitError
+      );
+      await store.createAgent(owned("b2", "bob"), 2);
+
+      expect(github.registryAgents().map((a) => a.id)).toEqual(["a1", "a2", "b1", "b2"]);
+    });
+
+    it("remembers a deregistered root's spend with its owner, and gives it back without the owner tag", async () => {
+      const spent = {
+        totalTokens: 500_000,
+        meteredTokens: 300_000,
+        reportedTokens: 0,
+        usedTokens: 300_000,
+        warningFraction: 0.8,
+        hardStop: true,
+      };
+      github.seedRegistry([owned("a1", "alice", { budget: spent })]);
+
+      await store.removeAgentCascade("a1");
+
+      const remembered = await store.listRememberedBudgets();
+      expect(remembered["a1:claude-code:alice"]).toMatchObject({
+        meteredTokens: 300_000,
+        ownerPrincipal: "alice",
+      });
+
+      await store.createAgent(owned("a1-again", "alice", { agentKey: "a1:claude-code:alice" }));
+      const restored = github.registryAgents().find((a) => a.id === "a1-again");
+      expect(restored?.budget?.meteredTokens).toBe(300_000);
+      expect(restored?.budget).not.toHaveProperty("ownerPrincipal");
     });
   });
 

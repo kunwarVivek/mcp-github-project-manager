@@ -1,49 +1,43 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { executeAnalyzeTaskComplexity } from "../../../../../infrastructure/tools/ai-tasks/AnalyzeTaskComplexityTool";
-import { executeCreateTraceabilityMatrix } from "../../../../../infrastructure/tools/ai-tasks/CreateTraceabilityMatrixTool";
-import { ToolArgumentError } from "../../../../../infrastructure/tools/ToolValidator";
+import { executeAnalyzeTaskComplexity } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/analyze-complexity";
+import { executeCreateTraceabilityMatrix } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/create-traceability-matrix";
+import { aiGenerateSchema } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/schema";
 
 const analyzeTaskComplexity = vi.fn();
 
-vi.mock("../../../../../services/TaskGenerationService", () => ({
+vi.mock("../../../../../../services/TaskGenerationService", () => ({
   TaskGenerationService: vi.fn().mockImplementation(function () {
     return { analyzeTaskComplexity };
   }),
 }));
 
-async function validationIssues(call: Promise<unknown>) {
-  const error = await call.then(
-    () => undefined,
-    (e: unknown) => e
-  );
-  expect(error).toBeInstanceOf(ToolArgumentError);
-  return (error as ToolArgumentError).issues;
+/** Field paths the action spec (the one input contract) rejects `input` on. */
+function rejectedPaths(input: Record<string, unknown>): string[] {
+  const parsed = aiGenerateSchema.safeParse(input);
+  expect(parsed.success).toBe(false);
+  return parsed.success ? [] : parsed.error.issues.map((i) => i.path.join("."));
 }
 
-describe("standalone ai-task executors validate their own arguments", () => {
+describe("ai_generate analysis executors: the action spec validates, the executor runs", () => {
   beforeEach(() => {
     analyzeTaskComplexity.mockReset();
   });
 
   describe("analyze_task_complexity", () => {
-    it("names the missing required fields instead of throwing a TypeError", async () => {
-      const issues = await validationIssues(executeAnalyzeTaskComplexity({}));
-
-      expect(issues.map((i) => i.path)).toEqual(
+    it("the spec names the missing required fields", () => {
+      expect(rejectedPaths({ action: "analyze_complexity" })).toEqual(
         expect.arrayContaining(["taskTitle", "taskDescription"])
       );
-      expect(analyzeTaskComplexity).not.toHaveBeenCalled();
     });
 
-    it("rejects a too-short title", async () => {
-      const issues = await validationIssues(
-        executeAnalyzeTaskComplexity({
+    it("the spec rejects a too-short title", () => {
+      expect(
+        rejectedPaths({
+          action: "analyze_complexity",
           taskTitle: "ab",
           taskDescription: "long enough description",
         })
-      );
-
-      expect(issues.map((i) => i.path)).toEqual(["taskTitle"]);
+      ).toEqual(["taskTitle"]);
     });
 
     it("runs with valid args and applies schema defaults", async () => {
@@ -70,25 +64,22 @@ describe("standalone ai-task executors validate their own arguments", () => {
   describe("create_traceability_matrix", () => {
     const prdContent = `# Product\n\n## Objectives\n- ship the thing\n\n## Overview\n${"x".repeat(100)}`;
 
-    it("names the missing required fields instead of throwing a TypeError", async () => {
-      const issues = await validationIssues(executeCreateTraceabilityMatrix({ projectId: "p1" }));
-
-      expect(issues.map((i) => i.path)).toEqual(
+    it("the spec names the missing required fields", () => {
+      expect(rejectedPaths({ action: "create_traceability_matrix", projectId: "p1" })).toEqual(
         expect.arrayContaining(["prdContent", "features", "tasks"])
       );
     });
 
-    it("rejects PRD content shorter than 100 characters", async () => {
-      const issues = await validationIssues(
-        executeCreateTraceabilityMatrix({
+    it("the spec rejects PRD content shorter than 100 characters", () => {
+      expect(
+        rejectedPaths({
+          action: "create_traceability_matrix",
           projectId: "p1",
           prdContent: "too short",
           features: [],
           tasks: [],
         })
-      );
-
-      expect(issues.map((i) => i.path)).toEqual(["prdContent"]);
+      ).toEqual(["prdContent"]);
     });
 
     it("builds a matrix for valid args", async () => {

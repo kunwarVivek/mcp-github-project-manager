@@ -1,30 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import type { MCPResponse } from "../../../../../domain/mcp-types";
-import { executeAddFeature } from "../../../../../infrastructure/tools/ai-tasks/AddFeatureTool";
-import { executeAnalyzeTaskComplexity } from "../../../../../infrastructure/tools/ai-tasks/AnalyzeTaskComplexityTool";
-import { executeCreateTraceabilityMatrix } from "../../../../../infrastructure/tools/ai-tasks/CreateTraceabilityMatrixTool";
+import type { MCPResponse } from "../../../../../../domain/mcp-types";
+import { executeAddFeature } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/add-feature";
+import { executeAnalyzeTaskComplexity } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/analyze-complexity";
+import { executeCreateTraceabilityMatrix } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/create-traceability-matrix";
 
 const TOKEN = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
 const FAILURE = new Error(`upstream rejected request using ${TOKEN} while calling provider`);
 
 const failing = vi.hoisted(() => ({ fail: (): never => undefined as never }));
 
-vi.mock("../../../../../services/FeatureManagementService", () => ({
+vi.mock("../../../../../../services/FeatureManagementService", () => ({
   FeatureManagementService: vi.fn().mockImplementation(function () {
     return { createCompleteFeatureLifecycle: vi.fn().mockImplementation(failing.fail) };
   }),
 }));
-vi.mock("../../../../../services/TaskGenerationService", () => ({
+vi.mock("../../../../../../services/TaskGenerationService", () => ({
   TaskGenerationService: vi.fn().mockImplementation(function () {
     return { analyzeTaskComplexity: vi.fn().mockImplementation(failing.fail) };
   }),
 }));
-vi.mock("../../../../../services/RequirementsTraceabilityService", () => ({
+vi.mock("../../../../../../services/RequirementsTraceabilityService", () => ({
   RequirementsTraceabilityService: vi.fn().mockImplementation(function () {
     return { createTraceabilityMatrix: vi.fn().mockImplementation(failing.fail) };
   }),
 }));
-vi.mock("../../../../../infrastructure/tools/tool-factory", () => ({
+vi.mock("../../../../../../infrastructure/tools/tool-factory", () => ({
   createGitHubFactory: vi.fn().mockReturnValue({}),
 }));
 

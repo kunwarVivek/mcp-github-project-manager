@@ -137,7 +137,7 @@ const doctor = defineAction({
     projectId: projectId
       .optional()
       .describe(
-        "Project whose agent fields to verify; omitted = the finding project-fields.id-missing lists the owner's open projects to pick a PROJECT_ID from"
+        "Project whose agent fields to verify; omitted = the server's PROJECT_ID, and without one the finding project-fields.id-missing lists the owner's open projects to pick a PROJECT_ID from"
       ),
   }),
   output: doctorReportSchema,
@@ -165,7 +165,11 @@ const setupReadiness = defineAction({
   effect: "read",
   summary:
     "Show which platform capabilities (worker loop, review gate, AI planning, events, dashboard, remote MCP) are ready, degraded or unavailable, each with the findings behind it and the fix",
-  input: z.strictObject({}),
+  input: z.strictObject({
+    projectId: projectId
+      .optional()
+      .describe("Project whose agent fields to verify; omitted = the server's PROJECT_ID"),
+  }),
   output: SetupReadinessSchema,
 });
 

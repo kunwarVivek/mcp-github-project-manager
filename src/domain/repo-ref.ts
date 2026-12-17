@@ -53,3 +53,23 @@ export function isRepoAllowed(allowList: RepoAllowList, ref: RepoRef): boolean {
     return entryOwner === owner && (entryRepo === "*" || entryRepo === repo);
   });
 }
+
+/** Refusal code for a `projectId` (or project `owner`) outside the owners a caller may address. */
+export const PROJECT_NOT_ALLOWED_CODE = "PROJECT_NOT_ALLOWED";
+
+/**
+ * The owners whose projects a caller may address: the configured owner plus every owner named in
+ * the repository allow-list (`owner/repo` and `owner/*` alike). Distinct, case-insensitive,
+ * configured owner first.
+ */
+export function allowedProjectOwners(configuredOwner: string, allowList: RepoAllowList): string[] {
+  const seen = new Set<string>();
+  const owners: string[] = [];
+  for (const owner of [configuredOwner, ...allowList.map((entry) => entry.split("/")[0] ?? "")]) {
+    const key = owner.toLowerCase();
+    if (owner === "" || seen.has(key)) continue;
+    seen.add(key);
+    owners.push(owner);
+  }
+  return owners;
+}

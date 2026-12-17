@@ -1,37 +1,29 @@
-import { z } from "zod";
-import { type TaskComplexity, TaskPriority, TaskStatus } from "../../../domain/ai-types.js";
-import type { MCPResponse } from "../../../domain/mcp-types.js";
-import { TaskGenerationService } from "../../../services/TaskGenerationService.js";
-import { logger, redactSecretPatterns } from "../../logger/index.js";
-import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
+import { type TaskComplexity, TaskPriority, TaskStatus } from "../../../../../domain/ai-types";
+import type { MCPResponse } from "../../../../../domain/mcp-types";
+import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
+import { logger, redactSecretPatterns } from "../../../../logger/index";
+import { ToolResultFormatter } from "../../../ToolResultFormatter";
+import type { AiGenerateInput, WithDefaults } from "./schema";
 
-// Schema for analyze_task_complexity tool
-const analyzeTaskComplexitySchema = z.object({
-  taskTitle: z.string().min(3).describe("Title of the task to analyze"),
-  taskDescription: z.string().min(10).describe("Detailed description of the task"),
-  currentEstimate: z.number().optional().describe("Current effort estimate in hours (if any)"),
-  teamExperience: z
-    .enum(["junior", "mid", "senior", "mixed"])
-    .default("mixed")
-    .describe("Team experience level"),
-  projectContext: z.string().optional().describe("Additional project context"),
-  includeBreakdown: z.boolean().default(true).describe("Whether to include effort breakdown"),
-  includeRisks: z.boolean().default(true).describe("Whether to include risk analysis"),
-  includeRecommendations: z.boolean().default(true).describe("Whether to include recommendations"),
-});
-
-export type AnalyzeTaskComplexityArgs = z.infer<typeof analyzeTaskComplexitySchema>;
+/** The action's input as the spec validated it, with the omitted flags at their defaults. */
+type AnalyzeTaskComplexityArgs = WithDefaults<
+  AiGenerateInput<"analyze_complexity">,
+  "teamExperience" | "includeBreakdown" | "includeRisks" | "includeRecommendations"
+>;
 
 /**
  * Implementation function for analyze_task_complexity tool
  */
-async function executeAnalyzeTaskComplexity(rawArgs: unknown): Promise<MCPResponse> {
-  const args = ToolValidator.validate(
-    "analyze_task_complexity",
-    rawArgs,
-    analyzeTaskComplexitySchema as unknown as ToolSchema<AnalyzeTaskComplexityArgs>
-  );
+async function executeAnalyzeTaskComplexity(
+  input: AiGenerateInput<"analyze_complexity">
+): Promise<MCPResponse> {
+  const args: AnalyzeTaskComplexityArgs = {
+    ...input,
+    teamExperience: input.teamExperience ?? "mixed",
+    includeBreakdown: input.includeBreakdown ?? true,
+    includeRisks: input.includeRisks ?? true,
+    includeRecommendations: input.includeRecommendations ?? true,
+  };
   const taskService = new TaskGenerationService();
 
   try {

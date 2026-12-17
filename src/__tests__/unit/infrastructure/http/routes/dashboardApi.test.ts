@@ -27,6 +27,7 @@ import { DashboardApi } from "../../../../../infrastructure/dashboard/DashboardA
 import { EventStore } from "../../../../../infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "../../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../../infrastructure/events/GitHubWebhookHandler";
+import { ProjectScopeGuard } from "../../../../../infrastructure/github/ProjectScopeGuard";
 import type {
   InboundAuthenticator,
   InboundAuthResult,
@@ -64,6 +65,18 @@ class StubAuthenticator implements InboundAuthenticator {
     if (header === "Bearer good") return { ok: true, method: "shared-bearer", subject: "dash" };
     // A credential that carries no subject: the audit actor falls back to the shared-token principal.
     if (header === "Bearer nosub") return { ok: true, method: "shared-bearer" };
+    // OAuth callers: read scopes only, read + the default write scope, read + a custom write scope.
+    if (header === "Bearer oauth-read")
+      return { ok: true, method: "oauth", subject: "alice", scopes: ["events:read"] };
+    if (header === "Bearer oauth-write")
+      return {
+        ok: true,
+        method: "oauth",
+        subject: "alice",
+        scopes: ["events:read", "dashboard:write"],
+      };
+    if (header === "Bearer oauth-custom")
+      return { ok: true, method: "oauth", subject: "alice", scopes: ["pm:write"] };
     return { ok: false, status: 401, reason: "bad_token", error: "invalid_token" };
   }
 }
@@ -162,6 +175,8 @@ describe("dashboard JSON API (/api/v1)", () => {
   let deny: string[];
   let issues: Map<number, Issue>;
   let projects: Project[];
+  /** Project ids whose owner the fake GitHub reports as a foreign login. */
+  let foreignProjects: Set<string>;
   let comments: Map<number, { body: string; createdAt: string }[]>;
   let historyDays: unknown[];
 
@@ -197,6 +212,7 @@ describe("dashboard JSON API (/api/v1)", () => {
     deny = [];
     issues = new Map();
     projects = [];
+    foreignProjects = new Set();
     comments = new Map();
     historyDays = [];
   });
@@ -247,6 +263,11 @@ describe("dashboard JSON API (/api/v1)", () => {
       reworkFeedback: async () => undefined,
       now: () => NOW,
     });
+    const projectScope = new ProjectScopeGuard({
+      lookupOwner: async (id) => (foreignProjects.has(id) ? "evil" : "o"),
+      configuredOwner: () => "o",
+      allowList: () => ["o/other", "acme/*"],
+    });
     return new DashboardApi({
       config: {
         owner: "o",
@@ -256,6 +277,7 @@ describe("dashboard JSON API (/api/v1)", () => {
         features: { dashboard: true, sse: false },
       },
       repoAllowList: () => ["o/other", "acme/*"],
+      projectScope: () => projectScope,
       snapshots: () => snapshots,
       auth: () => ({ authMode: "token", actor: "shared-token" }),
       actionPolicy: () => ({ readOnly, deny }),
@@ -343,7 +365,9 @@ describe("dashboard JSON API (/api/v1)", () => {
     });
   }
 
-  async function start(defaultProjectId = "PVT_1"): Promise<string> {
+  const securityRecord = vi.fn();
+
+  async function start(defaultProjectId = "PVT_1", dashboardWriteScope?: string): Promise<string> {
     const server = new HttpServer(
       {} as unknown as GitHubWebhookHandler,
       { on: vi.fn(), getStats: vi.fn(() => ({})) } as unknown as EventSubscriptionManager,
@@ -355,9 +379,10 @@ describe("dashboard JSON API (/api/v1)", () => {
         allowedOrigins: "",
         credentialsConfigured: false,
         dashboardApi: buildApi(defaultProjectId),
+        ...(dashboardWriteScope ? { dashboardWriteScope } : {}),
       },
       logger,
-      { record: vi.fn() } as unknown as SecurityAuditLog,
+      { record: securityRecord } as unknown as SecurityAuditLog,
       new StubAuthenticator()
     );
     await server.start();
@@ -447,6 +472,53 @@ describe("dashboard JSON API (/api/v1)", () => {
     it("reports a null project when none is configured", async () => {
       const base = await start("");
       expect((await (await get(base, "/meta")).json()).projectId).toBeNull();
+    });
+  });
+
+  describe("project fence", () => {
+    const post = (base: string, path: string, body: unknown) =>
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    it("answers 403 PROJECT_NOT_ALLOWED to a read of a project a foreign owner holds, and 200 for an allowed one", async () => {
+      foreignProjects.add("PVT_evil");
+      const base = await start();
+      for (const path of ["/insights", "/attention?role=pm", "/sprints", "/briefs/exec_summary"]) {
+        const res = await get(base, `${path}${path.includes("?") ? "&" : "?"}projectId=PVT_evil`);
+        expect(res.status, path).toBe(403);
+        expect(await res.json(), path).toMatchObject({ code: "PROJECT_NOT_ALLOWED" });
+      }
+      expect((await get(base, "/insights?projectId=PVT_mine")).status).toBe(200);
+    });
+
+    it("answers 403 PROJECT_NOT_ALLOWED to an ack on a foreign project and writes nothing", async () => {
+      foreignProjects.add("PVT_evil");
+      const base = await start();
+      const res = await post(base, "/attention/any-id/ack?projectId=PVT_evil", { role: "pm" });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "PROJECT_NOT_ALLOWED" });
+      await auditLog.flush();
+      expect((await auditLog.query({ tool: "insights" })).records).toEqual([]);
+    });
+
+    it("also fences the server default project", async () => {
+      foreignProjects.add("PVT_1");
+      const base = await start("PVT_1");
+      const res = await get(base, "/insights");
+      expect(res.status).toBe(403);
+    });
+
+    it("leaves projects of a foreign owner out of the project switcher list", async () => {
+      projects = [1, 2, 3].map((n) => ({ id: `PVT_${n}`, title: `P${n}` }) as unknown as Project);
+      foreignProjects.add("PVT_2");
+      const base = await start();
+      const { items } = await walk<{ id: string }>(base, "/projects?limit=10");
+      expect(items.map((p) => p.id)).toEqual(["PVT_1", "PVT_3"]);
+      const page = await (await get(base, "/projects?limit=10")).json();
+      expect(page.truncated).toBe(true);
     });
   });
 
@@ -1092,6 +1164,83 @@ describe("dashboard JSON API (/api/v1)", () => {
         target: `insight:${id}`,
         actor: "dash",
         outcome: "success",
+      });
+    });
+
+    describe("write scope (OAuth)", () => {
+      const bearer = (token: string) => ({ ...JSON_AUTH, Authorization: `Bearer ${token}` });
+      const ackBody = { role: "orchestrator", ttlHours: 2 };
+
+      it("refuses a token with read scopes only: 403 with the RFC 6750 challenge, nothing written", async () => {
+        const base = await start();
+        const id = await firstOrchestratorInsight(base);
+        const res = await post(
+          base,
+          `/attention/${encodeURIComponent(id)}/ack`,
+          ackBody,
+          bearer("oauth-read")
+        );
+        expect(res.status).toBe(403);
+        expect(res.headers.get("www-authenticate")).toContain(
+          'error="insufficient_scope", scope="dashboard:write"'
+        );
+        expect(await res.json()).toMatchObject({
+          code: "INSUFFICIENT_SCOPE",
+          scope: "dashboard:write",
+          error: expect.stringContaining("dashboard:write"),
+        });
+        expect(securityRecord).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "unauthorized_access",
+            details: expect.objectContaining({ reason: "insufficient_scope" }),
+          })
+        );
+
+        const after = (await (await get(base, "/attention?role=orchestrator")).json()) as {
+          items: { id: string }[];
+        };
+        expect(after.items.map((i) => i.id)).toContain(id);
+        expect(await auditRows({ action: "ack" })).toHaveLength(0);
+
+        const snooze = await fetch(
+          `${base}/attention/${encodeURIComponent(id)}/snooze?role=orchestrator`,
+          { method: "DELETE", headers: bearer("oauth-read") }
+        );
+        expect(snooze.status).toBe(403);
+      });
+
+      it("accepts a token carrying the write scope and writes under its subject", async () => {
+        const base = await start();
+        const id = await firstOrchestratorInsight(base);
+        const res = await post(
+          base,
+          `/attention/${encodeURIComponent(id)}/ack`,
+          ackBody,
+          bearer("oauth-write")
+        );
+        expect(res.status).toBe(200);
+        const [row] = await auditRows({ action: "ack" });
+        expect(row).toMatchObject({ actor: "alice", outcome: "success" });
+      });
+
+      it("honours a custom DASHBOARD_WRITE_SCOPE", async () => {
+        const base = await start("PVT_1", "pm:write");
+        const id = await firstOrchestratorInsight(base);
+        const url = `/attention/${encodeURIComponent(id)}/ack`;
+        const refused = await post(base, url, ackBody, bearer("oauth-write"));
+        expect(refused.status).toBe(403);
+        expect(refused.headers.get("www-authenticate")).toContain('scope="pm:write"');
+        expect((await post(base, url, ackBody, bearer("oauth-custom"))).status).toBe(200);
+      });
+
+      it("leaves reads open to read scopes and the shared token writing", async () => {
+        const base = await start();
+        const id = await firstOrchestratorInsight(base);
+        expect((await get(base, "/attention?role=orchestrator", bearer("oauth-read"))).status).toBe(
+          200
+        );
+        const res = await post(base, `/attention/${encodeURIComponent(id)}/ack`, ackBody);
+        expect(res.status).toBe(200);
       });
     });
 

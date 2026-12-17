@@ -5,9 +5,11 @@ import {
   DEFAULT_AGENT_BUDGET_TOKENS,
   MAX_AGENT_HIERARCHY_DEPTH,
 } from "../../domain/agent-orchestration-types";
-import { agentStatusForBudget } from "../../domain/claim-state-machine";
-import { AgentStore } from "../../infrastructure/agent/AgentStore";
+import { agentStatusForBudget, spentTokens } from "../../domain/claim-state-machine";
+import { getPrincipalBudgetTokens, getRemoteOrchestratorPrincipals } from "../../env";
+import { AgentStore, agentKeyOf } from "../../infrastructure/agent/AgentStore";
 import { type ILogger, Logger } from "../../infrastructure/logger";
+import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
 import { safeCall } from "../utils/safeCall";
 import { type UnpaidDebit, UnpaidDebitLedger, type UnpaidDebitStorage } from "./UnpaidDebitLedger";
 
@@ -43,6 +45,26 @@ export class BudgetExhaustedError extends Error {
   }
 }
 
+/**
+ * A remote principal's aggregate spend across every agent it owns (deregistered ones included)
+ * has reached `PRINCIPAL_BUDGET_TOKENS`: AI-spending work is refused for all its agents.
+ */
+export class PrincipalBudgetExhaustedError extends Error {
+  constructor(
+    readonly principal: string,
+    readonly ceiling: number,
+    readonly spent: number,
+    readonly reserved: number
+  ) {
+    super(
+      `Principal ${principal} has spent ${spent} of its ${ceiling} token ceiling across all its agents` +
+        (reserved > 0 ? ` (${reserved} more reserved by calls in flight)` : "") +
+        ". Registering another agent does not reset it."
+    );
+    this.name = "PrincipalBudgetExhaustedError";
+  }
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -58,6 +80,15 @@ export interface SpendReservation {
 
 /** Tokens held by spending calls in flight, by budget owner. Per process, like the calls themselves. */
 const inFlightSpend = new Map<string, number>();
+
+/** Tokens held by spending calls in flight, by remote principal (all agents of one principal share it). */
+const inFlightPrincipalSpend = new Map<string, number>();
+
+function giveBack(map: Map<string, number>, key: string, hold: number): void {
+  const left = (map.get(key) ?? 0) - hold;
+  if (left > 0) map.set(key, left);
+  else map.delete(key);
+}
 
 /** Most unpaid debits kept loose on the registry branch; older ones are folded into one standing debit per owner. */
 const MAX_DURABLE_DEBITS = 1000;
@@ -127,7 +158,10 @@ export class AgentBudgetService {
   constructor(
     agentStore: AgentStore,
     ledger: UnpaidDebitLedger = UnpaidDebitLedger.shared(),
-    durable: UnpaidDebitStorage | undefined = durableDebitsOf(agentStore)
+    durable: UnpaidDebitStorage | undefined = durableDebitsOf(agentStore),
+    /** Aggregate token ceiling of one remote principal. */
+    private readonly principalCeiling: () => number = getPrincipalBudgetTokens,
+    private readonly orchestrators: () => readonly string[] = getRemoteOrchestratorPrincipals
   ) {
     this.agentStore = agentStore;
     this.ledger = ledger;
@@ -354,11 +388,27 @@ export class AgentBudgetService {
    * An agent that is not registered has no budget to protect. A registry that cannot be read
    * throws: the caller must treat that as a refusal.
    *
+   * A remote caller that is not an orchestrator is also held to `PRINCIPAL_BUDGET_TOKENS`: the
+   * spend of every agent its principal owns (live ones from the registry read this call already
+   * pays, deregistered ones from the remembered-budgets file) in the current budget period, plus
+   * what calls of its other agents have in flight, plus this call's hold, may not exceed it.
+   * In-flight holds are per process; replicas each admit their own in-flight calls, so across
+   * processes the ceiling can be overshot by the calls in flight at once, never by settled spend.
+   *
    * @throws {BudgetExhaustedError} when the budget is spent or fully reserved by calls in flight.
+   * @throws {PrincipalBudgetExhaustedError} when the principal's ceiling is spent or fully reserved.
    */
   async reserveSpend(agentId: string): Promise<SpendReservation> {
-    const agent = await this.agentStore.getAgent(agentId);
+    const principal = this.ceilingPrincipal();
+    const registry = principal === undefined ? undefined : await this.agentStore.listAgents();
+    const agent = registry
+      ? registry.find((a) => a.id === agentId)
+      : await this.agentStore.getAgent(agentId);
     if (!agent) return { release: () => undefined };
+    const principalSpent =
+      principal === undefined || registry === undefined
+        ? 0
+        : await this.principalSpend(principal, registry);
 
     const owner = await this.resolveBudgetOwner(agent);
     const status = await this.getBudgetStatus(agentId, agent);
@@ -367,19 +417,65 @@ export class AgentBudgetService {
     if (status.isExhausted || (hardStop && status.remainingTokens - held <= 0)) {
       throw new BudgetExhaustedError(agentId, status);
     }
-    // No await between the check above and the hold below: a second call sees this one's hold.
+    // No await between the checks and the holds below: a second call sees this one's holds.
+    let principalHold = 0;
+    if (principal !== undefined) {
+      const ceiling = this.principalCeiling();
+      const reserved = inFlightPrincipalSpend.get(principal) ?? 0;
+      const room = ceiling - principalSpent - reserved;
+      if (room <= 0) {
+        throw new PrincipalBudgetExhaustedError(principal, ceiling, principalSpent, reserved);
+      }
+      principalHold = Math.min(SPEND_RESERVATION_TOKENS, room);
+    }
     const hold = hardStop ? Math.min(SPEND_RESERVATION_TOKENS, status.remainingTokens - held) : 0;
     inFlightSpend.set(status.agentId, held + hold);
+    if (principal !== undefined) {
+      inFlightPrincipalSpend.set(
+        principal,
+        (inFlightPrincipalSpend.get(principal) ?? 0) + principalHold
+      );
+    }
     let released = false;
     return {
       release: () => {
         if (released) return;
         released = true;
-        const left = (inFlightSpend.get(status.agentId) ?? 0) - hold;
-        if (left > 0) inFlightSpend.set(status.agentId, left);
-        else inFlightSpend.delete(status.agentId);
+        giveBack(inFlightSpend, status.agentId, hold);
+        if (principal !== undefined) giveBack(inFlightPrincipalSpend, principal, principalHold);
       },
     };
+  }
+
+  /** The remote principal whose ceiling applies to this call; none for stdio and orchestrators. */
+  private ceilingPrincipal(): string | undefined {
+    const principal = currentPrincipal();
+    return principal === undefined || this.orchestrators().includes(principal)
+      ? undefined
+      : principal;
+  }
+
+  /**
+   * Tokens `principal` has spent in the current budget period across every agent it owns:
+   * live root agents (a subagent spends its root's budget), plus deregistered identities whose
+   * budget is remembered and which have no live record (a re-registered one is its record again).
+   * A budget whose reset period is over counts nothing.
+   */
+  private async principalSpend(principal: string, registry: Agent[]): Promise<number> {
+    const now = new Date();
+    let spent = 0;
+    const live = new Set<string>();
+    for (const a of registry) {
+      live.add(agentKeyOf(a));
+      if (a.ownerPrincipal === principal && a.parentAgentId === undefined && a.budget) {
+        spent += periodSpend(a.budget, now);
+      }
+    }
+    const remembered = await this.agentStore.listRememberedBudgets();
+    for (const [key, budget] of Object.entries(remembered)) {
+      if (budget.ownerPrincipal === principal && !live.has(key)) spent += periodSpend(budget, now);
+    }
+    return spent;
   }
 
   /** Reset the budget if the reset period has elapsed. Returns true if a reset occurred. */
@@ -508,6 +604,12 @@ function statusOf(owner: Agent): BudgetStatus {
     resetPeriod: budget.resetPeriod,
     lastResetAt: budget.lastResetAt,
   };
+}
+
+/** Tokens a budget has spent in its current period: none once the reset period is over. */
+function periodSpend(budget: AgentBudget, now: Date): number {
+  const normal = normalizeBudget({ ...budget });
+  return isResetDue(normal, now) ? 0 : spentTokens(normal);
 }
 
 /** Is the budget's reset period over? `never`/unset periods never are. */

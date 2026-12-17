@@ -156,7 +156,7 @@ crashes on a missing argument instead of reporting one. CI runs it.
 ### AI-only Tests
 
 ```bash
-npm run test:ai          # vitest run unit/services/ai/ ai-tools issue-intelligence-tools ai-tasks/
+npm run test:ai          # vitest run unit/services/ai/ ai-tools issue-intelligence-tools ai_generate.
 npm run test:ai:watch
 npm run test:ai:coverage
 ```

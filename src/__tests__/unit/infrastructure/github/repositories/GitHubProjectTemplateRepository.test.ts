@@ -150,7 +150,7 @@ describe("GitHubProjectTemplateRepository", () => {
           title: "x",
           includeDraftIssues: false,
         })
-      ).rejects.toThrow("Organization 'ghost' not found");
+      ).rejects.toMatchObject({ status: 422, details: { reason: "OWNER_NOT_ORGANIZATION" } });
     });
   });
 
@@ -190,12 +190,52 @@ describe("GitHubProjectTemplateRepository", () => {
       expect(result.pageInfo).toEqual({ hasNextPage: true, endCursor: "cursor456" });
     });
 
-    it("throws when the organization does not exist", async () => {
+    const userLoginError = () =>
+      Object.assign(
+        new Error("Request failed due to following response errors:\n - Could not resolve"),
+        {
+          response: { data: null },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["organization"],
+              message: "Could not resolve to an Organization with the login of 'octocat'.",
+            },
+          ],
+        }
+      );
+
+    it("refuses a user login as a validation failure, not a NOT_FOUND", async () => {
+      mockGraphql.mockRejectedValueOnce(userLoginError());
+
+      await expect(
+        repository.listOrganizationTemplates({ org: "octocat", first: 20 })
+      ).rejects.toMatchObject({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        details: { reason: "OWNER_NOT_ORGANIZATION", login: "octocat" },
+      });
+    });
+
+    it("refuses a user target owner when copying a template", async () => {
+      mockGraphql.mockRejectedValueOnce(userLoginError());
+
+      await expect(
+        repository.copyFromTemplate({
+          projectId: "PVT_1",
+          targetOwner: "octocat",
+          title: "Copy",
+          includeDraftIssues: false,
+        })
+      ).rejects.toMatchObject({ status: 422, code: "VALIDATION_FAILED" });
+    });
+
+    it("a missing organization node is the same refusal", async () => {
       mockGraphql.mockResolvedValueOnce({ organization: null });
 
       await expect(
         repository.listOrganizationTemplates({ org: "ghost", first: 20 })
-      ).rejects.toThrow("Organization 'ghost' not found");
+      ).rejects.toMatchObject({ status: 422, details: { reason: "OWNER_NOT_ORGANIZATION" } });
     });
   });
 });

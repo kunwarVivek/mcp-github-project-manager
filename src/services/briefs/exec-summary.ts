@@ -9,6 +9,7 @@ import {
 } from "../../domain/briefs";
 import type { NextAction } from "../../domain/contract/actions";
 import {
+  burnRate,
   costPerOutcome,
   type DailyDigest,
   dayIndex,
@@ -240,7 +241,7 @@ async function measureSpend(
   let fromHistory = 0;
   let linear = 0;
   for (const owner of fleet.owners) {
-    const recorded = burnOf(series, owner.agentId);
+    const recorded = burnRate(series, owner.agentId, HISTORY_DAYS)?.tokensPerDay;
     if (recorded !== undefined) {
       burnPerDay = (burnPerDay ?? 0) + recorded;
       fromHistory += 1;
@@ -330,22 +331,6 @@ async function measureSpend(
   }
   const measured = burnPerDay !== undefined || exhausted;
   return { figures, ...(measured ? { verdict: "on_track" as const } : {}), nextActions };
-}
-
-function burnOf(series: readonly DailyDigest[], ownerId: string): number | undefined {
-  const points = series.flatMap((d) => {
-    const b = d.budgets.find((x) => x.ownerId === ownerId);
-    return b === undefined ? [] : [{ day: d.day, used: b.usedTokens }];
-  });
-  const first = points[0];
-  const last = points[points.length - 1];
-  if (first === undefined || last === undefined || points.length < 2) return undefined;
-  // Spend only grows; a drop is a budget reset, not negative spend.
-  let added = 0;
-  for (let i = 1; i < points.length; i++) {
-    added += Math.max(0, (points[i]?.used ?? 0) - (points[i - 1]?.used ?? 0));
-  }
-  return added / Math.max(1, dayIndex(last.day) - dayIndex(first.day));
 }
 
 function trendOf(

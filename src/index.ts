@@ -27,6 +27,7 @@ import {
   CLI_OPTIONS,
   COPILOT_AGENT_ENABLED,
   DASHBOARD_ENABLED,
+  DASHBOARD_WRITE_SCOPE,
   EVENTS_ALLOW_UNAUTHENTICATED,
   GITHUB_OWNER,
   GITHUB_REPO,
@@ -89,7 +90,10 @@ import {
   type TelemetryConfig,
 } from "./infrastructure/observability/otel";
 import { registerCompoundExecutors } from "./infrastructure/tools/compound/register-executors";
-import { setTokenIdentity } from "./infrastructure/tools/compound/shared/runtime";
+import {
+  getProjectScopeGuard,
+  setTokenIdentity,
+} from "./infrastructure/tools/compound/shared/runtime";
 import type { ToolPreset } from "./infrastructure/tools/compound/tool-presets";
 import { specTools } from "./infrastructure/tools/compound/tools";
 import { getCopilotWorkerService } from "./infrastructure/tools/shared-services";
@@ -198,6 +202,7 @@ class GitHubProjectManagerServer {
       audit: this.audit,
       logger: this.logger,
       tokenIdentity: () => currentPrincipal() ?? this.tokenLogin,
+      projectScope: getProjectScopeGuard,
     });
     this.registerToolExecutors();
     this.setupEventHandlers();
@@ -521,6 +526,7 @@ class GitHubProjectManagerServer {
               audience: OAUTH_AUDIENCE,
               jwksUri: OAUTH_JWKS_URI || undefined,
               requiredScopes: OAUTH_REQUIRED_SCOPES.split(/\s+/).filter(Boolean),
+              advertisedScopes: DASHBOARD_ENABLED ? [DASHBOARD_WRITE_SCOPE] : [],
               resourceUrl: OAUTH_RESOURCE_URL || undefined,
             }
           : undefined,
@@ -596,6 +602,7 @@ class GitHubProjectManagerServer {
         snapshots: this.di.resolve<ProjectSnapshotService>("ProjectSnapshotService"),
       }),
       defaultProjectId: PROJECT_ID || undefined,
+      projectScope: getProjectScopeGuard(),
       debounceMs: AGUI_DEBOUNCE_MS,
       refreshMs: AGUI_REFRESH_MS,
       keepAliveMs: AGUI_KEEPALIVE_MS,

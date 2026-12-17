@@ -93,7 +93,11 @@ export function getMyStateAction(agentId: string, reason: string): NextAction {
 }
 
 /** Refusals of `agent_work` that come from `register` rather than the task lifecycle. */
-type RegisterRefusalCode = "PARENT_NOT_FOUND" | "HIERARCHY_TOO_DEEP" | "TOO_MANY_SUBAGENTS";
+type RegisterRefusalCode =
+  | "PARENT_NOT_FOUND"
+  | "HIERARCHY_TOO_DEEP"
+  | "TOO_MANY_SUBAGENTS"
+  | "PRINCIPAL_AGENT_LIMIT";
 
 /** `get_my_state` was given both or neither of `agentId` and `name`. */
 type StateRefusalCode = "AGENT_REF_INVALID";
@@ -142,6 +146,7 @@ const REFUSAL_CODE_SET: Record<
   PARENT_NOT_FOUND: true,
   HIERARCHY_TOO_DEEP: true,
   TOO_MANY_SUBAGENTS: true,
+  PRINCIPAL_AGENT_LIMIT: true,
   AGENT_REF_INVALID: true,
   REFUSED: true,
 };
@@ -346,6 +351,19 @@ export function recoveryActions(
         registerAction(
           "<agent name>",
           `Parent agent ${agentId} is not registered: register without parentAgentId, or register the parent first`
+        ),
+      ];
+    case "PRINCIPAL_AGENT_LIMIT":
+      // `agentId` is the registered name: resuming an identity is not a new agent.
+      return [
+        getMyStateByNameAction(
+          agentId,
+          "This principal owns the most live agents it may: if this identity already has a record, read it and carry on with it instead of registering again"
+        ),
+        // `agent_manage` is not in the worker preset, so the way to it is `discover_tools`.
+        discoverAction(
+          "deregister agent",
+          "Free a slot: find agent_manage deregister (pass dryRun: true first) and remove an agent this principal no longer needs; its spend still counts toward the principal's token ceiling"
         ),
       ];
     case "HIERARCHY_TOO_DEEP":

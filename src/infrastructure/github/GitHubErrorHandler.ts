@@ -181,6 +181,16 @@ export class GitHubErrorHandler {
         details
       );
     }
+    if (types.has("UNPROCESSABLE")) {
+      // GraphQL's 422: GitHub understood the request and refuses it. Classified as the REST 422 is.
+      return new GitHubApiError(
+        `Validation error${contextMessage}: ${entries.find((e) => e.type === "UNPROCESSABLE")?.message ?? error.message}`,
+        422,
+        "VALIDATION_FAILED",
+        MCPErrorCode.VALIDATION_ERROR,
+        details
+      );
+    }
     if (types.has("FORBIDDEN")) {
       return new GitHubApiError(
         `Permission denied${contextMessage}: ${entries.find((e) => e.type === "FORBIDDEN")?.message ?? error.message}`,

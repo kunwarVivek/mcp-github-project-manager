@@ -17,7 +17,6 @@ import { unknownAction } from "../../shared/errors";
 import {
   getAuditLog,
   getAuditSummaryService,
-  getDoctorService,
   getOpsPolicyProvider,
   getSetupReadinessService,
 } from "../../shared/runtime";
@@ -59,7 +58,7 @@ export async function executeSystem(args: SystemArgs): Promise<unknown> {
       return executeHealthCheck();
 
     case "doctor":
-      return getDoctorService().run({ projectId: args.projectId });
+      return getSetupReadinessService().run({ projectId: args.projectId });
 
     case "audit_query": {
       const audit = getAuditLog();
@@ -82,7 +81,7 @@ export async function executeSystem(args: SystemArgs): Promise<unknown> {
     }
 
     case "setup_readiness":
-      return getSetupReadinessService().evaluate();
+      return getSetupReadinessService().evaluate({ projectId: args.projectId });
 
     case "audit_summary": {
       if (!getAuditLog().enabled) {

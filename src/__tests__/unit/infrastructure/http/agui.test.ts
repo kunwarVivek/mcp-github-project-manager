@@ -8,6 +8,7 @@ import { ResourceType } from "../../../../domain/resource-types";
 import type { EventStore } from "../../../../infrastructure/events/EventStore";
 import { EventSubscriptionManager } from "../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../infrastructure/events/GitHubWebhookHandler";
+import { ProjectScopeGuard } from "../../../../infrastructure/github/ProjectScopeGuard";
 import type {
   InboundAuthenticator,
   InboundAuthResult,
@@ -206,6 +207,28 @@ describe("POST /agui", () => {
       source: "api",
       kind: "mutation.completed",
     });
+
+  it("answers 403 PROJECT_NOT_ALLOWED, without opening a stream or computing state, for a foreign project", async () => {
+    const { impl } = source(dashboardState(1));
+    const projectScope = new ProjectScopeGuard({
+      lookupOwner: async (id) => (id === "P_evil" ? "evil" : "me"),
+      configuredOwner: () => "me",
+      allowList: () => [],
+    });
+    const { url } = await start(impl, { projectScope });
+
+    const refused = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer good", "Content-Type": "application/json" },
+      body: input({ role: "pm", projectId: "P_evil" }),
+    });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "PROJECT_NOT_ALLOWED" });
+    expect(impl.compute).not.toHaveBeenCalled();
+
+    const reader = await open(url, input({ role: "pm", projectId: "P1" }));
+    expect((await reader.next())?.type).toBe(EventType.RUN_STARTED);
+  });
 
   it("opens with RUN_STARTED then a STATE_SNAPSHOT of the role's dashboard state", async () => {
     const { impl, box } = source(dashboardState(10));

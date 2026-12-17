@@ -1,4 +1,5 @@
 import { container } from "../../../../container";
+import { GITHUB_OWNER, getRepoAllowList } from "../../../../env";
 import type { InsightService } from "../../../../services/insights/InsightService";
 import type { AuditSummaryService } from "../../../../services/ops/AuditSummaryService";
 import type { DoctorService } from "../../../../services/ops/DoctorService";
@@ -6,8 +7,10 @@ import type { SetupReadinessService } from "../../../../services/ops/SetupReadin
 import type { OpsPolicyStore } from "../../../agent/OpsPolicyStore";
 import type { EventStore } from "../../../events/EventStore";
 import type { EventSubscriptionManager } from "../../../events/EventSubscriptionManager";
+import { ProjectScopeGuard, projectOwnerLookup } from "../../../github/ProjectScopeGuard";
 import { currentPrincipal } from "../../../mcp/caller-context";
 import type { MutationAuditLog } from "../../../observability/MutationAuditLog";
+import { createGitHubFactory } from "../../tool-factory";
 
 /**
  * The process-wide singletons a tool must share with the rest of the server
@@ -67,4 +70,20 @@ export function setTokenIdentity(login: string | undefined): void {
  */
 export function callerIdentity(agentId?: string): string {
   return agentId ?? currentPrincipal() ?? tokenIdentity ?? "token";
+}
+
+let projectScopeGuard: ProjectScopeGuard | undefined;
+
+/**
+ * The one project fence of the process, shared by the MCP dispatcher and the dashboard API so a
+ * project's owner is looked up once. The allow-list is read on every check.
+ */
+export function getProjectScopeGuard(): ProjectScopeGuard {
+  projectScopeGuard ??= new ProjectScopeGuard({
+    lookupOwner: (id) =>
+      projectOwnerLookup((query, vars) => createGitHubFactory().graphql(query, vars))(id),
+    configuredOwner: () => GITHUB_OWNER,
+    allowList: getRepoAllowList,
+  });
+  return projectScopeGuard;
 }

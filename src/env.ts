@@ -397,6 +397,10 @@ export const OAUTH_AUDIENCE = getOptionalConfigValue("OAUTH_AUDIENCE", "");
 export const OAUTH_JWKS_URI = getOptionalConfigValue("OAUTH_JWKS_URI", "");
 export const OAUTH_REQUIRED_SCOPES = getOptionalConfigValue("OAUTH_REQUIRED_SCOPES", "");
 export const OAUTH_RESOURCE_URL = getOptionalConfigValue("OAUTH_RESOURCE_URL", "");
+// Scope an OAuth token must carry, on top of the read scopes, for a dashboard write
+// (insight ack/snooze/unsnooze). The shared EVENTS_AUTH_TOKEN always may write.
+export const DASHBOARD_WRITE_SCOPE =
+  getOptionalConfigValue("DASHBOARD_WRITE_SCOPE", "dashboard:write").trim() || "dashboard:write";
 // --- end inbound HTTP authentication ----------------------------------------
 
 // Mutation audit log (JSONL file). On by default; AUDIT_LOG_ENABLED=false turns it off.
@@ -429,6 +433,26 @@ export function getAgentRegisterBudgetCapTokens(): number {
     10
   );
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AGENT_BUDGET_TOKENS;
+}
+
+// Aggregate token ceiling of one remote principal across every agent it owns (default: 4 times
+// the register cap). Without it a principal whose agent hit its hard stop registers `worker-2`
+// for a fresh budget, without limit. Orchestrator principals and stdio are not subject to it.
+export function getPrincipalBudgetTokens(): number {
+  const fallback = 4 * getAgentRegisterBudgetCapTokens();
+  const parsed = Number.parseInt(getOptionalConfigValue("PRINCIPAL_BUDGET_TOKENS", ""), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// Most live (registered, not deregistered) agents one remote principal may own. Resuming an
+// existing identity is not a new agent. Orchestrator principals and stdio are not subject to it.
+export const DEFAULT_PRINCIPAL_MAX_AGENTS = 10;
+export function getPrincipalMaxAgents(): number {
+  const parsed = Number.parseInt(
+    getOptionalConfigValue("PRINCIPAL_MAX_AGENTS", String(DEFAULT_PRINCIPAL_MAX_AGENTS)),
+    10
+  );
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PRINCIPAL_MAX_AGENTS;
 }
 
 // OpenTelemetry export. Tracing export is active only when an endpoint is set.

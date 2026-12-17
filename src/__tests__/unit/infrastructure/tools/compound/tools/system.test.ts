@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runDoctorCli } from "../../../../../../cli/doctor-cli";
 import { type ListResult, listResultViolations } from "../../../../../../domain/contract";
 import { OpsPolicyStore } from "../../../../../../infrastructure/agent/OpsPolicyStore";
 import {
@@ -12,17 +13,24 @@ import {
 import { executeSystem } from "../../../../../../infrastructure/tools/compound/tools/system/executor";
 import { systemTool } from "../../../../../../infrastructure/tools/compound/tools/system/schema";
 import { AuditSummaryService } from "../../../../../../services/ops/AuditSummaryService";
+import type { DoctorFinding, DoctorReport } from "../../../../../../services/ops/DoctorService";
+import {
+  type SetupContext,
+  SetupReadinessService,
+} from "../../../../../../services/ops/SetupReadinessService";
 import { FakeGitHub } from "../../../../../helpers/FakeGitHub";
 
 const runtime = vi.hoisted(() => ({
   audit: undefined as unknown,
   doctor: undefined as unknown,
+  readiness: undefined as unknown,
   policy: undefined as unknown,
 }));
 vi.mock("../../../../../../infrastructure/tools/compound/shared/runtime", () => ({
   getAuditLog: () => runtime.audit,
   getAuditSummaryService: () => new AuditSummaryService(runtime.audit as MutationAuditLog),
   getDoctorService: () => runtime.doctor,
+  getSetupReadinessService: () => runtime.readiness,
   getOpsPolicyProvider: () => runtime.policy,
 }));
 vi.mock("../../../../../../env", async (importActual) => ({
@@ -202,10 +210,117 @@ describe("system policy", () => {
   });
 });
 
+const context = (projectId?: string): SetupContext => ({
+  projectId,
+  eventsEnabled: true,
+  dashboardEnabled: true,
+  dashboardUiBuilt: true,
+  mcpHttpEnabled: true,
+  inboundAuth: "token",
+  allowUnauthenticated: false,
+});
+
+/** A doctor that reports what the real one does: no project id -> a warning; read-only -> an info. */
+function fakeDoctor(options: { readOnly: boolean }) {
+  return {
+    run: vi.fn(async ({ projectId }: { projectId?: string } = {}): Promise<DoctorReport> => {
+      const findings: DoctorFinding[] = [];
+      if (projectId === undefined) {
+        findings.push({
+          id: "project-fields.id-missing",
+          severity: "warning",
+          area: "project-fields",
+          message: "No project id.",
+          fix: { reason: "Pick a project.", env: { name: "PROJECT_ID" } },
+        });
+      }
+      if (options.readOnly) {
+        findings.push({
+          id: "policy.read-only",
+          severity: "info",
+          area: "policy",
+          message: "Read-only mode is on.",
+          fix: { reason: "Allow writes.", env: { name: "MCP_READ_ONLY", value: "false" } },
+        });
+      }
+      return { status: "ok", findings } as unknown as DoctorReport;
+    }),
+  };
+}
+
+const capabilityOf = (readiness: unknown, name: string) =>
+  (
+    readiness as {
+      capabilities: Array<{
+        capability: string;
+        status: string;
+        findingIds: string[];
+        fix?: string;
+      }>;
+    }
+  ).capabilities.find((c) => c.capability === name);
+
+describe("system setup_readiness", () => {
+  it("evaluates the server's configured project when no projectId is passed", async () => {
+    const doctor = fakeDoctor({ readOnly: false });
+    runtime.readiness = new SetupReadinessService({ doctor, context: () => context("PVT_cfg") });
+
+    const readiness = await executeSystem({ action: "setup_readiness" } as never);
+
+    expect(doctor.run).toHaveBeenCalledWith({ projectId: "PVT_cfg" });
+    const worker = capabilityOf(readiness, "worker_loop");
+    expect(worker?.findingIds).not.toContain("project-fields.id-missing");
+    expect(worker?.status).toBe("ready");
+  });
+
+  it("names MCP_READ_ONLY first when read-only policy blocks a capability", async () => {
+    runtime.readiness = new SetupReadinessService({
+      doctor: fakeDoctor({ readOnly: true }),
+      context: () => context(undefined),
+    });
+
+    const readiness = await executeSystem({ action: "setup_readiness" } as never);
+
+    for (const name of ["worker_loop", "review_gate"]) {
+      const capability = capabilityOf(readiness, name);
+      expect(capability?.status).toBe("unavailable");
+      expect(capability?.fix).toMatch(/^Allow writes/);
+      expect(capability?.fix).toContain("MCP_READ_ONLY");
+    }
+    expect(capabilityOf(readiness, "worker_loop")?.fix).toContain("PROJECT_ID");
+  });
+
+  it("gives the CLI and the tool the same capability statuses for one environment", async () => {
+    const service = new SetupReadinessService({
+      doctor: fakeDoctor({ readOnly: true }),
+      context: () => context("PVT_cfg"),
+    });
+    runtime.readiness = service;
+    const out: string[] = [];
+
+    await runDoctorCli(["--json"], {
+      io: { stdout: (t: string) => out.push(t), stderr: () => {} },
+      loadRuntime: async () => ({
+        run: (options) => service.run(options),
+        readiness: (report) => service.fromReport(report),
+      }),
+    });
+    const cli = JSON.parse(out.join("")).readiness;
+    const tool = await executeSystem({ action: "setup_readiness" } as never);
+
+    expect(cli).toEqual(JSON.parse(JSON.stringify(tool)));
+  });
+});
+
 describe("system doctor", () => {
   it("runs the doctor for the given project", async () => {
-    const run = vi.fn(async () => ({ status: "ok", findings: [] }));
-    runtime.doctor = { run };
+    // Only the call arguments matter here; the report's per-area checks are irrelevant.
+    const emptyReport = { status: "ok", findings: [] } as unknown as DoctorReport;
+    const run = vi.fn(async () => emptyReport);
+    runtime.readiness = new SetupReadinessService({
+      doctor: { run },
+      context: () => context(undefined),
+    });
 
     const report = await executeSystem({ action: "doctor", projectId: "PVT_9" } as never);
 

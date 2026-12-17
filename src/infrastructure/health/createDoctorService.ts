@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { access, constants, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
+  A2A_PROJECT_ID,
   AUDIT_LOG_ENABLED,
   AUDIT_LOG_PATH,
   CACHE_DIRECTORY,
@@ -20,6 +21,7 @@ import {
   MCP_DENY_ACTIONS,
   MCP_READ_ONLY,
   OAUTH_ISSUER,
+  PROJECT_ID,
   RATE_LIMIT_FLOOR,
   SSE_ENABLED,
   WEBHOOK_ALLOW_UNSIGNED,
@@ -29,12 +31,18 @@ import { AIServiceFactory } from "../../services/ai/AIServiceFactory";
 import { probeAllClis, rolesSelecting } from "../../services/ai/CliProbe";
 import {
   type DoctorConfig,
+  type DoctorDeps,
   type DoctorScopeInspection,
   DoctorService,
   type DoctorStorageProbe,
 } from "../../services/ops/DoctorService";
 import { AgentStore } from "../agent/AgentStore";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
+import {
+  ProjectNotAllowedError,
+  ProjectScopeGuard,
+  projectOwnerLookup,
+} from "../github/ProjectScopeGuard";
 import { projectFieldUnionSelection } from "../github/project-field-fragments";
 import type { HealthService } from "./HealthService";
 
@@ -112,6 +120,36 @@ async function inspectScopes(factory: GitHubRepositoryFactory): Promise<DoctorSc
   }
 }
 
+/** The project fence over the doctor's own GitHub connection: the owner's allow-list is read on every run. */
+function projectFenceFor(
+  factory: GitHubRepositoryFactory
+): NonNullable<DoctorDeps["projectFence"]> {
+  const guard = new ProjectScopeGuard({
+    lookupOwner: projectOwnerLookup((query, vars) => factory.graphql(query, vars)),
+    configuredOwner: () => GITHUB_OWNER,
+    allowList: getRepoAllowList,
+  });
+  return async (projectId) => {
+    try {
+      await guard.assertProject(projectId);
+      return { allowed: true, owner: "", allowedOwners: guard.allowedOwners() };
+    } catch (error) {
+      if (error instanceof ProjectNotAllowedError) {
+        return { allowed: false, owner: error.owner, allowedOwners: error.allowedOwners };
+      }
+      throw error;
+    }
+  };
+}
+
+/** The operator-set project ids the fence judges. */
+function configuredProjects(): { setting: string; projectId: string }[] {
+  return [
+    { setting: "PROJECT_ID", projectId: PROJECT_ID },
+    { setting: "A2A_PROJECT_ID", projectId: A2A_PROJECT_ID },
+  ].filter((p) => p.projectId !== "");
+}
+
 export function createDoctorService(
   health: Pick<HealthService, "check">,
   factory: GitHubRepositoryFactory | undefined
@@ -129,6 +167,8 @@ export function createDoctorService(
     ...(factory
       ? {
           scopes: () => inspectScopes(factory),
+          configuredProjects,
+          projectFence: projectFenceFor(factory),
           registryExists: () => new AgentStore(factory).registryExists(),
           ownerProjects: async () => {
             const { projects, totalCount } = await factory

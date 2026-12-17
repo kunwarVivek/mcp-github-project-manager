@@ -603,3 +603,42 @@ describe("DoctorService repository allow-list", () => {
     expect(report.findings[0].id).toBe("policy.allowlist-no-default");
   });
 });
+
+describe("DoctorService project fence", () => {
+  const fence = (owners: Record<string, string>) => async (id: string) =>
+    owners[id] === undefined
+      ? undefined
+      : { allowed: owners[id] === "me", owner: owners[id], allowedOwners: ["me"] };
+
+  it("warns, with the allow-list fix, for a PROJECT_ID and an A2A_PROJECT_ID owned outside the fence", async () => {
+    const report = await doctor({
+      configuredProjects: () => [
+        { setting: "PROJECT_ID", projectId: "PVT_evil" },
+        { setting: "A2A_PROJECT_ID", projectId: "PVT_mine" },
+        { setting: "A2A_PROJECT_ID", projectId: "PVT_other" },
+      ],
+      projectFence: fence({ PVT_evil: "evil", PVT_mine: "me", PVT_other: "stranger" }),
+    }).run();
+    expect(report.findings.map((f) => f.id)).toEqual([
+      "policy.project-outside-fence.project_id",
+      "policy.project-outside-fence.a2a_project_id",
+    ]);
+    expect(report.findings[0]).toMatchObject({ severity: "warning", area: "policy" });
+    expect(report.findings[0].fix?.reason).toContain("GITHUB_REPO_ALLOWLIST");
+    expect(report.status).toBe("degraded");
+  });
+
+  it("says nothing when the owner cannot be resolved", async () => {
+    const report = await doctor({
+      configuredProjects: () => [
+        { setting: "PROJECT_ID", projectId: "PVT_a" },
+        { setting: "A2A_PROJECT_ID", projectId: "PVT_b" },
+      ],
+      projectFence: async (id) => {
+        if (id === "PVT_a") throw new Error("offline");
+        return undefined;
+      },
+    }).run();
+    expect(report.findings).toEqual([]);
+  });
+});

@@ -66,7 +66,6 @@ import {
 } from "./env";
 import { AgentStore } from "./infrastructure/agent/AgentStore";
 import { OpsPolicyStore } from "./infrastructure/agent/OpsPolicyStore";
-import { ProjectFieldSetup } from "./infrastructure/agent/ProjectFieldSetup";
 import { WorkProductStore } from "./infrastructure/agent/WorkProductStore";
 import { EventStore } from "./infrastructure/events/EventStore";
 import { EventSubscriptionManager } from "./infrastructure/events/EventSubscriptionManager";
@@ -96,11 +95,9 @@ import {
 import { AgentAssignmentService } from "./services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "./services/agent/AgentBudgetService";
 import { AgentContextService } from "./services/agent/AgentContextService";
-import { AgentMetricsService } from "./services/agent/AgentMetricsService";
 import { AgentReclaimScheduler } from "./services/agent/AgentReclaimScheduler";
 import { TaskCheckoutService } from "./services/agent/TaskCheckoutService";
 import { UnpaidDebitLedger } from "./services/agent/UnpaidDebitLedger";
-import { WorkProductService } from "./services/agent/WorkProductService";
 import { AIServiceFactory } from "./services/ai/AIServiceFactory";
 import { createAssignmentPreview } from "./services/briefs/assignment-preview";
 import { BriefService } from "./services/briefs/BriefService";
@@ -400,10 +397,6 @@ export function configureContainer(
     ),
   });
 
-  container.register("ProjectFieldSetup", {
-    useFactory: (c) => new ProjectFieldSetup(c.resolve("GitHubRepositoryFactory")),
-  });
-
   container.register("AgentContextService", {
     useFactory: (c) =>
       new AgentContextService(c.resolve("GitHubRepositoryFactory"), c.resolve("AIServiceFactory")),
@@ -431,16 +424,6 @@ export function configureContainer(
       }),
   });
 
-  container.register("WorkProductService", {
-    useFactory: (c) =>
-      new WorkProductService(
-        c.resolve("GitHubRepositoryFactory"),
-        c.resolve("WorkProductStore"),
-        c.resolve("AgentStore"),
-        c.resolve("OpsPolicyProvider")
-      ),
-  });
-
   // One ledger per process: tool executors build their services per call and
   // default to the same shared instance.
   container.register("UnpaidDebitLedger", {
@@ -450,15 +433,6 @@ export function configureContainer(
   container.register("AgentBudgetService", {
     useFactory: (c) =>
       new AgentBudgetService(c.resolve("AgentStore"), c.resolve("UnpaidDebitLedger")),
-  });
-
-  container.register("AgentMetricsService", {
-    useFactory: (c) =>
-      new AgentMetricsService(
-        c.resolve("GitHubRepositoryFactory"),
-        c.resolve("AgentStore"),
-        c.resolve("WorkProductStore")
-      ),
   });
 
   // Components owned by the entry point. Singletons per configured container.

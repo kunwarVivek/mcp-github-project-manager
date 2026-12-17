@@ -4,6 +4,7 @@ import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import { EventEncoder } from "@ag-ui/encoder";
 import { z } from "zod";
 import { InsightRoleSchema } from "../../../domain/insights/types";
+import { ProjectNotAllowedError } from "../../github/ProjectScopeGuard";
 import { AguiConnection, AguiHub } from "./agui-hub";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
 
@@ -60,6 +61,13 @@ export function aguiRoutes(deps: HttpRouteDeps): HttpRoute[] {
     const projectId = props.data.projectId ?? agui.defaultProjectId;
     if (!projectId) {
       ctx.error(400, "forwardedProps.projectId is required (no default project is configured)");
+      return;
+    }
+    try {
+      await agui.projectScope?.assertProject(projectId);
+    } catch (error) {
+      if (!(error instanceof ProjectNotAllowedError)) throw error;
+      ctx.json(403, { error: `${error.message} ${error.hint}`, code: error.code });
       return;
     }
     const { threadId, runId } = input.data;

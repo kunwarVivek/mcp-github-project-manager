@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ResourceNotFoundError } from "../../../../domain/errors";
+import { GitHubApiError, ResourceNotFoundError } from "../../../../domain/errors";
 import { MCPErrorCode } from "../../../../domain/mcp-types";
 import { ResourceType } from "../../../../domain/resource-types";
 import { GitHubErrorHandler } from "../../../../infrastructure/github/GitHubErrorHandler";
@@ -179,5 +179,59 @@ describe("unnamed failures are still typed at the dispatcher", () => {
     const text = JSON.stringify(result.content);
     expect(text).not.toMatch(/500/);
     expect(errorOf(result).data?.hint).toMatch(/retry/i);
+  });
+});
+
+describe("a GitHub 422 that no executor turned into a refusal", () => {
+  const failing = (error: Error) =>
+    new ToolDispatcher({
+      registry: {
+        getTool: ((name: string) => tools[name]) as never,
+        execute: async () => {
+          throw error;
+        },
+      },
+      budget: () => partialFake({}),
+      audit: createMutationAuditLog({ enabled: false, path: "unused" }),
+      logger: partialFake<ILogger>({
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      }),
+      policy: () => ({ readOnly: false, deny: [] }),
+      rateLimit: () => undefined,
+    });
+
+  it("is an isError VALIDATION_FAILED refusal with GitHub's reason and a discover_tools next call", async () => {
+    const error = new GitHubApiError(
+      "Validation error: Only projects owned by an Organization can be marked as a template",
+      422,
+      "VALIDATION_FAILED",
+      MCPErrorCode.VALIDATION_ERROR
+    );
+    const result = await failing(error).dispatch("manage_labels", { action: "list" });
+    expect(result.isError).toBe(true);
+    expect(result._meta?.error).toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(JSON.stringify(result.content)).toContain("marked as a template");
+    expect(result.structuredContent).toMatchObject({
+      ok: false,
+      code: "VALIDATION_FAILED",
+      state: { message: expect.stringContaining("Organization") },
+      nextActions: [{ tool: "discover_tools", args: { tool: "manage_labels", action: "list" } }],
+    });
+  });
+
+  it("leaves a 422 already-exists error to the generic path", async () => {
+    const error = new GitHubApiError(
+      "Already exists",
+      422,
+      "ALREADY_EXISTS",
+      MCPErrorCode.ALREADY_EXISTS
+    );
+    const result = await failing(error).dispatch("manage_labels", { action: "list" });
+    expect((result._meta?.error as { code?: string } | undefined)?.code).not.toBe(
+      "VALIDATION_FAILED"
+    );
   });
 });

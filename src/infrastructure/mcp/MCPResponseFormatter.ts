@@ -1,18 +1,4 @@
-import { z } from "zod";
 import { MCPContentType, type MCPSuccessResponse } from "../../domain/mcp-types";
-
-export interface RichContent {
-  type: "text" | "json" | "markdown" | "html";
-  data: unknown;
-  metadata?: Record<string, unknown>;
-}
-
-export interface ProgressUpdate {
-  completed: number;
-  total: number;
-  message?: string;
-  status: "in-progress" | "completed" | "failed";
-}
 
 function formatContent(data: unknown, contentType: MCPContentType): string {
   switch (contentType) {
@@ -90,19 +76,6 @@ function getTypeFromContentType(
   }
 }
 
-function getContentTypeFromType(type: "text" | "json" | "markdown" | "html"): MCPContentType {
-  switch (type) {
-    case "json":
-      return MCPContentType.JSON;
-    case "markdown":
-      return MCPContentType.MARKDOWN;
-    case "html":
-      return MCPContentType.HTML;
-    default:
-      return MCPContentType.TEXT;
-  }
-}
-
 export const MCPResponseFormatter = {
   /**
    * Format data into MCP response format with proper content type handling
@@ -124,63 +97,6 @@ export const MCPResponseFormatter = {
         content: formattedContent,
         format: {
           type: getTypeFromContentType(contentType),
-        },
-        context: metadata,
-      },
-    };
-  },
-
-  /**
-   * Format multiple content pieces into a single MCP response
-   */
-  formatMultiple(
-    contents: Array<{
-      data: unknown;
-      contentType: MCPContentType;
-      metadata?: Record<string, unknown>;
-    }>
-  ): MCPSuccessResponse {
-    // Combine all content into a single string with formatting
-    let combinedContent = "";
-    contents.forEach(({ data, contentType }) => {
-      combinedContent += `${formatContent(data, contentType)}\n\n`;
-    });
-
-    // Create a success response with combined content
-    return {
-      version: "1.0",
-      requestId: `req-${Date.now()}`,
-      status: "success",
-      output: {
-        content: combinedContent.trim(),
-        format: {
-          type: "text",
-        },
-      },
-    };
-  },
-
-  /**
-   * Format rich content with multiple types and proper structure
-   */
-  formatRich(contents: RichContent[], metadata?: Record<string, unknown>): MCPSuccessResponse {
-    // Combine content from multiple rich content objects
-    let combinedContent = "";
-
-    contents.forEach(({ type, data }) => {
-      const contentType = getContentTypeFromType(type);
-      combinedContent += `${formatContent(data, contentType)}\n\n`;
-    });
-
-    // Create a success response with the combined content
-    return {
-      version: "1.0",
-      requestId: (metadata?.requestId as string) || `req-${Date.now()}`,
-      status: "success",
-      output: {
-        content: combinedContent.trim(),
-        format: {
-          type: "text",
         },
         context: metadata,
       },
@@ -227,111 +143,5 @@ export const MCPResponseFormatter = {
    */
   formatAsRichHtml<T>(data: T, template: (data: T) => string): string {
     return template(data);
-  },
-
-  /**
-   * Create a progressive response for long-running operations
-   */
-  progress(update: ProgressUpdate, requestId: string): MCPSuccessResponse {
-    return {
-      version: "1.0",
-      requestId: requestId,
-      status: "success",
-      output: {
-        content: JSON.stringify(update),
-        format: {
-          type: "json",
-        },
-        context: {
-          status: "in-progress",
-          progress: update,
-        },
-      },
-    };
-  },
-
-  /**
-   * Create success response with optional request ID
-   */
-  success<T>(
-    data: T,
-    contentType?: MCPContentType,
-    requestId?: string,
-    metadata?: Record<string, unknown>
-  ): MCPSuccessResponse {
-    const formattedContent = formatContent(data, contentType || MCPContentType.JSON);
-
-    return {
-      version: "1.0",
-      requestId: requestId || `req-${Date.now()}`,
-      status: "success",
-      output: {
-        content: formattedContent,
-        format: {
-          type: getTypeFromContentType(contentType || MCPContentType.JSON),
-        },
-        context: metadata,
-      },
-    };
-  },
-
-  /**
-   * Create paginated response
-   */
-  paginated<T>(
-    data: T[],
-    page: number,
-    totalPages: number,
-    options?: {
-      contentType?: MCPContentType;
-      requestId?: string;
-      totalItems?: number;
-    }
-  ): MCPSuccessResponse {
-    const formattedContent = formatContent(data, options?.contentType || MCPContentType.JSON);
-
-    return {
-      version: "1.0",
-      requestId: options?.requestId || `req-${Date.now()}`,
-      status: "success",
-      output: {
-        content: formattedContent,
-        format: {
-          type: getTypeFromContentType(options?.contentType || MCPContentType.JSON),
-        },
-        context: {
-          pagination: {
-            page,
-            totalPages,
-            totalItems: options?.totalItems,
-          },
-        },
-      },
-    };
-  },
-
-  /**
-   * Validate the structure of an MCP response
-   */
-  validateResponse(response: unknown): boolean {
-    const result = z
-      .object({
-        content: z
-          .array(
-            z.object({
-              type: z.enum(["text", "json", "markdown", "html"]),
-              text: z.string(),
-              contentType: z.nativeEnum(MCPContentType),
-            })
-          )
-          .nonempty(),
-        metadata: z.object({
-          timestamp: z.string(),
-          status: z.number(),
-        }),
-      })
-      .safeParse(response);
-
-    return result.success;
   },
 };

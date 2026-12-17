@@ -1,50 +1,32 @@
-import { z } from "zod";
 import type {
   FeatureAdditionRequest,
   FeatureExpansionResult,
   PRDDocument,
   ProjectFeatureRoadmap,
   TaskLifecycleState,
-} from "../../../domain/ai-types.js";
-import type { MCPResponse } from "../../../domain/mcp-types.js";
-import { FeatureManagementService } from "../../../services/FeatureManagementService.js";
-import { logger, redactSecretPatterns } from "../../logger/index.js";
-import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
+} from "../../../../../domain/ai-types";
+import type { MCPResponse } from "../../../../../domain/mcp-types";
+import { FeatureManagementService } from "../../../../../services/FeatureManagementService";
+import { logger, redactSecretPatterns } from "../../../../logger/index";
+import { ToolResultFormatter } from "../../../ToolResultFormatter";
+import type { AiGenerateInput, WithDefaults } from "./schema";
 
-// Schema for add_feature tool
-const addFeatureSchema = z.object({
-  featureIdea: z.string().min(10).describe("The feature idea or title"),
-  description: z.string().min(20).describe("Detailed description of the feature"),
-  targetProject: z.string().optional().describe("GitHub project ID to add tasks to"),
-  businessJustification: z.string().optional().describe("Business justification for the feature"),
-  targetUsers: z.array(z.string()).optional().describe("Target user groups for this feature"),
-  requestedBy: z.string().describe("Person requesting the feature"),
-  autoApprove: z
-    .boolean()
-    .default(false)
-    .describe("Whether to auto-approve the feature without manual review"),
-  expandToTasks: z
-    .boolean()
-    .default(true)
-    .describe("Whether to immediately expand the feature into tasks"),
-  createLifecycle: z
-    .boolean()
-    .default(true)
-    .describe("Whether to create complete task lifecycle management"),
-});
-
-export type AddFeatureArgs = z.infer<typeof addFeatureSchema>;
+/** The action's input as the spec validated it, with the omitted flags at their defaults. */
+type AddFeatureArgs = WithDefaults<
+  AiGenerateInput<"add_feature">,
+  "autoApprove" | "expandToTasks" | "createLifecycle"
+>;
 
 /**
  * Implementation function for add_feature tool
  */
-async function executeAddFeature(rawArgs: unknown): Promise<MCPResponse> {
-  const args = ToolValidator.validate(
-    "add_feature",
-    rawArgs,
-    addFeatureSchema as unknown as ToolSchema<AddFeatureArgs>
-  );
+async function executeAddFeature(input: AiGenerateInput<"add_feature">): Promise<MCPResponse> {
+  const args: AddFeatureArgs = {
+    ...input,
+    autoApprove: input.autoApprove ?? false,
+    expandToTasks: input.expandToTasks ?? true,
+    createLifecycle: input.createLifecycle ?? true,
+  };
   const featureService = new FeatureManagementService();
 
   try {

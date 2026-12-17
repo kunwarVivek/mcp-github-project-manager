@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { cycleTimePercentiles } from "../../domain/briefs";
 import {
   type DailyDigest,
+  DailyDigestSchema,
   dayFromIndex,
   dayIndex,
   dayOf,
@@ -46,14 +48,33 @@ export interface HistoryServiceOptions {
   now?: () => Date;
   /** Days of closed history behind a milestone's forecast rate. Default 14, like the briefs. */
   throughputWindowDays?: number;
+  /**
+   * A stored line for today is rewritten only when it is at least this old (and the digest
+   * changed), so scheduler ticks do not rewrite it each time. Default 15 minutes.
+   */
+  rewriteIntervalMs?: number;
   logger?: ILogger;
 }
 
 export type RecordOutcome =
   | { status: "recorded"; digest: DailyDigest }
-  /** Today's line was already on the registry branch; nothing was read from GitHub Projects or written. */
+  /** Today's line is on the registry branch and is fresh or unchanged; nothing was written. */
   | { status: "exists" }
   | { status: "failed"; error: string };
+
+/**
+ * The digest without the fields that move with the clock alone (the sprint's elapsed fraction
+ * and each milestone's forecast date, both "now" plus a rate), for "did anything change".
+ */
+function substance(digest: DailyDigest): unknown {
+  const { sprint, generatedAt: _generatedAt, milestones, ...rest } = digest;
+  const { elapsedFraction: _elapsed, ...fixedSprint } = sprint ?? {};
+  return {
+    ...rest,
+    sprint: sprint === undefined ? undefined : fixedSprint,
+    milestones: milestones.map(({ forecastAt: _forecastAt, ...m }) => m),
+  };
+}
 
 function isBlocked(item: SnapshotItem): boolean {
   return (
@@ -66,14 +87,16 @@ function isBlocked(item: SnapshotItem): boolean {
 
 /**
  * The append-only daily history of a project: one digest per project per UTC day on the
- * registry branch. The first tick of a day records the state; later ticks that day write
- * nothing (the line is there). History is a by-product: a failed read or write is logged and
- * retried on the next tick, never thrown into a caller's request.
+ * registry branch. The first tick of a day records the state; later ticks that day replace
+ * today's line only when its digest changed and the stored line is older than the rewrite
+ * interval. Past days are never touched. History is a by-product: a failed read or write is
+ * logged and retried on the next tick, never thrown into a caller's request.
  */
 export class HistoryService {
   private readonly now: () => Date;
   private readonly logger: ILogger;
   private readonly windowDays: number;
+  private readonly rewriteIntervalMs: number;
   private readonly inFlight = new Map<string, Promise<RecordOutcome>>();
   /** `projectId|day` pairs known to be on the branch, so lazy callers do not re-read it. */
   private readonly confirmed = new Set<string>();
@@ -82,6 +105,7 @@ export class HistoryService {
     this.now = options.now ?? (() => new Date());
     this.logger = options.logger ?? getLogger("HistoryService");
     this.windowDays = options.throughputWindowDays ?? DEFAULT_THROUGHPUT_WINDOW_DAYS;
+    this.rewriteIntervalMs = options.rewriteIntervalMs ?? 15 * 60_000;
   }
 
   /** The digest of the project as of now (one snapshot read, one insight call). Throws when either fails. */
@@ -191,7 +215,7 @@ export class HistoryService {
   }
 
   /**
-   * Record today's digest unless today's line already exists. Never rejects: a failure is
+   * Record today's digest, or refresh today's line when it changed (see the class comment). Never rejects: a failure is
    * logged and reported as `failed`, and the next call tries again. Concurrent calls for one
    * project share one attempt.
    */
@@ -207,11 +231,19 @@ export class HistoryService {
     const today = dayOf(this.now());
     try {
       const stored = await this.options.store.readRange(projectId, today, today);
-      if (stored.length > 0) {
+      const line = stored[0];
+      if (
+        line !== undefined &&
+        this.now().getTime() - Date.parse(line.generatedAt) < this.rewriteIntervalMs
+      ) {
         this.confirmed.add(`${projectId}|${today}`);
         return { status: "exists" };
       }
-      const digest = await this.buildDigest(projectId);
+      const digest = DailyDigestSchema.parse(await this.buildDigest(projectId));
+      if (line !== undefined && isDeepStrictEqual(substance(line), substance(digest))) {
+        this.confirmed.add(`${projectId}|${today}`);
+        return { status: "exists" };
+      }
       await this.options.store.upsertDay(digest);
       this.confirmed.add(`${projectId}|${digest.day}`);
       return { status: "recorded", digest };

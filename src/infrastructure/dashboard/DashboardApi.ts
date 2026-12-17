@@ -39,6 +39,7 @@ import {
   type InsightType,
 } from "../../domain/insights/types";
 import { type ActionPolicy, actionDenialReason, type OpsPolicyDocument } from "../../domain/policy";
+import { PROJECT_NOT_ALLOWED_CODE } from "../../domain/repo-ref";
 import { ResourceNotFoundError } from "../../domain/resource-types";
 import type { AgentQueryService } from "../../services/agent/AgentQueryService";
 import type { BriefService } from "../../services/briefs/BriefService";
@@ -54,6 +55,7 @@ import type { ProjectStatusService } from "../../services/ProjectStatusService";
 import type { SprintPlanningService } from "../../services/SprintPlanningService";
 import { toCloudEvent } from "../events/EventEnvelope";
 import type { EventStore } from "../events/EventStore";
+import { ProjectNotAllowedError, type ProjectScopeGuard } from "../github/ProjectScopeGuard";
 import type { AuthDescription } from "../http/auth/describeAuth";
 import { redactSecretPatterns } from "../logger/redaction";
 import type { MutationAuditLog } from "../observability/MutationAuditLog";
@@ -116,6 +118,8 @@ export interface DashboardApiDeps {
   >;
   issues(): Pick<IssueService, "getIssue" | "listIssueCommentsPage">;
   projects(): Pick<ProjectStatusService, "listProjectsPage">;
+  /** The project fence (GITHUB_OWNER and the owners of GITHUB_REPO_ALLOWLIST). */
+  projectScope(): Pick<ProjectScopeGuard, "assertProject" | "filterProjects">;
   sprints(): Pick<SprintPlanningService, "listSprintsPage" | "getCurrentSprint">;
   milestones(): Pick<MilestoneService, "listMilestonesPage" | "getMilestoneMetrics">;
   events(): Pick<EventStore, "getEventsPage">;
@@ -152,6 +156,15 @@ export class DashboardPolicyDeniedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "DashboardPolicyDeniedError";
+  }
+}
+
+/** Thrown when a project belongs to an owner the server does not allow; the route answers 403 `PROJECT_NOT_ALLOWED`. */
+export class DashboardProjectNotAllowedError extends Error {
+  readonly code = PROJECT_NOT_ALLOWED_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = "DashboardProjectNotAllowedError";
   }
 }
 
@@ -211,20 +224,38 @@ export interface AttentionFilters {
 export class DashboardApi {
   constructor(private readonly deps: DashboardApiDeps) {}
 
-  /** The explicit project, else the server default; throws a 400-class error naming the env var. */
-  resolveProjectId(requested: string | undefined): string {
+  /**
+   * The explicit project, else the server default; throws a 400-class error naming the env var,
+   * and `DashboardProjectNotAllowedError` when the project belongs to a foreign owner.
+   */
+  async resolveProjectId(requested: string | undefined): Promise<string> {
     const projectId = requested || this.deps.config.defaultProjectId;
     if (!projectId) {
       throw new ValidationError(
         "projectId is required: pass ?projectId=<GitHub Project node id>, or set PROJECT_ID on the server."
       );
     }
+    await this.assertProjectAllowed(projectId);
     return projectId;
   }
 
   /** Like {@link resolveProjectId}, but undefined when neither is set: for reads that only enrich. */
-  tryResolveProjectId(requested: string | undefined): string | undefined {
-    return requested || this.deps.config.defaultProjectId || undefined;
+  async tryResolveProjectId(requested: string | undefined): Promise<string | undefined> {
+    const projectId = requested || this.deps.config.defaultProjectId || undefined;
+    if (projectId !== undefined) await this.assertProjectAllowed(projectId);
+    return projectId;
+  }
+
+  /** @throws DashboardProjectNotAllowedError when the project is owned by a foreign owner */
+  async assertProjectAllowed(projectId: string): Promise<void> {
+    try {
+      await this.deps.projectScope().assertProject(projectId);
+    } catch (error) {
+      if (error instanceof ProjectNotAllowedError) {
+        throw new DashboardProjectNotAllowedError(`${error.message} ${error.hint}`);
+      }
+      throw error;
+    }
   }
 
   meta(): DashboardMeta {
@@ -516,10 +547,13 @@ export class DashboardApi {
     };
   }
 
-  projects(
+  /** The repository's projects the caller may address: those of a foreign owner are left out. */
+  async projects(
     options: PageParams & { status?: "active" | "closed" | "all" }
   ): Promise<DashboardProjects> {
-    return this.deps.projects().listProjectsPage(options);
+    return this.deps
+      .projectScope()
+      .filterProjects(await this.deps.projects().listProjectsPage(options));
   }
 
   async policy(): Promise<DashboardPolicy> {
@@ -590,7 +624,9 @@ export class DashboardApi {
     };
   }
 
-  doctor(projectId: string | undefined): Promise<DashboardDoctor> {
+  async doctor(projectId: string | undefined): Promise<DashboardDoctor> {
+    // Only an explicit project is fenced: the doctor is how an operator finds a foreign PROJECT_ID.
+    if (projectId) await this.assertProjectAllowed(projectId);
     return this.deps
       .doctor()
       .run({ projectId: projectId || this.deps.config.defaultProjectId || undefined });

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { type CallToolResult, METHOD_NOT_FOUND, ProtocolError } from "@modelcontextprotocol/server";
 import type { NextAction } from "../../domain/contract/actions";
-import { ProjectRequiredError } from "../../domain/errors";
+import { GitHubApiError, ProjectRequiredError } from "../../domain/errors";
 import { MCPContentType, MCPErrorCode } from "../../domain/mcp-types";
 import { type ActionPolicy, actionDenialReason, DEFAULT_ACTION_POLICY } from "../../domain/policy";
+import { PROJECT_NOT_ALLOWED_CODE } from "../../domain/repo-ref";
 import { ResourceType } from "../../domain/resource-types";
 import {
   GITHUB_OWNER,
@@ -17,6 +18,7 @@ import {
   type AgentBudgetService,
   type BudgetDebitFailure,
   BudgetExhaustedError,
+  PrincipalBudgetExhaustedError,
 } from "../../services/agent/AgentBudgetService";
 import { PRDStoreError } from "../../services/ai/context/PRDStore";
 import { AIServiceError } from "../../services/ai/context/response-meta";
@@ -24,6 +26,7 @@ import { classifyActionEffect, parseActionPolicy } from "../../services/ops/acti
 import { resolveProjectId } from "../../services/project/default-project";
 import { ToolFailure } from "../../services/utils/ErrorMapper";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
+import { ProjectNotAllowedError, type ProjectScopeGuard } from "../github/ProjectScopeGuard";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
 import { RepoNotAllowedError } from "../github/RepoNotAllowedError";
 import type { ILogger } from "../logger/index";
@@ -43,6 +46,9 @@ import type { TraceParent } from "./traceparent";
 /** Error code reported when a hard-stop agent budget refuses an AI tool call. */
 export const BUDGET_EXHAUSTED_CODE = "BudgetExhausted";
 
+/** Error code reported when a remote principal's aggregate token ceiling (`PRINCIPAL_BUDGET_TOKENS`) refuses an AI tool call. */
+export const PRINCIPAL_BUDGET_EXHAUSTED_CODE = "PRINCIPAL_BUDGET_EXHAUSTED";
+
 /** Error code reported when an AI call's budget could not be checked (the gate fails closed). */
 export const BUDGET_UNVERIFIED_CODE = "BudgetUnverified";
 
@@ -54,6 +60,9 @@ export const POLICY_DENIED_CODE = "PolicyDenied";
 
 /** Error code of a GitHub not-found that no executor turned into an entity-specific code. */
 export const NOT_FOUND_CODE = "NOT_FOUND";
+
+/** Error code of a GitHub 422 (REST `VALIDATION_FAILED`, GraphQL `UNPROCESSABLE`) that no executor turned into its own refusal. */
+export const VALIDATION_FAILED_CODE = "VALIDATION_FAILED";
 
 /** The root cause behind a `ToolFailure` wrapper chain. */
 function rootCause(error: unknown): unknown {
@@ -76,6 +85,16 @@ function isNotFound(error: unknown): boolean {
     code === MCPErrorCode.GITHUB_NOT_FOUND ||
     /Could not resolve to a node with the global id/i.test(rootMessage(error))
   );
+}
+
+/** The GitHub 422 classified as validation failure behind an error, if any. */
+function validationFailure(error: unknown): GitHubApiError | undefined {
+  const cause = rootCause(error);
+  return cause instanceof GitHubApiError &&
+    cause.status === 422 &&
+    cause.code === VALIDATION_FAILED_CODE
+    ? cause
+    : undefined;
 }
 
 /** First identifying argument's value (`PVT_x`, `42`), for a hint when the error text names no id. */
@@ -228,6 +247,32 @@ export interface ToolDispatcherDeps {
    * call is charged to when the caller names none. Defaults to the agent registry of the DI container.
    */
   principalAgents?: (principal: string) => Promise<readonly string[]>;
+  /**
+   * The project fence: every `projectId` (and the project owner of `manage_project`) a call names
+   * must belong to GITHUB_OWNER or an owner of GITHUB_REPO_ALLOWLIST. The server supplies the
+   * process-wide guard; when omitted no project is judged.
+   */
+  projectScope?: () => Pick<ProjectScopeGuard, "assertProject" | "assertOwner">;
+}
+
+/** Every project node id a call names: `projectId` and the `projectIds` list. */
+function projectIdsOf(args: unknown): string[] {
+  const bag = asArgs(args);
+  const ids = new Set<string>();
+  if (typeof bag.projectId === "string" && bag.projectId !== "") ids.add(bag.projectId);
+  if (Array.isArray(bag.projectIds)) {
+    for (const value of bag.projectIds) {
+      if (typeof value === "string" && value !== "") ids.add(value);
+    }
+  }
+  return [...ids];
+}
+
+/** Owner logins `manage_project` is asked to act under (`owner` creates/links, `org` teams/templates). */
+function projectOwnersOf(toolName: string, args: unknown): string[] {
+  if (toolName !== "manage_project") return [];
+  const bag = asArgs(args);
+  return [bag.owner, bag.org].filter((v): v is string => typeof v === "string" && v !== "");
 }
 
 /** The root agents `principal` registered, from the DI registry (imported lazily like `registryAgentOwner`). */
@@ -356,6 +401,7 @@ export class ToolDispatcher {
           return stamp(
             this.typedErrorResult(error) ??
               this.notFoundRefusal(error, toolName, tool, args) ??
+              this.validationRefusal(error, toolName, tool, args) ??
               ToolResultFormatter.formatError(ToolValidator.handleToolError(error, toolName))
           );
         }
@@ -393,7 +439,8 @@ export class ToolDispatcher {
     // policy still sees it (its effect is unknown, hence treated as a write).
     const denied =
       this.policyGate(toolName, tool, validatedArgs, named) ??
-      (await this.principalGate(toolName, tool, validatedArgs));
+      (await this.principalGate(toolName, tool, validatedArgs)) ??
+      (await this.projectScopeGate(toolName, tool, validatedArgs, named));
     if (denied) {
       ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
       return denied;
@@ -617,6 +664,104 @@ export class ToolDispatcher {
   }
 
   /**
+   * A GitHub 422 that no executor turned into its own typed refusal: `{ok:false,
+   * code:"VALIDATION_FAILED", state:{message, hint}, nextActions}` as an `isError` result, so the
+   * caller sees GitHub's reason and the action's parameters instead of a protocol-level error.
+   */
+  private validationRefusal(
+    error: unknown,
+    toolName: string,
+    tool: ToolDefinition<unknown>,
+    args: unknown
+  ): CallToolResult | undefined {
+    const failure = validationFailure(error);
+    if (!failure) return undefined;
+    const action = actionOf(args);
+    const message = ToolValidator.mapGitHubError(failure, toolName).message;
+    const hint = `GitHub understood the request and refuses it as invalid. Check the arguments against the parameters of ${toolName}${action === "call" ? "" : `.${action}`}, then retry.`;
+    const nextActions: NextAction[] = [
+      {
+        tool: "discover_tools",
+        args: { tool: toolName, ...(action === "call" ? {} : { action }) },
+        effect: "read",
+        reason: "Read this action's parameters and their constraints.",
+      },
+    ];
+    const outcome = {
+      ok: false,
+      code: VALIDATION_FAILED_CODE,
+      state: { message, hint },
+      nextActions,
+    };
+    return {
+      content: [{ type: "text", text: `${message} ${hint}` }],
+      ...(tool.outputSchema ? { structuredContent: outcome } : {}),
+      isError: true,
+      _meta: { error: { code: VALIDATION_FAILED_CODE, message, hint } },
+    };
+  }
+
+  /**
+   * Refuse a call that names a project (or a project owner) outside GITHUB_OWNER and the owners of
+   * GITHUB_REPO_ALLOWLIST: `PROJECT_NOT_ALLOWED` with the allowed owners and how to allow one. An
+   * unknown project id is not judged here; the executor answers it NOT_FOUND. A refused write is
+   * audited so attempts stay visible.
+   */
+  private async projectScopeGate(
+    toolName: string,
+    tool: ToolDefinition<unknown>,
+    args: unknown,
+    agentId: string | undefined
+  ): Promise<CallToolResult | undefined> {
+    const scope = this.deps.projectScope?.();
+    if (!scope) return undefined;
+    try {
+      for (const owner of projectOwnersOf(toolName, args)) scope.assertOwner(owner);
+      for (const id of projectIdsOf(args)) await scope.assertProject(id);
+      return undefined;
+    } catch (error) {
+      if (!(error instanceof ProjectNotAllowedError)) throw error;
+      const action = actionOf(args);
+      const effect = classifyActionEffect(tool, action === "call" ? undefined : action);
+      if (effect !== "read") {
+        this.deps.audit.recordMutation({
+          tool: toolName,
+          action,
+          target: targetOf(toolName, args),
+          outcome: "error",
+          durationMs: 0,
+          args,
+          actor: agentId ?? this.deps.tokenIdentity?.() ?? "token",
+          principal: currentPrincipal(),
+          error: `${PROJECT_NOT_ALLOWED_CODE}: ${error.message}`,
+        });
+      }
+      const state = {
+        ...(error.projectId === undefined ? {} : { projectId: error.projectId }),
+        owner: error.owner,
+        allowedOwners: [...error.allowedOwners],
+        hint: error.hint,
+      };
+      const nextActions: NextAction[] = [
+        {
+          tool: "manage_project",
+          args: { action: "list" },
+          effect: "read",
+          reason: "List the projects of the configured repository, whose ids are allowed.",
+        },
+      ];
+      return {
+        content: [{ type: "text", text: `${error.message} ${error.hint}` }],
+        ...(tool.outputSchema
+          ? { structuredContent: { ok: false, code: error.code, state, nextActions } }
+          : {}),
+        isError: true,
+        _meta: { error: { code: error.code, ...state } },
+      };
+    }
+  }
+
+  /**
    * Refuse a call the permission policy forbids (read-only mode or the action
    * deny-list). Returns the typed error result, or undefined to proceed. A
    * refused write is audited as an error so attempts stay visible.
@@ -815,6 +960,32 @@ export class ToolDispatcher {
       const reservation = await this.deps.budget().reserveSpend(agentId);
       return { release: reservation.release };
     } catch (error) {
+      if (error instanceof PrincipalBudgetExhaustedError) {
+        return {
+          refusal: {
+            content: [
+              {
+                type: "text",
+                text:
+                  `${error.message} The call was rejected before any AI request was made. ` +
+                  `The ceiling covers every agent this principal owns, deregistered ones included, so a new agent does not lift it. ` +
+                  `Only the server operator can raise it (PRINCIPAL_BUDGET_TOKENS), or an orchestrator principal can make the call; it also falls away when the agents' budget periods reset.`,
+              },
+            ],
+            isError: true,
+            _meta: {
+              error: {
+                code: PRINCIPAL_BUDGET_EXHAUSTED_CODE,
+                agentId,
+                principal: error.principal,
+                limit: error.ceiling,
+                used: error.spent,
+                reserved: error.reserved,
+              },
+            },
+          },
+        };
+      }
       if (!(error instanceof BudgetExhaustedError)) {
         const reason = error instanceof Error ? error.message : String(error);
         this.deps.logger.error(

@@ -1,10 +1,13 @@
 import { vi } from "vitest";
-import type { Agent } from "../../domain/agent-orchestration-types";
+import type { Agent, AgentBudget } from "../../domain/agent-orchestration-types";
+import { spentTokens } from "../../domain/claim-state-machine";
 import {
   AgentAlreadyExistsError,
   AgentKeyInUseError,
   AgentNotFoundError,
   agentKeyOf,
+  PrincipalAgentLimitError,
+  type RememberedBudget,
 } from "../../infrastructure/agent/AgentStore";
 import {
   type AtomicAcquisition,
@@ -100,14 +103,58 @@ export class InMemoryAgentStore {
 
   readonly registryExists = vi.fn(async (): Promise<boolean> => true);
 
-  readonly createAgent = vi.fn(async (agent: Agent): Promise<void> => {
+  /** Budgets of deregistered identities, by agent key (the registry's `agent-budgets.json`). */
+  readonly remembered = new Map<string, RememberedBudget>();
+
+  readonly listRememberedBudgets = vi.fn(
+    async (): Promise<Record<string, RememberedBudget>> =>
+      structuredClone(Object.fromEntries(this.remembered))
+  );
+
+  /** Like the real store: removes the subtree and remembers the root's spend with its owner. */
+  readonly removeAgentCascade = vi.fn(async (id: string): Promise<number> => {
+    const root = this.agents.get(id);
+    if (!root) return 0;
+    const budget = root.budget;
+    if (root.agentKey && budget && !root.parentAgentId && spentTokens(budget) > 0) {
+      this.remembered.set(root.agentKey, {
+        ...budget,
+        ...(root.ownerPrincipal !== undefined ? { ownerPrincipal: root.ownerPrincipal } : {}),
+      });
+    }
+    const doomed = new Set([id]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const a of this.agents.values()) {
+        if (a.parentAgentId && doomed.has(a.parentAgentId) && !doomed.has(a.id)) {
+          doomed.add(a.id);
+          grew = true;
+        }
+      }
+    }
+    for (const removed of doomed) this.agents.delete(removed);
+    return doomed.size;
+  });
+
+  readonly createAgent = vi.fn(async (agent: Agent, maxOwnedAgents?: number): Promise<void> => {
     if (this.agents.has(agent.id)) throw new AgentAlreadyExistsError(agent.id);
     const holder = agent.agentKey
       ? [...this.agents.values()].find((a) => agentKeyOf(a) === agent.agentKey)
       : undefined;
     if (holder) throw new AgentKeyInUseError(agent.agentKey as string, holder.id);
-    this.agents.set(agent.id, structuredClone(agent));
-    this.writes.push(structuredClone(agent));
+    const owner = agent.ownerPrincipal;
+    if (
+      maxOwnedAgents !== undefined &&
+      owner !== undefined &&
+      [...this.agents.values()].filter((a) => a.ownerPrincipal === owner).length >= maxOwnedAgents
+    ) {
+      throw new PrincipalAgentLimitError(owner, maxOwnedAgents);
+    }
+    const remembered = agent.agentKey ? this.remembered.get(agent.agentKey) : undefined;
+    const { ownerPrincipal: _owner, ...restored } = remembered ?? ({} as RememberedBudget);
+    const record = remembered ? { ...agent, budget: restored as AgentBudget } : agent;
+    this.agents.set(record.id, structuredClone(record));
+    this.writes.push(structuredClone(record));
   });
 
   readonly updateAgent = vi.fn(

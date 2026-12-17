@@ -17,7 +17,7 @@ merged into it — see [ADR-012](adr/012-test-tree-consolidation.md)):
 src/__tests__/
 ├── unit/services/ai/              # AI services: AIServiceFactory, PRD/Task generation,
 │                                  #   traceability, confidence, token budget, prompts, …
-├── unit/infrastructure/tools/     # AI and issue-intelligence tool tests (ai-tasks/, *-ai-tools.test.ts)
+├── unit/infrastructure/tools/     # AI and issue-intelligence tool tests (ai_generate.*.test.ts, *-ai-tools.test.ts)
 ├── unit/services/                 # Context generation (cache, budget, code examples), feature services
 ├── services/                      # Task context generation
 └── e2e/tools/                     # Tool-level E2E (mocked)
@@ -34,7 +34,7 @@ npm test
 
 ### AI-Specific Tests
 ```bash
-# Run only AI-related tests (vitest run unit/services/ai/ ai-tools issue-intelligence-tools ai-tasks/)
+# Run only AI-related tests (vitest run unit/services/ai/ ai-tools issue-intelligence-tools ai_generate.)
 npm run test:ai
 
 # Watch mode for AI tests

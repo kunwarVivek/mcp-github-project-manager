@@ -13,10 +13,12 @@ import {
   ProjectSearchService,
 } from "../../../../../services/ProjectSearchService";
 import { ToolFailure } from "../../../../../services/utils/ErrorMapper";
+import { OWNER_NOT_ORGANIZATION } from "../../../../github/repositories/GitHubProjectTemplateRepository";
 import { createGitHubFactory } from "../../../tool-factory";
 import { nextAction, projectList } from "../../shared/contract";
 import { refusable, unknownAction } from "../../shared/errors";
 import { withIdempotency } from "../../shared/idempotency";
+import { getProjectScopeGuard } from "../../shared/runtime";
 import { toPlain } from "../../shared/serialization";
 import { getPMS, getRepoFactory } from "../../shared/services";
 import { getProjectNextAction, type ManageProjectArgs, manageProjectTool } from "./schema";
@@ -75,26 +77,39 @@ export function executeManageProject(args: ManageProjectArgs): Promise<unknown> 
 }
 
 /**
- * Runs a template flag change. GitHub answers a project it cannot flag with a GraphQL
- * `UNPROCESSABLE` ("Only projects owned by an Organization can be marked as a template"),
- * which carries no HTTP status and would surface as an internal error; it is a refusal, as is an
- * unknown project id.
+ * Runs a template action. A project GitHub cannot flag (a user-owned one: GraphQL `UNPROCESSABLE`,
+ * classified VALIDATION_FAILED by the error handler) and an unknown project id are refusals.
  */
-async function templateFlag<T>(fn: () => Promise<T>): Promise<T | ActionOutcome<never>> {
+function templateFlag<T>(fn: () => Promise<T>): Promise<T | ActionOutcome<never>> {
+  return refusable(fn, {
+    NOT_FOUND: {
+      code: "NOT_FOUND",
+      hint: "Check the project id (manage_project list shows the ids of this owner's projects)",
+    },
+    VALIDATION_FAILED: {
+      code: "VALIDATION_FAILED",
+      hint: "Only organization-owned projects can be templates; a user-owned project cannot be flagged",
+    },
+  });
+}
+
+/**
+ * Runs a template action that looks `owner` up as an organization. A user login is a refusal
+ * (VALIDATION_FAILED naming the owner), not an unknown id; an unknown project id stays NOT_FOUND.
+ */
+async function organizationTemplates<T>(
+  owner: string,
+  fn: () => Promise<T>
+): Promise<T | ActionOutcome<never>> {
   try {
-    return await refusable(fn, {
-      NOT_FOUND: {
-        code: "NOT_FOUND",
-        hint: "Check the project id (manage_project list shows the ids of this owner's projects)",
-      },
-    });
+    return await fn();
   } catch (error) {
     const cause = error instanceof ToolFailure ? error.cause : error;
-    if (cause instanceof GitHubApiError && cause.code === "UNPROCESSABLE") {
+    if (cause instanceof GitHubApiError && cause.details?.reason === OWNER_NOT_ORGANIZATION) {
       return failedOutcome("VALIDATION_FAILED", {
         state: {
           message: cause.message,
-          hint: "Only organization-owned projects can be templates; a user-owned project cannot be flagged",
+          hint: `Project templates need an organization owner and "${owner}" is not an organization: pass an organization login(\`org\` for list_templates, \`targetOwner\` for copy_from_template).`,
         },
       });
     }
@@ -215,7 +230,11 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
         limit: args.limit,
         cursor: args.cursor,
       });
-      return projectList(toPlain(page), args.view, toProjectSummary);
+      return projectList(
+        toPlain(await getProjectScopeGuard().filterProjects(page)),
+        args.view,
+        toProjectSummary
+      );
     }
     case "get": {
       const project = await svc.projects.getProject(args.projectId);
@@ -375,22 +394,29 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
       return okOutcome({ id, title, isTemplate: false, url });
     }
     case "copy_from_template": {
-      const copy = await svc.templates.copyProjectFromTemplate({
-        projectId: args.projectId,
-        targetOwner: args.targetOwner,
-        title: args.title,
-        includeDraftIssues: args.includeDraftIssues,
-      });
+      const copy = await organizationTemplates(args.targetOwner, () =>
+        svc.templates.copyProjectFromTemplate({
+          projectId: args.projectId,
+          targetOwner: args.targetOwner,
+          title: args.title,
+          includeDraftIssues: args.includeDraftIssues,
+        })
+      );
+      if ("ok" in copy) return copy;
       return okOutcome(copy, {
         nextActions: [getProjectNextAction(copy.id, "Read the new project")],
       });
     }
     case "list_templates": {
-      const page = await svc.templates.listOrganizationTemplatesPage({
-        org: orgOf(args.org),
-        limit: args.limit,
-        cursor: args.cursor,
-      });
+      const org = orgOf(args.org);
+      const page = await organizationTemplates(org, () =>
+        svc.templates.listOrganizationTemplatesPage({
+          org,
+          limit: args.limit,
+          cursor: args.cursor,
+        })
+      );
+      if ("ok" in page) return page;
       return projectList(page, args.view, toTemplateSummary);
     }
 

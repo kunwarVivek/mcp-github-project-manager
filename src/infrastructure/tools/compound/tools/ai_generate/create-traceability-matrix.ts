@@ -1,4 +1,3 @@
-import { z } from "zod";
 import {
   type FeatureRequirement,
   type PRDSummary,
@@ -6,71 +5,35 @@ import {
   type TaskPriority,
   TaskStatus,
   type TraceabilityMatrix,
-} from "../../../domain/ai-types.js";
-import type { MCPResponse } from "../../../domain/mcp-types.js";
-import { RequirementsTraceabilityService } from "../../../services/RequirementsTraceabilityService.js";
-import { logger, redactSecretPatterns } from "../../logger/index.js";
-import { ToolResultFormatter } from "../ToolResultFormatter.js";
-import { type ToolSchema, ToolValidator } from "../ToolValidator.js";
+} from "../../../../../domain/ai-types";
+import type { MCPResponse } from "../../../../../domain/mcp-types";
+import { RequirementsTraceabilityService } from "../../../../../services/RequirementsTraceabilityService";
+import { logger, redactSecretPatterns } from "../../../../logger/index";
+import { ToolResultFormatter } from "../../../ToolResultFormatter";
+import type { AiGenerateInput, WithDefaults } from "./schema";
 
-// Schema for create_traceability_matrix tool
-const createTraceabilityMatrixSchema = z.object({
-  projectId: z.string().describe("ID of the project to create traceability matrix for"),
-  prdContent: z.string().min(100).describe("PRD content to extract business requirements from"),
-  features: z
-    .array(
-      z.object({
-        id: z.string(),
-        title: z.string(),
-        description: z.string(),
-        priority: z.enum(["critical", "high", "medium", "low"]),
-        userStories: z.array(z.string()),
-        acceptanceCriteria: z.array(z.string()),
-        estimatedComplexity: z.number().min(1).max(10),
-      })
-    )
-    .describe("List of features to include in traceability"),
-  tasks: z
-    .array(
-      z.object({
-        id: z.string(),
-        title: z.string(),
-        description: z.string(),
-        complexity: z.number().min(1).max(10),
-        estimatedHours: z.number(),
-        priority: z.enum(["critical", "high", "medium", "low"]),
-      })
-    )
-    .describe("List of tasks to include in traceability"),
-  includeUseCases: z
-    .boolean()
-    .default(true)
-    .describe("Whether to generate use cases from features"),
-  includeTraceabilityLinks: z
-    .boolean()
-    .default(true)
-    .describe("Whether to generate traceability links"),
-  includeCoverageAnalysis: z
-    .boolean()
-    .default(true)
-    .describe("Whether to include coverage analysis"),
-  validateCompleteness: z
-    .boolean()
-    .default(true)
-    .describe("Whether to validate traceability completeness"),
-});
-
-export type CreateTraceabilityMatrixArgs = z.infer<typeof createTraceabilityMatrixSchema>;
+/** The action's input as the spec validated it, with the omitted flags at their defaults. */
+type CreateTraceabilityMatrixArgs = WithDefaults<
+  AiGenerateInput<"create_traceability_matrix">,
+  | "includeUseCases"
+  | "includeTraceabilityLinks"
+  | "includeCoverageAnalysis"
+  | "validateCompleteness"
+>;
 
 /**
  * Implementation function for create_traceability_matrix tool
  */
-async function executeCreateTraceabilityMatrix(rawArgs: unknown): Promise<MCPResponse> {
-  const args = ToolValidator.validate(
-    "create_traceability_matrix",
-    rawArgs,
-    createTraceabilityMatrixSchema as unknown as ToolSchema<CreateTraceabilityMatrixArgs>
-  );
+async function executeCreateTraceabilityMatrix(
+  input: AiGenerateInput<"create_traceability_matrix">
+): Promise<MCPResponse> {
+  const args: CreateTraceabilityMatrixArgs = {
+    ...input,
+    includeUseCases: input.includeUseCases ?? true,
+    includeTraceabilityLinks: input.includeTraceabilityLinks ?? true,
+    includeCoverageAnalysis: input.includeCoverageAnalysis ?? true,
+    validateCompleteness: input.validateCompleteness ?? true,
+  };
   const traceabilityService = new RequirementsTraceabilityService();
 
   try {

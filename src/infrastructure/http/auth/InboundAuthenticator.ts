@@ -23,6 +23,8 @@ export interface InboundAuthAccepted {
   method: InboundAuthMethod;
   /** Token subject (`sub`) when the method carries one. */
   subject?: string;
+  /** Scopes the credential grants (OAuth only); absent for methods that carry none. */
+  scopes?: string[];
   /** Credential expiry (JWT `exp`, epoch seconds); absent for credentials that do not expire. */
   expiresAt?: number;
 }

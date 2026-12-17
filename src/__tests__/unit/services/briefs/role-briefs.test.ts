@@ -249,6 +249,41 @@ describe("BriefService.execSummary", () => {
     expect(brief.caveats.join(" ")).not.toMatch(/Trends need/);
   });
 
+  it("takes the burn and run-out date from the recorded digest series, not the owner's linear rate", async () => {
+    // Spend accelerates: 1000 -> 1200 -> 3000 over 4 days = 500/day measured. The owner's own
+    // linear rate (3000 tokens over 10 days = 300/day) would say otherwise.
+    const series = [
+      digest("2026-12-03", {
+        budgets: [{ ownerId: "root", usedTokens: 1_000, totalTokens: 10_000 }],
+      }),
+      digest("2026-12-05", {
+        budgets: [{ ownerId: "root", usedTokens: 1_200, totalTokens: 10_000 }],
+      }),
+      digest("2026-12-07", {
+        budgets: [{ ownerId: "root", usedTokens: 3_000, totalTokens: 10_000 }],
+      }),
+    ];
+    const brief = await service(release(20, { agents: [root(3_000)] }), {
+      history: { series: async () => series },
+    }).execSummary("PVT_1");
+    expect(brief.spend.burnPerDay).toBe(500);
+    expect(brief.spend.projectedExhaustionAt).toBe(fromNow((7_000 / 500) * DAY));
+    expect(brief.caveats.join(" ")).not.toMatch(/linear/);
+  });
+
+  it("falls back to the linear burn with a caveat when history holds under two days", async () => {
+    const series = [
+      digest("2026-12-07", {
+        budgets: [{ ownerId: "root", usedTokens: 3_000, totalTokens: 10_000 }],
+      }),
+    ];
+    const brief = await service(release(20, { agents: [root(3_000)] }), {
+      history: { series: async () => series },
+    }).execSummary("PVT_1");
+    expect(brief.spend.burnPerDay).toBe(300);
+    expect(brief.caveats.join(" ")).toMatch(/linear/);
+  });
+
   it("does not drop a budget owner without history from the burn: it falls back to that owner's own rate", async () => {
     // root: 2000 tokens over the 4 recorded days = 500/day. b has no recorded day: 2000 used in
     // 10 days = 200/day. Leaving b out would claim 500/day and push the runs-out date later.

@@ -54,14 +54,12 @@ describe("unknownToolError", () => {
     });
   });
 
-  it("says that create_roadmap's replacement plans but creates nothing", () => {
+  it("gives the generic unknown-tool answer for create_roadmap, which has no replacement", () => {
     const error = unknownToolError("create_roadmap", publicNames);
 
-    expect(error.data).toMatchObject({
-      replacementTool: "ai_plan",
-      replacementAction: "plan_project_roadmap",
-    });
-    expect(error.message).toContain("creates no milestones");
+    expect(findToolReplacement("create_roadmap")).toBeUndefined();
+    expect((error.data as { replacementTool?: string }).replacementTool).toBeUndefined();
+    expect(error.message).toContain("discover_tools");
   });
 
   it("suggests close tool names and points to discover_tools for a name it does not know", () => {
@@ -89,9 +87,9 @@ describe("legacy tool replacement table", () => {
     for (const legacy of listLegacyToolNames()) {
       const replacement = findToolReplacement(legacy);
       expect(replacement).toBeDefined();
-      const { replacementTool, replacementAction } = replacement ?? {
-        replacementTool: "",
-        replacementAction: "",
+      const { tool: replacementTool, action: replacementAction } = replacement ?? {
+        tool: "",
+        action: "",
       };
       expect(publicNames, `${legacy} -> unknown tool ${replacementTool}`).toContain(
         replacementTool

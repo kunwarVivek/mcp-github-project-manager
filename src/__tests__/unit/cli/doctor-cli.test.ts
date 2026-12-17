@@ -16,7 +16,6 @@ const checks: DoctorReport["checks"] = {
 
 function runtime(report: DoctorReport): DoctorRuntime {
   return {
-    projectId: "PVT_1",
     run: vi.fn(async () => report),
     readiness: (r) =>
       buildSetupReadiness([
@@ -92,7 +91,7 @@ describe("doctor CLI", () => {
     const load = vi.fn(async () => rt);
     await runDoctorCli(["--owner", "acme", "--repo=widgets", "--json"], { io, loadRuntime: load });
     expect(load).toHaveBeenCalledWith(["--owner", "acme", "--repo=widgets"]);
-    expect(rt.run).toHaveBeenCalledWith({ projectId: "PVT_1" });
+    expect(rt.run).toHaveBeenCalledWith({});
   });
 
   it("answers --help without loading the server config, and rejects unknown flags with exit 2", async () => {

@@ -13,7 +13,7 @@ Tests lived in two trees: `src/__tests__/**` (newer) and a root `tests/**` tree 
 - Every test lives under `src/__tests__/` (`unit/`, `integration/`, `e2e/`, `tools/`, `infrastructure/`, `services/`, shared `helpers/`). The root `tests/` directory is removed.
 - `vitest.config.ts` includes only `src/__tests__/**/*.test.ts`, `*.spec.ts` and `*.e2e.ts`; coverage excludes `src/__tests__/**` and enforces the thresholds configured there (see CI).
 - `tsconfig.test.json` typechecks `src/**` and `src/__tests__/**`; `npm run typecheck` runs it.
-- AI suites run with `npm run test:ai` (`unit/services/ai/`, `ai-tools`, `issue-intelligence-tools`, `ai-tasks/`); filter by positional pattern and exclude with `--exclude=` (Vitest rejects Jest-only flags such as `--testPathPattern`).
+- AI suites run with `npm run test:ai` (`unit/services/ai/`, `ai-tools`, `issue-intelligence-tools`, `ai_generate.*`); filter by positional pattern and exclude with `--exclude=` (Vitest rejects Jest-only flags such as `--testPathPattern`).
 
 ## Consequences
 

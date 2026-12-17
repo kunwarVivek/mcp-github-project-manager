@@ -24,11 +24,13 @@ import {
   type DashboardApi,
   DashboardNotFoundError,
   DashboardPolicyDeniedError,
+  DashboardProjectNotAllowedError,
   DashboardRefusedError,
   DashboardUnavailableError,
 } from "../../dashboard/DashboardApi";
 import { InvalidEventCursorError } from "../../events/EventStore";
 import { redactSecretPatterns } from "../../logger/redaction";
+import { buildWwwAuthenticate } from "../auth/InboundAuthenticator";
 import { SHARED_TOKEN_PRINCIPAL } from "../auth/SharedBearerAuthenticator";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
 
@@ -152,6 +154,9 @@ function describeError(
   if (error instanceof DashboardPolicyDeniedError) {
     return { status: 403, message: error.message, code: error.code };
   }
+  if (error instanceof DashboardProjectNotAllowedError) {
+    return { status: 403, message: error.message, code: error.code };
+  }
   if (error instanceof DashboardRefusedError) {
     return { status: error.status, message: error.message, code: error.code };
   }
@@ -175,6 +180,19 @@ function describeError(
     return { status: 502, message: redactSecretPatterns(error.message) };
   }
   return undefined;
+}
+
+/** A write refused because the OAuth token lacks the write scope. */
+class InsufficientScope extends Error {
+  constructor(readonly scope: string) {
+    super(`Your sign-in lacks the ${scope} scope this change needs.`);
+  }
+}
+
+/** A shared-token caller may always write; an OAuth caller needs the write scope. */
+function requireWriteScope(ctx: HttpRouteContext, scope: string): void {
+  if (ctx.auth?.method !== "oauth") return;
+  if (!ctx.auth.scopes?.includes(scope)) throw new InsufficientScope(scope);
 }
 
 /** Who a dashboard write is attributed to: the JWT subject, else the shared-token principal. */
@@ -293,7 +311,7 @@ export function dashboardApiRoutes(deps: HttpRouteDeps): HttpRoute[] {
       auth: "inbound",
       async handle(req, res, ctx) {
         try {
-          const body = await dispatchWrite(api, req, ctx);
+          const body = await dispatchWrite(api, req, ctx, deps.dashboardWriteScope);
           if (body === undefined) {
             const [head, id, verb] = segmentsOf(ctx);
             const allow =
@@ -313,6 +331,35 @@ export function dashboardApiRoutes(deps: HttpRouteDeps): HttpRoute[] {
           }
           ctx.json(200, body);
         } catch (error) {
+          if (error instanceof InsufficientScope) {
+            deps.securityLog.record({
+              type: "unauthorized_access",
+              source: ctx.clientIp,
+              details: {
+                path: ctx.pathname,
+                method: req.method,
+                reason: "insufficient_scope",
+                scope: error.scope,
+                subject: ctx.auth?.subject,
+              },
+              severity: "medium",
+            });
+            res.setHeader(
+              "WWW-Authenticate",
+              buildWwwAuthenticate(
+                {
+                  ok: false,
+                  status: 403,
+                  error: "insufficient_scope",
+                  reason: "scope_missing",
+                  requiredScopes: [error.scope],
+                },
+                deps.inboundAuth.protectedResource?.url
+              )
+            );
+            ctx.json(403, { error: error.message, code: "INSUFFICIENT_SCOPE", scope: error.scope });
+            return;
+          }
           sendError(ctx, error);
         }
       },
@@ -324,21 +371,26 @@ export function dashboardApiRoutes(deps: HttpRouteDeps): HttpRoute[] {
 async function dispatchWrite(
   api: DashboardApi,
   req: http.IncomingMessage,
-  ctx: HttpRouteContext
+  ctx: HttpRouteContext,
+  writeScope: string
 ): Promise<unknown> {
   const [head, id, verb, ...rest] = segmentsOf(ctx);
   if (head !== "attention" || id === undefined || rest.length > 0) return undefined;
+  const isWrite =
+    (req.method === "POST" && (verb === "ack" || verb === "snooze")) ||
+    (req.method === "DELETE" && verb === "snooze");
+  if (isWrite) requireWriteScope(ctx, writeScope);
   const insightId = decodePathSegment(id);
   const viewer = viewerOf(ctx);
   const projectId = () => api.resolveProjectId(optional(ctx.query, "projectId"));
 
   if (req.method === "POST" && verb === "ack") {
     const body = await readJsonBody(req, ctx, AckBody);
-    return api.ack(projectId(), insightId, body, viewer);
+    return api.ack(await projectId(), insightId, body, viewer);
   }
   if (req.method === "POST" && verb === "snooze") {
     const body = await readJsonBody(req, ctx, SnoozeBody);
-    return api.snooze(projectId(), insightId, body, viewer);
+    return api.snooze(await projectId(), insightId, body, viewer);
   }
   if (req.method === "DELETE" && verb === "snooze") {
     const role = oneOf<InsightRole>(ctx.query, "role", InsightRoleSchema.options);
@@ -383,7 +435,7 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
           );
         }
       }
-      return api.attention(projectId(), role, {
+      return api.attention(await projectId(), role, {
         ...(rawLimit === null ? {} : { limit: pageParams(query).limit }),
         cursor: optional(query, "cursor"),
         minSeverity: oneOf(query, "minSeverity", InsightSeveritySchema.options),
@@ -393,8 +445,8 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
     }
 
     case "insights":
-      if (second !== undefined) return api.insight(projectId(), decodePathSegment(second));
-      return api.insights(projectId(), pageParams(query));
+      if (second !== undefined) return api.insight(await projectId(), decodePathSegment(second));
+      return api.insights(await projectId(), pageParams(query));
 
     case "briefs": {
       if (second === undefined) return undefined;
@@ -408,11 +460,11 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
         agentId: optional(query, "agentId"),
         lastN: lastNParam(query),
       };
-      return api.brief(second as DashboardBriefName, projectId(), options);
+      return api.brief(second as DashboardBriefName, await projectId(), options);
     }
 
     case "agents":
-      if (second !== undefined) return api.agent(decodePathSegment(second), maybeProjectId());
+      if (second !== undefined) return api.agent(decodePathSegment(second), await maybeProjectId());
       return api.agents({
         ...pageParams(query),
         includeOffline: query.get("includeOffline") === "true",
@@ -421,19 +473,19 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
     case "tasks":
       return second === undefined
         ? undefined
-        : api.task(numberSegment(second, "task number"), maybeProjectId());
+        : api.task(numberSegment(second, "task number"), await maybeProjectId());
 
     case "sprints":
-      if (second === "current") return api.currentSprint(projectId());
+      if (second === "current") return api.currentSprint(await projectId());
       if (second !== undefined) return undefined;
-      return api.sprints(projectId(), {
+      return api.sprints(await projectId(), {
         ...pageParams(query),
         status: optional(query, "status"),
       });
 
     case "milestones":
       if (second !== undefined) {
-        return api.milestone(numberSegment(second, "milestone number"), maybeProjectId());
+        return api.milestone(numberSegment(second, "milestone number"), await maybeProjectId());
       }
       return api.milestones({
         ...pageParams(query),
@@ -473,7 +525,7 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
 
     case "review-queue":
       if (second !== undefined) return undefined;
-      return api.reviewQueue(projectId(), {
+      return api.reviewQueue(await projectId(), {
         ...(query.get("limit") === null ? {} : { limit: pageParams(query).limit }),
       });
 
@@ -481,7 +533,7 @@ async function dispatch(api: DashboardApi, ctx: HttpRouteContext): Promise<unkno
       return second === undefined ? api.policy() : undefined;
 
     case "setup":
-      return second === undefined ? api.setup(maybeProjectId()) : undefined;
+      return second === undefined ? api.setup(await maybeProjectId()) : undefined;
 
     case "doctor":
       return second === undefined ? api.doctor(optional(query, "projectId")) : undefined;

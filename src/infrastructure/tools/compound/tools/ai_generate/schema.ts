@@ -347,3 +347,12 @@ export const aiGenerateTool = defineSpecTool("ai_generate", [
 export const aiGenerateSchema = aiGenerateTool.schema;
 
 export type AiGenerateArgs = z.infer<typeof aiGenerateSchema>;
+
+/** One action's input as its spec validated it (the dispatch `action` and `agentId` are not the executor's concern). */
+export type AiGenerateInput<A extends AiGenerateArgs["action"]> = Omit<
+  Extract<AiGenerateArgs, { action: A }>,
+  "action" | "agentId"
+>;
+
+/** `T` with the optional keys `K` resolved to required (their omitted-input defaults applied by the executor). */
+export type WithDefaults<T, K extends keyof T> = Omit<T, K> & Required<Pick<T, K>>;

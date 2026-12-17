@@ -72,6 +72,23 @@ describe("GitHubErrorHandler GraphQL errors", () => {
     expect(err.message).not.toContain("undefined");
   });
 
+  it("classifies a GraphQL UNPROCESSABLE error as the REST 422 validation failure", () => {
+    const err = handler.handleError(
+      new FakeGraphqlResponseError([
+        {
+          type: "UNPROCESSABLE",
+          path: ["markProjectV2AsTemplate"],
+          message: "Only projects owned by an Organization can be marked as a template.",
+        },
+      ]),
+      "executing GraphQL query"
+    ) as GitHubApiError;
+    expect(err.status).toBe(422);
+    expect(err.code).toBe("VALIDATION_FAILED");
+    expect(err.mcpErrorCode).toBe(MCPErrorCode.VALIDATION_ERROR);
+    expect(err.message).toContain("Only projects owned by an Organization");
+  });
+
   it("names the code and path of a status-less schema validation error", () => {
     const err = handler.handleError(
       new FakeGraphqlResponseError([

@@ -1,3 +1,5 @@
+import { GitHubApiError } from "../../../domain/errors";
+import { MCPErrorCode } from "../../../domain/mcp-types";
 import type {
   CopiedProject,
   CopyProjectFromTemplateParams,
@@ -65,6 +67,19 @@ const COPY_PROJECT_V2_MUTATION = `
     }
   }
 `;
+
+/** The owner of a template action must be an organization; a user login (or unknown login) is not. */
+export const OWNER_NOT_ORGANIZATION = "OWNER_NOT_ORGANIZATION";
+
+function notAnOrganization(login: string): GitHubApiError {
+  return new GitHubApiError(
+    `Validation error: '${login}' is not an organization. Project templates exist only for organizations.`,
+    422,
+    "VALIDATION_FAILED",
+    MCPErrorCode.VALIDATION_ERROR,
+    { reason: OWNER_NOT_ORGANIZATION, login }
+  );
+}
 
 const RESOLVE_ORG_ID_QUERY = `
   query ResolveOrganizationId($login: String!) {
@@ -182,22 +197,20 @@ export class GitHubProjectTemplateRepository
     first: number;
     after?: string;
   }): Promise<OrganizationTemplatePage> {
-    const response = await this.graphql<{
+    const response = await this.organizationQuery<{
       organization: {
         projectsV2: {
           nodes: ListedProjectNode[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
         };
       } | null;
-    }>(LIST_ORGANIZATION_PROJECTS_QUERY, {
+    }>(params.org, LIST_ORGANIZATION_PROJECTS_QUERY, {
       orgLogin: params.org,
       first: params.first,
       after: params.after,
     });
 
-    if (!response.organization) {
-      throw new Error(`Organization '${params.org}' not found`);
-    }
+    if (!response.organization) throw notAnOrganization(params.org);
 
     const { projectsV2 } = response.organization;
     return {
@@ -221,14 +234,36 @@ export class GitHubProjectTemplateRepository
 
   /** copyProjectV2 needs the target owner's node ID, but callers pass the org login. */
   private async resolveOrganizationId(login: string): Promise<string> {
-    const response = await this.graphql<{ organization: { id: string } | null }>(
+    const response = await this.organizationQuery<{ organization: { id: string } | null }>(
+      login,
       RESOLVE_ORG_ID_QUERY,
       { login }
     );
-    if (!response.organization) {
-      throw new Error(`Organization '${login}' not found`);
-    }
+    if (!response.organization) throw notAnOrganization(login);
     return response.organization.id;
+  }
+
+  /**
+   * Runs a query that looks `login` up as an organization. For a user login GitHub answers a
+   * GraphQL NOT_FOUND ("Could not resolve to an Organization"), which is not an unknown id.
+   */
+  private async organizationQuery<T>(
+    login: string,
+    query: string,
+    variables: Record<string, unknown>
+  ): Promise<T> {
+    try {
+      return await this.graphql<T>(query, variables);
+    } catch (error) {
+      if (
+        error instanceof GitHubApiError &&
+        error.code === "NOT_FOUND" &&
+        /resolve to an Organization/i.test(error.message)
+      ) {
+        throw notAnOrganization(login);
+      }
+      throw error;
+    }
   }
 
   private toTemplateProject(node: TemplateProjectNode): TemplateProject {

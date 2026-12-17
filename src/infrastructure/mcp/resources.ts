@@ -14,6 +14,7 @@ import type { AgentStore } from "../agent/AgentStore";
 import { GitHubAuthUnavailableError } from "../github/auth/GitHubAuth";
 import { resolveGitHubAuth } from "../github/auth/resolveGitHubAuth";
 import type { ILogger } from "../logger/index";
+import { getProjectScopeGuard } from "../tools/compound/shared/runtime";
 import type { ToolPreset } from "../tools/compound/tool-presets";
 import type { ToolRegistry } from "../tools/ToolRegistry";
 import { sortedPublicTools } from "./register-tools";
@@ -270,8 +271,14 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
       logger.debug(`Resource read: ${uri.href}`);
       assertPresetAllowsResource(access, "projects");
       try {
-        const projects = await service.projects.listProjects();
-        return jsonResource(uri, projects);
+        const listed = await service.projects.listProjects();
+        // Projects of a foreign owner are outside the fence (GITHUB_REPO_ALLOWLIST).
+        const guard = getProjectScopeGuard();
+        const allowed = await Promise.all(listed.map((p) => guard.isProjectAllowed(p.id)));
+        return jsonResource(
+          uri,
+          listed.filter((_, i) => allowed[i])
+        );
       } catch (error) {
         logger.error("Failed to read github://projects resource", error);
         throw new McpError(

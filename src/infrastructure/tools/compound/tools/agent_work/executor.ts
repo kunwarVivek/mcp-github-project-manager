@@ -257,7 +257,11 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
       if (!result.ok) {
         return failedOutcome(result.code, {
           data: { message: result.message },
-          nextActions: recoveryActions(result.code, args.parentAgentId ?? args.name),
+          ...(result.limit !== undefined ? { state: { limit: result.limit } } : {}),
+          nextActions: recoveryActions(
+            result.code,
+            result.code === "PRINCIPAL_AGENT_LIMIT" ? args.name : (args.parentAgentId ?? args.name)
+          ),
         });
       }
       return okOutcome(result.agent, {

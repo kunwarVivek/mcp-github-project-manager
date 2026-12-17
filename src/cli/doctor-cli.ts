@@ -29,7 +29,6 @@ Exit code: 0 when nothing is critical, 1 when a finding is critical, 2 on bad ar
 export interface DoctorRuntime {
   run(options: DoctorOptions): Promise<DoctorReport>;
   readiness(report: DoctorReport): SetupReadiness;
-  projectId?: string;
 }
 
 export interface DoctorCliDeps {
@@ -126,7 +125,7 @@ export function formatDoctorReport(report: DoctorReport, readiness: SetupReadine
  */
 async function loadServerRuntime(serverArgs: string[]): Promise<DoctorRuntime> {
   process.argv = [process.argv[0], process.argv[1], ...serverArgs];
-  const { PROJECT_ID, GITHUB_OWNER, GITHUB_REPO } = await import("../env");
+  const { GITHUB_OWNER, GITHUB_REPO } = await import("../env");
   const { resolveGitHubAuth } = await import("../infrastructure/github/auth/resolveGitHubAuth");
   const { GitHubAuthUnavailableError } = await import("../infrastructure/github/auth/GitHubAuth");
   const { DoctorService } = await import("../services/ops/DoctorService");
@@ -166,9 +165,8 @@ async function loadServerRuntime(serverArgs: string[]): Promise<DoctorRuntime> {
   }
   const readiness = new SetupReadinessService({ doctor, context: setupContextFromEnv });
   return {
-    run: (options) => doctor.run(options),
+    run: (options) => readiness.run(options),
     readiness: (report) => readiness.fromReport(report),
-    projectId: PROJECT_ID || undefined,
   };
 }
 
@@ -186,7 +184,7 @@ export async function runDoctorCli(argv: string[], deps: DoctorCliDeps = {}): Pr
   }
 
   const runtime = await (deps.loadRuntime ?? loadServerRuntime)(args.serverArgs);
-  const report = await runtime.run({ projectId: runtime.projectId });
+  const report = await runtime.run({});
   const readiness = runtime.readiness(report);
   io.stdout(
     args.json

@@ -178,6 +178,15 @@ export interface DoctorDeps {
   ownerProjects?(): Promise<ProjectCandidates>;
   /** Whether the `agent-registry` branch (or a legacy registry) exists; rejects when unreachable. */
   registryExists?(): Promise<boolean>;
+  /** The operator-set project ids (`PROJECT_ID`, `A2A_PROJECT_ID`); absent when none are checked. */
+  configuredProjects?(): readonly { setting: string; projectId: string }[];
+  /**
+   * Whether a project's owner is inside the project fence (GITHUB_OWNER and the owners of
+   * GITHUB_REPO_ALLOWLIST); undefined when the owner cannot be resolved.
+   */
+  projectFence?(
+    projectId: string
+  ): Promise<{ allowed: boolean; owner: string; allowedOwners: readonly string[] } | undefined>;
   now?: () => Date;
 }
 
@@ -226,6 +235,7 @@ export class DoctorService {
     await this.checkStorage(findings);
     await this.checkAi(health, config, findings);
     this.checkPolicy(config, findings);
+    await this.checkProjectFence(findings);
 
     for (const area of Object.keys(checks) as DoctorArea[]) {
       const mine = findings.filter((f) => f.area === area);
@@ -693,6 +703,31 @@ export class DoctorService {
         message: `GITHUB_REPO_ALLOWLIST (${list.entries.join(", ")}) only covers ${configured.owner}/${configured.repo}, which is always allowed: no other repository can be targeted.`,
         fix: {
           reason: "Add the extra repositories (or owner/*) a call may target, or unset it.",
+          env: { name: "GITHUB_REPO_ALLOWLIST" },
+        },
+      });
+    }
+  }
+
+  /** A configured project owned outside the fence is refused on every call: say so, with the fix. */
+  private async checkProjectFence(findings: DoctorFinding[]): Promise<void> {
+    const { configuredProjects, projectFence } = this.deps;
+    if (!configuredProjects || !projectFence) return;
+    for (const { setting, projectId } of configuredProjects()) {
+      let verdict: Awaited<ReturnType<typeof projectFence>>;
+      try {
+        verdict = await projectFence(projectId);
+      } catch {
+        continue; // owner unresolvable (offline, no access): nothing to judge
+      }
+      if (!verdict || verdict.allowed) continue;
+      findings.push({
+        id: `policy.project-outside-fence.${setting.toLowerCase()}`,
+        severity: "warning",
+        area: "policy",
+        message: `${setting} ${projectId} is owned by ${verdict.owner}, outside the allowed owners (${verdict.allowedOwners.join(", ")}): every call that uses it is refused PROJECT_NOT_ALLOWED.`,
+        fix: {
+          reason: `Add ${verdict.owner} to GITHUB_REPO_ALLOWLIST (as '${verdict.owner}/*') or point ${setting} at a project owned by GITHUB_OWNER.`,
           env: { name: "GITHUB_REPO_ALLOWLIST" },
         },
       });

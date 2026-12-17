@@ -497,6 +497,25 @@ describe("inbound HTTP authentication", () => {
       expect((await fetch(`${url}/events/recent`, bearer(noScope))).status).toBe(403);
     });
 
+    it("exposes granted scopes and publishes advertised scopes in the metadata", async () => {
+      const config = oauthConfig({
+        resourceUrl: "http://127.0.0.1:9999",
+        requiredScopes: ["events:read"],
+        advertisedScopes: ["dashboard:write", "events:read"],
+      });
+      const authenticator = createInboundAuthenticator(config, logger);
+      expect(authenticator.protectedResource?.metadata.scopes_supported).toEqual([
+        "events:read",
+        "dashboard:write",
+      ]);
+      const token = await mintToken({ scope: "events:read dashboard:write" });
+      await expect(authenticator.authenticate(`Bearer ${token}`)).resolves.toMatchObject({
+        ok: true,
+        method: "oauth",
+        scopes: ["events:read", "dashboard:write"],
+      });
+    });
+
     it("publishes RFC 9728 metadata and points 401 challenges at it", async () => {
       const config = oauthConfig({
         resourceUrl: "http://127.0.0.1:9999",

@@ -98,6 +98,30 @@ export class AgentKeyInUseError extends Error {
   }
 }
 
+/** A principal already owns the most live agents it may (`PRINCIPAL_MAX_AGENTS`). */
+export class PrincipalAgentLimitError extends Error {
+  readonly principal: string;
+  readonly limit: number;
+
+  constructor(principal: string, limit: number) {
+    super(`Principal ${principal} already owns ${limit} live agents`);
+    this.name = "PrincipalAgentLimitError";
+    this.principal = principal;
+    this.limit = limit;
+  }
+}
+
+/** The budget of a deregistered identity, with the principal that owned it (absent for stdio). */
+export type RememberedBudget = AgentBudget & { ownerPrincipal?: string };
+
+const RememberedBudgetSchema = AgentBudgetSchema.extend({ ownerPrincipal: z.string().optional() });
+
+/** The budget without the owner tag the spend file adds. */
+function budgetOf(remembered: RememberedBudget): AgentBudget {
+  const { ownerPrincipal: _owner, ...budget } = remembered;
+  return budget;
+}
+
 /** The identity of a stored record; a record from before identities derives it from its name, runtime and owner. */
 export function agentKeyOf(agent: Agent): string {
   return agent.agentKey ?? agentKey(agent.name, agent.runtime, agent.ownerPrincipal ?? "local");
@@ -557,12 +581,15 @@ export class AgentStore {
    * @throws {AgentKeyInUseError} when another record already has this `agentKey`: decided on the
    *   fresh registry inside the compare-and-swap, so two processes registering one identity at the
    *   same time cannot both create it.
+   * @throws {PrincipalAgentLimitError} when `maxOwnedAgents` is given and the agent's owner
+   *   principal already owns that many records: counted on the same fresh registry inside the
+   *   compare-and-swap, so concurrent registrations (any process) cannot both take the last slot.
    */
-  async createAgent(agent: Agent): Promise<void> {
+  async createAgent(agent: Agent, maxOwnedAgents?: number): Promise<void> {
     // An identity that was deregistered with spend on its budget gets that budget back: removal
     // and re-registration must not reset a hard stop.
     const remembered = agent.agentKey ? (await this.spendFile().read())[agent.agentKey] : undefined;
-    const record = remembered ? { ...agent, budget: remembered } : agent;
+    const record = remembered ? { ...agent, budget: budgetOf(remembered) } : agent;
     await this.mutateAgents((agents) => {
       if (agents.some((a) => a.id === record.id)) {
         throw new AgentAlreadyExistsError(record.id);
@@ -571,6 +598,14 @@ export class AgentStore {
         ? agents.find((a) => agentKeyOf(a) === record.agentKey)
         : undefined;
       if (holder) throw new AgentKeyInUseError(record.agentKey as string, holder.id);
+      const owner = record.ownerPrincipal;
+      if (
+        maxOwnedAgents !== undefined &&
+        owner !== undefined &&
+        agents.filter((a) => a.ownerPrincipal === owner).length >= maxOwnedAgents
+      ) {
+        throw new PrincipalAgentLimitError(owner, maxOwnedAgents);
+      }
       agents.push(record);
       return agents;
     });
@@ -614,18 +649,27 @@ export class AgentStore {
     return removed;
   }
 
-  private spend?: RegistryBranchFile<Record<string, AgentBudget>>;
+  private spend?: RegistryBranchFile<Record<string, RememberedBudget>>;
 
   /** Budgets of deregistered identities that had spend, by agent key (`agent-budgets.json`). */
-  private spendFile(): RegistryBranchFile<Record<string, AgentBudget>> {
-    this.spend ??= this.branchFile<Record<string, AgentBudget>>({
+  private spendFile(): RegistryBranchFile<Record<string, RememberedBudget>> {
+    this.spend ??= this.branchFile<Record<string, RememberedBudget>>({
       path: "agent-budgets.json",
       empty: () => ({}),
-      parse: (value) => z.record(z.string(), AgentBudgetSchema).parse(value),
+      parse: (value) => z.record(z.string(), RememberedBudgetSchema).parse(value),
       message: "Remember agent budget spend",
       maxWriteAttempts: this.maxWriteAttempts,
     });
     return this.spend;
+  }
+
+  /**
+   * The remembered budgets of deregistered identities, by agent key. An entry stays after its
+   * identity re-registers (the record carries the budget again): callers count one whose key
+   * has no live record.
+   */
+  async listRememberedBudgets(): Promise<Record<string, RememberedBudget>> {
+    return this.spendFile().read();
   }
 
   /** Remove an agent and all its descendants. Returns count of removed agents. */
@@ -635,7 +679,11 @@ export class AgentStore {
     const budget = target?.budget;
     if (target?.agentKey && budget && !target.parentAgentId && spentTokens(budget) > 0) {
       const key = target.agentKey;
-      await this.spendFile().update((current) => ({ ...current, [key]: budget }));
+      const remembered: RememberedBudget = {
+        ...budget,
+        ...(target.ownerPrincipal !== undefined ? { ownerPrincipal: target.ownerPrincipal } : {}),
+      };
+      await this.spendFile().update((current) => ({ ...current, [key]: remembered }));
     }
     let removedCount = 0;
     await this.mutateAgents((agents) => {

@@ -199,6 +199,42 @@ describe("HistoryService.recordToday", () => {
     expect(lines(fake, "2026-12-10")).toHaveLength(1);
   });
 
+  it("upserts today's line when the digest changed and the line is stale, leaving past days byte-identical", async () => {
+    const { fake, service, take, setNow } = setup();
+    await service.recordToday(PROJECT);
+    setNow("2026-12-11T08:00:00Z");
+    await service.recordToday(PROJECT);
+    const yesterday = lines(fake, "2026-12-10")[0];
+
+    // Within the rewrite interval: skipped without reading the project.
+    setNow("2026-12-11T08:05:00Z");
+    const reads = take.mock.calls.length;
+    expect((await service.recordToday(PROJECT)).status).toBe("exists");
+    expect(take.mock.calls.length).toBe(reads);
+
+    // Stale line, unchanged digest: read, but nothing written.
+    setNow("2026-12-11T10:00:00Z");
+    const commits = fake.commitCount(AGENT_REGISTRY_BRANCH);
+    take.mockResolvedValueOnce(snapshot(new Date("2026-12-11T08:00:00Z")));
+    expect((await service.recordToday(PROJECT)).status).toBe("exists");
+    expect(fake.commitCount(AGENT_REGISTRY_BRANCH)).toBe(commits);
+
+    // Stale line, changed digest: today's line is replaced.
+    setNow("2026-12-11T12:00:00Z");
+    const changed = snapshot(new Date("2026-12-11T12:00:00Z"));
+    changed.items = changed.items.filter((i) => i.number !== 2);
+    take.mockResolvedValueOnce(changed);
+    expect((await service.recordToday(PROJECT)).status).toBe("recorded");
+
+    const after = lines(fake, "2026-12-10");
+    expect(after).toHaveLength(2);
+    expect(after[0]).toBe(yesterday);
+    const today = JSON.parse(after[1] as string);
+    expect(today.day).toBe("2026-12-11");
+    expect(today.generatedAt).toBe("2026-12-11T12:00:00.000Z");
+    expect(today.counts.inProgress).toBe(0);
+  });
+
   it("a new day appends a new line and series returns the days ascending", async () => {
     const { fake, service, setNow } = setup();
     await service.recordToday(PROJECT);

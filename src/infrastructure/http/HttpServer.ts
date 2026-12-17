@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
+  DASHBOARD_WRITE_SCOPE,
   EVENTS_ALLOW_UNAUTHENTICATED,
   getSecret,
   HTTP_ALLOWED_ORIGINS,
@@ -78,6 +79,8 @@ export interface HttpServerOptions {
   mcpServerFactory?: (preset?: ToolPreset) => McpServer;
   /** Read model behind `/api/v1`; absent = the dashboard JSON API is not mounted. */
   dashboardApi?: DashboardApi;
+  /** Scope an OAuth token needs for a dashboard write. Defaults to DASHBOARD_WRITE_SCOPE. */
+  dashboardWriteScope: string;
   /** AG-UI dashboard stream (`POST /agui`); absent = the endpoint is not mounted. */
   agui?: AguiConfig;
   /** A2A v1 adapter (agent card + `POST /a2a`); absent = not mounted. */
@@ -158,6 +161,7 @@ export class HttpServer {
       shutdownGraceMs: options?.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS,
       mcpServerFactory: options?.mcpServerFactory,
       dashboardApi: options?.dashboardApi,
+      dashboardWriteScope: options?.dashboardWriteScope ?? DASHBOARD_WRITE_SCOPE,
       agui: options?.agui,
       a2a: options?.a2a,
     };
@@ -200,6 +204,7 @@ export class HttpServer {
       securityLog: this.securityLog,
       mcpServerFactory: this.options.mcpServerFactory,
       dashboardApi: this.options.dashboardApi,
+      dashboardWriteScope: this.options.dashboardWriteScope,
       agui: this.options.agui,
       a2a: this.options.a2a,
       getServerStatus: () => this.getStatus(),
