@@ -275,10 +275,14 @@ export function registerResources(server: McpServer, deps: RegisterResourcesDeps
         // Projects of a foreign owner are outside the fence (GITHUB_REPO_ALLOWLIST).
         const guard = getProjectScopeGuard();
         const allowed = await Promise.all(listed.map((p) => guard.isProjectAllowed(p.id)));
-        return jsonResource(
-          uri,
-          listed.filter((_, i) => allowed[i])
-        );
+        const items = listed.filter((_, i) => allowed[i]);
+        // Same marker as the list tool (`truncated`), plus how many were fenced out: never their ids.
+        const omitted = listed.length - items.length;
+        return jsonResource(uri, {
+          items,
+          truncated: omitted > 0,
+          ...(omitted > 0 ? { omittedOutsideFence: omitted } : {}),
+        });
       } catch (error) {
         logger.error("Failed to read github://projects resource", error);
         throw new McpError(

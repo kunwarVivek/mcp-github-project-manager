@@ -209,7 +209,7 @@ describe("registerResources", () => {
   });
 
   describe("github://projects", () => {
-    it("calls listProjects and returns a JSON array of projects", async () => {
+    it("calls listProjects and returns the projects with no truncation marker", async () => {
       const projects = [
         { id: "1", title: "Roadmap" },
         { id: "2", title: "Backlog" },
@@ -222,8 +222,7 @@ describe("registerResources", () => {
       const data = expectValidResourceResult(await getCallback(resources, "projects")(uri), uri);
 
       expect(listProjects).toHaveBeenCalledTimes(1);
-      expect(Array.isArray(data)).toBe(true);
-      expect(data).toEqual(projects);
+      expect(data).toEqual({ items: projects, truncated: false });
     });
 
     it("leaves out projects owned outside the fence", async () => {
@@ -237,7 +236,12 @@ describe("registerResources", () => {
 
       const data = expectValidResourceResult(await getCallback(resources, "projects")(uri), uri);
 
-      expect(data).toEqual([{ id: "1", title: "Roadmap" }]);
+      expect(data).toEqual({
+        items: [{ id: "1", title: "Roadmap" }],
+        truncated: true,
+        omittedOutsideFence: 1,
+      });
+      expect(JSON.stringify(data)).not.toContain("Foreign");
     });
 
     it("wraps a listProjects failure in a ProtocolError", async () => {
