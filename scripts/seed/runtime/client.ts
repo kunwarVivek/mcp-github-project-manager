@@ -1,13 +1,18 @@
 import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { freemem, loadavg, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import {
   type CallToolResult,
   Client,
+  SdkError,
+  SdkErrorCode,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { logTo } from "./context";
+
+const log = logTo("seed");
 
 export type Json = Record<string, unknown>;
 
@@ -47,6 +52,21 @@ export class SeedToolError extends Error {
     this.code = params.code;
     this.details = params.details;
     this.body = params.body;
+  }
+}
+
+/**
+ * A spawned server that did not finish the MCP handshake. Nothing was asked of the product, so it
+ * says nothing about the behaviour a journey checks. `cause` is the SDK's error.
+ */
+export class SeedStartError extends Error {
+  /** How many times the server was started before giving up. */
+  readonly attempts: number;
+
+  constructor(message: string, params: { attempts: number; cause: unknown }) {
+    super(message, { cause: params.cause });
+    this.name = "SeedStartError";
+    this.attempts = params.attempts;
   }
 }
 
@@ -98,6 +118,11 @@ export interface SeedClientOptions {
   env?: Record<string, string | undefined>;
   /** calls.jsonl path; every call appends one CallRecord. */
   callsLogPath?: string;
+  /**
+   * How long a spawned server has to answer `initialize`, in ms (default `START_TIMEOUT_MS`).
+   * Every sibling and restart of the connection inherits it.
+   */
+  startTimeoutMs?: number;
 }
 
 interface Core {
@@ -217,6 +242,66 @@ function splitCommand(cmd: string): { command: string; args: string[] } {
   return { command, args };
 }
 
+/** The SDK's own request timeout: a server that is alive but silent this long is not coming. */
+const START_TIMEOUT_MS = 60_000;
+
+/** A start that stays silent is repeated once (see `connectStdio`). */
+const START_ATTEMPTS = 2;
+
+const MB = 1024 * 1024;
+
+/** The host as a silent start found it: a starved VM shows as a high load and little free memory. */
+function hostLoad(): string {
+  const load = loadavg()
+    .map((value) => value.toFixed(1))
+    .join(" ");
+  return `host load ${load}, ${Math.round(freemem() / MB)} of ${Math.round(totalmem() / MB)} MB memory free`;
+}
+
+interface SpawnSpec {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/**
+ * Spawn the server and finish the MCP handshake. A process that is alive but sends no reply to
+ * `initialize` within `timeoutMs` is abandoned (the SDK closes it) and started once more: a start
+ * asks nothing of the product, so repeating it cannot change what a journey proves, and a host
+ * that stalled for a minute (a starved Docker VM) is the usual reason. A process that exits or
+ * cannot be spawned is a verdict and is not repeated. Either way a failed start is a
+ * `SeedStartError` that names the server and, for a silent one, the host; the repeat is logged.
+ */
+async function connectStdio(
+  spec: SpawnSpec,
+  timeoutMs: number
+): Promise<{ client: Client; transport: StdioClientTransport }> {
+  const server = [spec.command, ...spec.args].join(" ");
+  for (let attempt = 1; ; attempt++) {
+    const client = new Client({ name: "seed", version: "1.0.0" });
+    const transport = new StdioClientTransport(spec);
+    try {
+      await client.connect(transport, { timeout: timeoutMs });
+      return { client, transport };
+    } catch (error) {
+      if (!(error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout)) {
+        throw new SeedStartError(
+          `server start failed (${server}): ${error instanceof Error ? error.message : String(error)}`,
+          { attempts: attempt, cause: error }
+        );
+      }
+      const silent = `the server process was alive but sent no reply to initialize within ${timeoutMs} ms (${server}; ${hostLoad()})`;
+      if (attempt === START_ATTEMPTS) {
+        throw new SeedStartError(`server start failed after ${attempt} attempts: ${silent}`, {
+          attempts: attempt,
+          cause: error,
+        });
+      }
+      log(`server start stalled: ${silent}; starting it once more`);
+    }
+  }
+}
+
 /**
  * Drives the real MCP server over stdio. `scoped(domain)` returns a view over
  * the same connection that attributes calls to a domain, so parallel domains
@@ -261,10 +346,7 @@ export class SeedClient {
       if (value !== undefined) env[key] = value;
     }
 
-    const client = new Client({ name: "seed", version: "1.0.0" });
-    const transport = new StdioClientTransport({ command, args, env });
-    await client.connect(transport);
-    return { client, transport };
+    return connectStdio({ command, args, env }, options.startTimeoutMs ?? START_TIMEOUT_MS);
   }
 
   static async start(options: SeedClientOptions = {}): Promise<SeedClient> {

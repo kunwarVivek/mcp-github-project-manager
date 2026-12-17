@@ -206,6 +206,14 @@ agents domain reclaims with `namePattern` set to the run id, so only this run's 
 so a test can prove state is recovered from GitHub alone. `client.call/invoke(tool, args, {
 timeoutMs })` overrides the SDK's 60 s request timeout.
 
+A server child has 60 s (`startTimeoutMs`) to answer `initialize`; `restart()` and `sibling()`
+inherit it. A child that is alive but silent for that long is started once more, with a
+`[seed] server start stalled` line in the log: a start asks nothing of the product, and a host
+short of memory (a small Docker VM) is the usual reason. A second silence is a `SeedStartError`
+naming the server and the host's load and free memory; a child that exits or cannot be spawned is
+one too, and is never repeated. A step that fails this way says nothing about the behaviour it
+checks: look at the host first.
+
 ## Docker
 
 ```bash
