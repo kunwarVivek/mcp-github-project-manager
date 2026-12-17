@@ -1,6 +1,7 @@
 import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
+import { guardPolicy, type PolicyGuard, STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { sleep } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -28,13 +29,24 @@ import {
 
 const JOURNEY = "ops-policy";
 /** Engineers count as stale after this many minutes of silence while the policy override is in force. */
-const ENGINEER_LIMIT_MINUTES = 0.25;
+const ENGINEER_LIMIT_MINUTES = STALE_LIMIT_MINUTES;
 const SILENT_MS = 20_000;
 
 interface TeamPolicy {
   perRoleEngineer: number | undefined;
   requireReview: boolean;
   requireLinkedPr: boolean;
+}
+
+/** The `update_policy` fields that put the policy back to what was read. */
+function restoreFields(original: TeamPolicy): Record<string, unknown> {
+  return {
+    stale: { perRole: { engineer: original.perRoleEngineer ?? null } },
+    workLoop: {
+      requireReview: original.requireReview,
+      requireLinkedPr: original.requireLinkedPr,
+    },
+  };
 }
 
 function teamPolicy(report: Json): TeamPolicy {
@@ -71,16 +83,15 @@ export const journey = defineJourney({
     let original: TeamPolicy | undefined;
 
     const readPolicy = async () => teamPolicy(await entity(ctx, "system", { action: "policy" }));
-    const restorePolicy = async () => {
+    let guard: PolicyGuard | undefined;
+    /** `final`: the journey is done turning the policy, so the manifest restore is released too. */
+    const restorePolicy = async (final = false) => {
       if (!original) return;
-      await send(ctx, "system", {
+      const reply = await send(ctx, "system", {
         action: "update_policy",
-        stale: { perRole: { engineer: original.perRoleEngineer ?? null } },
-        workLoop: {
-          requireReview: original.requireReview,
-          requireLinkedPr: original.requireLinkedPr,
-        },
+        ...restoreFields(original),
       });
+      if (final && !reply.isError) guard?.release();
     };
 
     try {
@@ -88,6 +99,8 @@ export const journey = defineJourney({
         "setup: record the policy in force, two engineers each holding a task",
         async () => {
           original = await readPolicy();
+          // Write-ahead: a kill before the teardown leaves the restore to `cleanup`.
+          guard = guardPolicy(ctx.manifest, JOURNEY, restoreFields(original));
           await ensureLabel(ctx, label, `Seed journey ${JOURNEY}, run ${ctx.runId}`);
           const slow = await registerAgent(ctx, JOURNEY, "slow", "engineer");
           const live = await registerAgent(ctx, JOURNEY, "live", "engineer");
@@ -388,7 +401,7 @@ export const journey = defineJourney({
       await j.step(
         "teardown: restore the policy, release claims, deregister agents, close the fixtures",
         async () => {
-          await restorePolicy();
+          await restorePolicy(true);
           await teardown(ctx, held, agentIds, issueNumbers);
         }
       );

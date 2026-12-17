@@ -319,7 +319,8 @@ export const detectThroughputDrop: Detector = (snapshot, policy, now) => {
             {
               action: "throughput",
               projectId: snapshot.meta.projectId,
-              sinceDays: t.throughputRecentDays + t.throughputBaselineDays,
+              // Team policy may set fractional windows; the action takes whole days.
+              sinceDays: Math.ceil(t.throughputRecentDays + t.throughputBaselineDays),
               bucket: "week",
             },
             "read",

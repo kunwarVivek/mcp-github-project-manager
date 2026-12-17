@@ -353,6 +353,19 @@ describe("IterationService", () => {
       });
     });
 
+    it("refuses an unknown sprint before writing any item", async () => {
+      mockTemplateService.listProjectFields.mockResolvedValueOnce([iterationField]);
+
+      await expect(
+        service.assignItemsToIteration({
+          projectId,
+          itemIds: ["item-1", "item-2"],
+          iterationId: "0a1b2c3d",
+        })
+      ).rejects.toThrow(/not found/);
+      expect(mockFieldValueService.setFieldValue).not.toHaveBeenCalled();
+    });
+
     it("should throw when no iteration field is found", async () => {
       mockTemplateService.listProjectFields.mockResolvedValueOnce([nonIterationField]);
 

@@ -590,6 +590,18 @@ describe("headlines from a capped closed history are flagged as lower bounds", (
   });
 });
 
+describe("throughput_drop with fractional team windows", () => {
+  it("recommends a throughput call the analytics schema accepts (whole days, rounded up)", () => {
+    const policy = resolveInsightPolicy({
+      thresholds: { throughputRecentDays: 6.5, throughputBaselineDays: 20.25 },
+    });
+    const [insight] = detect(FIRING.throughput_drop(), "throughput_drop", policy);
+    const call = insight?.next.find((c) => c.args.action === "throughput");
+    expect(call?.args).toMatchObject({ sinceDays: 27 });
+    expect(compoundSchemas.analytics.safeParse(call?.args).success).toBe(true);
+  });
+});
+
 describe("review_submitter_silent", () => {
   const submitted = (silentMinutes: number, over: { role?: string; status?: string } = {}) =>
     withHealthy({

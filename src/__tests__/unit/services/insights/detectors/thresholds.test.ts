@@ -63,15 +63,11 @@ const chainSnapshot = () =>
   });
 
 /** Every insight any detector raises on the firing scenarios or the healthy project, as plain text. */
-function allFindings(overrides: Partial<Record<InsightThresholdKey, number>>): string {
+function allFindings(
+  snapshots: readonly ProjectSnapshot[],
+  overrides: Partial<Record<InsightThresholdKey, number>>
+): string {
   const policy = resolveInsightPolicy({ thresholds: overrides });
-  const snapshots = [
-    healthySnapshot(),
-    ...INSIGHT_TYPES.map((type) => FIRING[type]()),
-    budgetSnapshot(),
-    claimSnapshot(),
-    chainSnapshot(),
-  ];
   return JSON.stringify(
     snapshots.map((snap) => INSIGHT_TYPES.map((type) => DETECTORS[type](snap, policy, NOW)))
   );
@@ -79,14 +75,22 @@ function allFindings(overrides: Partial<Record<InsightThresholdKey, number>>): s
 
 describe("insight thresholds: team overrides", () => {
   it("every tunable threshold changes what some detector raises (none is a dead setting)", () => {
-    const baseline = allFindings({});
-    const dead: string[] = [];
-    for (const key of INSIGHT_THRESHOLD_KEYS) {
+    // Detectors are pure, so one set of snapshots serves every policy.
+    const snapshots = [
+      healthySnapshot(),
+      ...INSIGHT_TYPES.map((type) => FIRING[type]()),
+      budgetSnapshot(),
+      claimSnapshot(),
+      chainSnapshot(),
+    ];
+    const baseline = allFindings(snapshots, {});
+    const dead = INSIGHT_THRESHOLD_KEYS.filter((key) => {
       const def = DEFAULT_INSIGHT_THRESHOLDS[key];
-      const low = allFindings({ [key]: def / 1000 });
-      const high = allFindings({ [key]: def * 1000 });
-      if (low === baseline && high === baseline) dead.push(key);
-    }
+      return (
+        allFindings(snapshots, { [key]: def / 1000 }) === baseline &&
+        allFindings(snapshots, { [key]: def * 1000 }) === baseline
+      );
+    });
     expect(dead).toEqual([]);
   });
 

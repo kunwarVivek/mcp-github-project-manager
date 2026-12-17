@@ -570,6 +570,20 @@ describe("manage_sprints assign_items", () => {
   });
 });
 
+describe("manage_sprints assign_items on an unknown sprint", () => {
+  it("is refused as not found without writing any item", async () => {
+    await expect(
+      executeManageSprints({
+        action: "assign_items",
+        projectId: PROJECT,
+        sprintId: "0a1b2c3d",
+        itemIds: ["PVTI_a"],
+      })
+    ).rejects.toThrow(/not found/);
+    expect(fieldValues.setFieldValue).not.toHaveBeenCalled();
+  });
+});
+
 describe("manage_sprints find_by_date", () => {
   it("is ok:false NO_ITERATION_FOR_DATE when no iteration covers the date", async () => {
     const outcome = await executeManageSprints({

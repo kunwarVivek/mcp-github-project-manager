@@ -64,6 +64,7 @@ export const journey = defineJourney({
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
     let original: TeamPolicy | undefined;
+    let guard: PolicyGuard | undefined;
 
     const queue = (agentId: string) => ({
       action: "checkout_task",
@@ -84,7 +85,7 @@ export const journey = defineJourney({
       const fx = await j.step(
         "setup: an author with a subagent, an engineer who is not a reviewer, a reviewer; two tasks; the author holds task 1 with a PR that closes it",
         async () => {
-          original = await readTeamPolicy(ctx);
+          ({ original, guard } = await guardTeamPolicy(ctx, JOURNEY));
           const [t1, t2] = await makePool(ctx, JOURNEY, label, [
             { step: "gate", title: "Gate task: refund limit guard" },
             { step: "loop", title: "Gate task: refund idempotency" },
@@ -486,7 +487,7 @@ export const journey = defineJourney({
         }
       );
     } finally {
-      if (original) await restoreTeamPolicy(ctx, original);
+      if (original) await restoreTeamPolicy(ctx, original, guard);
       await teardown(ctx, held, agentIds, issueNumbers);
     }
   },

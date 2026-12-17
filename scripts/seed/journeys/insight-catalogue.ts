@@ -3,6 +3,12 @@ import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { gh, githubToken, openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
+import {
+  guardPolicy,
+  type PolicyGuard,
+  SHORT_THRESHOLDS,
+  STALE_LIMIT_MINUTES,
+} from "../runtime/policy";
 import { pollUntil, sleep, stepKey, tagged } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -61,35 +67,9 @@ const THRESHOLDS = {
   milestoneAtRiskSlipDays: 3,
 } as const;
 
-/**
- * Aged detectors cannot be proven on a fresh run at their default ages (GitHub cannot backdate
- * an issue), so the journey sets these team-policy thresholds (in days, about 9 seconds) for its
- * own run and restores the previous overrides in `finally`.
- */
-const SHORT_AGE_DAYS = 0.0001;
-const SHORT_THRESHOLDS = {
-  stalledItemDays: SHORT_AGE_DAYS,
-  prdUnplannedDays: SHORT_AGE_DAYS,
-  unownedReadyMaxAgeDays: SHORT_AGE_DAYS,
-  /** An in-progress item minutes old is an outlier against samples closed within seconds. */
-  cycleTimeMinAgeDays: SHORT_AGE_DAYS,
-  /**
-   * Nothing closed in the last 9 seconds against items closed earlier today: a throughput drop.
-   * The baseline window is one day and needs one item a week (the seed closes six).
-   */
-  throughputRecentDays: SHORT_AGE_DAYS,
-  throughputBaselineDays: 1,
-  throughputMinBaselinePerWeek: 1,
-  prStaleDays: SHORT_AGE_DAYS,
-  /** A claim older than about a second and without a PR does not progress. */
-  claimWithoutProgressMinutes: 0.02,
-  /** Pressure fires at or below the whole limit, i.e. always: a scratch token cannot be drained. */
-  rateLimitLowFraction: 1,
-  backlogStaleDays: SHORT_AGE_DAYS,
-} as const;
+// SHORT_THRESHOLDS and STALE_LIMIT_MINUTES are the seed's sentinel policy values: they live in
+// runtime/policy.ts so preflight and `sweep` can recognise and reset what a killed run left.
 
-/** Engineers count as stale after this many minutes of silence while the policy override is in force. */
-const STALE_LIMIT_MINUTES = 0.25;
 /** Silence is reported in whole minutes, so one full minute must pass for it to reach the limit. */
 const STALE_SILENCE_MS = 65_000;
 
@@ -180,8 +160,8 @@ export const journey = defineJourney({
     const held: { agentId: string; taskId: string }[] = [];
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
-    let staleLimitChanged = false;
     let thresholdsChanged = false;
+    let policyGuard: PolicyGuard | undefined;
 
     const policyEngineerLimit = async (): Promise<number | null> => {
       const report = await entity(ctx, "system", { action: "policy" });
@@ -521,6 +501,11 @@ export const journey = defineJourney({
           .join(", ")}) on the seed's own policy`,
         async () => {
           Object.assign(originalThresholds, await policyThresholdOverrides());
+          // Write-ahead: a kill before the `finally` below leaves this restore to `cleanup`.
+          policyGuard = guardPolicy(ctx.manifest, JOURNEY, {
+            insights: { thresholds: originalThresholds },
+            stale: { perRole: { engineer: originalEngineerLimit } },
+          });
           thresholdsChanged = true;
           // update_policy is a write: the effective policy is its outcome's `data`.
           const report = dataOf(
@@ -801,7 +786,6 @@ export const journey = defineJourney({
               action: "update_policy",
               stale: { perRole: { engineer: STALE_LIMIT_MINUTES } },
             });
-            staleLimitChanged = true;
             await sleep(STALE_SILENCE_MS);
           },
           // The sweep is previewed before it is applied; the exact args depend on how many agents
@@ -1277,16 +1261,22 @@ export const journey = defineJourney({
       );
     } finally {
       if (thresholdsChanged) {
-        await send(ctx, "system", {
+        const thresholds = await send(ctx, "system", {
           action: "update_policy",
           insights: { thresholds: originalThresholds },
-        }).catch(() => undefined);
-      }
-      if (staleLimitChanged) {
-        await send(ctx, "system", {
+        }).then(
+          (r) => !r.isError,
+          () => false
+        );
+        const stale = await send(ctx, "system", {
           action: "update_policy",
           stale: { perRole: { engineer: originalEngineerLimit } },
-        }).catch(() => undefined);
+        }).then(
+          (r) => !r.isError,
+          () => false
+        );
+        // Both put back: cleanup must not restore a second time. Otherwise it still will.
+        if (thresholds && stale) policyGuard?.release();
       }
       await teardown(ctx, held, agentIds, issueNumbers);
     }

@@ -401,12 +401,22 @@ describe("SubIssueService", () => {
       expect(mockSubIssueRepo.getParentIssue).toHaveBeenCalledWith("I_3");
     });
 
+    const childOf = (id: string) => ({
+      id,
+      number: 1,
+      title: "P",
+      state: "OPEN" as const,
+      url: "http://u",
+    });
+
     it("reprioritizeSubIssue resolves the optional after-issue only when given", async () => {
+      mockSubIssueRepo.getParentIssue.mockResolvedValue(childOf("I_1"));
       mockSubIssueRepo.reprioritizeSubIssue.mockResolvedValue({ issue: subIssueResult.issue });
 
       await service.reprioritizeSubIssue(1, 2);
       await service.reprioritizeSubIssue(1, 2, 3);
 
+      expect(mockSubIssueRepo.getParentIssue).toHaveBeenCalledWith("I_2");
       expect(mockSubIssueRepo.reprioritizeSubIssue).toHaveBeenNthCalledWith(
         1,
         "I_1",
@@ -417,6 +427,7 @@ describe("SubIssueService", () => {
     });
 
     it("removeSubIssue unlinks using node IDs", async () => {
+      mockSubIssueRepo.getParentIssue.mockResolvedValue(childOf("I_1"));
       mockSubIssueRepo.removeSubIssue.mockResolvedValue(undefined);
 
       await service.removeSubIssue(1, 2);

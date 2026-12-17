@@ -25,7 +25,9 @@ import { partialFake } from "../../../helpers/aiFakes";
 const pms = vi.hoisted(() => ({
   labels: { createLabel: vi.fn(), listLabelsPage: vi.fn() },
   sprints: { deleteSprint: vi.fn() },
+  iterations: { assignItemsToIteration: vi.fn() },
   issues: { deleteDraftIssue: vi.fn(), removeIssueBlocker: vi.fn() },
+  subIssues: { removeSubIssue: vi.fn() },
   pullRequests: { getPullRequest: vi.fn() },
   projects: { getStatusUpdate: vi.fn() },
 }));
@@ -162,6 +164,23 @@ describe("refusals reach the client with a stable code and a hint, never -32000"
     expect(errorOf(result).code).toBe("SPRINT_NOT_FOUND");
   });
 
+  it("manage_sprints assign_items to an unknown sprint is a NOT_FOUND refusal, not PARTIAL_FAILURE", async () => {
+    pms.iterations.assignItemsToIteration.mockRejectedValue(
+      new ResourceNotFoundError(ResourceType.SPRINT, "0a1b2c3d")
+    );
+
+    const result = await dispatcher.dispatch("manage_sprints", {
+      action: "assign_items",
+      projectId: "PVT_1",
+      sprintId: "0a1b2c3d",
+      itemIds: ["PVTI_1"],
+    });
+
+    expect(result.isError).toBe(true);
+    expect(errorOf(result).code).toMatch(/NOT_FOUND$/);
+    expect(JSON.stringify(result.content)).toContain("0a1b2c3d");
+  });
+
   it("manage_issues delete_draft of a missing draft is DRAFT_NOT_FOUND", async () => {
     pms.issues.deleteDraftIssue.mockRejectedValue(surfaced(graphqlNotFound()));
 
@@ -188,6 +207,22 @@ describe("refusals reach the client with a stable code and a hint, never -32000"
 
     expect(result.isError).toBe(true);
     expect(errorOf(result).code).toBe("DEPENDENCY_NOT_FOUND");
+  });
+
+  it("manage_issues remove_sub_issue of a non-child is SUB_ISSUE_NOT_FOUND naming get_parent_issue", async () => {
+    pms.subIssues.removeSubIssue.mockRejectedValue(
+      surfaced(new ResourceNotFoundError(ResourceType.RELATIONSHIP, "#2 sub-issue of #1"))
+    );
+
+    const result = await dispatcher.dispatch("manage_issues", {
+      action: "remove_sub_issue",
+      parentIssueNumber: 1,
+      subIssueNumber: 2,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(errorOf(result).code).toBe("SUB_ISSUE_NOT_FOUND");
+    expect(JSON.stringify(result)).toContain("get_parent_issue");
   });
 });
 

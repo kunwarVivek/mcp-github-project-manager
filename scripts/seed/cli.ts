@@ -5,18 +5,17 @@ import { parseArgs } from "node:util";
 import { domains as allDomains, journeys as allJourneys } from "./registry";
 import { aiServerEnv, configureAi, resolveAiMode } from "./runtime/ai-mode";
 import { RateBudget } from "./runtime/budget";
+import { replayCleanup } from "./runtime/cleanup";
 import {
   isSeedTransport,
   remoteFromEnv,
   SeedClient,
-  SeedToolError,
   type SeedTransport,
 } from "./runtime/client";
 import {
   isTier,
   logTo,
   Manifest,
-  type ManifestEntity,
   newRunId,
   type SeedContext,
   type Tier,
@@ -28,7 +27,6 @@ import {
   listActions,
 } from "./runtime/coverage";
 import { type DomainResult, runDag } from "./runtime/dag";
-import { runRestCleanup } from "./runtime/github";
 import type { JourneyResult } from "./runtime/journey";
 import { parseConcurrency, runJourneyLanes } from "./runtime/lanes";
 import {
@@ -43,9 +41,7 @@ import {
   writeSummary,
 } from "./runtime/report";
 import {
-  endHeldClaim,
   formatAge,
-  isAlreadyGone,
   parseDuration,
   sweep,
   sweepTable,
@@ -533,96 +529,6 @@ async function cmdJourney(options: Options): Promise<number> {
   } finally {
     await client.close().catch(() => undefined);
   }
-}
-
-/**
- * Replays every entity's cleanup, newest first. Entities that die with their
- * project (`cascade`) are settled once every project entity is cleaned. A dead
- * server (a journey killed it) is restarted once.
- */
-async function replayCleanup(client: SeedClient, manifest: Manifest): Promise<CleanupSummary> {
-  const result: CleanupSummary = {
-    at: new Date().toISOString(),
-    attempted: 0,
-    cleaned: 0,
-    alreadyGone: 0,
-    failed: [],
-    skippedNoSpec: 0,
-    cascaded: 0,
-    cascadeLeft: 0,
-    unresolvedIntents: manifest.intents.length,
-  };
-  const scoped = client.scoped("cleanup");
-  let restarted = false;
-
-  const clean = async (entity: ManifestEntity): Promise<void> => {
-    if (entity.restCleanup) {
-      const done = await runRestCleanup(entity.restCleanup);
-      if (done === "alreadyGone") result.alreadyGone += 1;
-      else result.cleaned += 1;
-    } else if (entity.cleanup) {
-      if (entity.cleanup.tool === "agent_manage" && entity.cleanup.args.action === "deregister") {
-        await endHeldClaim(scoped, String(entity.cleanup.args.agentId));
-      }
-      await scoped.call(entity.cleanup.tool, entity.cleanup.args);
-      result.cleaned += 1;
-    }
-  };
-
-  for (const entity of [...manifest.entities].reverse()) {
-    if (entity.cleanedAt || entity.cascade) continue;
-    if (!entity.cleanup && !entity.restCleanup) {
-      result.skippedNoSpec += 1;
-      continue;
-    }
-    result.attempted += 1;
-    try {
-      try {
-        await clean(entity);
-      } catch (error) {
-        if (!(error instanceof SeedToolError) || error.code !== "transport" || restarted)
-          throw error;
-        restarted = true;
-        log("server is gone: restarting it to finish the cleanup");
-        await client.restart();
-        await clean(entity);
-      }
-      entity.cleanedAt = new Date().toISOString();
-      entity.cleanupError = undefined;
-    } catch (error) {
-      if (error instanceof SeedToolError && isAlreadyGone(error)) {
-        result.alreadyGone += 1;
-        entity.cleanedAt = new Date().toISOString();
-        entity.cleanupError = undefined;
-      } else {
-        const text = errorText(error);
-        entity.cleanupError = text;
-        result.failed.push({
-          domain: entity.domain,
-          kind: entity.kind,
-          id: entity.id,
-          error: text,
-        });
-        log(`could not clean ${entity.domain}/${entity.kind} ${entity.id}: ${text}`);
-      }
-    }
-    manifest.save();
-  }
-
-  // Cascade entities went with their project; they are only settled when it is gone.
-  const projects = manifest.entities.filter((e) => e.kind === "project");
-  const projectsGone = projects.length > 0 && projects.every((p) => p.cleanedAt);
-  for (const entity of manifest.entities) {
-    if (!entity.cascade || entity.cleanedAt) continue;
-    if (projectsGone) {
-      entity.cleanedAt = new Date().toISOString();
-      result.cascaded = (result.cascaded ?? 0) + 1;
-    } else {
-      result.cascadeLeft = (result.cascadeLeft ?? 0) + 1;
-    }
-  }
-  manifest.save();
-  return result;
 }
 
 async function cmdCleanup(options: Options): Promise<number> {

@@ -3,6 +3,7 @@ import { type AiMode, aiModeInUse } from "../runtime/ai-mode";
 import { isRecord } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { defineDomain } from "../runtime/dag";
+import { resetSeedPolicyOverrides } from "../runtime/policy";
 import { put } from "../state";
 
 /**
@@ -54,6 +55,13 @@ export const domain = defineDomain({
     // and that a list answers with the ListResult envelope.
     const { data: labels } = await ctx.client.call("manage_labels", { action: "list", limit: 1 });
     listPage(labels, `manage_labels/list for ${ctx.owner}/${ctx.repo}`);
+
+    // A killed run leaves its short test thresholds on the shared registry: every journey would
+    // judge against them. Only values the seed itself sets are reset.
+    const reset = await resetSeedPolicyOverrides(ctx.client);
+    if (reset.length > 0) {
+      ctx.log(`reset seed-made team policy overrides left by a killed run: ${reset.join(", ")}`);
+    }
 
     const reading = await ctx.budget.read();
     const aiAvailable = ai?.available === true;

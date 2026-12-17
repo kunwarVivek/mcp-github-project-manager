@@ -45,7 +45,7 @@ ENV HOME=/home/seed
 
 USER seeduser
 
-ENTRYPOINT ["npx", "tsx", "scripts/seed/cli.ts"]
+ENTRYPOINT ["node", "--import", "tsx", "scripts/seed/cli.ts"]
 CMD ["run", "--tier", "smoke"]
 
 # --- Seed with AI CLIs (opt-in) ---

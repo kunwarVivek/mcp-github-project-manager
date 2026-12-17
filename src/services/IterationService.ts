@@ -185,6 +185,16 @@ export class IterationService {
         throw new ResourceNotFoundError(ResourceType.FIELD, data.fieldName || "iteration field");
       }
 
+      // Refuse an unknown sprint before any per-item write: the field config read above already
+      // lists the iterations (active, upcoming and completed).
+      const known = [
+        ...(iterationField.config?.iterations ?? []),
+        ...(iterationField.config?.completedIterations ?? []),
+      ];
+      if (!known.some((iteration) => iteration.id === data.iterationId)) {
+        throw new ResourceNotFoundError(ResourceType.SPRINT, data.iterationId);
+      }
+
       const assignedItemIds: string[] = [];
       const failed: Array<{ itemId: string; reason: string }> = [];
 

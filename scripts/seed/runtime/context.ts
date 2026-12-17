@@ -159,7 +159,7 @@ export class Manifest {
     this.save();
   }
 
-  record(entity: ManifestEntity): void {
+  record(entity: ManifestEntity): ManifestEntity {
     const full: ManifestEntity = {
       ...entity,
       createdAt: entity.createdAt ?? new Date().toISOString(),
@@ -178,6 +178,7 @@ export class Manifest {
     if (full.tag !== undefined) this.dropIntent(full.domain, full.kind, full.tag);
     this.entities.push(full);
     this.save();
+    return full;
   }
 
   private dropIntent(domain: string, kind: string, tag: string): void {

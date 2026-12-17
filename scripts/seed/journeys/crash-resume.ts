@@ -23,7 +23,6 @@ import {
   beat,
   makePool,
   poolCheckout,
-  readTeamPolicy,
   restoreTeamPolicy,
   startWorker,
   stopWorkers,
@@ -34,7 +33,7 @@ import {
 
 const JOURNEY = "crash-resume";
 /** Engineers count as silent past this while the override is in force (the sweep judges the exact silence). */
-const LIMIT_MINUTES = 0.25;
+const LIMIT_MINUTES = STALE_LIMIT_MINUTES;
 const SILENT_MS = 20_000;
 const BUDGET_TOKENS = 50_000;
 const SPENT_TOKENS = 1_234;
@@ -69,6 +68,7 @@ export const journey = defineJourney({
     const issueNumbers: number[] = [];
     const workers: Worker[] = [];
     let original: TeamPolicy | undefined;
+    let guard: PolicyGuard | undefined;
 
     const register = (w: Worker, name: string) =>
       send(w.ctx, "agent_work", {
@@ -84,7 +84,7 @@ export const journey = defineJourney({
       const fx = await j.step(
         "setup: a task for the worker that will crash, one for the worker that never returns, worker process 1 holds task A with a spent budget",
         async () => {
-          original = await readTeamPolicy(ctx);
+          ({ original, guard } = await guardTeamPolicy(ctx, JOURNEY));
           const [a] = await makePool(ctx, JOURNEY, labelA, [
             { step: "task-a", title: "Resume task: refund reconciliation" },
           ]);
@@ -406,7 +406,7 @@ export const journey = defineJourney({
         }
       );
     } finally {
-      if (original) await restoreTeamPolicy(ctx, original);
+      if (original) await restoreTeamPolicy(ctx, original, guard);
       await stopWorkers(workers);
       await teardown(ctx, held, agentIds, issueNumbers);
     }

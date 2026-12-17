@@ -149,6 +149,7 @@ export class SubIssueService {
         repo.getIssueNodeId(subIssueNumber),
         afterIssueNumber === undefined ? undefined : repo.getIssueNodeId(afterIssueNumber),
       ]);
+      await this.assertSubIssueOf(parentId, subIssueId, parentIssueNumber, subIssueNumber);
       return repo.reprioritizeSubIssue(parentId, subIssueId, afterId);
     });
   }
@@ -163,8 +164,30 @@ export class SubIssueService {
         repo.getIssueNodeId(parentIssueNumber),
         repo.getIssueNodeId(subIssueNumber),
       ]);
+      await this.assertSubIssueOf(parentId, subIssueId, parentIssueNumber, subIssueNumber);
       await repo.removeSubIssue(parentId, subIssueId);
     });
+  }
+
+  /**
+   * GitHub answers success when asked to remove or move an issue that is not a
+   * child of the parent, so membership is checked on the child's own parent.
+   *
+   * @throws ResourceNotFoundError (relationship) if `subIssueId` is not a sub-issue of `parentId`
+   */
+  private async assertSubIssueOf(
+    parentId: string,
+    subIssueId: string,
+    parentIssueNumber: number,
+    subIssueNumber: number
+  ): Promise<void> {
+    const parent = await this.subIssueRepo.getParentIssue(subIssueId);
+    if (parent?.id !== parentId) {
+      throw new ResourceNotFoundError(
+        ResourceType.RELATIONSHIP,
+        `#${subIssueNumber} sub-issue of #${parentIssueNumber}`
+      );
+    }
   }
 
   /**

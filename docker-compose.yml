@@ -163,12 +163,19 @@ x-seed: &seed
     target: ${SEED_TARGET:-seed}
   image: gpm-${SEED_TARGET:-seed}
   restart: "no"
+  # SIGTERM/SIGINT (docker stop, compose down, Ctrl-C) must reach the seed's own
+  # handler, which writes the partial report and cleans up (bounded by
+  # SEED_SIGNAL_CLEANUP_MS, default 60s). No npx/npm in between: it swallows
+  # signals. init reaps children (the spawned server, AI CLIs). The grace period
+  # outlasts the cleanup budget, or docker SIGKILLs it mid-cleanup.
+  init: true
+  stop_grace_period: ${SEED_STOP_GRACE_PERIOD:-90s}
   # Compose interpolates every service, selected or not, so `${VAR:?}` would
   # break the default profile. The required-variable check runs at start instead.
   entrypoint:
     - sh
     - -c
-    - '[ -n "$$GITHUB_TOKEN" ] || { echo "GITHUB_TOKEN is required for the seed (e.g. GITHUB_TOKEN=$$(gh auth token) docker compose --profile seed run --rm seed)" >&2; exit 1; }; exec npx tsx scripts/seed/cli.ts "$$@"'
+    - '[ -n "$$GITHUB_TOKEN" ] || { echo "GITHUB_TOKEN is required for the seed (e.g. GITHUB_TOKEN=$$(gh auth token) docker compose --profile seed run --rm seed)" >&2; exit 1; }; exec node --import tsx scripts/seed/cli.ts "$$@"'
     - --
   environment: &seed-env
     <<: [*ai-env, *ops-env]
@@ -306,7 +313,8 @@ services:
     image: gpm-${SEED_TARGET:-seed}
     profiles: [platform]
     restart: "no"
-    entrypoint: ["npx", "tsx", "scripts/seed/fake-llm/main.ts", "4010", "0.0.0.0"]
+    init: true
+    entrypoint: ["node", "--import", "tsx", "scripts/seed/fake-llm/main.ts", "4010", "0.0.0.0"]
     healthcheck:
       test:
         - CMD

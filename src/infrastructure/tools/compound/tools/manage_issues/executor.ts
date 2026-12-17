@@ -60,6 +60,11 @@ const toCommentSummary = ({ id, user, createdAt, body }: IssueComment) => ({
     body.length > COMMENT_EXCERPT_LENGTH ? `${body.slice(0, COMMENT_EXCERPT_LENGTH)}…` : body,
 });
 
+const SUB_ISSUE_NOT_FOUND = {
+  code: "SUB_ISSUE_NOT_FOUND",
+  hint: "The issue is not a sub-issue of that parent (an issue is missing or already unlinked): see the real parent with get_parent_issue, or the children with list_sub_issues.",
+};
+
 const toSubIssueSummary = ({ number, title, state }: SubIssueListItem) => ({
   number,
   title,
@@ -472,24 +477,32 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
       const parent = await subIssues(repoScopeOf(args)).getParentIssue(args.issueNumber);
       return { parent };
     }
-    case "reprioritize_sub_issue": {
-      const result = await subIssues(repoScopeOf(args)).reprioritizeSubIssue(
-        args.parentIssueNumber,
-        args.subIssueNumber,
-        args.afterIssueNumber
+    case "reprioritize_sub_issue":
+      return refusable(
+        async () =>
+          okOutcome(
+            await subIssues(repoScopeOf(args)).reprioritizeSubIssue(
+              args.parentIssueNumber,
+              args.subIssueNumber,
+              args.afterIssueNumber
+            )
+          ),
+        { NOT_FOUND: SUB_ISSUE_NOT_FOUND }
       );
-      return okOutcome(result);
-    }
-    case "remove_sub_issue": {
-      await subIssues(repoScopeOf(args)).removeSubIssue(
-        args.parentIssueNumber,
-        args.subIssueNumber
+    case "remove_sub_issue":
+      return refusable(
+        async () => {
+          await subIssues(repoScopeOf(args)).removeSubIssue(
+            args.parentIssueNumber,
+            args.subIssueNumber
+          );
+          return okOutcome({
+            success: true,
+            message: `Removed issue #${args.subIssueNumber} as sub-issue of #${args.parentIssueNumber}`,
+          });
+        },
+        { NOT_FOUND: SUB_ISSUE_NOT_FOUND }
       );
-      return okOutcome({
-        success: true,
-        message: `Removed issue #${args.subIssueNumber} as sub-issue of #${args.parentIssueNumber}`,
-      });
-    }
 
     // ── Dependencies and types ───────────────────────────────────
     case "list_dependencies": {

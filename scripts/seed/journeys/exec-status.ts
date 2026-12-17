@@ -305,17 +305,26 @@ export const journey = defineJourney({
           arr(draft.rationale, "draft.rationale").length >= 1,
           "the draft says why it suggests that status"
         );
-        j.expect(
-          String(draft.body).length > 0 && /risk/i.test(String(draft.body)),
-          "an off-track draft names its risks"
+        // The contract drops `draft.body` and `components`: the body to post rides in the create
+        // call and each judged component is one `<subject>: <verdict> — <why>` rationale line.
+        const actions = parseNextActions(brief.nextActions, "status_draft nextActions");
+        const post = actions[0];
+        j.expect(post !== undefined, "the draft offers no call to post it");
+        if (!post) return;
+        const draftBody = str(post.args, "body", "status_draft create call");
+        j.expect(/risk/i.test(draftBody), "an off-track draft names its risks");
+        const rationale = arr(draft.rationale, "draft.rationale").map(String);
+        const judged = rationale.find((line) =>
+          line.startsWith(`milestone ${overdue.milestone.title}: `)
         );
-        const components = arr(brief.components, "components").map((c) => rec(c, "component"));
-        const judged = components.find((c) => c.subject === `milestone ${overdue.milestone.title}`);
         j.expect(
           judged !== undefined,
-          `the status rests on the overdue milestone, components: ${JSON.stringify(components.map((c) => c.subject))}`
+          `the status rests on the overdue milestone, rationale: ${JSON.stringify(rationale)}`
         );
-        j.equal(judged?.verdict, "off_track", "the overdue milestone is judged off_track");
+        j.expect(
+          judged?.startsWith(`milestone ${overdue.milestone.title}: off_track`) === true,
+          `the overdue milestone is judged off_track, got ${JSON.stringify(judged)}`
+        );
 
         // A draft is a preview: reading it posted nothing.
         const after = listPage(
@@ -330,15 +339,10 @@ export const journey = defineJourney({
         );
 
         // nextActions[0] is the call that posts it: run it as an agent would.
-        const actions = parseNextActions(brief.nextActions, "status_draft nextActions");
-        const post = actions[0];
-        j.expect(post !== undefined, "the draft offers no call to post it");
-        if (!post) return;
         j.equal(post.tool, "manage_status_updates", "the first recommendation posts the draft");
         j.equal(post.args.action, "create", "the first recommendation is a create");
         j.equal(post.effect, "write", "posting is a write");
         j.equal(post.args.status, suggested, "the call carries the drafted status");
-        const draftBody = str(post.args, "body", "status_draft create call");
         await checkNextActions(ctx, [post], "status_draft", { execute: false });
         const posted = dataOf(await act(ctx, post.tool, post.args), "posted draft");
         const postedId = text(posted.id, "posted status update id");

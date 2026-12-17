@@ -30,8 +30,8 @@ import {
   beat,
   createJourneyProject,
   fixtureIssue,
+  guardTeamPolicy,
   poolCheckout,
-  readTeamPolicy,
   restoreTeamPolicy,
   type TeamPolicy,
 } from "./support-resilience";
@@ -43,7 +43,7 @@ const HOUR_MS = 3_600_000;
  * Engineers count as stale after this many minutes. Silence is reported in whole minutes and
  * `agent_stale_soon` needs 70% of the limit, so with 2.8 the warning window is silence in [120 s, 168 s).
  */
-const LIMIT_MINUTES = 2.8;
+const LIMIT_MINUTES = PREVENTIVE_STALE_LIMIT_MINUTES;
 const SOON_FROM_MS = 125_000;
 const STALE_AFTER_MS = 172_000;
 
@@ -98,6 +98,7 @@ export const journey = defineJourney({
     const agentIds: string[] = [];
     const issueNumbers: number[] = [];
     let original: TeamPolicy | undefined;
+    let guard: PolicyGuard | undefined;
     const labelStale = `journey:${JOURNEY}-stale-${ctx.runId}`;
     const labelReview = `journey:${JOURNEY}-review-${ctx.runId}`;
 
@@ -105,7 +106,7 @@ export const journey = defineJourney({
       const fx = await j.step(
         "setup: a project of its own with a milestone due in 4 days (5 open, 1 closed, 2 blocked, 4 assigned to one login), a running sprint that grew, a plain backlog, one claim holder and one submitted review",
         async () => {
-          original = await readTeamPolicy(ctx);
+          ({ original, guard } = await guardTeamPolicy(ctx, JOURNEY));
           await ensureLabel(
             ctx,
             labelStale,
@@ -657,7 +658,7 @@ export const journey = defineJourney({
         }
       );
     } finally {
-      if (original) await restoreTeamPolicy(ctx, original);
+      if (original) await restoreTeamPolicy(ctx, original, guard);
       await teardown(ctx, held, agentIds, issueNumbers);
     }
   },

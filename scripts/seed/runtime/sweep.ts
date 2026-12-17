@@ -1,5 +1,6 @@
 import { isRecord, type SeedClient, SeedToolError } from "./client";
 import { runRestCleanup } from "./github";
+import { resetSeedPolicyOverrides, seedPolicyOverrides } from "./policy";
 
 /** A seed run tag: the run id, `YYYYMMDD-HHMMSS` (UTC), in titles and names. */
 const TAGGED_TITLE = /\[(\d{8}-\d{6})\]/;
@@ -290,6 +291,24 @@ export async function sweep(client: SeedClient, options: SweepOptions): Promise<
           method: "DELETE",
           path: `${repoPath}/labels/${encodeURIComponent(label.name)}`,
         }),
+    });
+  }
+
+  // Team policy overrides a killed run left (sentinel values only the seed sets). They carry no
+  // age, so the cutoff does not apply: a run that is still going would restore them itself, and
+  // `sweep` is for a quiet scratch repo.
+  const { data: policy } = await client.call("system", { action: "policy" });
+  const overrides = isRecord(policy) ? seedPolicyOverrides(policy) : undefined;
+  if (overrides) {
+    found.push({
+      kind: "policy",
+      id: "team ops policy",
+      title: overrides.described.join(", "),
+      ageMs: 0,
+      remove: async () => {
+        await resetSeedPolicyOverrides(client);
+        return "cleaned";
+      },
     });
   }
 
