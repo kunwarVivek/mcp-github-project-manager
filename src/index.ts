@@ -351,6 +351,7 @@ class GitHubProjectManagerServer {
       tools: this.toolRegistry.getToolsForMCP(preset),
       specTools,
       dispatch: (name, args, trace) => this.dispatchTool(name, args, trace),
+      policyRefusal: (name, args) => this.dispatcher.policyRefusal(name, args),
       resources: {
         service: this.service,
         toolRegistry: this.toolRegistry,

@@ -6,6 +6,7 @@ import { domains as allDomains, journeys as allJourneys } from "./registry";
 import { aiServerEnv, configureAi, resolveAiMode } from "./runtime/ai-mode";
 import { RateBudget } from "./runtime/budget";
 import {
+  isRecord,
   isSeedTransport,
   remoteFromEnv,
   SeedClient,
@@ -487,6 +488,39 @@ async function cmdJourney(options: Options): Promise<number> {
 }
 
 /**
+ * An agent holding a claim cannot be deregistered (AGENT_HOLDS_CLAIM): a journey that failed
+ * mid-loop leaves its claim behind, so cleanup ends it first. Release as the holder; if the
+ * product refuses (a task in review), reclaim it as the orchestrator. An agent that is already
+ * gone has nothing to end.
+ */
+async function endHeldClaim(client: SeedClient, agentId: string): Promise<void> {
+  let taskId: string | undefined;
+  try {
+    const { data } = await client.call("agent_work", { action: "get_my_state", agentId });
+    const task = isRecord(data) && isRecord(data.data) ? data.data.task : undefined;
+    const direct = isRecord(data) ? data.task : undefined;
+    const held = isRecord(task) ? task : isRecord(direct) ? direct : undefined;
+    if (held && typeof held.taskId === "string") taskId = held.taskId;
+  } catch (error) {
+    if (error instanceof SeedToolError && isAlreadyGone(error)) return;
+    throw error;
+  }
+  if (!taskId) return;
+  const release = () =>
+    client.call("agent_work", { action: "release_task", agentId, taskId, reason: "seed cleanup" });
+  try {
+    await release();
+  } catch (error) {
+    // A submission awaiting review is not a claim to give back (CLAIM_HELD): the holder takes it
+    // back with withdraw_submission, then releases it. reclaim_stale cannot do this: it skips
+    // agents in needs_review and agents that never heartbeated.
+    if (!(error instanceof SeedToolError) || error.code !== "CLAIM_HELD") throw error;
+    await client.call("agent_work", { action: "withdraw_submission", agentId, taskId });
+    await release();
+  }
+}
+
+/**
  * Replays every entity's cleanup, newest first. Entities that die with their
  * project (`cascade`) are settled once every project entity is cleaned. A dead
  * server (a journey killed it) is restarted once.
@@ -512,6 +546,9 @@ async function replayCleanup(client: SeedClient, manifest: Manifest): Promise<Cl
       if (done === "alreadyGone") result.alreadyGone += 1;
       else result.cleaned += 1;
     } else if (entity.cleanup) {
+      if (entity.cleanup.tool === "agent_manage" && entity.cleanup.args.action === "deregister") {
+        await endHeldClaim(scoped, String(entity.cleanup.args.agentId));
+      }
       await scoped.call(entity.cleanup.tool, entity.cleanup.args);
       result.cleaned += 1;
     }

@@ -349,6 +349,24 @@ export class ToolDispatcher {
     this.policy = deps.policy ?? (() => fromEnv ?? DEFAULT_ACTION_POLICY);
   }
 
+  /**
+   * The policy refusal `dispatch` would answer for this call, or undefined when the policy
+   * allows it, the tool or action is unknown (argument validation reports those) or the
+   * arguments are fine. The MCP guard calls it before its own argument validation so a
+   * forbidden action answers PolicyDenied however malformed its arguments are.
+   */
+  policyRefusal(toolName: string, args: unknown): CallToolResult | undefined {
+    const tool = this.deps.registry.getTool<unknown>(toolName);
+    if (!tool || !knowsAction(tool, args)) return undefined;
+    const denied = this.policyGate(toolName, tool, args, agentIdOf(args));
+    if (!denied) return undefined;
+    ToolTelemetry.getInstance().recordCall(toolName, 0, true);
+    const schemaVersion = Object.hasOwn(TOOL_SCHEMA_VERSIONS, toolName)
+      ? TOOL_SCHEMA_VERSIONS[toolName]
+      : undefined;
+    return schemaVersion ? { ...denied, _meta: { ...denied._meta, schemaVersion } } : denied;
+  }
+
   async dispatch(
     toolName: string,
     args: unknown,

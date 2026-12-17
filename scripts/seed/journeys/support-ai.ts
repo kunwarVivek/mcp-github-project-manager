@@ -4,7 +4,7 @@ import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import type { JourneyRunner } from "../runtime/journey";
 import { need } from "../state";
-import { act, arr, dataOf, int, listAll, type Outcome, outcome, rec, str } from "./support";
+import { act, arr, dataOf, entity, int, listAll, type Outcome, outcome, rec, str } from "./support";
 
 /**
  * Helpers of the AI journeys: the mode they run in, calls that wait for a
@@ -226,10 +226,8 @@ export async function createTextIssue(
 
 /** Labels of one issue, read through the product. */
 export async function issueLabels(ctx: SeedContext, number: number): Promise<string[]> {
-  const issue = dataOf(
-    await act(ctx, "manage_issues", { action: "get", issueId: String(number) }),
-    `issue #${number}`
-  );
+  // `get` is a read: it answers the published issue entity, not an ActionOutcome.
+  const issue = await entity(ctx, "manage_issues", { action: "get", issueId: String(number) });
   return arr(issue.labels, `issue #${number} labels`).map(String);
 }
 

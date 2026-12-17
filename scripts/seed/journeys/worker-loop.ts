@@ -150,10 +150,15 @@ export const journey = defineJourney({
           j.equal(s.task, null, "a fresh worker holds no task");
           j.equal(s.heartbeat.isStale, false, "a worker that just registered is not stale");
           // The seed server has no PROJECT_ID, so the way out of idle is to pick a project first.
+          // `manage_project` is outside the worker preset, so the product routes there through
+          // `discover_tools` (agent_work/next-actions.ts chooseProjectAction).
           const first = s.actions[0] as NextAction | undefined;
           j.expect(
-            first !== undefined && first.tool === "manage_project" && first.args.action === "list",
-            `with no default project an idle worker's first recommendation is to list projects, got ${JSON.stringify(s.actions.map((a) => `${a.tool}/${a.args.action}`))}`
+            first !== undefined &&
+              first.tool === "discover_tools" &&
+              typeof first.args.query === "string" &&
+              /project/i.test(first.args.query),
+            `with no default project an idle worker's first recommendation is to discover how to list projects, got ${JSON.stringify(s.actions.map((a) => `${a.tool}/${a.args.action ?? JSON.stringify(a.args)}`))}`
           );
           // Claiming is a write (and would take any repo task): the call is validated, the step below claims.
           await checkNextActions(ctx, s.actions, "idle get_my_state");

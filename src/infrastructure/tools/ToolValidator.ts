@@ -16,6 +16,7 @@ import { getGhCliUser } from "../../env";
 import { ToolFailure } from "../../services/utils/ErrorMapper";
 import { type GhCredentialContext, ghScopeErrorHint } from "../github/auth/gh/ghErrorHint";
 import { resolveGitHubAuth } from "../github/auth/resolveGitHubAuth";
+import { GitHubErrorHandler } from "../github/GitHubErrorHandler";
 import { getCorrelationId } from "../observability/CorrelationContext";
 import { coerceParameters } from "./ParameterCoercion";
 
@@ -157,6 +158,8 @@ function isValidationEntry(value: unknown): value is ValidationEntry {
   return typeof value === "object" && value !== null;
 }
 
+const networkErrors = new GitHubErrorHandler();
+
 function hasStatus(error: unknown): error is StatusError {
   return (
     typeof error === "object" &&
@@ -242,6 +245,17 @@ export const ToolValidator = {
     }
     if (error instanceof UnauthorizedError) {
       return { code: MCPErrorCode.UNAUTHORIZED, message: error.message, data };
+    }
+
+    // Octokit reports a failed connection as a status-500 RequestError whose `cause`
+    // chain holds the network code; it is not a GitHub server error.
+    if (!(error instanceof GitHubApiError) && networkErrors.unreachableCodeOf(error)) {
+      const method = (error as { request?: { method?: unknown } }).request?.method;
+      const readOnly = method === "GET" || method === "HEAD";
+      return ToolValidator.classifyError(
+        networkErrors.handleError(error, `calling ${toolName}`, readOnly),
+        toolName
+      );
     }
 
     if (hasStatus(error)) {

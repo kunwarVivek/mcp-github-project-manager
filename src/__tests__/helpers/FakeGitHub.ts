@@ -157,7 +157,7 @@ interface CreateTreeParams {
   owner: string;
   repo: string;
   base_tree?: string;
-  tree: Array<{ path: string; mode: string; type: string; sha: string }>;
+  tree: Array<{ path: string; mode: string; type: string; sha?: string; content?: string }>;
 }
 
 interface GetCommitParams {
@@ -701,8 +701,9 @@ export class FakeGitHub {
             ...entries.filter((candidate) => candidate.path !== params.path),
             { path: params.path, sha: blobSha },
           ];
+          const treeSha = this.storeTree(nextEntries);
           const commitSha = this.storeCommit({
-            tree: this.storeTree(nextEntries),
+            tree: treeSha,
             parents: [tip],
             message: params.message,
           });
@@ -711,7 +712,9 @@ export class FakeGitHub {
             this.staleReads.set(params.path, { remaining: this.staleReadCount, sha: current?.sha });
           }
           record("committed");
-          return { data: { content: { sha: blobSha }, commit: { sha: commitSha } } };
+          return {
+            data: { content: { sha: blobSha }, commit: { sha: commitSha, tree: { sha: treeSha } } },
+          };
         });
       },
     },
@@ -772,7 +775,14 @@ export class FakeGitHub {
 
       createTree: async (params: CreateTreeParams) => {
         if (this.isEmptyRepository()) throw new FakeHttpError(409, REPOSITORY_EMPTY);
-        const written = params.tree.map((entry) => ({ path: entry.path, sha: entry.sha }));
+        if (this.gitDataFailure && params.tree.some((entry) => entry.content !== undefined)) {
+          throw new FakeHttpError(this.gitDataFailure.status, this.gitDataFailure.message);
+        }
+        // An entry carries either the sha of an existing blob or its content (GitHub writes the blob).
+        const written = params.tree.map((entry) => ({
+          path: entry.path,
+          sha: entry.content !== undefined ? this.storeBlob(entry.content) : (entry.sha as string),
+        }));
         const base = params.base_tree ? (this.trees.get(params.base_tree) ?? []) : [];
         const entries = [
           ...base.filter((entry) => !written.some((w) => w.path === entry.path)),

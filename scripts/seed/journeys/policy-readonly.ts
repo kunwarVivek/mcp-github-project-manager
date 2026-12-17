@@ -25,15 +25,91 @@ interface ActionRow {
 
 type Schema = Json;
 
-/** The first usable alternative of a (possibly union) JSON schema. */
+/** The first usable (non-null) alternative of a (possibly union) JSON schema. */
 function firstVariant(schema: Schema): Schema {
   for (const key of ["anyOf", "oneOf"]) {
     const variants = schema[key];
-    if (Array.isArray(variants) && variants.length > 0 && isRecord(variants[0])) {
-      return { ...schema, ...firstVariant(variants[0]) };
+    if (Array.isArray(variants)) {
+      const usable = variants.filter(isRecord).find((v) => v.type !== "null");
+      if (usable) return { ...schema, ...firstVariant(usable) };
     }
   }
+  if (Array.isArray(schema.allOf)) {
+    const merged: Schema = { ...schema };
+    for (const part of schema.allOf.filter(isRecord)) Object.assign(merged, firstVariant(part));
+    return merged;
+  }
   return schema;
+}
+
+/**
+ * A value the JSON schema accepts: enum/const, patterns and formats, bounds, arrays of valid
+ * items and objects with their required keys, recursively. Strings are the probe `marker` where
+ * nothing constrains them.
+ */
+function valueFor(raw: Schema, marker: string, depth = 0): unknown {
+  const schema = firstVariant(raw);
+  if ("const" in schema) return schema.const;
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0];
+  if ("default" in schema && depth > 0 && schema.default !== undefined) return schema.default;
+  const type = Array.isArray(schema.type) ? schema.type.find((t) => t !== "null") : schema.type;
+  if (type === "integer" || type === "number") {
+    const min =
+      typeof schema.minimum === "number"
+        ? schema.minimum
+        : typeof schema.exclusiveMinimum === "number"
+          ? schema.exclusiveMinimum + 1
+          : 1;
+    const value = Math.max(min, 1);
+    return typeof schema.maximum === "number" ? Math.min(value, schema.maximum) : value;
+  }
+  if (type === "boolean") return false;
+  if (type === "array") {
+    const min = typeof schema.minItems === "number" ? schema.minItems : 0;
+    const items = isRecord(schema.items) ? schema.items : {};
+    return Array.from({ length: min }, () => valueFor(items, marker, depth + 1));
+  }
+  if (type === "object" || isRecord(schema.properties)) {
+    const props = isRecord(schema.properties) ? schema.properties : {};
+    const required = Array.isArray(schema.required) ? schema.required.map(String) : [];
+    const out: Json = {};
+    for (const key of required) {
+      out[key] = valueFor(isRecord(props[key]) ? props[key] : {}, marker, depth + 1);
+    }
+    return out;
+  }
+  return stringFor(schema, marker);
+}
+
+function stringFor(schema: Schema, marker: string): string {
+  const now = new Date().toISOString();
+  const byFormat: Record<string, string> = {
+    "date-time": now,
+    date: now.slice(0, 10),
+    time: now.slice(11),
+    uri: `https://example.invalid/${marker}`,
+    url: `https://example.invalid/${marker}`,
+    email: "probe@example.invalid",
+    uuid: "00000000-0000-4000-8000-000000000000",
+  };
+  const candidates = [
+    typeof schema.format === "string" ? byFormat[schema.format] : undefined,
+    marker,
+    "999999",
+    "seed-policy-probe",
+    "PVT_kwDOseedpolicyprobe",
+    now,
+    now.slice(0, 10),
+    "1",
+    "a",
+  ].filter((c): c is string => c !== undefined);
+  const minLength = typeof schema.minLength === "number" ? schema.minLength : 0;
+  const maxLength =
+    typeof schema.maxLength === "number" ? schema.maxLength : Number.MAX_SAFE_INTEGER;
+  const pattern = typeof schema.pattern === "string" ? new RegExp(schema.pattern) : undefined;
+  const fits = (c: string) =>
+    c.length >= minLength && c.length <= maxLength && (!pattern || pattern.test(c));
+  return candidates.find(fits) ?? candidates[0] ?? marker;
 }
 
 /**
@@ -125,17 +201,7 @@ function minimalArgs(row: ActionRow, schemas: Map<string, Json>, marker: string)
       args[name] = named[name];
       continue;
     }
-    const prop = firstVariant(isRecord(props[name]) ? props[name] : {});
-    if (Array.isArray(prop.enum) && prop.enum.length > 0) args[name] = prop.enum[0];
-    else if (prop.type === "integer" || prop.type === "number") {
-      args[name] = Math.max(typeof prop.minimum === "number" ? prop.minimum : 1, 1);
-    } else if (prop.type === "boolean") args[name] = false;
-    else if (prop.type === "array") {
-      const min = typeof prop.minItems === "number" ? prop.minItems : 0;
-      args[name] = Array.from({ length: min }, () => marker);
-    } else if (prop.type === "object") args[name] = {};
-    else if (prop.format === "date-time") args[name] = new Date().toISOString();
-    else args[name] = marker;
+    args[name] = valueFor(isRecord(props[name]) ? props[name] : {}, marker);
   }
   if (row.optional.includes("dryRun") && !row.required.includes("dryRun")) args.dryRun = true;
   return args;

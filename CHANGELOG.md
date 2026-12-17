@@ -94,6 +94,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `system audit_summary` groups refusals and errors by their real codes.
 - The exec runs-out date counts budget owners with under two days of history at their own linear burn instead of leaving them out, so it no longer lands too late.
 - `manage_project set_field_value` on a status field stamps `Status Entered At`, so time-in-stage counts from the real move. `sprintBehindAtRisk` now lowers the confidence of an at-risk `sprint_off_track` insight.
+- Concurrent registry writers no longer fail each other: GitHub's 422 `Reference cannot be updated` is a lost compare-and-swap that is retried, like a non-fast-forward, in every registry store, and contention that outlasts the retries is `CLAIM_CONFLICT` instead of an internal error. `checkout_task` and `release_task` make fewer sequential GitHub round trips (registry commits write file contents inline and reuse this process's last known branch head).
+- `checkout_task` identifies the agent before it asks for a project: an unknown agent is `AGENT_NOT_FOUND` even on a server without `PROJECT_ID`.
+- A read-only or deny-listed action answers `PolicyDenied` even when its arguments are invalid, as the server instructions promise.
+- `manage_project list_items` with `view: "detail"` returns its published item shape (by-name values in `fields`) instead of failing with `OutputContractViolation`. `list_linked_teams` on a user-owned project refuses with `VALIDATION_FAILED` like the other team and template actions.
+- A connection that fails before the request is sent (DNS, refused, TLS handshake) is retried for every method and then answers `GITHUB_UNREACHABLE`, instead of "GitHub server error (500)"; this also covers the agent registry.
+- `ai_plan.plan_project_roadmap`, issue enrichment and triage read project items 100 per page instead of failing on GitHub's 100-record limit. `ai_generate` `add_feature`, `analyze_complexity`, `expand_task` and `create_traceability_matrix` return their published result instead of a text envelope.
+- Remote MCP builds its per-request server in a few milliseconds: compiled tool schemas are reused across requests instead of recompiled (about 350 ms per request before).
 
 ## [6.0.0] - 2026-12-08
 

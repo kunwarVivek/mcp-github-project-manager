@@ -56,6 +56,10 @@ describe("ai_generate analysis executors: the action spec validates, the executo
 
       expect(analyzeTaskComplexity).toHaveBeenCalledOnce();
       expect(JSON.stringify(result)).toContain("Task Complexity Analysis");
+      // The payload is the action's answer at the top level, not a formatter envelope.
+      expect(result).toHaveProperty("analysis");
+      expect(result).not.toHaveProperty("output");
+      expect(result).not.toHaveProperty("requestId");
       // teamExperience default "mixed" is applied from the parsed value
       expect(JSON.stringify(result)).not.toContain("Failed to analyze");
     });

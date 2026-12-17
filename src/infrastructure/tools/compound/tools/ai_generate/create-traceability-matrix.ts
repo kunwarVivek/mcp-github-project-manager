@@ -6,10 +6,8 @@ import {
   TaskStatus,
   type TraceabilityMatrix,
 } from "../../../../../domain/ai-types";
-import type { MCPResponse } from "../../../../../domain/mcp-types";
 import { RequirementsTraceabilityService } from "../../../../../services/RequirementsTraceabilityService";
 import { logger, redactSecretPatterns } from "../../../../logger/index";
-import { ToolResultFormatter } from "../../../ToolResultFormatter";
 import type { AiGenerateInput, WithDefaults } from "./schema";
 
 /** The action's input as the spec validated it, with the omitted flags at their defaults. */
@@ -26,7 +24,7 @@ type CreateTraceabilityMatrixArgs = WithDefaults<
  */
 async function executeCreateTraceabilityMatrix(
   input: AiGenerateInput<"create_traceability_matrix">
-): Promise<MCPResponse> {
+): Promise<object> {
   const args: CreateTraceabilityMatrixArgs = {
     ...input,
     includeUseCases: input.includeUseCases ?? true,
@@ -98,7 +96,7 @@ async function executeCreateTraceabilityMatrix(
     // Format response
     const summary = formatTraceabilityMatrixSummary(traceabilityMatrix, validation, args);
 
-    return ToolResultFormatter.formatSuccess("create_traceability_matrix", {
+    return {
       summary,
       traceabilityMatrix,
       validation,
@@ -107,13 +105,13 @@ async function executeCreateTraceabilityMatrix(
       totalFeatures: traceabilityMatrix.features.length,
       totalUseCases: traceabilityMatrix.useCases.length,
       totalTasks: traceabilityMatrix.tasks.length,
-    });
+    };
   } catch (error) {
     logger.error(`Error in create_traceability_matrix tool: ${error}`);
-    return ToolResultFormatter.formatSuccess("create_traceability_matrix", {
+    return {
       error: `Failed to create traceability matrix: ${redactSecretPatterns(error instanceof Error ? error.message : "Unknown error")}`,
       success: false,
-    });
+    };
   }
 }
 

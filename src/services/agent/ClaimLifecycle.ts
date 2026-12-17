@@ -3,7 +3,6 @@ import {
   AGENT_REGISTRY_BRANCH,
   type Agent,
   type AgentHeartbeat,
-  type AgentTaskContext,
   DEFAULT_HEARTBEAT_TIMEOUT_MINUTES,
   type TaskCheckoutResult,
   type TaskRefusalCode,
@@ -26,15 +25,18 @@ import { staleMinutesFor } from "../../domain/policy";
 import { countOf } from "../../domain/text";
 import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
 import { MissingAgentFieldError } from "../../infrastructure/agent/BoardGateway";
+import type { AtomicAcquisition } from "../../infrastructure/agent/ClaimTransitions";
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
 import { ClaimNotHeldError } from "../../infrastructure/agent/ItemHeartbeatStore";
+import { RegistryContentionError } from "../../infrastructure/agent/WriteConflict";
+import { resolveProjectId } from "../project/default-project";
 import { mapErrorToMCPError } from "../utils/ErrorMapper";
-import type { AgentContextService } from "./AgentContextService";
 import { AgentFieldProvisioningError } from "./AgentFieldProvisioner";
 import { claimantChain } from "./AgentHeartbeatResolver";
 import { ageMs, type ClaimContext, reasonOf, withoutTask } from "./ClaimContext";
 import {
   type CheckoutOptions,
+  type CheckoutRequest,
   type ClaimPool,
   type IssueWithProject,
   MAX_OTHER_BOARD_CHECKS,
@@ -67,7 +69,6 @@ export class ClaimLifecycle {
   constructor(
     private readonly ctx: ClaimContext,
     private readonly pool: ClaimPool,
-    private readonly contextService: AgentContextService,
     private readonly reworkFeedback: ReworkFeedbackReader
   ) {}
 
@@ -94,13 +95,17 @@ export class ClaimLifecycle {
    * Find the highest-priority unclaimed issue, atomically claim it, and
    * return enriched context for the agent.
    */
-  async checkoutTask(agentId: string, options: CheckoutOptions): Promise<TaskCheckoutResult> {
+  async checkoutTask(agentId: string, request: CheckoutRequest): Promise<TaskCheckoutResult> {
     try {
       // Unpaid-debit settlement needs no registry read first: start both together.
       // A refusal below must not leave its rejection unhandled; whatever it
       // raises is re-thrown where awaited.
       const settlementRead = this.budgetService.settleUnpaidDebits(agentId);
       settlementRead.catch(() => undefined);
+
+      // The team policy is a cached read that only the unassigned pool below needs: it too starts now.
+      const policyRead = this.ctx.opsPolicy.get();
+      policyRead.catch(() => undefined);
 
       const [registry, issueClaims] = await Promise.all([
         this.agentStore.listAgents(),
@@ -174,6 +179,13 @@ export class ClaimLifecycle {
         };
       }
 
+      // The project is resolved only now: who the caller is (AGENT_NOT_FOUND, SUBAGENT_CANNOT_CHECKOUT,
+      // TASK_ALREADY_HELD) is answered first, so a server of another repository, which has no
+      // such agent, says so instead of asking for a project.
+      const options: CheckoutOptions = {
+        ...request,
+        projectId: resolveProjectId(request.projectId),
+      };
       // Refused checkouts never reach GitHub: the pool is read only now.
       const config = this.factory.getConfig();
       const pool = await this.pool.readClaimPool(config.owner, config.repo, options);
@@ -184,11 +196,7 @@ export class ClaimLifecycle {
       // A rejected task is held for its author while the window lasts: the
       // pool does not offer it to anyone else. A direct assignment is exempt.
       if (!options.issueNumber) {
-        const held = tasksReservedForOthers(
-          registry,
-          agentId,
-          (await this.ctx.opsPolicy.get()).stale
-        );
+        const held = tasksReservedForOthers(registry, agentId, (await policyRead).stale);
         if (held.size > 0) issues = issues.filter((i) => !held.has(i.number));
         // The review queue offers only what the caller may give a verdict on: the oldest item
         // it submitted (or its own subagent tree did) must not hide the ones behind it.
@@ -320,20 +328,33 @@ export class ClaimLifecycle {
       // kept. A claim held by a deregistered agent is taken over (nobody could
       // release it any more).
       const taskId = String(candidate.issue.number);
-      const acquisition = await this.agentStore.acquireIssueClaimWithAgent(claim, (fresh) => {
-        // Decided on the record as stored NOW, inside the atomic commit: a parallel checkout
-        // of this agent or a debit that landed after the gate must not be overwritten (AG-03, AG-04).
-        const refusal = checkoutRefusal(fresh, taskId);
-        if (refusal) return { refuse: refusal };
-        return {
-          ...fresh,
-          currentTaskId: taskId,
-          currentTaskTitle: candidate.issue.title,
-          status: "working",
-          lastHeartbeat: claimedAt,
-          reworkReservation: undefined,
-        };
-      });
+      let acquisition: AtomicAcquisition;
+      try {
+        acquisition = await this.agentStore.acquireIssueClaimWithAgent(claim, (fresh) => {
+          // Decided on the record as stored NOW, inside the atomic commit: a parallel checkout
+          // of this agent or a debit that landed after the gate must not be overwritten (AG-03, AG-04).
+          const refusal = checkoutRefusal(fresh, taskId);
+          if (refusal) return { refuse: refusal };
+          return {
+            ...fresh,
+            currentTaskId: taskId,
+            currentTaskTitle: candidate.issue.title,
+            status: "working",
+            lastHeartbeat: claimedAt,
+            reworkReservation: undefined,
+          };
+        });
+      } catch (error) {
+        // Every attempt lost the compare-and-swap to concurrent claimants: nothing was claimed.
+        if (error instanceof RegistryContentionError) {
+          return {
+            success: false,
+            code: "CLAIM_CONFLICT",
+            message: `${error.message} Nothing was claimed.`,
+          };
+        }
+        throw error;
+      }
       if ("refused" in acquisition) {
         const held = parseTaskId(agent.currentTaskId);
         return {
@@ -353,18 +374,8 @@ export class ClaimLifecycle {
         };
       }
 
-      // The registry has decided; what the answer needs is read while the board
-      // is written. A projection that fails discards the claim and the task pointer.
-      const contextRead = (async (): Promise<AgentTaskContext | undefined> => {
-        try {
-          return await this.contextService.getTaskContext(
-            candidate.issue.id,
-            candidate.issue.number
-          );
-        } catch {
-          return undefined; // non-fatal: the checkout itself succeeded
-        }
-      })();
+      // The registry has decided; what the answer needs is read while the board is written.
+      // A projection that fails discards the claim and the task pointer.
       // Feedback from an earlier rejection lives on the issue itself; a resumed
       // or re-claimed task must hand it to the agent that now does the rework.
       const reworkRead = this.reworkFeedback(candidate.issue.number).catch(() => undefined);
@@ -383,10 +394,8 @@ export class ClaimLifecycle {
         throw error;
       }
 
-      // 5. Enriched context
-      const context = await contextRead;
-
       const labels = candidate.issue.labels.nodes.map((l) => l.name);
+      const branchSuggestion = buildBranchName(candidate.issue.number, candidate.issue.title);
 
       // Publish domain event
       domainEventBus.publish(
@@ -398,9 +407,7 @@ export class ClaimLifecycle {
           selectionRationale: candidate.rationale,
           milestone: candidate.issue.milestone?.title,
           labels,
-          branchSuggestion:
-            context?.branchSuggestion ??
-            buildBranchName(candidate.issue.number, candidate.issue.title),
+          branchSuggestion,
         })
       );
 
@@ -414,9 +421,7 @@ export class ClaimLifecycle {
         issueBody: candidate.issue.body ?? "",
         labels,
         milestone: candidate.issue.milestone?.title,
-        branchSuggestion:
-          context?.branchSuggestion ??
-          buildBranchName(candidate.issue.number, candidate.issue.title),
+        branchSuggestion,
         claimedAt: new Date().toISOString(),
         selectionRationale: candidate.rationale,
         reworkFeedback,
@@ -447,6 +452,10 @@ export class ClaimLifecycle {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
 
+      // Where the claim lives is read while the agent is: the two reads are independent. A refusal
+      // below never awaits it, so its failure must not go unhandled.
+      const resolved = this.ctx.resolveClaimItem(issueNumber, [agentId]);
+      resolved.catch(() => undefined);
       const agent = await this.agentStore.getAgent(agentId);
       if (!agent) {
         return { success: false, code: "AGENT_NOT_FOUND", message: `Agent not found: ${agentId}` };
@@ -483,6 +492,7 @@ export class ClaimLifecycle {
           issueNumber,
           holders: [agentId],
           agentIds: [agentId],
+          resolved,
           boardStatus: "released",
           mutateAgent: (fresh) => (fresh.currentTaskId === taskId ? withoutTask(fresh) : fresh),
         });

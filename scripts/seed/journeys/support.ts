@@ -445,6 +445,34 @@ export async function checkNextActions(
   const catalog = await loadCatalog(ctx);
   const executed: ExecutedAction[] = [];
   for (const [i, na] of actions.entries()) {
+    if (na.tool === "discover_tools") {
+      // The way to a tool outside the caller's preset: no action discriminator, its own filters.
+      const label = `${what} nextActions[${i}] discover_tools`;
+      const filters = ["domain", "tool", "action", "query"];
+      const unknown = Object.keys(na.args).filter((k) => !filters.includes(k));
+      if (unknown.length > 0) {
+        throw new Error(
+          `${label}: sends parameters discover_tools does not take: ${unknown.join(", ")}`
+        );
+      }
+      if (na.effect !== "read") throw new Error(`${label}: effect ${na.effect} but it is a read`);
+      if (
+        typeof na.args.tool === "string" &&
+        ![...catalog.keys()].some((k) => k.startsWith(`${na.args.tool}.`))
+      ) {
+        throw new Error(`${label}: names a tool that is not published: ${na.args.tool}`);
+      }
+      if (options.execute !== false) {
+        const reply = await send(ctx, na.tool, na.args);
+        if (reply.isError) {
+          throw new Error(
+            `${label}: following the recommendation fails [${reply.code}]: ${reply.message.slice(0, 300)}`
+          );
+        }
+        executed.push({ action: na, reply });
+      }
+      continue;
+    }
     const label = `${what} nextActions[${i}] ${na.tool}.${String(na.args.action)}`;
     const spec = catalog.get(`${na.tool}.${String(na.args.action)}`);
     if (!spec) throw new Error(`${label}: no such published tool action`);
@@ -664,6 +692,33 @@ export async function teardown(
     }).catch(() => undefined);
   }
   for (const agentId of agentIds) {
+    // A claim the journey did not list (a failed loop) would block the deregister.
+    const state = await send(ctx, "agent_work", { action: "get_my_state", agentId }).catch(
+      () => undefined
+    );
+    const held = isRecord(state?.body) && isRecord(state.body.data) ? state.body.data.task : null;
+    if (isRecord(held) && typeof held.taskId === "string") {
+      const released = await send(ctx, "agent_work", {
+        action: "release_task",
+        agentId,
+        taskId: held.taskId,
+        reason: "journey teardown",
+      }).catch(() => undefined);
+      if (released?.code === "CLAIM_HELD") {
+        // Submitted for review: take the submission back, then release.
+        await send(ctx, "agent_work", {
+          action: "withdraw_submission",
+          agentId,
+          taskId: held.taskId,
+        }).catch(() => undefined);
+        await send(ctx, "agent_work", {
+          action: "release_task",
+          agentId,
+          taskId: held.taskId,
+          reason: "journey teardown",
+        }).catch(() => undefined);
+      }
+    }
     const removed = await send(ctx, "agent_manage", { action: "deregister", agentId }).catch(
       () => undefined
     );

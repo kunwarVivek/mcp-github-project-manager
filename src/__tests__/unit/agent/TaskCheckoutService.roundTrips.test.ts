@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "../../../domain/agent-orchestration-types";
 import { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
-import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import type { AgentFieldProvisioner } from "../../../services/agent/AgentFieldProvisioner";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import { BoardFake } from "../../helpers/BoardFake";
@@ -33,15 +32,9 @@ function world() {
   }
   const factory = board.factory(github);
   const store = new AgentStore(factory, { sleep: instantly });
-  const service = new TaskCheckoutService(
-    factory,
-    store,
-    { getTaskContext: vi.fn(async () => undefined) } as unknown as AgentContextService,
-    undefined,
-    undefined,
-    undefined,
-    { ensure: vi.fn(async () => undefined) } as unknown as AgentFieldProvisioner
-  );
+  const service = new TaskCheckoutService(factory, store, undefined, undefined, undefined, {
+    ensure: vi.fn(async () => undefined),
+  } as unknown as AgentFieldProvisioner);
   /** Every GitHub request the worker loop paid for so far. */
   const roundTrips = () =>
     board.graphql.mock.calls.length +

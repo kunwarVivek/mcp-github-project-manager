@@ -7,7 +7,7 @@ import {
   type RegistryFileSlot,
 } from "../../../../infrastructure/agent/RegistryAtomicCommit";
 import { registryReadGuard } from "../../../../infrastructure/agent/RegistryReadGuard";
-import type { AgentContextService } from "../../../../services/agent/AgentContextService";
+import { RegistryContentionError } from "../../../../infrastructure/agent/WriteConflict";
 import type { AgentFieldProvisioner } from "../../../../services/agent/AgentFieldProvisioner";
 import { TaskCheckoutService } from "../../../../services/agent/TaskCheckoutService";
 import { BoardFake } from "../../../helpers/BoardFake";
@@ -79,8 +79,29 @@ function world(maxWriteAttempts = 5) {
 
 const bump = (a: Doc, b: Doc) => ({ a: { n: a.n + 1 }, b: { n: b.n + 10 } });
 
+/** Another process commits `claims.json` straight to the branch, behind this process's back. */
+async function rivalWritesClaims(fake: FakeGitHub, n: number): Promise<void> {
+  const { git } = fake.rest;
+  const base = { owner: "test-owner", repo: "test-repo" };
+  const ref = `heads/${BRANCH}`;
+  const { data: head } = await git.getRef({ ...base, ref });
+  const { data: parent } = await git.getCommit({ ...base, commit_sha: head.object.sha });
+  const { data: tree } = await git.createTree({
+    ...base,
+    base_tree: parent.tree.sha,
+    tree: [{ path: "claims.json", mode: "100644", type: "blob", content: JSON.stringify({ n }) }],
+  });
+  const { data: commit } = await git.createCommit({
+    ...base,
+    message: "rival",
+    tree: tree.sha,
+    parents: [head.object.sha],
+  });
+  await git.updateRef({ ...base, ref, sha: commit.sha, force: false });
+}
+
 describe("commitRegistryFiles", () => {
-  it("writes blobs, then tree, then commit, then a non-force updateRef: one commit for both files", async () => {
+  it("writes the tree (contents inline), then the commit, then a non-force updateRef: one commit for both files", async () => {
     const w = world();
     const before = w.fake.commitCount(BRANCH);
 
@@ -92,13 +113,7 @@ describe("commitRegistryFiles", () => {
     );
 
     expect(out).toEqual({ a: { n: 1 }, b: { n: 10 } });
-    expect(w.calls).toEqual([
-      "createBlob",
-      "createBlob",
-      "createTree",
-      "createCommit",
-      "updateRef",
-    ]);
+    expect(w.calls).toEqual(["createTree", "createCommit", "updateRef"]);
     expect(w.git.updateRef).toHaveBeenCalledWith(
       expect.objectContaining({ ref: `heads/${BRANCH}`, force: false })
     );
@@ -121,7 +136,11 @@ describe("commitRegistryFiles", () => {
       slot(w.fake, "registry.json"),
       (a, b) => ({ a: { n: a.n + 1 }, b })
     );
-    expect(w.calls.filter((c) => c === "createBlob")).toHaveLength(1);
+    expect(w.git.createTree).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tree: [expect.objectContaining({ path: "claims.json", content: '{"n":1}' })],
+      })
+    );
     expect(w.fake.branchHistory(BRANCH).at(-1)?.paths).toEqual(["claims.json"]);
 
     w.calls.length = 0;
@@ -179,6 +198,114 @@ describe("commitRegistryFiles", () => {
     expect(new Set(reads).size).toBe(2);
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
     expect(JSON.parse(w.fake.fileText(BRANCH, "registry.json") as string)).toEqual({ n: 10 });
+  });
+
+  it.each([["Update is not a fast forward"], ["Reference cannot be updated"]])(
+    "a 422 '%s' is a lost compare-and-swap: both files are re-read and the write succeeds",
+    async (text) => {
+      const w = world();
+      let lost = false;
+      w.override("updateRef", async (original, ...a) => {
+        if (!lost) {
+          lost = true;
+          throw Object.assign(new Error(text), { status: 422 });
+        }
+        return original(...a);
+      });
+
+      const out = await commitRegistryFiles(
+        w.options,
+        slot(w.fake, "claims.json"),
+        slot(w.fake, "registry.json"),
+        bump
+      );
+
+      expect(out).toEqual({ a: { n: 1 }, b: { n: 10 } });
+      expect(w.calls.filter((c) => c === "updateRef")).toHaveLength(2);
+      expect(w.sleep).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("a lost race that exhausts the attempts is a RegistryContentionError, not a generic failure", async () => {
+    const w = world(2);
+    w.override("updateRef", async () => {
+      throw Object.assign(new Error("Reference cannot be updated"), { status: 422 });
+    });
+
+    await expect(
+      commitRegistryFiles(
+        w.options,
+        slot(w.fake, "claims.json"),
+        slot(w.fake, "registry.json"),
+        bump
+      )
+    ).rejects.toBeInstanceOf(RegistryContentionError);
+  });
+
+  it("the second commit of a process starts from the head it wrote: no ref or commit read", async () => {
+    const w = world();
+    const getRef = vi.spyOn(w.git, "getRef");
+    const getCommit = vi.spyOn(w.git, "getCommit");
+    const run = () =>
+      commitRegistryFiles(
+        w.options,
+        slot(w.fake, "claims.json"),
+        slot(w.fake, "registry.json"),
+        bump
+      );
+
+    await run();
+    expect([getRef.mock.calls.length, getCommit.mock.calls.length]).toEqual([1, 1]);
+    await run();
+
+    expect([getRef.mock.calls.length, getCommit.mock.calls.length]).toEqual([1, 1]);
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 2 });
+  });
+
+  it("a stale remembered head costs no attempt: another writer moved the branch, the write still lands with maxWriteAttempts 1", async () => {
+    const w = world(1);
+    const run = (mutator = bump) =>
+      commitRegistryFiles(
+        w.options,
+        slot(w.fake, "claims.json"),
+        slot(w.fake, "registry.json"),
+        mutator
+      );
+    await run();
+    // Another process commits claims.json: this process's remembered head is now behind.
+    await rivalWritesClaims(w.fake, 100);
+
+    const out = await run();
+
+    expect(out.a).toEqual({ n: 101 });
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
+  });
+
+  it("a refusal decided on a stale remembered head is confirmed against the real head before it is reported", async () => {
+    const w = world();
+    const claims = slot(w.fake, "claims.json");
+    await commitRegistryFiles(w.options, claims, slot(w.fake, "registry.json"), bump);
+    const staleCommit = (await w.git.getRef({ owner: "o", repo: "r", ref: `heads/${BRANCH}` })).data
+      .object.sha;
+    await rivalWritesClaims(w.fake, 100);
+    // A read at the remembered (old) commit sees the old file; at any other commit, the live one.
+    const atCommit: RegistryFileSlot<Doc> = {
+      ...claims,
+      readAt: async (commitSha) =>
+        commitSha === staleCommit
+          ? { value: { n: 1 }, sha: "claims.json" }
+          : claims.readAt(commitSha),
+    };
+    const seen: number[] = [];
+
+    // "Only act when the claim count is above 50": false on the stale view, true on the real one.
+    await commitRegistryFiles(w.options, atCommit, slot(w.fake, "registry.json"), (a, b) => {
+      seen.push(a.n);
+      return a.n > 50 ? { a: { n: a.n + 1 }, b } : { a, b };
+    });
+
+    expect(seen).toEqual([1, 100]);
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
   });
 
   it("is bounded: when every attempt loses it throws after maxWriteAttempts and changes nothing", async () => {
@@ -297,15 +424,9 @@ function serviceWorld(agents: Agent[]) {
   board.addIssue({ number: 1, items: [{ id: "item-1", projectId: PROJECT }] });
   const factory = board.factory(github);
   const store = new AgentStore(factory, { sleep: async () => {} });
-  const service = new TaskCheckoutService(
-    factory,
-    store,
-    { getTaskContext: vi.fn(async () => undefined) } as unknown as AgentContextService,
-    undefined,
-    undefined,
-    undefined,
-    { ensure: vi.fn(async () => undefined) } as unknown as AgentFieldProvisioner
-  );
+  const service = new TaskCheckoutService(factory, store, undefined, undefined, undefined, {
+    ensure: vi.fn(async () => undefined),
+  } as unknown as AgentFieldProvisioner);
   const claims = (): Record<string, { agentId: string }> => {
     const text = github.fileText(BRANCH, "claims.json");
     return text ? JSON.parse(text).claims : {};

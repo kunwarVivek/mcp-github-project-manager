@@ -5,7 +5,7 @@ import { aiModeInUse, aiOffEnv } from "../runtime/ai-mode";
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
 import { tagged } from "../runtime/util";
-import { arr, entity, expectCode, rec, registerAgent, send, str } from "./support";
+import { act, arr, dataOf, entity, expectCode, rec, registerAgent, send, str } from "./support";
 import {
   AI_CALL_TIMEOUT_MS,
   aiRead,
@@ -38,7 +38,8 @@ const ITEMS = (ctx: SeedContext) => [
 
 /** Used tokens of an agent's budget, as the product reports them. */
 async function usedTokens(ctx: SeedContext, agentId: string): Promise<number> {
-  const budget = await entity(ctx, "agent_manage", { action: "get_budget", agentId });
+  // get_budget answers an ActionOutcome: the status is its `data`.
+  const budget = dataOf(await act(ctx, "agent_manage", { action: "get_budget", agentId }));
   return Number(budget.usedTokens);
 }
 
@@ -235,10 +236,9 @@ export const journey = defineJourney({
             agentId: capped.agentId,
           });
           expectModelAnswered(j, first, "the call that spends the budget");
-          const status = await entity(ctx, "agent_manage", {
-            action: "get_budget",
-            agentId: capped.agentId,
-          });
+          const status = dataOf(
+            await act(ctx, "agent_manage", { action: "get_budget", agentId: capped.agentId })
+          );
           j.equal(status.isExhausted, true, "the call's own spend exhausted the budget");
           const spent = Number(status.usedTokens);
 

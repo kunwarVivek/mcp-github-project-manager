@@ -38,6 +38,8 @@ const ARG_OVERRIDES: Record<string, Record<string, unknown>> = {
   "insights.ack": { projectId: "x" },
   "insights.snooze": { projectId: "x" },
   "analytics.sprint_health": { sprintId: "x" },
+  // The service applies the default project after it identified the agent (projectDefault "service").
+  "agent_work.checkout_task": { projectId: "x" },
 };
 
 type Category = "success" | "refusal" | "error-only";

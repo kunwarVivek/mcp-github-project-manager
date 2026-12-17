@@ -71,6 +71,12 @@ export const journey = defineJourney({
       projectId,
       reviewQueue: true,
     });
+    // Journeys share one project and its review queue: a claim about this journey's own task is
+    // pinned to it, so another journey's submission is never taken (nor this one's lost).
+    const queueFor = (agentId: string, issueNumber: number) => ({
+      ...queue(agentId),
+      issueNumber,
+    });
     const issueStatus = async (n: number) =>
       String((await entity(ctx, "manage_issues", { action: "get", issueId: String(n) })).status);
 
@@ -175,9 +181,14 @@ export const journey = defineJourney({
             "working",
             "the author is working again"
           );
-          const empty = outcome(await send(ctx, "agent_work", queue(reviewer.agentId)));
+          // Pinned: other journeys' submissions share the queue, so "the queue is empty" is not
+          // provable here; the withdrawn task itself must not be claimable for review.
+          const empty = outcome(
+            await send(ctx, "agent_work", queueFor(reviewer.agentId, t1.number))
+          );
           j.expect(
-            !empty.ok && empty.code === "NO_TASK_AVAILABLE",
+            !empty.ok &&
+              (empty.code === "TASK_NOT_CLAIMABLE" || empty.code === "ISSUE_NOT_IN_PROJECT"),
             `a withdrawn task is not in the review queue: ok=${empty.ok} [${empty.code}]`
           );
           await expectRefusal(
@@ -304,7 +315,10 @@ export const journey = defineJourney({
       await j.step(
         "C. once a reviewer has taken the task the submission can no longer be withdrawn (CLAIM_HELD); the reviewer's approval closes the issue",
         async () => {
-          const claim = dataOf(await act(ctx, "agent_work", queue(reviewer.agentId)), "review");
+          const claim = dataOf(
+            await act(ctx, "agent_work", queueFor(reviewer.agentId, t1.number)),
+            "review"
+          );
           j.equal(claim.issueNumber, t1.number, "the reviewer receives the task");
           held.push({ agentId: reviewer.agentId, taskId: String(t1.number) });
           await expectRefusal(
@@ -348,7 +362,10 @@ export const journey = defineJourney({
       if (!pr2) return;
 
       const reject = async (feedback: string) => {
-        const claim = dataOf(await act(ctx, "agent_work", queue(reviewer.agentId)), "review");
+        const claim = dataOf(
+          await act(ctx, "agent_work", queueFor(reviewer.agentId, t2.number)),
+          "review"
+        );
         j.equal(claim.issueNumber, t2.number, "the reviewer receives task 2");
         held.push({ agentId: reviewer.agentId, taskId: String(t2.number) });
         await act(ctx, "agent_work", {
@@ -443,7 +460,10 @@ export const journey = defineJourney({
             branch: pr2.branch,
             summary: "Rework 2",
           });
-          const claim = dataOf(await act(ctx, "agent_work", queue(reviewer.agentId)), "review");
+          const claim = dataOf(
+            await act(ctx, "agent_work", queueFor(reviewer.agentId, t2.number)),
+            "review"
+          );
           j.equal(claim.issueNumber, t2.number, "the reviewer receives it a third time");
           held.length = 0;
           held.push({ agentId: reviewer.agentId, taskId: String(t2.number) });

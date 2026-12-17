@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Agent } from "../../../domain/agent-orchestration-types";
 import { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { AgentBudgetService } from "../../../services/agent/AgentBudgetService";
-import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import type { AIServiceFactory } from "../../../services/ai/AIServiceFactory";
 import { partialFake } from "../../helpers/aiFakes";
@@ -54,7 +53,6 @@ function checkoutServiceOver(github: FakeGitHub): TaskCheckoutService {
   return new TaskCheckoutService(
     github.asFactory(),
     store,
-    partialFake<AgentContextService>({}),
     partialFake<AIServiceFactory>({}),
     new AgentBudgetService(store)
   );

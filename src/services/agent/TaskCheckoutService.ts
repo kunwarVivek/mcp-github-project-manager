@@ -10,12 +10,11 @@ import { Logger } from "../../infrastructure/logger";
 import { AIServiceFactory } from "../ai/AIServiceFactory";
 import type { CalibrationLedger } from "../ai/CalibrationLedger";
 import { AgentBudgetService } from "./AgentBudgetService";
-import type { AgentContextService } from "./AgentContextService";
 import { AgentFieldProvisioner } from "./AgentFieldProvisioner";
 import { AgentHeartbeatResolver } from "./AgentHeartbeatResolver";
 import { ClaimContext } from "./ClaimContext";
 import { ClaimLifecycle } from "./ClaimLifecycle";
-import { type CheckoutOptions, ClaimPool } from "./ClaimPool";
+import { type CheckoutRequest, ClaimPool } from "./ClaimPool";
 import { ReviewWorkflow, readReworkFeedback } from "./ReviewWorkflow";
 import {
   type OrphanClaimRelease,
@@ -46,7 +45,6 @@ export class TaskCheckoutService {
   /**
    * @param factory - GitHub repository factory for API access.
    * @param agentStore - Agent registry for claim/release operations.
-   * @param contextService - Service for building enriched task context.
    * @param aiFactory - AI service factory for AI-assisted checkout strategies.
    *     When omitted, defaults to the global singleton via `AIServiceFactory.getInstance()`.
    * @param budgetService - Budget gate for checkout. When omitted, one is built
@@ -63,7 +61,6 @@ export class TaskCheckoutService {
   constructor(
     factory: GitHubRepositoryFactory,
     agentStore: AgentStore,
-    contextService: AgentContextService,
     aiFactory?: AIServiceFactory,
     budgetService?: AgentBudgetService,
     heartbeats?: ItemHeartbeatStore,
@@ -86,7 +83,7 @@ export class TaskCheckoutService {
       () => calibration ?? calibrationLedgerFor(factory, () => agentStore.listAgents())
     );
     const pool = new ClaimPool(factory, aiFactory ?? AIServiceFactory.getInstance());
-    this.lifecycle = new ClaimLifecycle(ctx, pool, contextService, (issueNumber) =>
+    this.lifecycle = new ClaimLifecycle(ctx, pool, (issueNumber) =>
       readReworkFeedback(factory, issueNumber)
     );
     this.review = new ReviewWorkflow(ctx);
@@ -94,8 +91,8 @@ export class TaskCheckoutService {
   }
 
   /** Find the highest-priority unclaimed issue, atomically claim it, and return enriched context for the agent. */
-  checkoutTask(agentId: string, options: CheckoutOptions): Promise<TaskCheckoutResult> {
-    return this.lifecycle.checkoutTask(agentId, options);
+  checkoutTask(agentId: string, request: CheckoutRequest): Promise<TaskCheckoutResult> {
+    return this.lifecycle.checkoutTask(agentId, request);
   }
 
   /** Release a task claim; the issue returns to the pool and `reason` is recorded on it. */

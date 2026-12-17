@@ -4,7 +4,6 @@ import { defaultOpsPolicyDocument, type WorkLoopPolicy } from "../../../domain/p
 import { AgentKeyInUseError, AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
 import { AgentBudgetService } from "../../../services/agent/AgentBudgetService";
-import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import type { AgentFieldProvisioner } from "../../../services/agent/AgentFieldProvisioner";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import { BoardFake, type BoardIssueSeed } from "../../helpers/BoardFake";
@@ -82,7 +81,6 @@ function world(
   const service = new TaskCheckoutService(
     factory,
     store,
-    { getTaskContext: vi.fn(async () => undefined) } as unknown as AgentContextService,
     undefined,
     new AgentBudgetService(store),
     undefined,

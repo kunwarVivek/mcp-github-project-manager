@@ -21,6 +21,18 @@ export interface PinnedFile {
   text: string;
 }
 
+/** The registry branch's head as this process last saw it written. */
+export interface BranchHead {
+  commitSha: string;
+  treeSha: string;
+}
+
+/**
+ * A remembered head older than this is read again. A stale head is harmless (the ref update is a
+ * compare-and-swap and loses cleanly), it only costs the attempt that used it.
+ */
+const HEAD_TTL_MS = 30_000;
+
 /**
  * Read-your-writes for files on the `agent-registry` branch.
  *
@@ -34,8 +46,58 @@ export interface PinnedFile {
  */
 export class RegistryReadGuard {
   private readonly pins = new Map<string, Pin>();
+  private head: (BranchHead & { expiresAt: number }) | undefined;
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  /**
+   * The branch head left by this process's own last write, or undefined when unknown or old.
+   * Lets the next atomic commit skip reading the ref and the commit; it is only a first guess,
+   * so a write that finds the branch moved on re-reads the head (see `commitRegistryFiles`).
+   */
+  knownHead(): BranchHead | undefined {
+    const head = this.head;
+    if (!head) return undefined;
+    if (head.expiresAt <= this.now()) {
+      this.head = undefined;
+      return undefined;
+    }
+    return { commitSha: head.commitSha, treeSha: head.treeSha };
+  }
+
+  /** Remember the head a write of this process just produced. */
+  recordHead(head: BranchHead): void {
+    this.head = { ...head, expiresAt: this.now() + HEAD_TTL_MS };
+  }
+
+  /** Forget the remembered head: another writer moved the branch, or it is no longer trusted. */
+  forgetHead(): void {
+    this.head = undefined;
+  }
+
+  /**
+   * Record a committed Contents API write: pin the new blob (read-your-writes) and remember the
+   * commit it produced as the branch head (the response carries the commit and its tree).
+   */
+  recordContentsWrite(
+    path: string,
+    previousSha: string | undefined,
+    response: unknown,
+    text: string
+  ): void {
+    const sha = writtenSha(response);
+    if (sha) this.recordWrite(path, previousSha, { sha, text });
+    const commit = (
+      response as { data?: { commit?: { sha?: unknown; tree?: { sha?: unknown } } } } | undefined
+    )?.data?.commit;
+    const commitSha = commit?.sha;
+    const treeSha = commit?.tree?.sha;
+    if (typeof commitSha === "string" && typeof treeSha === "string") {
+      this.recordHead({ commitSha, treeSha });
+    } else {
+      this.forgetHead();
+    }
+  }
 
   /**
    * Record a committed write.

@@ -228,6 +228,9 @@ const CANDIDATE_TARGET = 50;
 /** Bound on re-picks after a candidate proved to be claimed on another board. */
 export const MAX_OTHER_BOARD_CHECKS = 5;
 
+/** What a caller of `checkoutTask` sends: `projectId` may be omitted, the server's `PROJECT_ID` then applies. */
+export type CheckoutRequest = Omit<CheckoutOptions, "projectId"> & { projectId?: string };
+
 export interface CheckoutOptions {
   strategy?: CheckoutStrategy;
   labels?: string[];

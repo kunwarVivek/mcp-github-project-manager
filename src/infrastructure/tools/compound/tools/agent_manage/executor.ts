@@ -16,7 +16,6 @@ import { countOf, plural } from "../../../../../domain/text";
 import { getRemoteOrchestratorPrincipals } from "../../../../../env";
 import { AgentAssignmentService } from "../../../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../../../services/agent/AgentBudgetService";
-import { AgentContextService } from "../../../../../services/agent/AgentContextService";
 import { AgentMetricsService } from "../../../../../services/agent/AgentMetricsService";
 import type { SwarmAgentStatus } from "../../../../../services/agent/AgentQueryService";
 import { AgentRegistrationService } from "../../../../../services/agent/AgentRegistrationService";
@@ -116,7 +115,6 @@ function checkoutService(factory: ReturnType<typeof createGitHubFactory>, store:
   return new TaskCheckoutService(
     factory,
     store,
-    new AgentContextService(factory),
     undefined,
     undefined,
     undefined,

@@ -9,6 +9,19 @@ Budget, checkout and staleness logic: `src/services/agent/CLAUDE.md`.
   stale sha re-reads and retries. It is **not** an issue body — never
   reintroduce read-modify-write on an issue (last-write-wins dropped
   registrations).
+- **One classifier decides "lost the race".** `WriteConflict.ts` is used by every
+  store that writes the branch (`AgentStore`, `RegistryBranchFile`,
+  `RegistryAtomicCommit`, `OpsPolicyStore`, `InsightStateStore`); never add a local
+  status/regex check. A lost compare-and-swap is: 409; 422 "not a fast forward" or
+  "Reference cannot be updated" (what GitHub answers a non-force ref update under
+  concurrency); 422 `"sha" wasn't supplied` on a create. A rule/protection message
+  is never retried. When every attempt loses, the store throws
+  `RegistryContentionError`; callers turn it into a typed refusal (`CLAIM_CONFLICT`).
+- `commitRegistryFiles` (claim + agent in one commit) sends file contents inline in
+  `createTree` (no blob round trip) and starts from the head this process last wrote
+  (`RegistryReadGuard.knownHead`, fed by every write): a stale guess loses the ref
+  update, or is confirmed on a no-op, and is retried from the real head. Read the head
+  from GitHub only when it is unknown.
 - The token needs `contents: write`, and no branch ruleset may block the
   branch. A repo with no commits is refused: creating the file would make the
   orphan branch the default branch.

@@ -74,7 +74,7 @@ export function nextAction<T extends SpecTool>(
   // The server fills the default project in, so a follow-up that names it need not.
   const { projectId, ...rest } = given;
   const args =
-    tool.projectDefaulted.has(action) && projectId !== undefined && projectId === defaultProjectId()
+    tool.projectOmissible.has(action) && projectId !== undefined && projectId === defaultProjectId()
       ? rest
       : given;
   const parsed = tool.schema.safeParse({ action, ...args });

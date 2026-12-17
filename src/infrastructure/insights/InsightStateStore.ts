@@ -2,29 +2,20 @@ import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types";
 import { emptyInsightState } from "../../domain/insights/state";
 import type { InsightStateDocument } from "../../domain/insights/types";
 import { InsightStateDocumentSchema } from "../../domain/insights/types";
-import { registryReadGuard, writtenSha } from "../agent/RegistryReadGuard";
+import { registryReadGuard } from "../agent/RegistryReadGuard";
+import {
+  errorMessage,
+  httpStatus,
+  isContentsWriteConflict,
+  isRuleRejection,
+  RegistryContentionError,
+} from "../agent/WriteConflict";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
 
 /** Path of the insight ack/snooze state on the `agent-registry` orphan branch. */
 export const INSIGHT_STATE_FILE = "insights/state.json";
 
 const LOCATION = `${AGENT_REGISTRY_BRANCH}:${INSIGHT_STATE_FILE}`;
-
-/** A rule/protection rejection looks like a conflict (409) but never resolves by retrying. */
-const RULE_REJECTION =
-  /rule violation|protected branch|branch protection|ruleset|GH006|GH013|required status|required review/i;
-
-function httpStatus(error: unknown): number | undefined {
-  if (typeof error === "object" && error !== null && "status" in error) {
-    const { status } = error;
-    return typeof status === "number" ? status : undefined;
-  }
-  return undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export interface InsightStateStoreOptions {
   /** Write attempts before a contended write throws. */
@@ -186,7 +177,7 @@ export class InsightStateStore {
       }
     }
 
-    throw new Error(
+    throw new RegistryContentionError(
       `Could not update the insight state (${LOCATION}): ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. The state is intact; retry the operation.`
     );
   }
@@ -209,9 +200,7 @@ export class InsightStateStore {
         content: Buffer.from(text, "utf8").toString("base64"),
         ...(sha === undefined ? {} : { sha }),
       });
-      const newSha = writtenSha(response);
-      if (newSha)
-        registryReadGuard(this.factory).recordWrite(INSIGHT_STATE_FILE, sha, { sha: newSha, text });
+      registryReadGuard(this.factory).recordContentsWrite(INSIGHT_STATE_FILE, sha, response, text);
       return "committed";
     } catch (error) {
       const status = httpStatus(error);
@@ -222,11 +211,9 @@ export class InsightStateStore {
           { cause: error }
         );
       }
-      if (status === 409 && !RULE_REJECTION.test(message)) return "conflict";
-      // Creating a file that a rival created first: GitHub wants the sha we did not have.
-      if (status === 422 && /sha/i.test(message) && sha === undefined) return "conflict";
+      if (isContentsWriteConflict(error, { presentedSha: sha !== undefined })) return "conflict";
       if (status === 404 && sha === undefined && /branch/i.test(message)) return "no_branch";
-      if (status === 403 || status === 404 || RULE_REJECTION.test(message)) {
+      if (status === 403 || status === 404 || isRuleRejection(error)) {
         throw new Error(
           `Cannot write insight state (${LOCATION}): GitHub answered ${status ?? "an error"} "${message}". ` +
             `The token needs the "contents: write" permission on this repository, ` +

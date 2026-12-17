@@ -65,11 +65,13 @@ export const journey = defineJourney({
       labels: [phaseLabel(phase)],
       strategy: "oldest_first",
     });
-    const reviewQueue = (agentId: string) => ({
+    // Pinned to the journey's own task: other journeys' submissions share the review queue.
+    const reviewQueue = (agentId: string, issueNumber: number) => ({
       action: "checkout_task",
       agentId,
       projectId,
       reviewQueue: true,
+      issueNumber,
     });
     const mkTask = async (phase: string, step: string, title: string): Promise<TaskFixture> => {
       const issue = await createIssue(
@@ -294,7 +296,7 @@ export const journey = defineJourney({
         "C. a reviewer who claims and releases keeps the item in review, out of the worker pool, claimable by the next reviewer",
         async () => {
           const claim = dataOf(
-            await act(ctx, "agent_work", reviewQueue(rev1.agentId)),
+            await act(ctx, "agent_work", reviewQueue(rev1.agentId, review.number)),
             "review checkout"
           );
           held.push({ agentId: rev1.agentId, taskId: String(claim.issueNumber) });
@@ -321,7 +323,7 @@ export const journey = defineJourney({
             `the released review item must not re-enter the worker pool: ok=${worker.ok} [${worker.code}]`
           );
           const next = dataOf(
-            await act(ctx, "agent_work", reviewQueue(rev2.agentId)),
+            await act(ctx, "agent_work", reviewQueue(rev2.agentId, review.number)),
             "second reviewer"
           );
           held.push({ agentId: rev2.agentId, taskId: String(next.issueNumber) });

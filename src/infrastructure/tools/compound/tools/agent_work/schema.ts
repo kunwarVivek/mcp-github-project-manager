@@ -85,11 +85,16 @@ const checkoutTask = defineAction({
   effect: "write",
   summary:
     "Claim the next task for an agent (by strategy, label, milestone or view) and return its issue, branch suggestion and any rework feedback",
+  // The server's PROJECT_ID is applied by the service AFTER the agent is identified: an agent this
+  // repository does not know is AGENT_NOT_FOUND, not PROJECT_REQUIRED.
+  projectDefault: "service",
   input: z.strictObject({
     agentId: agentIdSchema,
-    projectId: projectIdSchema.describe(
-      "The project whose open items are the claiming pool (optional when the server has PROJECT_ID)"
-    ),
+    projectId: projectIdSchema
+      .optional()
+      .describe(
+        "The project whose open items are the claiming pool (optional when the server has PROJECT_ID); omit to use the server's PROJECT_ID"
+      ),
     view: z
       .string()
       .optional()

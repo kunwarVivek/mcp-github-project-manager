@@ -66,6 +66,31 @@ export class GitHubErrorHandler {
   }
 
   /**
+   * The failure provably happened before the request was sent (DNS, refused or
+   * unroutable connect, connect timeout, or a TLS handshake that never finished),
+   * so replaying it cannot duplicate a write. A bare ECONNRESET is ambiguous; only
+   * the handshake message ("Client network socket disconnected before secure TLS
+   * connection was established") proves no request bytes left.
+   */
+  isPreSend(error: unknown): boolean {
+    let current: unknown = error;
+    for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+      const code = "code" in current && typeof current.code === "string" ? current.code : undefined;
+      if (code && GitHubErrorHandler.preSendCodes.has(code)) return true;
+      if (
+        code === "ECONNRESET" &&
+        "message" in current &&
+        typeof current.message === "string" &&
+        /before secure TLS connection was established/i.test(current.message)
+      ) {
+        return true;
+      }
+      current = "cause" in current ? current.cause : undefined;
+    }
+    return false;
+  }
+
+  /**
    * Determine if an error should be retried
    */
   isRetryableError(error: unknown, idempotent: boolean): boolean {
@@ -73,7 +98,7 @@ export class GitHubErrorHandler {
     if (networkCode) {
       // A reset or timeout may strike after the server committed a write; only
       // failures that provably happened before the request was sent are replayable.
-      return idempotent || GitHubErrorHandler.preSendCodes.has(networkCode);
+      return idempotent || this.isPreSend(error);
     }
     if (!this.isGitHubError(error)) return false;
 
@@ -233,7 +258,7 @@ export class GitHubErrorHandler {
     const unreachable = this.unreachableCodeOf(error);
     if (unreachable) {
       const where = context ? ` while ${context}` : "";
-      if (!GitHubErrorHandler.preSendCodes.has(unreachable)) {
+      if (!this.isPreSend(error)) {
         // The connection broke after the request may have left: it may have been executed.
         if (!idempotent) {
           return new GitHubApiError(

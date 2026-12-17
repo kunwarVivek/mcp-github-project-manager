@@ -163,7 +163,11 @@ function extractData(result: { structuredContent?: unknown; content?: unknown })
   }
 }
 
-function errorEnvelope(result: { _meta?: unknown; content?: unknown }): {
+function errorEnvelope(result: {
+  _meta?: unknown;
+  content?: unknown;
+  structuredContent?: unknown;
+}): {
   code: string;
   message: string;
   details: unknown;
@@ -180,6 +184,14 @@ function errorEnvelope(result: { _meta?: unknown; content?: unknown }): {
     body = JSON.parse(message);
   } catch {
     body = undefined;
+  }
+  // A refusal whose text is prose (NOT_FOUND, VALIDATION_FAILED) carries its outcome
+  // (`state.hint`, `nextActions`) in structuredContent.
+  if (!(isRecord(body) && typeof body.ok === "boolean")) {
+    let inner: unknown = result.structuredContent;
+    while (isRecord(inner) && inner.structuredContent !== undefined)
+      inner = inner.structuredContent;
+    if (isRecord(inner) && typeof inner.ok === "boolean") body = inner;
   }
   return {
     code: rawCode === undefined ? "unknown" : String(rawCode),

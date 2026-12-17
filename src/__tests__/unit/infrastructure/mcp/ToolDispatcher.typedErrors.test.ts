@@ -182,6 +182,22 @@ describe("unnamed failures are still typed at the dispatcher", () => {
   });
 });
 
+describe("a raw Octokit network failure that bypassed the executor", () => {
+  it("is GITHUB_OUTCOME_UNKNOWN for a POST and never a GitHub server error", async () => {
+    const raw = Object.assign(new Error("read ECONNRESET"), {
+      status: 500,
+      request: { method: "POST" },
+      cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+    });
+    pms.labels.listLabelsPage.mockRejectedValue(raw);
+
+    const result = await dispatcher.dispatch("manage_labels", { action: "list" });
+
+    expect(errorOf(result).code).toBe(MCPErrorCode.GITHUB_OUTCOME_UNKNOWN);
+    expect(JSON.stringify(result.content)).not.toMatch(/server error/i);
+  });
+});
+
 describe("a GitHub 422 that no executor turned into a refusal", () => {
   const failing = (error: Error) =>
     new ToolDispatcher({

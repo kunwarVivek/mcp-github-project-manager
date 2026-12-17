@@ -48,6 +48,12 @@ export interface LifecycleRefusal {
   message: string;
 }
 
+/** Where a claim lives: its registry record and the board item that carries it. */
+export interface ClaimItemResolution {
+  record?: IssueClaim;
+  item?: { id: string; projectId: string; estimate?: number };
+}
+
 /** What `endClaim` needs to know about how a claim ends. */
 export interface EndClaimParams {
   issueNumber: number;
@@ -55,6 +61,11 @@ export interface EndClaimParams {
   holders: readonly string[];
   /** Agents whose registry record changes in the same commit as the claim drop. */
   agentIds: readonly string[];
+  /**
+   * `resolveClaimItem(issueNumber, holders)` the caller already started (so its reads overlap the
+   * caller's own); looked up here when omitted.
+   */
+  resolved?: Promise<ClaimItemResolution>;
   /** The board status the item ends in; `released` returns a reviewer's claim to `review`, any other to the pool. */
   boardStatus: EndedClaimStatus | "released";
   /** Pure function of the fresh record; `undefined` refuses the whole end (nothing is written). */
@@ -149,10 +160,7 @@ export class ClaimContext {
   async resolveClaimItem(
     issueNumber: number,
     holders: readonly string[]
-  ): Promise<{
-    record?: IssueClaim;
-    item?: { id: string; projectId: string; estimate?: number };
-  }> {
+  ): Promise<ClaimItemResolution> {
     const [record, items] = await Promise.all([
       this.agentStore.getIssueClaim(issueNumber),
       this.board.readClaimItems(issueNumber),
@@ -175,7 +183,7 @@ export class ClaimContext {
    */
   async endClaim(params: EndClaimParams): Promise<{ ended: boolean; projectId?: string }> {
     const { issueNumber, holders, agentIds, boardStatus, mutateAgent, guarded } = params;
-    const { record, item } = await this.resolveClaimItem(issueNumber, holders);
+    const { record, item } = await (params.resolved ?? this.resolveClaimItem(issueNumber, holders));
     const status: EndedClaimStatus =
       boardStatus === "released"
         ? record?.kind === "review"

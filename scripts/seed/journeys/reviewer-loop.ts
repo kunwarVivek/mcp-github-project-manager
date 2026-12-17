@@ -75,6 +75,9 @@ export const journey = defineJourney({
         projectId,
         reviewQueue: true,
       };
+      // Journeys share one project and its review queue: pin each claim to this journey's own task
+      // so a concurrent journey's submission is never taken (and this one's never lost).
+      const reviewerClaimFor = (issueNumber: number) => ({ ...reviewerClaim, issueNumber });
 
       const prs = new Map<number, { branch: string; prNumber: number }>();
       let rejectNext: NextAction[] = [];
@@ -100,7 +103,10 @@ export const journey = defineJourney({
       await j.step(
         "review queue: the reviewer is handed the submitted task, not the open ones",
         async () => {
-          const claim = dataOf(await act(ctx, "agent_work", reviewerClaim), "review checkout");
+          const claim = dataOf(
+            await act(ctx, "agent_work", reviewerClaimFor(fx.approve.number)),
+            "review checkout"
+          );
           held.push({ agentId: reviewer.agentId, taskId: String(claim.issueNumber) });
           j.equal(
             claim.issueNumber,
@@ -189,7 +195,10 @@ export const journey = defineJourney({
       await j.step(
         "reject: feedback is recorded on the task and the author is free to rework",
         async () => {
-          const claim = dataOf(await act(ctx, "agent_work", reviewerClaim), "review checkout");
+          const claim = dataOf(
+            await act(ctx, "agent_work", reviewerClaimFor(fx.reject.number)),
+            "review checkout"
+          );
           held.push({ agentId: reviewer.agentId, taskId: String(claim.issueNumber) });
           j.equal(claim.issueNumber, fx.reject.number, "the next submitted task is reviewed");
 
@@ -288,7 +297,10 @@ export const journey = defineJourney({
             branch: pr.branch,
             summary: "Rework: regression test for the double-refund replay added",
           });
-          const claim = dataOf(await act(ctx, "agent_work", reviewerClaim), "re-review checkout");
+          const claim = dataOf(
+            await act(ctx, "agent_work", reviewerClaimFor(fx.reject.number)),
+            "re-review checkout"
+          );
           held.push({ agentId: reviewer.agentId, taskId: String(claim.issueNumber) });
           j.equal(claim.issueNumber, fx.reject.number, "the reworked task is back in the queue");
           await act(ctx, "agent_work", {

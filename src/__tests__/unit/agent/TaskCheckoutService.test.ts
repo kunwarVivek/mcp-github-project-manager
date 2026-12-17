@@ -14,7 +14,6 @@ import {
 import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
-import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import { clearProvisionedAgentProjects } from "../../../services/agent/AgentFieldProvisioner";
 import { PROCESS_INSTANCE_ID } from "../../../services/agent/ProcessInstance";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
@@ -200,7 +199,6 @@ describe("TaskCheckoutService", () => {
   const seedAgent = (agent: Agent): void => {
     mockAgentStore.agents.set(agent.id, agent);
   };
-  let mockContextService: { getTaskContext: Mock };
   let octokit: {
     rest: {
       issues: { createComment: Mock; update: Mock };
@@ -467,30 +465,11 @@ describe("TaskCheckoutService", () => {
 
     mockAgentStore = new InMemoryAgentStore();
 
-    mockContextService = {
-      getTaskContext: vi.fn(async () => ({
-        issue: {
-          id: "x",
-          number: 1,
-          title: "T",
-          body: "",
-          labels: [],
-          assignees: [],
-          state: "OPEN",
-          createdAt: "2026-01-01T00:00:00Z",
-        },
-        relatedIssues: [],
-        branchSuggestion: "agent/1-task",
-        acceptanceCriteria: [],
-      })),
-    };
-
     // The lifecycle tests below cover the loop mechanics with the work-loop gates off;
     // TaskCheckoutService.workloop.test.ts covers the gates themselves.
     service = new TaskCheckoutService(
       asFactory(mockFactory),
       mockAgentStore as unknown as AgentStore,
-      mockContextService as unknown as AgentContextService,
       undefined,
       undefined,
       undefined,
@@ -1007,7 +986,6 @@ describe("TaskCheckoutService", () => {
         new TaskCheckoutService(
           asFactory(mockFactory),
           mockAgentStore as unknown as AgentStore,
-          mockContextService as unknown as AgentContextService,
           undefined,
           undefined,
           undefined,
@@ -1284,7 +1262,6 @@ describe("TaskCheckoutService", () => {
       return new TaskCheckoutService(
         asFactory(mockFactory),
         mockAgentStore as unknown as AgentStore,
-        mockContextService as unknown as AgentContextService,
         undefined,
         undefined,
         undefined,

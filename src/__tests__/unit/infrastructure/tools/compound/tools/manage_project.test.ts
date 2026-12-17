@@ -12,6 +12,7 @@ import { ProjectLinkingService } from "../../../../../../services/ProjectLinking
 import { ProjectStatusService } from "../../../../../../services/ProjectStatusService";
 import { ProjectTemplateService } from "../../../../../../services/ProjectTemplateService";
 import { asFactory } from "../../../../../helpers/mockTypes";
+import { outputViolations } from "../../../../../helpers/outputContract";
 
 const pms = vi.hoisted(() => ({
   projects: undefined as unknown,
@@ -19,10 +20,16 @@ const pms = vi.hoisted(() => ({
   linking: undefined as unknown,
   fieldValues: undefined as unknown,
 }));
-vi.mock("../../../../../../infrastructure/tools/compound/shared/services", () => ({
-  getPMS: () => pms,
-  getRepoFactory: () => factoryHolder.factory,
-}));
+vi.mock(
+  "../../../../../../infrastructure/tools/compound/shared/services",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../../../../infrastructure/tools/compound/shared/services")
+    >()),
+    getPMS: () => pms,
+    getRepoFactory: () => factoryHolder.factory,
+  })
+);
 
 const factoryHolder = vi.hoisted(() => ({ factory: undefined as unknown }));
 vi.mock("../../../../../../infrastructure/tools/tool-factory", () => ({
@@ -94,7 +101,7 @@ describe("manage_project", () => {
     createView: vi.fn(),
     listFields: vi.fn(),
   };
-  const linkingRepo = { listItemsPage: vi.fn(), linkRepository: vi.fn() };
+  const linkingRepo = { listItemsPage: vi.fn(), linkRepository: vi.fn(), listTeams: vi.fn() };
   const templateRepo = {
     listOrganizationTemplates: vi.fn(),
     markAsTemplate: vi.fn(),
@@ -228,6 +235,69 @@ describe("manage_project", () => {
         view: "detail",
       })) as ListResult<ProjectItem>;
       expect(detail.items[0].fieldValues).toEqual({ PVTSSF_1: "Todo" });
+    });
+
+    it("every detail view conforms to the published output schema when each domain field is set", async () => {
+      linkingRepo.listItemsPage.mockResolvedValue(
+        connection([{ ...item(1), fieldValuesByName: { Status: "Todo", Estimate: 3 } }], 10)
+      );
+      projectRepo.findPage.mockResolvedValue(
+        connection([project(1, { views: [{ id: "PVTV_1", name: "Board", layout: "board" }] })], 10)
+      );
+      for (const args of [
+        { action: "list_items", projectId: "PVT_1", limit: 10, view: "detail" },
+        { action: "list", status: "all", limit: 10, view: "detail" },
+        { action: "list_fields", projectId: "PVT_1", view: "detail" },
+      ] as const) {
+        const result = await executeManageProject(args);
+        expect(
+          await outputViolations("manage_project", JSON.parse(JSON.stringify(result)))
+        ).toEqual([]);
+      }
+    });
+
+    it("list_items detail carries the by-name values as `fields`, like the summary", async () => {
+      const detail = (await executeManageProject({
+        action: "list_items",
+        projectId: "PVT_1",
+        limit: 1,
+        view: "detail",
+      })) as ListResult<Record<string, unknown>>;
+      expect(detail.items[0]).toEqual({
+        id: "PVTI_1",
+        contentId: "I_1",
+        contentType: ResourceType.ISSUE,
+        title: "Task 1",
+        fields: { Status: "Todo" },
+        projectId: "PVT_1",
+        fieldValues: { PVTSSF_1: "Todo" },
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      });
+    });
+
+    it("list_linked_teams on a user-owned project is a VALIDATION_FAILED refusal, not an empty list", async () => {
+      linkingRepo.listTeams.mockRejectedValue(
+        new GitHubApiError(
+          "Validation error: the owner of project PVT_1 is 'octocat', not an organization.",
+          422,
+          "VALIDATION_FAILED",
+          undefined,
+          { reason: "OWNER_NOT_ORGANIZATION", login: "octocat" }
+        )
+      );
+      expect(
+        await executeManageProject({
+          action: "list_linked_teams",
+          projectId: "PVT_1",
+          limit: 20,
+          view: "summary",
+        })
+      ).toMatchObject({
+        ok: false,
+        code: "VALIDATION_FAILED",
+        state: { hint: expect.stringContaining("organization") },
+      });
     });
 
     it("list_fields returns the complete list, with options only in the detail view", async () => {

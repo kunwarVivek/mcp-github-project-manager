@@ -176,6 +176,33 @@ describe("GitHubProjectLinkingRepository", () => {
       expect(result[0].contentType).toBe(ResourceType.ISSUE);
     });
 
+    it("never asks GitHub for more than 100 items per page and follows the cursor", async () => {
+      const node = (id: string) => ({
+        id,
+        content: { id: `C${id}`, title: id, __typename: "Issue" },
+      });
+      mockGraphql
+        .mockResolvedValueOnce({
+          node: {
+            items: {
+              nodes: [node("A")],
+              pageInfo: { hasNextPage: true, endCursor: "CUR1" },
+            },
+          },
+        })
+        .mockResolvedValueOnce({
+          node: {
+            items: { nodes: [node("B")], pageInfo: { hasNextPage: false, endCursor: null } },
+          },
+        });
+
+      const result = await repository.listItems("PROJECT_123", 200);
+
+      expect(result.map((i) => i.id)).toEqual(["A", "B"]);
+      expect(mockGraphql.mock.calls[0][1]).toMatchObject({ limit: 100 });
+      expect(mockGraphql.mock.calls[1][1]).toMatchObject({ limit: 100, after: "CUR1" });
+    });
+
     it("returns an empty array when the project is not found", async () => {
       mockGraphql.mockResolvedValueOnce({ node: null });
 
@@ -359,6 +386,20 @@ describe("GitHubProjectLinkingRepository", () => {
 
       expect(result.teams).toEqual([{ id: "T_1", name: "Eng", slug: "eng", description: null }]);
       expect(result.totalCount).toBe(1);
+    });
+
+    it("refuses a user-owned project: teams exist only for organizations", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        node: {
+          owner: { __typename: "User", login: "octocat" },
+          teams: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, totalCount: 0 },
+        },
+      });
+
+      await expect(repository.listTeams({ projectId: "PVT_1", first: 20 })).rejects.toMatchObject({
+        status: 422,
+        details: { reason: "OWNER_NOT_ORGANIZATION", login: "octocat" },
+      });
     });
 
     it("throws when the project is not found (teams)", async () => {

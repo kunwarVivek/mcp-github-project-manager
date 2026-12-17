@@ -419,7 +419,6 @@ export function configureContainer(
       new TaskCheckoutService(
         c.resolve("GitHubRepositoryFactory"),
         c.resolve("AgentStore"),
-        c.resolve("AgentContextService"),
         c.resolve("AIServiceFactory"),
         c.resolve("AgentBudgetService"),
         undefined,

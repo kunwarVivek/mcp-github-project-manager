@@ -5,6 +5,7 @@ import type { GitHubAuth } from "./auth/GitHubAuth";
 import { GitHubConfig } from "./GitHubConfig";
 import { GitHubErrorHandler } from "./GitHubErrorHandler";
 import { GitHubRequestExecutor } from "./GitHubRequestExecutor";
+import { installPreSendRetry } from "./PreSendRetry";
 import type { RateLimitManager } from "./RateLimitManager";
 import { RepoNotAllowedError } from "./RepoNotAllowedError";
 import { GitHubDraftIssueRepository } from "./repositories/GitHubDraftIssueRepository";
@@ -89,6 +90,7 @@ export class GitHubRepositoryFactory {
     this.octokit.hook.before("request", (requestOptions) => {
       requestOptions.headers["x-github-api-version"] = GITHUB_REST_API_VERSION;
     });
+    installPreSendRetry(this.octokit, this.errorHandler);
 
     this.executor = GitHubRequestExecutor.for(this.octokit);
   }

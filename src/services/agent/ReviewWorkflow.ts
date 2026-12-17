@@ -9,6 +9,7 @@ import { domainEventBus } from "../../domain/events/DomainEventBus";
 import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
 import { MissingAgentFieldError } from "../../infrastructure/agent/BoardGateway";
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
+import { RegistryContentionError } from "../../infrastructure/agent/WriteConflict";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import { mapErrorToMCPError } from "../utils/ErrorMapper";
 import { AgentFieldProvisioningError } from "./AgentFieldProvisioner";
@@ -143,6 +144,13 @@ export class ReviewWorkflow {
               : fresh,
         });
       } catch (error) {
+        if (error instanceof RegistryContentionError) {
+          return {
+            success: false,
+            code: "CLAIM_CONFLICT",
+            message: `${error.message} Nothing was submitted.`,
+          };
+        }
         if (!(error instanceof ClaimLostError)) throw error;
         return this.ctx.claimLostRefusal(error, agentId, taskId, "nothing was submitted");
       }

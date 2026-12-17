@@ -6,10 +6,8 @@ import {
   TaskPriority,
   TaskStatus,
 } from "../../../../../domain/ai-types";
-import type { MCPResponse } from "../../../../../domain/mcp-types";
 import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
 import { Logger, redactSecretPatterns } from "../../../../logger/index";
-import { ToolResultFormatter } from "../../../ToolResultFormatter";
 import type { AiGenerateInput, WithDefaults } from "./schema";
 
 const logger = Logger.getInstance();
@@ -51,7 +49,7 @@ interface SubtaskMetrics {
 /**
  * Implementation function for expand_task tool
  */
-async function executeExpandTask(input: AiGenerateInput<"expand_task">): Promise<MCPResponse> {
+async function executeExpandTask(input: AiGenerateInput<"expand_task">): Promise<object> {
   const args: ExpandTaskArgs = {
     ...input,
     maxSubtasks: input.maxSubtasks ?? 8,
@@ -113,14 +111,14 @@ async function executeExpandTask(input: AiGenerateInput<"expand_task">): Promise
       args
     );
 
-    return ToolResultFormatter.formatSuccess("expand_task", {
+    return {
       summary,
       parentTask,
       subtasks: enhancedSubtasks,
       dependencies,
       metrics,
       recommendations,
-    });
+    };
   } catch (error) {
     logger.error(`Error in expand_task tool: ${error}`);
 
@@ -136,11 +134,11 @@ async function executeExpandTask(input: AiGenerateInput<"expand_task">): Promise
       errorMessage.includes("provider");
 
     if (isAIUnavailable) {
-      return ToolResultFormatter.formatSuccess("expand_task", {
+      return {
         error: `Failed to expand task: ${errorMessage}`,
         success: false,
         aiAvailable: false,
-      });
+      };
     }
 
     // Non-AI errors are genuine failures. Re-throw so the MCP dispatcher

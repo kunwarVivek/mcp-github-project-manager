@@ -27,7 +27,14 @@ import {
 import { LegacyAgentRegistry } from "./LegacyAgentRegistry.js";
 import { commitRegistryFiles, type RegistryFileSlot } from "./RegistryAtomicCommit.js";
 import { RegistryBranchFile, type RegistryBranchFileOptions } from "./RegistryBranchFile.js";
-import { registryReadGuard, writtenSha } from "./RegistryReadGuard.js";
+import { registryReadGuard } from "./RegistryReadGuard.js";
+import {
+  errorMessage,
+  httpStatus,
+  isContentsWriteConflict,
+  isRuleRejection,
+  RegistryContentionError,
+} from "./WriteConflict.js";
 
 const AgentRegistrySchema = AgentSchema.array();
 
@@ -45,22 +52,6 @@ export interface AgentStoreOptions {
   maxWriteAttempts?: number;
   /** Wait between attempts; tests inject an instant one. */
   sleep?: (ms: number) => Promise<void>;
-}
-
-/** A rule/protection rejection looks like a conflict (409) but never resolves by retrying. */
-const RULE_REJECTION =
-  /rule violation|protected branch|branch protection|ruleset|GH006|GH013|required status|required review/i;
-
-function httpStatus(error: unknown): number | undefined {
-  if (typeof error === "object" && error !== null && "status" in error) {
-    const { status } = error;
-    return typeof status === "number" ? status : undefined;
-  }
-  return undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The agent addressed by an update is not (or no longer) registered. */
@@ -393,7 +384,7 @@ export class AgentStore {
       );
     }
 
-    if (status === 403 || status === 404 || RULE_REJECTION.test(message)) {
+    if (status === 403 || status === 404 || isRuleRejection(error)) {
       return new Error(
         `Cannot ${action} for the agent registry (${REGISTRY_LOCATION}): GitHub answered ${status ?? "an error"} "${message}". ` +
           `The token needs the "contents: write" permission on this repository (fine-grained token: Repository permissions → Contents: Read and write; classic token: the repo scope), ` +
@@ -769,7 +760,7 @@ export class AgentStore {
       }
     }
 
-    throw new Error(
+    throw new RegistryContentionError(
       `Could not update the agent registry (${REGISTRY_LOCATION}): ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. The registry is intact; retry the operation.`
     );
   }
@@ -796,15 +787,10 @@ export class AgentStore {
         content: Buffer.from(text, "utf8").toString("base64"),
         sha,
       });
-      const newSha = writtenSha(response);
-      if (newSha)
-        registryReadGuard(this.factory).recordWrite(AGENT_REGISTRY_FILE, sha, {
-          sha: newSha,
-          text,
-        });
+      registryReadGuard(this.factory).recordContentsWrite(AGENT_REGISTRY_FILE, sha, response, text);
       return true;
     } catch (error) {
-      if (httpStatus(error) === 409 && !RULE_REJECTION.test(errorMessage(error))) return false;
+      if (isContentsWriteConflict(error, { presentedSha: true })) return false;
       throw AgentStore.writeFailure(error, `write to the ${AGENT_REGISTRY_BRANCH} branch`);
     }
   }

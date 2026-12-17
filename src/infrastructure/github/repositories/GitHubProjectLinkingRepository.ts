@@ -1,3 +1,5 @@
+import { GitHubApiError } from "../../../domain/errors";
+import { MCPErrorCode } from "../../../domain/mcp-types";
 import type {
   LinkedRepositoriesPage,
   LinkedRepository,
@@ -8,6 +10,7 @@ import type {
 import { ResourceType } from "../../../domain/resource-types";
 import type { ProjectItem } from "../../../domain/types";
 import { BaseGitHubRepository } from "./BaseRepository";
+import { OWNER_NOT_ORGANIZATION } from "./GitHubProjectTemplateRepository";
 
 const ADD_ITEM_MUTATION = `
   mutation($input: AddProjectV2ItemByIdInput!) {
@@ -58,6 +61,9 @@ const UNARCHIVE_ITEM_MUTATION = `
     }
   }
 `;
+
+/** GitHub refuses a connection `first` above 100. */
+const LIST_ITEMS_PAGE_SIZE = 100;
 
 const LIST_ITEMS_QUERY = `
   query($projectId: ID!, $limit: Int!, $after: String) {
@@ -226,6 +232,15 @@ const LIST_LINKED_TEAMS_QUERY = `
   query ListLinkedTeams($projectId: ID!, $first: Int!, $after: String) {
     node(id: $projectId) {
       ... on ProjectV2 {
+        owner {
+          __typename
+          ... on User {
+            login
+          }
+          ... on Organization {
+            login
+          }
+        }
         teams(first: $first, after: $after) {
           nodes {
             id
@@ -328,15 +343,23 @@ export class GitHubProjectLinkingRepository
     await this.graphql(UNARCHIVE_ITEM_MUTATION, { input: { projectId, itemId } });
   }
 
+  /**
+   * Up to `limit` items, read in pages of at most GitHub's 100-node connection cap
+   * (a larger `first` is refused with EXCESSIVE_PAGINATION).
+   */
   async listItems(projectId: string, limit: number): Promise<ProjectItem[]> {
-    const response = await this.graphql<ListItemsResponse>(LIST_ITEMS_QUERY, { projectId, limit });
-
-    // Unknown project or no items.
-    if (!response.node?.items?.nodes) {
-      return [];
+    const items: ProjectItem[] = [];
+    let after: string | null = null;
+    while (items.length < limit) {
+      const page = await this.listItemsPage(projectId, {
+        limit: Math.min(LIST_ITEMS_PAGE_SIZE, limit - items.length),
+        after: after ?? undefined,
+      });
+      items.push(...page.nodes);
+      if (!page.pageInfo.hasNextPage || !page.pageInfo.endCursor) break;
+      after = page.pageInfo.endCursor;
     }
-
-    return this.mapItems(projectId, response.node.items.nodes);
+    return items;
   }
 
   /**
@@ -481,11 +504,25 @@ export class GitHubProjectLinkingRepository
     after?: string;
   }): Promise<LinkedTeamsPage> {
     const response = await this.graphql<{
-      node: { teams: ConnectionResponse<LinkedTeam> } | null;
+      node: {
+        owner?: { __typename: string; login?: string };
+        teams: ConnectionResponse<LinkedTeam>;
+      } | null;
     }>(LIST_LINKED_TEAMS_QUERY, params);
 
     if (!response.node) {
       throw new Error(`Project ${params.projectId} not found`);
+    }
+    // Teams exist only for organizations: a user-owned project is a refusal, not an empty list.
+    const owner = response.node.owner;
+    if (owner && owner.__typename !== "Organization") {
+      throw new GitHubApiError(
+        `Validation error: the owner of project ${params.projectId} is ${owner.login ? `'${owner.login}', ` : ""}not an organization. Teams can be linked only to organization projects.`,
+        422,
+        "VALIDATION_FAILED",
+        MCPErrorCode.VALIDATION_ERROR,
+        { reason: OWNER_NOT_ORGANIZATION, login: owner.login }
+      );
     }
 
     const teams = response.node.teams;

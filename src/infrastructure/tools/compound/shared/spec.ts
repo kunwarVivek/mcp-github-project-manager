@@ -39,8 +39,11 @@ export interface ActionSpec<
   /**
    * `false` keeps a required `projectId` required even when the server has a default project
    * (`PROJECT_ID`): for an action where it names something other than the project to work in.
+   * `"service"` declares `projectId` optional and leaves the default to the action's service, which
+   * applies `PROJECT_ID` only after it has identified who is calling (an unknown agent is then
+   * answered as unknown, not asked for a project); a recommended follow-up may still omit it.
    */
-  readonly projectDefault?: false;
+  readonly projectDefault?: false | "service";
 }
 
 export type AnyActionSpec = ActionSpec<string, z.ZodType>;
@@ -67,6 +70,8 @@ export interface SpecTool<S extends readonly AnyActionSpec[] = readonly AnyActio
    * receive a `projectId`.
    */
   readonly projectDefaulted: ReadonlySet<string>;
+  /** Actions whose `projectId` a recommended follow-up call may omit: {@link projectDefaulted} plus the `"service"` ones. */
+  readonly projectOmissible: ReadonlySet<string>;
 }
 
 const shapeOf = (spec: AnyActionSpec): Record<string, z.ZodType> =>
@@ -77,7 +82,7 @@ const defaultsProject = (spec: AnyActionSpec): boolean => {
   return (
     projectId !== undefined &&
     !projectId.isOptional() &&
-    spec.projectDefault !== false &&
+    spec.projectDefault === undefined &&
     spec.effect !== "destructive"
   );
 };
@@ -108,6 +113,9 @@ export function defineAction<const N extends string, I extends z.ZodObject<z.Zod
   if ("action" in spec.input.shape) {
     throw new Error(`Action '${spec.name}': 'action' is added by defineSpecTool; remove it.`);
   }
+  if (spec.projectDefault === "service" && !shapeOf(spec).projectId?.isOptional()) {
+    throw new Error(`Action '${spec.name}': projectDefault "service" needs an optional projectId.`);
+  }
   if (spec.input._zod.def.catchall?._zod.def.type !== "never") {
     throw new Error(`Action '${spec.name}': input must be z.strictObject({...}).`);
   }
@@ -134,6 +142,9 @@ export function defineSpecTool<const S extends readonly AnyActionSpec[]>(
     specs,
     schema: schema as unknown as z.ZodType<SpecArgs<S>>,
     projectDefaulted: new Set(specs.filter(defaultsProject).map((s) => s.name)),
+    projectOmissible: new Set(
+      specs.filter((s) => defaultsProject(s) || s.projectDefault === "service").map((s) => s.name)
+    ),
   };
 }
 

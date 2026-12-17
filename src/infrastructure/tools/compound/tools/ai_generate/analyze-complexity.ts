@@ -1,8 +1,6 @@
 import { type TaskComplexity, TaskPriority, TaskStatus } from "../../../../../domain/ai-types";
-import type { MCPResponse } from "../../../../../domain/mcp-types";
 import { TaskGenerationService } from "../../../../../services/TaskGenerationService";
 import { logger, redactSecretPatterns } from "../../../../logger/index";
-import { ToolResultFormatter } from "../../../ToolResultFormatter";
 import type { AiGenerateInput, WithDefaults } from "./schema";
 
 /** The action's input as the spec validated it, with the omitted flags at their defaults. */
@@ -16,7 +14,7 @@ type AnalyzeTaskComplexityArgs = WithDefaults<
  */
 async function executeAnalyzeTaskComplexity(
   input: AiGenerateInput<"analyze_complexity">
-): Promise<MCPResponse> {
+): Promise<object> {
   const args: AnalyzeTaskComplexityArgs = {
     ...input,
     teamExperience: input.teamExperience ?? "mixed",
@@ -72,7 +70,7 @@ async function executeAnalyzeTaskComplexity(
       confidence
     );
 
-    return ToolResultFormatter.formatSuccess("analyze_task_complexity", {
+    return {
       summary,
       analysis: {
         originalComplexity: mockTask.complexity,
@@ -83,13 +81,13 @@ async function executeAnalyzeTaskComplexity(
         risks,
         recommendations,
       },
-    });
+    };
   } catch (error) {
     logger.error(`Error in analyze_task_complexity tool: ${error}`);
-    return ToolResultFormatter.formatSuccess("analyze_task_complexity", {
+    return {
       error: `Failed to analyze task complexity: ${redactSecretPatterns(error instanceof Error ? error.message : "Unknown error")}`,
       success: false,
-    });
+    };
   }
 }
 

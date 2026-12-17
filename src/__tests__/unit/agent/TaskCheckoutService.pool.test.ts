@@ -4,7 +4,6 @@ import { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHeartbeatStore";
 import { AgentAssignmentService } from "../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../services/agent/AgentBudgetService";
-import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import type { AgentFieldProvisioner } from "../../../services/agent/AgentFieldProvisioner";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import { BoardFake, type BoardIssueSeed } from "../../helpers/BoardFake";
@@ -42,15 +41,9 @@ function world(agents: Agent[], issues: BoardIssueSeed[]) {
   for (const seed of issues) board.addIssue(seed);
   const factory = board.factory(github);
   const store = new AgentStore(factory, { sleep: instantly });
-  const service = new TaskCheckoutService(
-    factory,
-    store,
-    { getTaskContext: vi.fn(async () => undefined) } as unknown as AgentContextService,
-    undefined,
-    undefined,
-    undefined,
-    { ensure: vi.fn(async () => undefined) } as unknown as AgentFieldProvisioner
-  );
+  const service = new TaskCheckoutService(factory, store, undefined, undefined, undefined, {
+    ensure: vi.fn(async () => undefined),
+  } as unknown as AgentFieldProvisioner);
   return { board, factory, store, service };
 }
 

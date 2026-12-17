@@ -66,7 +66,6 @@ function checkoutService(): TaskCheckoutService {
   return new TaskCheckoutService(
     factory,
     getSharedAgentStore(),
-    new AgentContextService(factory),
     undefined,
     undefined,
     undefined,

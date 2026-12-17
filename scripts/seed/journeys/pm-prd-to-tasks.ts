@@ -443,7 +443,8 @@ export const journey = defineJourney({
     }
 
     // ---- the plan as issues ------------------------------------------------
-    const labelPrefix = runTag;
+    // Journey-unique: the run tag itself labels every other journey's issues, so counting by it sees them.
+    const labelPrefix = `${runTag}-prd2t`;
     let tasksForGithub: Json[] = [];
     let created: Json = {};
     const issueByTitle = new Map<string, { number: number; nodeId: string; phase: number }>();

@@ -45,6 +45,15 @@ const toItemSummary = ({ id, contentId, contentType, title, fieldValuesByName }:
   ...(fieldValuesByName !== undefined ? { fields: fieldValuesByName } : {}),
 });
 
+/** A detail item: the summary plus the fields the schema adds; `fieldValuesByName` is the summary's `fields`. */
+const toItemDetail = (item: ProjectItem) => ({
+  ...toItemSummary(item),
+  projectId: item.projectId,
+  fieldValues: item.fieldValues,
+  createdAt: item.createdAt,
+  updatedAt: item.updatedAt,
+});
+
 const toFilteredItemSummary = ({ id, type, contentId, title, state }: FilteredProjectItem) => ({
   id,
   type,
@@ -110,6 +119,26 @@ async function organizationTemplates<T>(
         state: {
           message: cause.message,
           hint: `Project templates need an organization owner and "${owner}" is not an organization: pass an organization login(\`org\` for list_templates, \`targetOwner\` for copy_from_template).`,
+        },
+      });
+    }
+    throw error;
+  }
+}
+
+/** Teams exist only for organization projects: a user-owned project is VALIDATION_FAILED, not an empty list. */
+async function organizationProjectTeams<T>(
+  fn: () => Promise<T>
+): Promise<T | ActionOutcome<never>> {
+  try {
+    return await fn();
+  } catch (error) {
+    const cause = error instanceof ToolFailure ? error.cause : error;
+    if (cause instanceof GitHubApiError && cause.details?.reason === OWNER_NOT_ORGANIZATION) {
+      return failedOutcome("VALIDATION_FAILED", {
+        state: {
+          message: cause.message,
+          hint: "Teams can be linked only to organization-owned projects; this project belongs to a user.",
         },
       });
     }
@@ -330,7 +359,10 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
         limit: args.limit,
         cursor: args.cursor,
       });
-      return projectList(toPlain(page), args.view, toItemSummary);
+      const plain = toPlain(page);
+      return args.view === "detail"
+        ? { ...plain, items: plain.items.map(toItemDetail), view: args.view }
+        : projectList(plain, args.view, toItemSummary);
     }
     case "filter_items": {
       const page = await new ProjectSearchService(createGitHubFactory()).filterProjectItemsPage({
@@ -477,12 +509,14 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
       return projectList(page, args.view, toLinkedRepoSummary);
     }
     case "list_linked_teams": {
-      const page = await svc.linking.listLinkedTeamsPage({
-        projectId: args.projectId,
-        limit: args.limit,
-        cursor: args.cursor,
-      });
-      return projectList(page, args.view, toLinkedTeamSummary);
+      const page = await organizationProjectTeams(() =>
+        svc.linking.listLinkedTeamsPage({
+          projectId: args.projectId,
+          limit: args.limit,
+          cursor: args.cursor,
+        })
+      );
+      return "ok" in page ? page : projectList(page, args.view, toLinkedTeamSummary);
     }
 
     // ── Project access ───────────────────────────────────────────

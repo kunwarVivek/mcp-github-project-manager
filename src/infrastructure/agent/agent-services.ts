@@ -1,7 +1,6 @@
 import type { OpsPolicyProvider } from "../../domain/policy";
 import { COPILOT_AGENT_ENABLED } from "../../env";
 import { AgentBudgetService } from "../../services/agent/AgentBudgetService";
-import { AgentContextService } from "../../services/agent/AgentContextService";
 import { AgentHeartbeatResolver } from "../../services/agent/AgentHeartbeatResolver";
 import { AgentMetricsService } from "../../services/agent/AgentMetricsService";
 import { AgentQueryService } from "../../services/agent/AgentQueryService";
@@ -19,7 +18,7 @@ export function buildAgentQueryService(
   store: AgentStore,
   opsPolicy?: OpsPolicyProvider
 ): AgentQueryService {
-  const checkout = new TaskCheckoutService(factory, store, new AgentContextService(factory));
+  const checkout = new TaskCheckoutService(factory, store);
   return new AgentQueryService({
     factory,
     store,
@@ -45,7 +44,6 @@ export function buildCopilotWorkerService(
     checkout: new TaskCheckoutService(
       factory,
       store,
-      new AgentContextService(factory),
       undefined,
       undefined,
       undefined,

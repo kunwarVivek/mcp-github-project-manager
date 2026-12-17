@@ -1,4 +1,4 @@
-import { INVALID_PARAMS, ProtocolError } from "@modelcontextprotocol/server";
+import { type CallToolResult, INVALID_PARAMS, ProtocolError } from "@modelcontextprotocol/server";
 import { findToolReplacement } from "../tools/compound/legacy-tool-replacements";
 import { explainInvalidCall, type SpecTool } from "../tools/compound/shared/spec";
 
@@ -136,6 +136,9 @@ export function invalidArgumentsResult(tool: string, action: string, explanation
   };
 }
 
+/** The permission-policy refusal for a call (`undefined` = policy allows it); the dispatcher owns the rules. */
+export type PolicyRefusal = (toolName: string, args: unknown) => CallToolResult | undefined;
+
 /**
  * Makes `tools/call` answer an unknown tool name with `unknownToolError`, an
  * invalid `action` with the list of valid ones and, for a tool built from
@@ -154,7 +157,8 @@ export function invalidArgumentsResult(tool: string, action: string, explanation
 export function guardUnknownTools(
   server: { setRequestHandler: unknown },
   tools: readonly GuardedTool[],
-  specTools: readonly SpecTool[] = []
+  specTools: readonly SpecTool[] = [],
+  policyRefusal?: PolicyRefusal
 ): void {
   const publicToolNames = tools.map((t) => t.name);
   const specToolsByName = new Map(specTools.map((t) => [t.name, t]));
@@ -177,7 +181,13 @@ export function guardUnknownTools(
               }
               const specTool = specToolsByName.get(name);
               const explanation = specTool && explainInvalidCall(specTool, args);
-              if (explanation) return invalidArgumentsResult(name, action, explanation);
+              // The permission policy answers before argument validation: a forbidden action
+              // is PolicyDenied whatever its arguments look like.
+              if (explanation) {
+                return (
+                  policyRefusal?.(name, args) ?? invalidArgumentsResult(name, action, explanation)
+                );
+              }
             }
             return handler(request, ctx);
           }

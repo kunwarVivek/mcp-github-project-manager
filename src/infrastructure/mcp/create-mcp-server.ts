@@ -4,6 +4,7 @@ import { registerPrompts } from "./prompts";
 import { type PublicTool, registerPublicTools, type ToolCallDispatch } from "./register-tools";
 import { type RegisterResourcesDeps, registerResources } from "./resources";
 import { SERVER_INSTRUCTIONS } from "./server-instructions";
+import type { PolicyRefusal } from "./unknown-tool";
 
 export interface McpServerDeps {
   name: string;
@@ -12,6 +13,8 @@ export interface McpServerDeps {
   /** Tools built from action specs (`compound/tools` `specTools`). */
   specTools?: readonly SpecTool[];
   dispatch: ToolCallDispatch;
+  /** Permission-policy check run before argument validation (`ToolDispatcher.policyRefusal`). */
+  policyRefusal?: PolicyRefusal;
   resources: RegisterResourcesDeps;
 }
 
@@ -34,7 +37,7 @@ export function createMcpServer(deps: McpServerDeps): McpServer {
     { name: deps.name, version: deps.version },
     { capabilities: { resources: {}, prompts: {} }, instructions: SERVER_INSTRUCTIONS }
   );
-  registerPublicTools(server, deps.tools, deps.dispatch, deps.specTools);
+  registerPublicTools(server, deps.tools, deps.dispatch, deps.specTools, deps.policyRefusal);
   registerResources(server, deps.resources);
   registerPrompts(server);
   return server;

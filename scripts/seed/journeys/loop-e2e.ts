@@ -484,6 +484,7 @@ export const journey = defineJourney({
               agentId: reviewer.agentId,
               projectId,
               reviewQueue: true,
+              issueNumber: first.number,
             }),
             "review checkout"
           );
@@ -625,6 +626,7 @@ export const journey = defineJourney({
               agentId: reviewer.agentId,
               projectId,
               reviewQueue: true,
+              issueNumber: first.number,
             }),
             "re-review checkout"
           );

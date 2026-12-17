@@ -1,23 +1,13 @@
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import type { RegistryFileSlot } from "./RegistryAtomicCommit.js";
-import { registryReadGuard, writtenSha } from "./RegistryReadGuard.js";
-
-function httpStatus(error: unknown): number | undefined {
-  if (typeof error === "object" && error !== null && "status" in error) {
-    const { status } = error;
-    return typeof status === "number" ? status : undefined;
-  }
-  return undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** A rule/protection rejection looks like a conflict (409) but never resolves by retrying. */
-const RULE_REJECTION =
-  /rule violation|protected branch|branch protection|ruleset|GH006|GH013|required status|required review/i;
+import { registryReadGuard } from "./RegistryReadGuard.js";
+import {
+  errorMessage,
+  httpStatus,
+  isContentsWriteConflict,
+  RegistryContentionError,
+} from "./WriteConflict.js";
 
 export interface RegistryBranchFileOptions<T> {
   /** File name on the `agent-registry` branch, e.g. `unpaid-debits.json`. */
@@ -93,7 +83,7 @@ export class RegistryBranchFile<T> {
         state = await this.fetch();
       }
     }
-    throw new Error(
+    throw new RegistryContentionError(
       `Could not update ${AGENT_REGISTRY_BRANCH}:${this.options.path}: ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. Retry the operation.`
     );
   }
@@ -194,16 +184,10 @@ export class RegistryBranchFile<T> {
     };
     try {
       const response = await octokit.rest.repos.createOrUpdateFileContents(request);
-      const newSha = writtenSha(response);
-      if (newSha) {
-        registryReadGuard(this.factory).recordWrite(this.options.path, sha, { sha: newSha, text });
-      }
+      registryReadGuard(this.factory).recordContentsWrite(this.options.path, sha, response, text);
       return true;
     } catch (error) {
-      const status = httpStatus(error);
-      const lostRace =
-        status === 409 || (status === 422 && sha === undefined && /sha/i.test(errorMessage(error)));
-      if (lostRace && !RULE_REJECTION.test(errorMessage(error))) return false;
+      if (isContentsWriteConflict(error, { presentedSha: sha !== undefined })) return false;
       throw error;
     }
   }

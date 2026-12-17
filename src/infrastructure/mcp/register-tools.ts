@@ -11,7 +11,7 @@ import {
 } from "../tools/compound/compound-tool-definitions";
 import type { SpecTool } from "../tools/compound/shared/spec";
 import { type TraceParent, traceparentFromMeta } from "./traceparent";
-import { guardUnknownTools } from "./unknown-tool";
+import { guardUnknownTools, type PolicyRefusal } from "./unknown-tool";
 
 /** A public tool exactly as the registry advertises it to MCP clients. */
 export type PublicTool = McpToolListing;
@@ -81,6 +81,45 @@ async function holdToOutputSchema(
   };
 }
 
+interface ToolSchemas {
+  inputSchema: ReturnType<typeof fromJsonSchema>;
+  listedOutput: OutputValidator | undefined;
+  outputValidator: OutputValidator | undefined;
+}
+
+/**
+ * Compiled schemas per tool, shared by every server this process builds. Compiling them (Ajv, one
+ * validator per schema) costs ~350 ms for the whole surface, and the remote endpoint builds a server
+ * per request. The SDK's `fromJsonSchema` result is a pure function of its schema (no per-request
+ * state), so it is safe to share; handlers stay per server. Keyed by the serialized schemas, so a
+ * tool whose listing differs (another preset, another definition) gets its own entry.
+ */
+const toolSchemasCache = new Map<string, ToolSchemas>();
+
+function toolSchemasOf(tool: PublicTool): ToolSchemas {
+  // The full output schema is memoized per tool name by `fullOutputSchemaOf`; the same object means the same document.
+  const fullOutput = fullOutputSchemaOf(tool.name);
+  const key = JSON.stringify([tool.name, tool.inputSchema, tool.outputSchema, fullOutput]);
+  let schemas = toolSchemasCache.get(key);
+  if (schemas === undefined) {
+    const listedOutput = tool.outputSchema
+      ? fromJsonSchema(canonicalJson(tool.outputSchema) as JsonSchemaType)
+      : undefined;
+    // The listing carries the envelope only; results are held to the full per-action schema.
+    schemas = {
+      // The schema the client is told about and the one the SDK validates arguments against are
+      // the same document, so per-action required arguments are enforced at the protocol boundary.
+      inputSchema: fromJsonSchema(canonicalJson(tool.inputSchema) as JsonSchemaType),
+      listedOutput,
+      outputValidator: fullOutput
+        ? fromJsonSchema(canonicalJson(fullOutput) as JsonSchemaType)
+        : listedOutput,
+    };
+    toolSchemasCache.set(key, schemas);
+  }
+  return schemas;
+}
+
 /**
  * Registers every public tool on `server` in a stable order with canonical
  * schemas, behind the unknown-tool guard.
@@ -95,19 +134,13 @@ export function registerPublicTools(
   server: McpServer,
   tools: readonly PublicTool[],
   dispatch: ToolCallDispatch,
-  specTools: readonly SpecTool[] = []
+  specTools: readonly SpecTool[] = [],
+  policyRefusal?: PolicyRefusal
 ): void {
   const ordered = sortedPublicTools(tools);
-  guardUnknownTools(server.server, ordered, specTools);
+  guardUnknownTools(server.server, ordered, specTools, policyRefusal);
   for (const tool of ordered) {
-    const listedOutput = tool.outputSchema
-      ? fromJsonSchema(canonicalJson(tool.outputSchema) as JsonSchemaType)
-      : undefined;
-    // The listing carries the envelope only; results are held to the full per-action schema.
-    const fullOutput = fullOutputSchemaOf(tool.name);
-    const outputValidator = fullOutput
-      ? fromJsonSchema(canonicalJson(fullOutput) as JsonSchemaType)
-      : listedOutput;
+    const { inputSchema, listedOutput, outputValidator } = toolSchemasOf(tool);
     server.registerTool(
       tool.name,
       {
@@ -116,7 +149,7 @@ export function registerPublicTools(
         // The schema the client is told about and the one the SDK validates
         // arguments against are the same document, so per-action required
         // arguments are enforced at the protocol boundary.
-        inputSchema: fromJsonSchema(canonicalJson(tool.inputSchema) as JsonSchemaType),
+        inputSchema,
         ...(listedOutput ? { outputSchema: listedOutput } : {}),
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
       },

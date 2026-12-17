@@ -3,7 +3,6 @@ import type { Agent, AgentBudget } from "../../../domain/agent-orchestration-typ
 import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import type { GitHubRepositoryFactory } from "../../../infrastructure/github/GitHubRepositoryFactory";
 import { AgentBudgetService } from "../../../services/agent/AgentBudgetService";
-import type { AgentContextService } from "../../../services/agent/AgentContextService";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import { UnpaidDebitLedger } from "../../../services/agent/UnpaidDebitLedger";
 import { InMemoryAgentStore } from "../../helpers/InMemoryAgentStore";
@@ -56,7 +55,6 @@ describe("TaskCheckoutService budget gate", () => {
     service = new TaskCheckoutService(
       {} as GitHubRepositoryFactory,
       store as unknown as AgentStore,
-      {} as AgentContextService,
       { getInstance: vi.fn() } as never,
       budgetService
     );

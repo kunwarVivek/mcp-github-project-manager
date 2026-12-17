@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import type { MCPResponse } from "../../../../../../domain/mcp-types";
 import { executeAddFeature } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/add-feature";
 import { executeAnalyzeTaskComplexity } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/analyze-complexity";
 import { executeCreateTraceabilityMatrix } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/create-traceability-matrix";
@@ -31,7 +30,7 @@ vi.mock("../../../../../../infrastructure/tools/tool-factory", () => ({
 const PRD = `# Product\n${"The system lets users plan sprints and track delivery. ".repeat(4)}`;
 
 /** Tools that signal failure by throwing (the dispatcher maps a throw to `isError: true`). */
-const asThrown = async (call: () => Promise<MCPResponse>): Promise<unknown> => {
+const asThrown = async (call: () => Promise<unknown>): Promise<unknown> => {
   try {
     await call();
   } catch (error) {

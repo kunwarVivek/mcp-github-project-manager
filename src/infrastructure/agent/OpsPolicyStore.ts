@@ -8,28 +8,19 @@ import {
   type OpsPolicyProvider,
 } from "../../domain/policy";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
-import { registryReadGuard, writtenSha } from "./RegistryReadGuard";
+import { registryReadGuard } from "./RegistryReadGuard";
+import {
+  errorMessage,
+  httpStatus,
+  isContentsWriteConflict,
+  isRuleRejection,
+  RegistryContentionError,
+} from "./WriteConflict";
 
 /** Path of the team process policy on the `agent-registry` orphan branch. */
 export const OPS_POLICY_FILE = "ops/policy.json";
 
 const LOCATION = `${AGENT_REGISTRY_BRANCH}:${OPS_POLICY_FILE}`;
-
-/** A rule/protection rejection looks like a conflict (409) but never resolves by retrying. */
-const RULE_REJECTION =
-  /rule violation|protected branch|branch protection|ruleset|GH006|GH013|required status|required review/i;
-
-function httpStatus(error: unknown): number | undefined {
-  if (typeof error === "object" && error !== null && "status" in error) {
-    const { status } = error;
-    return typeof status === "number" ? status : undefined;
-  }
-  return undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export interface OpsPolicyStoreOptions {
   /** Write attempts before a contended write throws. */
@@ -140,7 +131,7 @@ export class OpsPolicyStore implements OpsPolicyProvider {
       }
     }
 
-    throw new Error(
+    throw new RegistryContentionError(
       `Could not update the ops policy (${LOCATION}): ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. The policy is intact; retry the update.`
     );
   }
@@ -217,9 +208,7 @@ export class OpsPolicyStore implements OpsPolicyProvider {
         content: Buffer.from(text, "utf8").toString("base64"),
         ...(sha === undefined ? {} : { sha }),
       });
-      const newSha = writtenSha(response);
-      if (newSha)
-        registryReadGuard(this.factory).recordWrite(OPS_POLICY_FILE, sha, { sha: newSha, text });
+      registryReadGuard(this.factory).recordContentsWrite(OPS_POLICY_FILE, sha, response, text);
       return "committed";
     } catch (error) {
       const status = httpStatus(error);
@@ -230,11 +219,9 @@ export class OpsPolicyStore implements OpsPolicyProvider {
           { cause: error }
         );
       }
-      if (status === 409 && !RULE_REJECTION.test(message)) return "conflict";
-      // Creating a file that a rival created first: GitHub wants the sha we did not have.
-      if (status === 422 && /sha/i.test(message) && sha === undefined) return "conflict";
+      if (isContentsWriteConflict(error, { presentedSha: sha !== undefined })) return "conflict";
       if (status === 404 && sha === undefined && /branch/i.test(message)) return "no_branch";
-      if (status === 403 || status === 404 || RULE_REJECTION.test(message)) {
+      if (status === 403 || status === 404 || isRuleRejection(error)) {
         throw new Error(
           `Cannot write the ops policy (${LOCATION}): GitHub answered ${status ?? "an error"} "${message}". ` +
             `The token needs the "contents: write" permission on this repository, ` +

@@ -5,10 +5,8 @@ import type {
   ProjectFeatureRoadmap,
   TaskLifecycleState,
 } from "../../../../../domain/ai-types";
-import type { MCPResponse } from "../../../../../domain/mcp-types";
 import { FeatureManagementService } from "../../../../../services/FeatureManagementService";
 import { logger, redactSecretPatterns } from "../../../../logger/index";
-import { ToolResultFormatter } from "../../../ToolResultFormatter";
 import type { AiGenerateInput, WithDefaults } from "./schema";
 
 /** The action's input as the spec validated it, with the omitted flags at their defaults. */
@@ -20,7 +18,7 @@ type AddFeatureArgs = WithDefaults<
 /**
  * Implementation function for add_feature tool
  */
-async function executeAddFeature(input: AiGenerateInput<"add_feature">): Promise<MCPResponse> {
+async function executeAddFeature(input: AiGenerateInput<"add_feature">): Promise<object> {
   const args: AddFeatureArgs = {
     ...input,
     autoApprove: input.autoApprove ?? false,
@@ -46,7 +44,7 @@ async function executeAddFeature(input: AiGenerateInput<"add_feature">): Promise
     // Format response
     const summary = formatFeatureAdditionSummary(result);
 
-    return ToolResultFormatter.formatSuccess("add_feature", {
+    return {
       summary,
       featureRequest: result.featureRequest,
       // The expansion is an in-memory plan: nothing is written to GitHub here.
@@ -54,7 +52,7 @@ async function executeAddFeature(input: AiGenerateInput<"add_feature">): Promise
       tasksPlanned: result.expansionResult?.tasks.length || 0,
       issuesCreated: 0,
       estimatedEffort: result.expansionResult?.estimatedEffort || 0,
-    });
+    };
   } catch (error) {
     logger.error(`Error in add_feature tool: ${error}`);
     // A failed call is an error result, never a success carrying an error:
