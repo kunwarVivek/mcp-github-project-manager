@@ -6,20 +6,8 @@ import { domains as allDomains, journeys as allJourneys } from "./registry";
 import { aiServerEnv, configureAi, resolveAiMode } from "./runtime/ai-mode";
 import { RateBudget } from "./runtime/budget";
 import { replayCleanup } from "./runtime/cleanup";
-import {
-  isSeedTransport,
-  remoteFromEnv,
-  SeedClient,
-  type SeedTransport,
-} from "./runtime/client";
-import {
-  isTier,
-  logTo,
-  Manifest,
-  newRunId,
-  type SeedContext,
-  type Tier,
-} from "./runtime/context";
+import { isSeedTransport, remoteFromEnv, SeedClient, type SeedTransport } from "./runtime/client";
+import { isTier, logTo, Manifest, newRunId, type SeedContext, type Tier } from "./runtime/context";
 import {
   type CoverageReport,
   computeCoverage,
@@ -40,12 +28,7 @@ import {
   writeReport,
   writeSummary,
 } from "./runtime/report";
-import {
-  formatAge,
-  parseDuration,
-  sweep,
-  sweepTable,
-} from "./runtime/sweep";
+import { formatAge, parseDuration, sweep, sweepTable } from "./runtime/sweep";
 
 const USAGE = `usage: tsx scripts/seed/cli.ts <run|journey|cleanup|sweep|report> [options]
   --tier smoke|full      run: tier to execute (default smoke)

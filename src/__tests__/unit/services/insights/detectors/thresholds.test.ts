@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ProjectSnapshot } from "../../../../../domain/insights/snapshot";
 import {
   DEFAULT_INSIGHT_THRESHOLDS,
   describeInsightThresholds,

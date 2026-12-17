@@ -90,11 +90,16 @@ beforeEach(() => {
   failWrites = false;
   pms.scopes.length = 0;
   fieldValues.setFieldValue.mockReset();
-  templates.listProjectFields
-    .mockReset()
-    .mockResolvedValue([
-      { id: "PVTF_iter", name: "Sprint", type: "iteration", config: { iterations: [] } },
-    ]);
+  templates.listProjectFields.mockReset().mockResolvedValue([
+    {
+      id: "PVTF_iter",
+      name: "Sprint",
+      type: "iteration",
+      config: {
+        iterations: [{ id: "iter-1", title: "Sprint 1", startDate: "2026-01-01", duration: 14 }],
+      },
+    },
+  ]);
   pms.value = {
     sprints: new SprintPlanningService(
       asFactory({

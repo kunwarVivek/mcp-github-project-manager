@@ -435,6 +435,22 @@ describe("SubIssueService", () => {
       expect(mockSubIssueRepo.removeSubIssue).toHaveBeenCalledWith("I_1", "I_2");
     });
 
+    it.each([
+      ["has no parent", null],
+      ["has another parent", childOf("I_9")],
+    ])(
+      "removeSubIssue/reprioritizeSubIssue refuse an issue that %s, without mutating",
+      async (_n, parent) => {
+        mockSubIssueRepo.getParentIssue.mockResolvedValue(parent);
+
+        await expect(service.removeSubIssue(1, 2)).rejects.toThrow(/not found/);
+        await expect(service.reprioritizeSubIssue(1, 2, 3)).rejects.toThrow(/not found/);
+
+        expect(mockSubIssueRepo.removeSubIssue).not.toHaveBeenCalled();
+        expect(mockSubIssueRepo.reprioritizeSubIssue).not.toHaveBeenCalled();
+      }
+    );
+
     it("maps node ID resolution failures", async () => {
       mockSubIssueRepo.getIssueNodeId.mockRejectedValue(new Error("Issue #9 not found"));
 

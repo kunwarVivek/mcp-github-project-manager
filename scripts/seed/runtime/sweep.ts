@@ -11,7 +11,8 @@ const SEED_AGENT = /-(\d{8}-\d{6})$/;
 const E2E_FAMILY =
   /^(E2E Agent Project|E2E Product Project|E2E View Project|E2E Converge|G13 live|G13b legacy|Updated Test Project|Platform Test Project)/;
 
-export type LeftoverKind = "project" | "issue" | "pull-request" | "branch" | "agent" | "label";
+export type LeftoverKind =
+  "project" | "issue" | "pull-request" | "branch" | "agent" | "label" | "policy";
 
 export interface Leftover {
   kind: LeftoverKind;

@@ -1,5 +1,6 @@
 import type { SeedContext } from "../runtime/context";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
+import { type PolicyGuard, STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { pollUntil, sleep } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -21,6 +22,7 @@ import {
 } from "./support";
 import {
   beat,
+  guardTeamPolicy,
   makePool,
   poolCheckout,
   restoreTeamPolicy,

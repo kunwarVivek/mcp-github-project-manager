@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { replayCleanup } from "../../../../scripts/seed/runtime/cleanup";
+import type { SeedClient } from "../../../../scripts/seed/runtime/client";
 import { Manifest } from "../../../../scripts/seed/runtime/context";
 import {
   guardPolicy,

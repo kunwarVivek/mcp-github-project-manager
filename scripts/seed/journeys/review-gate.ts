@@ -1,6 +1,7 @@
 import type { SeedContext } from "../runtime/context";
 import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
+import type { PolicyGuard } from "../runtime/policy";
 import { pollUntil } from "../runtime/util";
 import { need } from "../state";
 import {
@@ -25,6 +26,7 @@ import {
   teardown,
 } from "./support";
 import {
+  guardTeamPolicy,
   makePool,
   poolCheckout,
   readTeamPolicy,

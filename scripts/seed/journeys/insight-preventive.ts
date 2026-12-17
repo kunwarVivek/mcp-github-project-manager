@@ -2,6 +2,7 @@ import type { Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { gh, githubToken, openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
+import { type PolicyGuard, PREVENTIVE_STALE_LIMIT_MINUTES } from "../runtime/policy";
 import { pollUntil, sleep, stepKey, tagged } from "../runtime/util";
 import {
   act,
