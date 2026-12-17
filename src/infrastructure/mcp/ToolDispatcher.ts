@@ -24,7 +24,7 @@ import { PRDStoreError } from "../../services/ai/context/PRDStore";
 import { AIServiceError } from "../../services/ai/context/response-meta";
 import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
 import { resolveProjectId } from "../../services/project/default-project";
-import { ToolFailure } from "../../services/utils/ErrorMapper";
+import { rootCause } from "../../services/utils/ErrorMapper";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
 import { ProjectNotAllowedError, type ProjectScopeGuard } from "../github/ProjectScopeGuard";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
@@ -64,13 +64,6 @@ export const NOT_FOUND_CODE = "NOT_FOUND";
 
 /** Error code of a GitHub 422 (REST `VALIDATION_FAILED`, GraphQL `UNPROCESSABLE`) that no executor turned into its own refusal. */
 export const VALIDATION_FAILED_CODE = "VALIDATION_FAILED";
-
-/** The root cause behind a `ToolFailure` wrapper chain. */
-function rootCause(error: unknown): unknown {
-  let current = error;
-  while (current instanceof ToolFailure && current.cause !== undefined) current = current.cause;
-  return current;
-}
 
 function rootMessage(error: unknown): string {
   const cause = rootCause(error);

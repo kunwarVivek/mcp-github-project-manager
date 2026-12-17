@@ -16,10 +16,15 @@ import {
 import type { Agent, BudgetStatus } from "../../../../../domain/agent-orchestration-types";
 import { listFromRestPage, restPageFromCursor } from "../../../../../domain/contract/paging";
 import type { DashboardCloudEvent } from "../../../../../domain/dashboard/api";
-import { RateLimitError, ResourceNotFoundError } from "../../../../../domain/errors";
+import {
+  GitHubApiError,
+  RateLimitError,
+  ResourceNotFoundError,
+} from "../../../../../domain/errors";
 import type { ProjectSnapshot } from "../../../../../domain/insights/snapshot";
 import { emptyInsightState } from "../../../../../domain/insights/state";
 import type { InsightStateDocument } from "../../../../../domain/insights/types";
+import { MCPErrorCode } from "../../../../../domain/mcp-types";
 import { defaultOpsPolicyDocument } from "../../../../../domain/policy";
 import { ResourceStatus, ResourceType } from "../../../../../domain/resource-types";
 import type { Issue, Milestone, Project, Sprint } from "../../../../../domain/types";
@@ -44,6 +49,7 @@ import { BriefService } from "../../../../../services/briefs/BriefService";
 import { InsightService } from "../../../../../services/insights/InsightService";
 import { AuditSummaryService } from "../../../../../services/ops/AuditSummaryService";
 import { SetupReadinessService } from "../../../../../services/ops/SetupReadinessService";
+import { mapErrorToMCPError } from "../../../../../services/utils/ErrorMapper";
 import { InMemoryAgentStore } from "../../../../helpers/InMemoryAgentStore";
 import {
   ago,
@@ -166,6 +172,7 @@ describe("dashboard JSON API (/api/v1)", () => {
   let currentSprint: Sprint | null;
   let milestones: Milestone[];
   let sprintFailure: Error | undefined;
+  let issueFailure: Error | undefined;
   let milestoneStatusSeen: string | undefined;
   let doctorRun: Mock;
   let auditEnabled: boolean;
@@ -198,6 +205,7 @@ describe("dashboard JSON API (/api/v1)", () => {
     currentSprint = null;
     milestones = [];
     sprintFailure = undefined;
+    issueFailure = undefined;
     milestoneStatusSeen = undefined;
     auditEnabled = true;
     auditLog = createMutationAuditLog({ enabled: true, path: join(tmp, "audit.jsonl") });
@@ -287,7 +295,10 @@ describe("dashboard JSON API (/api/v1)", () => {
       insights: () => insights,
       agents: () => queries,
       issues: () => ({
-        getIssue: async (id: string) => issues.get(Number(id)) ?? null,
+        getIssue: async (id: string) => {
+          if (issueFailure) throw issueFailure;
+          return issues.get(Number(id)) ?? null;
+        },
         listIssueCommentsPage: async ({ issueNumber, limit, cursor }) => {
           const page = restPageFromCursor(cursor);
           const all = (comments.get(issueNumber) ?? []).map((c, i) => ({
@@ -970,6 +981,25 @@ describe("dashboard JSON API (/api/v1)", () => {
       expect((await get(base, "/tasks/abc")).status).toBe(400);
       expect((await get(base, "/tasks/0")).status).toBe(400);
       expect((await get(base, "/tasks")).status).toBe(404);
+    });
+
+    it("answers a service failure by its cause: GitHub's not-found is 404, its rate limit 429", async () => {
+      const base = await start();
+      // What IssueService.getIssue throws for a number GitHub does not know: safeCall's wrapper.
+      issueFailure = mapErrorToMCPError(
+        new GitHubApiError(
+          "Resource not found: Could not resolve to an Issue with the number of 99999999.",
+          undefined,
+          "NOT_FOUND",
+          MCPErrorCode.RESOURCE_NOT_FOUND
+        )
+      );
+      const missing = await get(base, "/tasks/99999999");
+      expect(missing.status).toBe(404);
+      expect((await missing.json()).error).toContain("99999999");
+
+      issueFailure = mapErrorToMCPError(new RateLimitError("GitHub rate limit exceeded"));
+      expect((await get(base, "/tasks/42")).status).toBe(429);
     });
 
     it("shows a milestone's counts with its forecast, and 404 for an unknown one", async () => {

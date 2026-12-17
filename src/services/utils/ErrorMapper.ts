@@ -39,6 +39,13 @@ function legacyMessage(error: unknown): string {
   return `${MCPErrorCode.INTERNAL_ERROR}: ${error instanceof Error ? error.message : String(error)}`;
 }
 
+/** The root cause behind a `ToolFailure` wrapper chain. */
+export function rootCause(error: unknown): unknown {
+  let current = error;
+  while (current instanceof ToolFailure && current.cause !== undefined) current = current.cause;
+  return current;
+}
+
 export function mapErrorToMCPError(error: unknown): Error {
   return new ToolFailure(legacyMessage(error), error);
 }

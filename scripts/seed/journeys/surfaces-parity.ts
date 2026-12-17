@@ -471,8 +471,19 @@ export const journey = defineJourney({
             (await api(`/briefs/exec_summary?projectId=${encodeURIComponent(projectId)}`)).json,
             "exec_summary"
           );
+          // A linear burn is tokens used over the time since each budget window began, so two
+          // reads a moment apart differ in its last digits: the text is compared without the rate,
+          // the rate within 1 %.
+          const burnless = (value: unknown): unknown =>
+            JSON.parse(
+              JSON.stringify(value ?? null).replace(/At \d+ tokens\/day/g, "At <burn> tokens/day")
+            );
           for (const key of ["verdict", "headline", "reasons", "milestone"]) {
-            j.equal(viaApi[key], viaTool[key], `exec_summary.${key}: HTTP equals the tool`);
+            j.equal(
+              burnless(viaApi[key]),
+              burnless(viaTool[key]),
+              `exec_summary.${key}: HTTP equals the tool`
+            );
           }
           j.equal(
             rec(viaApi.milestone, "milestone").number,
@@ -483,6 +494,18 @@ export const journey = defineJourney({
           const spendTool = rec(viaTool.spend, "spend");
           j.equal(spendApi.usedTokens, spendTool.usedTokens, "spend.usedTokens agrees");
           j.equal(spendApi.totalTokens, spendTool.totalTokens, "spend.totalTokens agrees");
+          j.equal(
+            typeof spendApi.burnPerDay,
+            typeof spendTool.burnPerDay,
+            "spend.burnPerDay is measured on both or neither"
+          );
+          if (typeof spendApi.burnPerDay === "number" && typeof spendTool.burnPerDay === "number") {
+            j.expect(
+              Math.abs(spendApi.burnPerDay - spendTool.burnPerDay) <=
+                0.01 * Math.max(spendApi.burnPerDay, spendTool.burnPerDay),
+              `spend.burnPerDay agrees within 1 % (HTTP ${spendApi.burnPerDay}, tool ${spendTool.burnPerDay})`
+            );
+          }
           j.equal(
             arr(viaApi.decisions, "decisions").map((d) => rec(d, "decision").question),
             arr(viaTool.decisions, "decisions").map((d) => rec(d, "decision").question),

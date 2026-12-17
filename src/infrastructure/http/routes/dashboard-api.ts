@@ -19,6 +19,8 @@ import {
   InsightSeveritySchema,
   type InsightType,
 } from "../../../domain/insights/types";
+import { MCPErrorCode } from "../../../domain/mcp-types";
+import { rootCause } from "../../../services/utils/ErrorMapper";
 import {
   type BriefOptions,
   type DashboardApi,
@@ -146,10 +148,14 @@ function isoParam(query: URLSearchParams, name: string): string | undefined {
   return raw;
 }
 
-/** The HTTP status, public message and refusal code for an error a request can raise; undefined for a genuine bug (500). */
+/**
+ * The HTTP status, public message and refusal code for an error a request can raise; undefined
+ * for a genuine bug (500). A service failure arrives wrapped in `ToolFailure`: its cause decides.
+ */
 function describeError(
-  error: unknown
+  thrown: unknown
 ): { status: number; message: string; code?: string } | undefined {
+  const error = rootCause(thrown);
   if (error instanceof BadRequest) return { status: error.status, message: error.message };
   if (error instanceof DashboardPolicyDeniedError) {
     return { status: 403, message: error.message, code: error.code };
@@ -169,6 +175,9 @@ function describeError(
   }
   if (error instanceof DashboardNotFoundError || error instanceof ResourceNotFoundError) {
     return { status: 404, message: error.message };
+  }
+  if (error instanceof GitHubApiError && error.mcpErrorCode === MCPErrorCode.RESOURCE_NOT_FOUND) {
+    return { status: 404, message: redactSecretPatterns(error.message) };
   }
   if (error instanceof RateLimitError) {
     return { status: 429, message: redactSecretPatterns(error.message) };
