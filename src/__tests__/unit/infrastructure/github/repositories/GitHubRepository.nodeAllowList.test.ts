@@ -94,6 +94,10 @@ describe("GITHUB_REPO_ALLOWLIST holds for node ids", () => {
     expect(graphql).toHaveBeenCalledTimes(2);
   });
 
+    const sizes = graphql.mock.calls.map(([, vars]) => {
+      const ids = vars?.ids;
+      return Array.isArray(ids) ? ids.length : 0;
+    });
   it("without an allow-list only the configured repository is accepted", async () => {
     const { octokit } = fakeGitHub({ I_other: "acme/other" });
     const repository = new GitHubIssueDependencyRepository(

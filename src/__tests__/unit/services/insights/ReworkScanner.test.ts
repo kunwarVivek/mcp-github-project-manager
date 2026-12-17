@@ -142,7 +142,7 @@ describe("ProjectSnapshotService rework scan", () => {
   });
 
   it("flags truncation and keeps the lower bound when the budget cut the scan", async () => {
-    const scan = vi.fn(async () => ({ counts: new Map<number, number>(), skipped: 1 }));
+    const scan = vi.fn(async () => ({ counts: new Map<string, number>(), skipped: 1 }));
     const snapshot = await make([item(1)], scan).take("PVT_1");
 
     expect(snapshot.items[0]).toMatchObject({ rejectionCount: 10, rejectionsPartial: true });
@@ -151,7 +151,7 @@ describe("ProjectSnapshotService rework scan", () => {
   });
 
   it("does not scan when every in-review thread already fits the snapshot window", async () => {
-    const scan = vi.fn(async () => ({ counts: new Map<number, number>(), skipped: 0 }));
+    const scan = vi.fn(async () => ({ counts: new Map<string, number>(), skipped: 0 }));
     await make([item(1, { rejectionsPartial: undefined })], scan).take("PVT_1");
     expect(scan).not.toHaveBeenCalled();
   });
