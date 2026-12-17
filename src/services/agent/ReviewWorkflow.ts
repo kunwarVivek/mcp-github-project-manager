@@ -177,7 +177,10 @@ export class ReviewWorkflow {
    * or a verdict has landed, it is refused. The registry (claim and the agent's status) changes
    * in one commit; if the board write then fails, the registry is put back.
    */
-  async withdrawSubmission(taskId: string, agentId: string): Promise<Outcome> {
+  async withdrawSubmission(
+    taskId: string,
+    agentId: string
+  ): Promise<Outcome<{ warnings?: string[] }>> {
     try {
       const issueNumber = parseTaskId(taskId);
       if (issueNumber === undefined) return invalidTaskId(taskId);
@@ -198,6 +201,35 @@ export class ReviewWorkflow {
           success: false,
           code: "NOT_IN_REVIEW",
           message: `Task ${taskId} is not awaiting review (agent status: ${agent.status}); there is no submission to withdraw`,
+        };
+      }
+
+      // A submission that can never be reviewed (the issue is closed, or no board carries it) is
+      // ended in the registry: there is nothing to restore a claim on and no review to wait for.
+      const state = await this.ctx.submissionState(issueNumber);
+      if (!state.onBoard || state.closed) {
+        if (!(await this.ctx.endDeadSubmission(agentId, taskId))) {
+          return {
+            success: false,
+            code: SUBMISSION_GONE.code,
+            message: `Task ${taskId} is ${SUBMISSION_GONE.message}`,
+          };
+        }
+        const reason = state.closed
+          ? `issue #${issueNumber} is closed`
+          : `issue #${issueNumber} is on no project board`;
+        const warnings = [
+          `Nothing was restored on the board: ${reason}. The submission was ended and ${agentId} holds no task.`,
+        ];
+        await this.ctx.commentBestEffort(
+          issueNumber,
+          `## Agent Submission Ended\n\n**Agent:** ${agent.name} (\`${agentId}\`)\n**Reason:** ${reason}; the submission can no longer be reviewed.\n**Ended at:** ${new Date().toISOString()}`,
+          warnings
+        );
+        return {
+          success: true,
+          message: `Submission of task ${taskId} ended: ${reason}. ${agentId} holds no task`,
+          warnings,
         };
       }
 

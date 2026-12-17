@@ -46,6 +46,47 @@ export function isAlreadyGone(error: SeedToolError): boolean {
   );
 }
 
+/**
+ * An agent holding a claim cannot be deregistered (AGENT_HOLDS_CLAIM): a journey that failed
+ * mid-loop leaves its claim behind, so cleanup ends it first. Release as the holder; if the
+ * product refuses (a task in review), reclaim it as the orchestrator. An agent that is already
+ * gone has nothing to end.
+ */
+export async function endHeldClaim(client: SeedClient, agentId: string): Promise<void> {
+  let taskId: string | undefined;
+  try {
+    const { data } = await client.call("agent_work", { action: "get_my_state", agentId });
+    const task = isRecord(data) && isRecord(data.data) ? data.data.task : undefined;
+    const direct = isRecord(data) ? data.task : undefined;
+    const held = isRecord(task) ? task : isRecord(direct) ? direct : undefined;
+    if (held && typeof held.taskId === "string") taskId = held.taskId;
+  } catch (error) {
+    if (error instanceof SeedToolError && isAlreadyGone(error)) return;
+    throw error;
+  }
+  if (!taskId) return;
+  const release = () =>
+    client.call("agent_work", { action: "release_task", agentId, taskId, reason: "seed cleanup" });
+  try {
+    await release();
+  } catch (error) {
+    // A submission awaiting review is not a claim to give back (CLAIM_HELD): the holder takes it
+    // back with withdraw_submission, then releases it. reclaim_stale cannot do this: it skips
+    // agents in needs_review and agents that never heartbeated.
+    if (!(error instanceof SeedToolError) || error.code !== "CLAIM_HELD") throw error;
+    await client.call("agent_work", { action: "withdraw_submission", agentId, taskId });
+    try {
+      await release();
+    } catch (releaseError) {
+      // A submission that could never be reviewed (issue closed or off the board) is ENDED by the
+      // withdrawal: the agent holds nothing afterwards, so there is nothing left to release.
+      if (!(releaseError instanceof SeedToolError) || releaseError.code !== "NOT_TASK_OWNER") {
+        throw releaseError;
+      }
+    }
+  }
+}
+
 /** `30m`, `24h`, `7d`; milliseconds. */
 export function parseDuration(text: string): number {
   const match = /^(\d+)\s*(m|h|d)$/.exec(text.trim());
@@ -199,13 +240,15 @@ export async function sweep(client: SeedClient, options: SweepOptions): Promise<
       id: agentId,
       title: name,
       ageMs: now - tagTime(tag),
-      remove: () =>
-        viaProduct(
+      remove: async () => {
+        await endHeldClaim(client, agentId);
+        return viaProduct(
           client,
           "agent_manage",
           { action: "deregister", agentId },
           { action: "deregister", agentId, dryRun: true }
-        ),
+        );
+      },
     });
   }
 

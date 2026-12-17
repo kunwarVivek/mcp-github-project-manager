@@ -50,6 +50,12 @@ export interface ReclaimResult {
   /** Claims whose holder no longer held them, freed (or, on a dry run, that would be). */
   orphanClaimsFreed: number;
   /**
+   * Submissions awaiting review that can never be reviewed (the issue is closed, or off every
+   * board), ended in the registry (or, on a dry run, that would be). A task still in review on a
+   * board is never counted.
+   */
+  deadSubmissionsFreed: number;
+  /**
    * Claims that could not be ended this sweep. The claim stays in the registry, so the next
    * sweep retries; nothing is half-released.
    */
@@ -120,7 +126,14 @@ export class StaleReaper {
       // Never bootstrap the registry from a background sweep: if no registry exists, there is
       // nothing to reclaim (and we must not create one in a repo that never opted in).
       if (!(await this.agentStore.registryExists())) {
-        return { reclaimed: 0, dryRun, details: [], failures: [], orphanClaimsFreed: 0 };
+        return {
+          reclaimed: 0,
+          dryRun,
+          details: [],
+          failures: [],
+          orphanClaimsFreed: 0,
+          deadSubmissionsFreed: 0,
+        };
       }
 
       const agents = await this.agentStore.listAgents();
@@ -176,7 +189,20 @@ export class StaleReaper {
       }
 
       const orphanClaimsFreed = await this.sweepOrphanClaims(dryRun, failures);
-      return { reclaimed: reclaimedCount, dryRun, details, failures, orphanClaimsFreed };
+      const deadSubmissionsFreed = await this.sweepDeadSubmissions(
+        agents,
+        options?.scope,
+        dryRun,
+        failures
+      );
+      return {
+        reclaimed: reclaimedCount,
+        dryRun,
+        details,
+        failures,
+        orphanClaimsFreed,
+        deadSubmissionsFreed,
+      };
     } catch (error) {
       throw mapErrorToMCPError(error);
     }
@@ -319,6 +345,61 @@ export class StaleReaper {
       })
     );
     return "reclaimed";
+  }
+
+  /**
+   * End the submissions that can never be reviewed. A `needs_review` agent is never reclaimed
+   * for silence (the review is queued, not abandoned), but a submission whose issue is off every
+   * board, or closed with no board item still in `review`, has no review to wait for and no
+   * command could end it. A closed issue whose item still shows `review` is kept: a merged PR
+   * closes its issue before `approve_task` settles it. Only the agent's own record is changed:
+   * a submitter holds no issue claim, and a reviewer's claim stays with its holder.
+   * Returns how many were ended (or, on a dry run, would be).
+   */
+  private async sweepDeadSubmissions(
+    agents: readonly Agent[],
+    scope: ReclaimScope | undefined,
+    dryRun: boolean,
+    failures: ReclaimResult["failures"]
+  ): Promise<number> {
+    const submitters = agents.filter(
+      (a) =>
+        a.status === "needs_review" &&
+        a.currentTaskId !== undefined &&
+        parseTaskId(a.currentTaskId) !== undefined &&
+        !isExternalWorker(a) &&
+        inReclaimScope(a, scope)
+    );
+    let freed = 0;
+    for (const agent of submitters) {
+      const taskId = agent.currentTaskId as string;
+      const issueNumber = parseTaskId(taskId) as number;
+      try {
+        const state = await this.ctx.submissionState(issueNumber);
+        if (state.onBoard && !(state.closed && !state.inReview)) continue;
+        if (dryRun || (await this.ctx.endDeadSubmission(agent.id, taskId))) {
+          freed++;
+          if (dryRun) continue;
+          await this.ctx.commentBestEffort(
+            issueNumber,
+            [
+              "## Agent Submission Ended",
+              "",
+              `**Agent:** ${agent.name} (\`${agent.id}\`)`,
+              `**Reason:** ${state.onBoard ? "the issue is closed and no board item is in review" : "the issue is on no project board"}; the submission can no longer be reviewed.`,
+              `**Ended at:** ${new Date().toISOString()}`,
+            ].join("\n")
+          );
+        }
+      } catch (error) {
+        failures.push({
+          agentId: agent.id,
+          taskId,
+          reason: `dead submission not ended: ${reasonOf(error)}`,
+        });
+      }
+    }
+    return freed;
   }
 
   /**

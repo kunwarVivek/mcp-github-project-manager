@@ -230,6 +230,66 @@ export class ClaimContext {
   }
 
   /**
+   * Where a submission stands on GitHub: whether its issue is still on a project board, whether
+   * an item shows it in `review`, and whether the issue is closed (a deleted issue counts as
+   * closed). Review needs the board item, so an issue off every board can never be reviewed.
+   */
+  async submissionState(
+    issueNumber: number
+  ): Promise<{ onBoard: boolean; inReview: boolean; closed: boolean }> {
+    const items = await this.board.readClaimItems(issueNumber);
+    const config = this.factory.getConfig();
+    let closed = false;
+    try {
+      const { data } = await this.factory.getOctokit().rest.issues.get({
+        owner: config.owner,
+        repo: config.repo,
+        issue_number: issueNumber,
+      });
+      closed = data.state === "closed";
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status !== 404 && status !== 410) throw error;
+      closed = true;
+    }
+    return {
+      onBoard: items.length > 0,
+      inReview: items.some((item) => item.status === "review"),
+      closed,
+    };
+  }
+
+  /**
+   * End the submission of `agentId` on `taskId` in the registry only: the agent's task pointer
+   * and review entry go, and so does an issue claim the agent itself holds. For a submission
+   * that can never be reviewed (issue closed or off every board): the board has nothing live to
+   * clear, and a reviewer's claim on the issue is left to its holder. Guarded on the fresh
+   * record, so a verdict or withdrawal that landed meanwhile wins.
+   *
+   * @returns whether the submission was ended.
+   */
+  async endDeadSubmission(agentId: string, taskId: string): Promise<boolean> {
+    const issueNumber = Number.parseInt(taskId, 10);
+    let end: { ended: boolean };
+    try {
+      end = await this.agentStore.releaseIssueClaimWithAgent(
+        issueNumber,
+        [agentId],
+        [agentId],
+        (fresh) =>
+          fresh.currentTaskId === taskId && fresh.status === "needs_review"
+            ? { ...withoutTask(fresh), reviewSubmittedAt: undefined }
+            : undefined
+      );
+    } catch (error) {
+      if (error instanceof AgentNotFoundError) return false;
+      throw error;
+    }
+    if (end.ended) this.heartbeats.forget(issueNumber);
+    return end.ended;
+  }
+
+  /**
    * An agent whose claim on `taskId` is gone (somebody else holds the issue) still has the task
    * in its own record. Drop that pointer so it is not stuck with a task it can neither work on
    * nor release; the holder is untouched.

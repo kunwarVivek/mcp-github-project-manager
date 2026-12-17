@@ -59,6 +59,12 @@ const reclaimResultSchema = z.object({
     .number()
     .int()
     .describe("Claims whose holder no longer held them, freed (would be, on a dry run)"),
+  deadSubmissionsFreed: z
+    .number()
+    .int()
+    .describe(
+      "Submissions awaiting review that can never be reviewed (issue closed or off every board), ended (would be, on a dry run); a task still in review on a board is never counted"
+    ),
   failures: z.array(z.object({ agentId: z.string(), taskId: z.string(), reason: z.string() })),
 });
 

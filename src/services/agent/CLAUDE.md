@@ -138,6 +138,12 @@ review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
   status written by hand (`manage_project.set_field_value` on `Status` or
   `agent_status`) is stamped through `BoardGateway.stampStatusEntered`. Moves made
   in the GitHub UI are not observed: those items age from the last stamp.
+- `withdrawSubmission` on a task whose issue is closed or on no board ENDS the
+  submission in the registry only (agent pointer and review entry; answers ok
+  with a warning); `reclaim_stale` does the same for submitters of such tasks
+  (`deadSubmissionsFreed`; a closed issue whose board item is still in `review`
+  is kept for `approve_task`). `release_task` stays refused `CLAIM_HELD` for a
+  submitter and names `withdraw_submission` as the one way out.
 - `withdrawSubmission` restores a `needs_review` task to its submitter in one
   registry commit (`acquireIssueClaimWithAgent`); `workLoop.reviewerRoleRequired`
   makes `checkReviewable` refuse non-reviewer agents `NOT_A_REVIEWER`.

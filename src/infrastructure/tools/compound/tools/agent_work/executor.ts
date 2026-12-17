@@ -323,6 +323,22 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
 
     case "release_task": {
       const result = await checkoutService().releaseTask(args.agentId, args.taskId, args.reason);
+      if (!result.success && result.code === "CLAIM_HELD") {
+        // A submission awaiting review is ended by withdraw_submission, the one path for it: it
+        // takes a live submission back, and ends one that can never be reviewed (issue closed or
+        // off every board).
+        return failedOutcome("CLAIM_HELD", {
+          data: result,
+          nextActions: [
+            nextAction(
+              agentWorkTool,
+              { action: "withdraw_submission", agentId: args.agentId, taskId: args.taskId },
+              "Take the submission back, or end it when its issue is closed or off the board and it can never be reviewed"
+            ),
+            getMyStateAction(args.agentId, "See the held task and its review state"),
+          ],
+        });
+      }
       return lifecycleOutcome(
         result,
         () =>
@@ -459,7 +475,15 @@ async function runAgentWork(args: AgentWorkArgs): Promise<unknown> {
       const result = await checkoutService().withdrawSubmission(args.taskId, args.agentId);
       return lifecycleOutcome(
         result,
-        () => startWorkActions(args.agentId, args.taskId),
+        () =>
+          // A submission that could never be reviewed was ended: the agent holds nothing now.
+          "warnings" in result
+            ? checkoutActions(
+                args.agentId,
+                "The submission was ended (it could not be reviewed): claim another task",
+                undefined
+              )
+            : startWorkActions(args.agentId, args.taskId),
         args.agentId,
         undefined,
         args.taskId

@@ -410,6 +410,23 @@ describe("agent_work lifecycle outcomes", () => {
     ]);
   });
 
+  it("a submitter's release_task refusal names withdraw_submission as the one way out", async () => {
+    checkout.releaseTask.mockResolvedValue({
+      success: false,
+      code: "CLAIM_HELD",
+      message: "submitted for review",
+    });
+
+    const outcome = await outcomeOf({ action: "release_task", agentId: "w1", taskId: "42" });
+
+    expect(outcome).toMatchObject({ ok: false, code: "CLAIM_HELD" });
+    expect(outcome.nextActions[0]?.args).toEqual({
+      action: "withdraw_submission",
+      agentId: "w1",
+      taskId: "42",
+    });
+  });
+
   it("the rework claim of a rejected task names the task's project", async () => {
     checkout.rejectTask.mockResolvedValue({
       success: true,
@@ -944,6 +961,18 @@ describe("agent_work withdraw_submission", () => {
     expect(outcome).toMatchObject({ ok: false, code });
     expect(outcome.nextActions.length).toBeGreaterThan(0);
     expectSendable(outcome.nextActions);
+  });
+
+  it("an ended submission points the agent at a new claim, not back at the dead task", async () => {
+    checkout.withdrawSubmission.mockResolvedValue({
+      success: true,
+      message: "ended",
+      warnings: ["Nothing was restored on the board"],
+    });
+
+    const outcome = await outcomeOf({ action: "withdraw_submission", taskId: "42", agentId: "w1" });
+
+    expect(outcome.nextActions.map((n) => n.args.action)).toEqual(["checkout_task"]);
   });
 });
 

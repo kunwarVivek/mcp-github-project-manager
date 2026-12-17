@@ -201,7 +201,7 @@ describe("TaskCheckoutService", () => {
   };
   let octokit: {
     rest: {
-      issues: { createComment: Mock; update: Mock };
+      issues: { createComment: Mock; update: Mock; get: Mock };
       pulls: { get: Mock; listReviews: Mock };
     };
   };
@@ -443,6 +443,7 @@ describe("TaskCheckoutService", () => {
         issues: {
           createComment: vi.fn(async () => ({ data: {} })),
           update: vi.fn(async () => ({ data: {} })),
+          get: vi.fn(async () => ({ data: { state: "open" } })),
         },
         pulls: {
           get: vi.fn(),
@@ -1510,6 +1511,143 @@ describe("TaskCheckoutService", () => {
         expect(result).toMatchObject({ success: false, code: "CLAIM_HELD" });
         expect(mockAgentStore.agents.get("agent-1")?.status).toBe("needs_review");
         expect(persistedClaims.get("item-42")).toBe("reviewer-1");
+      });
+    });
+
+    describe("a submission that can never be reviewed", () => {
+      const submitted = (over: Partial<Agent> = {}): void => {
+        mockAgentStore.agents.set(
+          "agent-1",
+          makeAgent("agent-1", {
+            currentTaskId: "42",
+            status: "needs_review",
+            reviewSubmittedAt: minutesAgo(600),
+            lastHeartbeat: minutesAgo(600),
+            ...over,
+          })
+        );
+      };
+      const ended = (): void => {
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("idle");
+        expect(mockAgentStore.claims.get(42)).toBeUndefined();
+      };
+
+      it("withdraw ends the submission when its issue is closed, with a warning, and touches no board item", async () => {
+        submitted();
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+        octokit.rest.issues.get.mockResolvedValue({ data: { state: "closed" } });
+        graphqlMock.mockClear();
+
+        const result = await serviceWith({}).withdrawSubmission("42", "agent-1");
+
+        expect(result).toMatchObject({ success: true });
+        expect((result as { warnings?: string[] }).warnings?.[0]).toContain("closed");
+        ended();
+        expect(persistedClaims.size).toBe(0);
+        expect(
+          graphqlMock.mock.calls.some(([query]) =>
+            /(update|clear)ProjectV2Item/.test(String(query))
+          )
+        ).toBe(false);
+      });
+
+      it("withdraw ends the submission when the issue is on no project board", async () => {
+        submitted();
+        issuesFixture = [];
+
+        const result = await serviceWith({}).withdrawSubmission("42", "agent-1");
+
+        expect(result).toMatchObject({ success: true });
+        expect((result as { warnings?: string[] }).warnings?.[0]).toContain("no project board");
+        ended();
+      });
+
+      it("withdraw still refuses to end a submission another agent has already settled", async () => {
+        submitted();
+        issuesFixture = [];
+        const read = mockAgentStore.agents.get("agent-1") as Agent;
+        mockAgentStore.agents.set("agent-1", { ...read, status: "idle", currentTaskId: undefined });
+        vi.spyOn(mockAgentStore, "getAgent").mockResolvedValueOnce(read);
+
+        const result = await serviceWith({}).withdrawSubmission("42", "agent-1");
+
+        expect(result).toMatchObject({ success: false, code: "NOT_IN_REVIEW" });
+      });
+
+      it("reclaim_stale frees a submitter whose issue is off every board and counts it apart", async () => {
+        submitted();
+        issuesFixture = [];
+
+        const result = await serviceWith({}).reclaimStaleTasks();
+
+        expect(result).toMatchObject({ reclaimed: 0, deadSubmissionsFreed: 1 });
+        ended();
+      });
+
+      it("reclaim_stale frees a submitter whose issue is closed and left the review column", async () => {
+        submitted();
+        issuesFixture = [makeIssue({ number: 42, status: "done" })];
+        octokit.rest.issues.get.mockResolvedValue({ data: { state: "closed" } });
+
+        const result = await serviceWith({}).reclaimStaleTasks();
+
+        expect(result.deadSubmissionsFreed).toBe(1);
+        ended();
+      });
+
+      it("a dry run counts the dead submission and writes nothing", async () => {
+        submitted();
+        issuesFixture = [];
+
+        const result = await serviceWith({}).reclaimStaleTasks(undefined, { dryRun: true });
+
+        expect(result.deadSubmissionsFreed).toBe(1);
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+      });
+
+      it("a task still in review on a live board item is never freed, however silent its submitter", async () => {
+        submitted();
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+
+        const result = await serviceWith({}).reclaimStaleTasks();
+
+        expect(result).toMatchObject({ reclaimed: 0, deadSubmissionsFreed: 0 });
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({
+          currentTaskId: "42",
+          status: "needs_review",
+        });
+      });
+
+      it("a closed issue whose board item is still in review is kept: approve_task settles it", async () => {
+        submitted();
+        issuesFixture = [makeIssue({ number: 42, status: "review" })];
+        octokit.rest.issues.get.mockResolvedValue({ data: { state: "closed" } });
+
+        const result = await serviceWith({}).reclaimStaleTasks();
+
+        expect(result.deadSubmissionsFreed).toBe(0);
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBe("42");
+      });
+
+      it("a reviewer's claim on the dead issue stays with the reviewer", async () => {
+        submitted();
+        issuesFixture = [];
+        mockAgentStore.agents.set(
+          "reviewer-1",
+          makeAgent("reviewer-1", { role: "reviewer", currentTaskId: "42", status: "working" })
+        );
+        mockAgentStore.claims.set(42, {
+          issueNumber: 42,
+          agentId: "reviewer-1",
+          claimedAt: minutesAgo(5),
+          kind: "review",
+        });
+
+        await serviceWith({}).reclaimStaleTasks();
+
+        expect(mockAgentStore.agents.get("agent-1")?.currentTaskId).toBeUndefined();
+        expect(mockAgentStore.claims.get(42)?.agentId).toBe("reviewer-1");
       });
     });
 
