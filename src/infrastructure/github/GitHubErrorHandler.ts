@@ -104,6 +104,9 @@ export class GitHubErrorHandler {
     }
     // GitHub refused the write itself and asks for a retry: replaying cannot apply it twice.
     if (this.isTemporaryConflict(error)) return true;
+    // GitHub failed a query on its side (often its own timeout). A read is replayable; a
+    // mutation is not, since GitHub may have applied it before failing.
+    if (idempotent && this.isGraphqlInternalError(error)) return true;
     if (!this.isGitHubError(error)) return false;
 
     // A rate-limited request was rejected before it ran, so it is safe to replay.
