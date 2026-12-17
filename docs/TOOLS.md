@@ -905,7 +905,7 @@ Read-only reporting and role briefs over a project. Every action requires `proje
 | `project_summary` | `projectId` | Totals and breakdowns for the project |
 | `milestone_health` | `projectId`, `milestone` (number or title; default every open milestone) | Forecast per milestone against its due date, worst first |
 | `sprint_health` | `projectId`, `sprintId` (default: the running sprint) | Verdict, projected spill and the calls to recover |
-| `release_readiness` | `projectId`, `milestone` (omit: the nearest-due open milestone) | Open issues and PRs blocking a release, and the release call when clear |
+| `release_readiness` | `projectId`, `milestone` (omit: the nearest-due open milestone that holds open work) | Open issues and PRs blocking a release, and the release call when clear |
 | `status_draft` | `projectId` | Preview of a status update; nothing is posted. `nextActions[0]` is the `manage_status_updates` `create` call and carries the body once; empty past-due milestones are left out of the verdict and reported as `housekeeping` |
 | `sprint_plan_preview` | `projectId`, `capacity`, `sprintId` | What fits the next sprint (carry-over first), exclusions explained; nextActions commit it with `manage_sprints` `add_issues` |
 | `exec_summary` | `projectId` | One verdict on the nearest-due release, spend and the decisions waiting on an executive |

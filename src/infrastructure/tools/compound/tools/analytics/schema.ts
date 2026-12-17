@@ -107,7 +107,9 @@ const releaseReadiness = defineAction({
     milestone: z
       .union([z.number().int().positive(), z.string().min(1)])
       .optional()
-      .describe("Milestone number or title; omit to judge the nearest-due open milestone"),
+      .describe(
+        "Milestone number or title; omit to judge the nearest-due open milestone that holds open work"
+      ),
   }),
   output: out.releaseReadinessOutput,
 });

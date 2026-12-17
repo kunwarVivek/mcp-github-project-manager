@@ -144,12 +144,17 @@ manifest, older than `--older-than` (default `24h`; `30m`, `7d`, `0m` for everyt
 - projects titled `... [YYYYMMDD-HHMMSS]` or named `E2E Agent Project`, `E2E Product Project`,
   `E2E View Project`, `E2E Converge`, `G13 live`, `G13b legacy`, `Updated Test Project`,
   `Platform Test Project`;
-- open issues carrying a stale `seed:<runId>` label, open PRs whose title ends `[<runId>]`,
-  `seed/<runId>-*` branches, agents named `*-<runId>`, and the stale `seed:<runId>` labels.
+- open issues carrying a stale `seed:<runId>` label or titled `... [<runId>]` (an earlier cleanup
+  may have deleted the label), open PRs whose title ends `[<runId>]`, `seed/<runId>-*` branches,
+  agents named `*-<runId>`, and the stale `seed:<runId>` labels;
+- milestones titled `... [<runId>]`, open or closed. Milestones are repo-wide: an old run's
+  milestone due soon becomes the nearest-due release of every later run's briefs;
+- with `--older-than 0m` only, the seed's team policy overrides (`seedPolicyOverrides`). They carry
+  no age, and a run still going holds them, so any other cutoff leaves them alone.
 
 It prints a table (kind, id, title, age) and deletes nothing. `--apply` removes through the product
-where an action exists (`dryRun` first for projects and agents), otherwise through REST. Anything
-that does not match a pattern is never touched.
+where an action exists (`dryRun` first for projects, agents and milestones), otherwise through REST.
+Anything that does not match a pattern is never touched.
 
 ## Journeys
 

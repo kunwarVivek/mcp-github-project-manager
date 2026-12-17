@@ -11680,7 +11680,7 @@
                         ]
                       },
                       {
-                        "description": "Milestone number or title; omit to judge the nearest-due open milestone",
+                        "description": "Milestone number or title; omit to judge the nearest-due open milestone that holds open work",
                         "anyOf": [
                           {
                             "type": "integer",

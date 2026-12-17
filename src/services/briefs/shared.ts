@@ -82,15 +82,15 @@ export function requireIteration(
 /**
  * The milestone a release question defaults to: the earliest due date still ahead, else the
  * most overdue one, else (none is dated) the one with the most open issues. Closed milestones
- * are never chosen, and an open one whose every item is closed (finished work waiting to be
- * closed) only when no other milestone is open.
+ * are never chosen, and an open one with no open item (empty, or finished work waiting to be
+ * closed) only when no open milestone holds open work.
  */
 export function nearestDueMilestone(
   milestones: readonly SnapshotMilestone[],
   now: Date
 ): SnapshotMilestone | undefined {
   const allOpen = milestones.filter((m) => m.state === "open");
-  const ahead = allOpen.filter((m) => m.openIssues > 0 || m.closedIssues === 0);
+  const ahead = allOpen.filter((m) => m.openIssues > 0);
   const open = ahead.length > 0 ? ahead : allOpen;
   const dated = open
     .filter((m) => m.dueOn !== undefined && !Number.isNaN(Date.parse(m.dueOn)))

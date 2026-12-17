@@ -12,7 +12,7 @@ const E2E_FAMILY =
   /^(E2E Agent Project|E2E Product Project|E2E View Project|E2E Converge|G13 live|G13b legacy|Updated Test Project|Platform Test Project)/;
 
 export type LeftoverKind =
-  "project" | "issue" | "pull-request" | "branch" | "agent" | "label" | "policy";
+  "project" | "issue" | "milestone" | "pull-request" | "branch" | "agent" | "label" | "policy";
 
 export interface Leftover {
   kind: LeftoverKind;
@@ -209,6 +209,24 @@ export async function sweep(client: SeedClient, options: SweepOptions): Promise<
     if (tag && old(tagTime(tag))) staleLabels.push({ name, ageMs: now - tagTime(tag) });
   }
 
+  // Open issues of old runs: by their run label, or by the run tag in the title once an earlier
+  // cleanup deleted the label.
+  const closeIssue = (issue: Record<string, unknown>, ageMs: number): Leftover => {
+    const number = String(issue.number);
+    return {
+      kind: "issue",
+      id: `#${number}`,
+      title: text(issue.title),
+      ageMs,
+      remove: () =>
+        viaProduct(client, "manage_issues", {
+          action: "update",
+          issueId: number,
+          status: "closed",
+        }),
+    };
+  };
+  const seenIssues = new Set<string>();
   for (const label of staleLabels) {
     const issues = await listAll(client, "manage_issues", {
       action: "list",
@@ -216,20 +234,38 @@ export async function sweep(client: SeedClient, options: SweepOptions): Promise<
       labels: [label.name],
     });
     for (const issue of issues) {
-      const number = String(issue.number);
-      found.push({
-        kind: "issue",
-        id: `#${number}`,
-        title: text(issue.title),
-        ageMs: label.ageMs,
-        remove: () =>
-          viaProduct(client, "manage_issues", {
-            action: "update",
-            issueId: number,
-            status: "closed",
-          }),
-      });
+      seenIssues.add(String(issue.number));
+      found.push(closeIssue(issue, label.ageMs));
     }
+  }
+  for (const issue of await listAll(client, "manage_issues", { action: "list", status: "open" })) {
+    const tag = TAGGED_TITLE.exec(text(issue.title))?.[1];
+    if (!tag || !old(tagTime(tag)) || seenIssues.has(String(issue.number))) continue;
+    found.push(closeIssue(issue, now - tagTime(tag)));
+  }
+
+  // Milestones are repo-wide: an old run's milestone due soon is the "nearest-due release" of
+  // every later run's briefs.
+  for (const milestone of await listAll(client, "manage_milestones", {
+    action: "list",
+    status: "all",
+  })) {
+    const tag = TAGGED_TITLE.exec(text(milestone.title))?.[1];
+    if (!tag || !old(tagTime(tag))) continue;
+    const milestoneId = String(milestone.number);
+    found.push({
+      kind: "milestone",
+      id: `#${milestoneId}`,
+      title: text(milestone.title),
+      ageMs: now - tagTime(tag),
+      remove: () =>
+        viaProduct(
+          client,
+          "manage_milestones",
+          { action: "delete", milestoneId },
+          { action: "delete", milestoneId, dryRun: true }
+        ),
+    });
   }
 
   for (const agent of await listAll(client, "agent_manage", { action: "list" })) {
@@ -296,9 +332,12 @@ export async function sweep(client: SeedClient, options: SweepOptions): Promise<
   }
 
   // Team policy overrides a killed run left (sentinel values only the seed sets). They carry no
-  // age, so the cutoff does not apply: a run that is still going would restore them itself, and
-  // `sweep` is for a quiet scratch repo.
-  const { data: policy } = await client.call("system", { action: "policy" });
+  // age, so only `--older-than 0m` (nothing is live) proves them old: a run still going holds
+  // them, and the next run's preflight replays a killed run's guard anyway.
+  const policy =
+    options.olderThanMs === 0
+      ? (await client.call("system", { action: "policy" })).data
+      : undefined;
   const overrides = isRecord(policy) ? seedPolicyOverrides(policy) : undefined;
   if (overrides) {
     found.push({

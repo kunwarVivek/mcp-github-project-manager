@@ -482,6 +482,19 @@ describe("seedPolicyOverrides", () => {
     expect(registry.doc.insights.thresholds).toEqual({ throughputMinBaselinePerWeek: 1 });
   });
 
+  it("sweep leaves the seed's overrides alone unless the cutoff is zero: a live run holds them", async () => {
+    const registry = new FakeRegistry();
+    registry.change({ insights: { thresholds: { stalledItemDays: 0.0001 } } });
+
+    const later = await sweep(registry.client(), { ...TARGET, olderThanMs: 1, apply: true });
+    expect(later.found.map((f) => f.kind)).not.toContain("policy");
+    expect(registry.doc.insights.thresholds).toEqual({ stalledItemDays: 0.0001 });
+
+    const all = await sweep(registry.client(), { ...TARGET, olderThanMs: 0, apply: true });
+    expect(all.found.map((f) => f.kind)).toContain("policy");
+    expect(registry.doc.insights.thresholds).toEqual({});
+  });
+
   it("does not take an engineer limit sentinel as proof that a threshold of 1 is the seed's", () => {
     const registry = new FakeRegistry();
     registry.change({

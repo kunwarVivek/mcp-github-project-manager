@@ -187,9 +187,17 @@ describe("BriefService.execSummary", () => {
     expect(brief.milestone?.title).toBe("next");
   });
 
-  it("judges the release ahead, not an earlier open milestone whose every item is closed", async () => {
+  it("judges the release ahead, not an earlier open milestone that is empty or whose every item is closed", async () => {
     const s = snap({
       milestones: [
+        {
+          number: 3,
+          title: "empty",
+          state: "open",
+          openIssues: 0,
+          closedIssues: 0,
+          dueOn: fromNow(3 * DAY),
+        },
         {
           number: 4,
           title: "finished",
