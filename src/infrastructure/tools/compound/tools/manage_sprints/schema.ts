@@ -85,14 +85,20 @@ const sprintMetricsSchema = z.object({
   issues: z.array(z.unknown()).optional(),
 });
 
+const iterationRecordSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  startDate: z.string(),
+  duration: z.number(),
+});
+
 const iterationConfigSchema = z.object({
   fieldId: z.string(),
   fieldName: z.string(),
   duration: z.number(),
   startDay: z.number(),
-  iterations: z.array(
-    z.object({ id: z.string(), title: z.string(), startDate: z.string(), duration: z.number() })
-  ),
+  iterations: z.array(iterationRecordSchema),
+  completedIterations: z.array(iterationRecordSchema),
 });
 
 const iterationSchema = z.object({

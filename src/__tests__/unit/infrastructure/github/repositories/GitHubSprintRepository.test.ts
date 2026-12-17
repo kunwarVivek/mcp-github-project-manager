@@ -532,7 +532,7 @@ describe("GitHubSprintRepository", () => {
 
       const sprint = await repository.update(
         "b2",
-        { title: "Renamed", startDate: "2026-10-20", endDate: "2026-11-03" },
+        { title: "Renamed", startDate: "2026-10-20", endDate: "2026-11-02" },
         "PVT_1"
       );
 
@@ -543,6 +543,18 @@ describe("GitHubSprintRepository", () => {
       expect(sprint.id).toBe("b2");
       expect(sprint.title).toBe("Renamed");
       expect(sprint.projectId).toBe("PVT_1");
+    });
+
+    it("update takes endDate as the last day too, and refuses an end before the start", async () => {
+      const { repository, projects } = twoSprints();
+
+      const sprint = await repository.update("b2", { endDate: "2026-10-28" }, "PVT_1");
+
+      expect(projects.PVT_1.iterations[1].duration).toBe(14);
+      expect(sprint.endDate.slice(0, 10)).toBe("2026-10-28");
+      await expect(
+        repository.update("b2", { endDate: "2026-10-14" }, "PVT_1")
+      ).rejects.toBeInstanceOf(ValidationError);
     });
 
     it("rejects dates that overlap another iteration instead of letting GitHub drop it", async () => {
@@ -628,6 +640,67 @@ describe("GitHubSprintRepository", () => {
       expect(sprint.projectId).toBe("PVT_old");
       expect(projects.PVT_old.iterations.map((i) => i.title)).toEqual(["Sprint X"]);
       expect(projects.PVT_new.iterations).toHaveLength(1);
+    });
+
+    const input = (title: string, startDate: string, endDate: string) => ({
+      title,
+      description: "",
+      startDate,
+      endDate,
+      projectId: "PVT_1",
+    });
+
+    it("endDate is the last day: a sprint from Dec 17 to Dec 30 lasts 14 days and reads back as Dec 30", async () => {
+      const { repository, projects } = makeGitHub({ PVT_1: { iterations: [], items: [] } });
+      vi.setSystemTime(new Date("2026-12-17T08:00:00.000Z"));
+
+      const created = await repository.create(input("S", "2026-12-17", "2026-12-30"));
+
+      expect(projects.PVT_1.iterations[0]).toMatchObject({ startDate: "2026-12-17", duration: 14 });
+      expect(created.endDate.slice(0, 10)).toBe("2026-12-30");
+      const read = await repository.findById(created.id, "PVT_1");
+      expect(read?.endDate).toBe(created.endDate);
+    });
+
+    it("a one-day sprint ends the day it starts; an end before the start is refused", async () => {
+      const { repository, projects } = makeGitHub({ PVT_1: { iterations: [], items: [] } });
+
+      const one = await repository.create(input("One", "2026-10-05", "2026-10-05"));
+
+      expect(projects.PVT_1.iterations[0].duration).toBe(1);
+      expect(one.endDate.slice(0, 10)).toBe("2026-10-05");
+      await expect(
+        repository.create(input("Back", "2026-10-10", "2026-10-09"))
+      ).rejects.toBeInstanceOf(ValidationError);
+    });
+
+    it("back-to-back sprints leave no day outside every sprint, and the current sprint follows the day", async () => {
+      const { repository } = makeGitHub({ PVT_1: { iterations: [], items: [] } });
+      const first = await repository.create(input("A", "2026-10-01", "2026-10-14"));
+      const second = await repository.create(input("B", "2026-10-15", "2026-10-28"));
+      expect(second.startDate.slice(0, 10)).toBe("2026-10-15");
+
+      const currentAt = async (iso: string) => {
+        vi.setSystemTime(new Date(iso));
+        return (await repository.findCurrent("PVT_1"))?.id ?? null;
+      };
+      expect(await currentAt("2026-10-14T00:00:00.000Z")).toBe(first.id);
+      expect(await currentAt("2026-10-14T23:59:59.000Z")).toBe(first.id);
+      expect(await currentAt("2026-10-15T00:00:00.000Z")).toBe(second.id);
+      expect(await currentAt("2026-10-28T23:59:59.000Z")).toBe(second.id);
+      expect(await currentAt("2026-10-29T00:00:00.000Z")).toBeNull();
+    });
+
+    it("a sprint is active through its last day and completed the day after", async () => {
+      const { repository } = makeGitHub({ PVT_1: { iterations: [], items: [] } });
+      await repository.create(input("A", "2026-10-01", "2026-10-14"));
+      const statusAt = async (iso: string) => {
+        vi.setSystemTime(new Date(iso));
+        return (await repository.findAll(undefined, "PVT_1"))[0].status;
+      };
+
+      expect(await statusAt("2026-10-14T20:00:00.000Z")).toBe("active");
+      expect(await statusAt("2026-10-15T00:00:01.000Z")).toBe("completed");
     });
   });
 

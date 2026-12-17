@@ -145,6 +145,16 @@ describe("manage_prs", () => {
   );
 
   it("answers a merge GitHub refuses as ok:false NOT_MERGEABLE with GitHub's reason and a way to look closer", async () => {
+    repo.getMergeability.mockResolvedValueOnce({
+      number: 7,
+      state: "open",
+      merged: false,
+      draft: false,
+      mergeable: false,
+      mergeableState: "dirty",
+      headSha: "c".repeat(40),
+      mergeCommitSha: null,
+    });
     repo.merge.mockRejectedValueOnce(
       new GitHubApiError("Pull Request is not mergeable", 405, "API_ERROR")
     );
@@ -162,6 +172,31 @@ describe("manage_prs", () => {
     expectValidNextActions(outcome);
   });
 
+  it("a second merge of a merged pull request is refused NOT_MERGEABLE with the merge commit and a get next action", async () => {
+    repo.getMergeability.mockResolvedValueOnce({
+      number: 7,
+      state: "closed",
+      merged: true,
+      draft: false,
+      mergeable: null,
+      mergeableState: "unknown",
+      headSha: "c".repeat(40),
+      mergeCommitSha: "d".repeat(40),
+    });
+
+    const outcome = (await executeManagePrs({
+      action: "merge",
+      pullNumber: 7,
+      dryRun: false,
+    })) as ActionOutcome;
+
+    expect(outputOf("merge").safeParse(outcome).success).toBe(true);
+    expect(outcome).toMatchObject({ ok: false, code: "NOT_MERGEABLE" });
+    expect(outcome.state?.message).toContain("d".repeat(40));
+    expect(outcome.nextActions.map((n) => n.args.action)).toEqual(["get"]);
+    expect(repo.merge).not.toHaveBeenCalled();
+  });
+
   it("a merge dry run never merges and recommends the reviewed-head merge when nothing blocks it", async () => {
     repo.getMergeability.mockResolvedValueOnce({
       number: 7,
@@ -171,6 +206,7 @@ describe("manage_prs", () => {
       mergeable: true,
       mergeableState: "clean",
       headSha: "a".repeat(40),
+      mergeCommitSha: null,
     });
 
     const outcome = (await executeManagePrs({
@@ -205,6 +241,7 @@ describe("manage_prs", () => {
       mergeable: true,
       mergeableState: "draft",
       headSha: "b".repeat(40),
+      mergeCommitSha: null,
     });
 
     const outcome = (await executeManagePrs({

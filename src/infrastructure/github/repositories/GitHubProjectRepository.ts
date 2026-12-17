@@ -173,7 +173,23 @@ interface ListedProjectField {
   configuration?: {
     duration: number;
     startDay: string;
-    iterations: Array<{ id: string; title: string; startDate: string; duration: number }>;
+    iterations: IterationRecord[];
+    completedIterations?: IterationRecord[];
+  };
+}
+
+/** One iteration as the field configuration reports it. */
+type IterationRecord = { id: string; title: string; startDate: string; duration: number };
+
+/** The iteration field config a field carries: default duration and every iteration, past and upcoming. */
+function iterationFieldConfig(
+  configuration: NonNullable<ListedProjectField["configuration"]>
+): NonNullable<CustomField["config"]> {
+  return {
+    iterationDuration: configuration.duration,
+    iterationStart: configuration.iterations[0]?.startDate,
+    iterations: configuration.iterations,
+    completedIterations: configuration.completedIterations ?? [],
   };
 }
 
@@ -209,6 +225,12 @@ const FIELD_DETAIL_SELECTION = projectFieldUnionSelection({
     duration
     startDay
     iterations {
+      id
+      title
+      startDate
+      duration
+    }
+    completedIterations {
       id
       title
       startDate
@@ -304,10 +326,7 @@ function mapListedFields(fields: ListedProjectField[]): CustomField[] {
       }));
     }
     if (field.dataType === "ITERATION" && field.configuration) {
-      custom.config = {
-        iterationDuration: field.configuration.duration,
-        iterationStart: field.configuration.iterations[0]?.startDate,
-      };
+      custom.config = iterationFieldConfig(field.configuration);
     }
     mapped.push(custom);
   }
@@ -1262,6 +1281,12 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
                     startDate
                     duration
                   }
+                  completedIterations {
+                    id
+                    title
+                    startDate
+                    duration
+                  }
                 }`,
               })}
             }
@@ -1304,10 +1329,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
     }
 
     if (fieldData.dataType === "ITERATION" && fieldData.configuration) {
-      customField.config = {
-        iterationDuration: fieldData.configuration.duration,
-        iterationStart: fieldData.configuration.iterations[0]?.startDate,
-      };
+      customField.config = iterationFieldConfig(fieldData.configuration);
     }
 
     return customField;

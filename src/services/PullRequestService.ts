@@ -87,7 +87,9 @@ export class PullRequestService {
    * Merges a pull request. With `dryRun` nothing is merged: GitHub's current
    * verdict (state, draft, conflicts, required checks) is reported with the reasons
    * a real merge would be refused. A real merge GitHub refuses is NOT_MERGEABLE (405)
-   * or HEAD_CHANGED (409, the head no longer matches `sha`).
+   * or HEAD_CHANGED (409, the head no longer matches `sha`). A pull request that is
+   * already merged is NOT_MERGEABLE too, decided here: GitHub answers a repeat merge with
+   * success, which would report a merge that did not happen.
    */
   async mergePullRequest(data: {
     pullNumber: number;
@@ -117,6 +119,16 @@ export class PullRequestService {
           headSha: m.headSha,
         };
       });
+    }
+    const current = await attempt(() => this.pullRequestRepo.getMergeability(data.pullNumber));
+    if (!current.ok) return current;
+    if (current.value.merged) {
+      const at = current.value.mergeCommitSha ? ` as ${current.value.mergeCommitSha}` : "";
+      return {
+        ok: false,
+        code: "NOT_MERGEABLE",
+        message: `Pull request #${data.pullNumber} is already merged${at}; there is nothing to merge.`,
+      };
     }
     return attempt(
       async () => {

@@ -330,6 +330,8 @@ export class TaskMaterializationService {
       const phaseName = PHASE_NAMES[phaseIdx] || `Phase ${phaseIdx + 1}`;
       const sprintStart = new Date(Date.now() + phaseIdx * 14 * 24 * 60 * 60 * 1000);
       const sprintEnd = new Date(sprintStart.getTime() + 14 * 24 * 60 * 60 * 1000);
+      // A sprint's endDate is its last day, inclusive: 14 days from the start end 13 days after it.
+      const sprintLastDay = new Date(sprintStart.getTime() + 13 * 24 * 60 * 60 * 1000);
 
       // Deterministic titles make milestones and sprints reusable across runs.
       const milestoneTitle = `${phaseName} — ${labelPrefix}`;
@@ -367,7 +369,7 @@ export class TaskMaterializationService {
             title: sprintTitle,
             description: `Sprint for ${phaseName} phase`,
             startDate: sprintStart.toISOString(),
-            endDate: sprintEnd.toISOString(),
+            endDate: sprintLastDay.toISOString(),
             issueIds: [],
             projectId,
           }));

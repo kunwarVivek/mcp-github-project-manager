@@ -189,6 +189,22 @@ export function nextIterationStart(
 const isoDay = (date: Date): string => date.toISOString().split("T")[0];
 
 /**
+ * `Sprint.endDate` is the LAST day of the sprint, inclusive (as GitHub's UI shows an iteration of
+ * 14 days from Dec 17 as "Dec 17 - Dec 30"). Storage is half-open: `[start, start + duration)`.
+ * These two convert between the views.
+ */
+
+/** Number of days of a sprint that runs from `start` to the last day `lastDay`, both inclusive. */
+function inclusiveDays(start: Date, lastDay: Date): number {
+  return Math.round((lastDay.getTime() - start.getTime()) / DAY_MS) + 1;
+}
+
+/** The last instant of the sprint's last day, so `now <= endDate` holds all through that day. */
+function lastMomentOf(start: Date, duration: number): Date {
+  return new Date(addDaysUtc(start, duration).getTime() - 1);
+}
+
+/**
  * GitHub silently DROPS an iteration that overlaps another one. Returns the
  * first overlapping pair (iterations occupy `[start, start + duration)`, so
  * back-to-back sprints do not overlap), or null.
@@ -212,7 +228,7 @@ export function findIterationOverlap(
 
 function describeIteration(iteration: IterationNode): string {
   const start = startOfDayUtc(iteration.startDate);
-  return `"${iteration.title}" (${isoDay(start)} to ${isoDay(addDaysUtc(start, iteration.duration))})`;
+  return `"${iteration.title}" (${isoDay(start)} to ${isoDay(lastMomentOf(start, iteration.duration))})`;
 }
 
 interface SprintContext {
@@ -409,13 +425,19 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     // last one ends, unless the caller asked for a later start anyway.
     const startDate = nextIterationStart(data.startDate, existingIterations);
 
-    // Duration in days. Round rather than ceil: a 14-day range that carries a
-    // few milliseconds of clock skew used to become a 15-day iteration.
+    // `endDate` is the last day, inclusive: a sprint from Dec 17 to Dec 30 lasts 14 days and a
+    // one-day sprint ends the day it starts. When the start slid past the requested end (a start
+    // in the past, or taken by an earlier iteration) the end cannot be honoured, so the sprint
+    // keeps the length that was asked for.
+    const requestedStart = startOfDayUtc(data.startDate);
     const endDate = startOfDayUtc(data.endDate);
-    const durationDays = Math.max(
-      7,
-      Math.round((endDate.getTime() - startDate.getTime()) / DAY_MS)
-    );
+    if (endDate.getTime() < requestedStart.getTime()) {
+      throw new ValidationError("Sprint endDate must not be before its startDate");
+    }
+    const durationDays =
+      endDate.getTime() >= startDate.getTime()
+        ? inclusiveDays(startDate, endDate)
+        : inclusiveDays(requestedStart, endDate);
 
     const existingIds = new Set(existingIterations.map((iteration) => iteration.id));
     const stored = await this.writeIterations(fieldId, [
@@ -517,15 +539,15 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
       : startOfDayUtc(target.startDate);
     let duration = target.duration;
     if (data.endDate) {
-      duration = Math.round((startOfDayUtc(data.endDate).getTime() - startDate.getTime()) / DAY_MS);
+      duration = inclusiveDays(startDate, startOfDayUtc(data.endDate));
       if (duration < 1) {
-        throw new ValidationError("Sprint endDate must be after its startDate");
+        throw new ValidationError("Sprint endDate must not be before its startDate");
       }
     }
     const title = data.title ?? target.title;
 
     if (data.status) {
-      const derived = this.determineSprintStatus(startDate, addDaysUtc(startDate, duration));
+      const derived = this.determineSprintStatus(startDate, lastMomentOf(startDate, duration));
       if (data.status !== derived) {
         throw new ValidationError(
           `Sprint status is derived from its dates (currently "${derived}"); it cannot be set to "${data.status}". Change startDate/endDate instead`
@@ -622,7 +644,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
 
   private toSprint(iteration: IterationNode, projectId: string, issues: IssueId[]): Sprint {
     const startDate = startOfDayUtc(iteration.startDate);
-    const endDate = addDaysUtc(startDate, iteration.duration);
+    const endDate = lastMomentOf(startDate, iteration.duration);
 
     return {
       id: iteration.id,

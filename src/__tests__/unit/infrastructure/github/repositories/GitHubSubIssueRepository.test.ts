@@ -315,17 +315,55 @@ describe("GitHubSubIssueRepository", () => {
   });
 
   describe("reprioritizeSubIssue", () => {
-    it("moves to beginning when afterId is null", async () => {
+    it("moves to the top by sending beforeId = the current first sibling (GitHub requires beforeId or afterId)", async () => {
+      mockGraphql
+        .mockResolvedValueOnce({
+          node: { id: "I_parent", title: "Parent", subIssues: { nodes: [{ id: "I_first" }] } },
+        })
+        .mockResolvedValueOnce({
+          reprioritizeSubIssue: { issue: { id: "I_parent", title: "Parent" } },
+        });
+
+      const result = await repository.reprioritizeSubIssue("I_parent", "I_sub");
+
+      expect(result).toEqual({ issue: { id: "I_parent", title: "Parent" } });
+      expect(mockGraphql).toHaveBeenCalledTimes(2);
+      expect(mockGraphql.mock.calls[0][1]).toMatchObject({ issueId: "I_parent" });
+      expect(mockGraphql.mock.calls[1][1].input).toEqual({
+        issueId: "I_parent",
+        subIssueId: "I_sub",
+        beforeId: "I_first",
+      });
+    });
+
+    it("answers with the parent and sends no mutation when the sub-issue is already first", async () => {
       mockGraphql.mockResolvedValueOnce({
-        reprioritizeSubIssue: { issue: { id: "I_parent", title: "Parent" } },
+        node: { id: "I_parent", title: "Parent", subIssues: { nodes: [{ id: "I_sub" }] } },
       });
 
       const result = await repository.reprioritizeSubIssue("I_parent", "I_sub");
 
       expect(result).toEqual({ issue: { id: "I_parent", title: "Parent" } });
+      expect(mockGraphql).toHaveBeenCalledTimes(1);
+    });
 
-      const callArgs = mockGraphql.mock.calls[0][1];
-      expect(callArgs.input.afterId).toBeNull();
+    it("refuses before any mutation when the parent has no sub-issues to move before", async () => {
+      mockGraphql.mockResolvedValueOnce({
+        node: { id: "I_parent", title: "Parent", subIssues: { nodes: [] } },
+      });
+
+      await expect(repository.reprioritizeSubIssue("I_parent", "I_sub")).rejects.toThrow(
+        /not a sub-issue/
+      );
+      expect(mockGraphql).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses when the parent does not exist", async () => {
+      mockGraphql.mockResolvedValueOnce({ node: null });
+
+      await expect(repository.reprioritizeSubIssue("I_gone", "I_sub")).rejects.toThrow(
+        "Issue with ID I_gone not found"
+      );
     });
 
     it("moves after specific issue", async () => {
@@ -335,6 +373,7 @@ describe("GitHubSubIssueRepository", () => {
 
       await repository.reprioritizeSubIssue("I_parent", "I_sub2", "I_sub1");
 
+      expect(mockGraphql).toHaveBeenCalledTimes(1);
       const callArgs = mockGraphql.mock.calls[0][1];
       expect(callArgs.input).toEqual({
         issueId: "I_parent",
@@ -348,7 +387,7 @@ describe("GitHubSubIssueRepository", () => {
         reprioritizeSubIssue: { issue: { id: "I_p", title: "P" } },
       });
 
-      await repository.reprioritizeSubIssue("I_p", "I_s");
+      await repository.reprioritizeSubIssue("I_p", "I_s", "I_a");
 
       const query: string = mockGraphql.mock.calls[0][0];
       const selection = query.slice(query.indexOf("reprioritizeSubIssue(input: $input)"));
@@ -361,7 +400,7 @@ describe("GitHubSubIssueRepository", () => {
         reprioritizeSubIssue: { issue: { id: "I_p", title: "P" } },
       });
 
-      await repository.reprioritizeSubIssue("I_p", "I_s");
+      await repository.reprioritizeSubIssue("I_p", "I_s", "I_a");
 
       const callArgs = mockGraphql.mock.calls[0][1];
       expect(callArgs.headers).toBeUndefined();

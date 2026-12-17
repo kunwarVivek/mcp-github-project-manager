@@ -217,6 +217,62 @@ describe("IterationService", () => {
       expect(must(result, "iteration").id).toBe("iter-current");
     });
 
+    describe("iteration boundaries (UTC day granularity)", () => {
+      const field = (
+        iterations: Array<{ id: string; startDate: string; duration: number }>,
+        completedIterations: Array<{ id: string; startDate: string; duration: number }> = []
+      ): CustomField => ({
+        id: "PVTIF_iter",
+        name: "Sprint",
+        type: "iteration",
+        config: {
+          iterationDuration: 14,
+          iterations: iterations.map((i) => ({ title: i.id, ...i })),
+          completedIterations: completedIterations.map((i) => ({ title: i.id, ...i })),
+        },
+      });
+      const idOn = async (date: string, f: CustomField) => {
+        mockTemplateService.listProjectFields.mockResolvedValueOnce([f]);
+        const found = await service.getIterationByDate({ projectId, date });
+        return found?.id ?? null;
+      };
+
+      it("a date equal to an iteration's start day belongs to it", async () => {
+        const f = field([{ id: "cur", startDate: "2026-12-17", duration: 13 }]);
+        expect(await idOn("2026-12-17", f)).toBe("cur");
+      });
+
+      it("the last day of an iteration belongs to it, the day after belongs to the next", async () => {
+        const f = field([
+          { id: "a", startDate: "2026-12-17", duration: 14 },
+          { id: "b", startDate: "2026-12-31", duration: 14 },
+        ]);
+        expect(await idOn("2026-12-30", f)).toBe("a");
+        expect(await idOn("2026-12-30T23:59:59Z", f)).toBe("a");
+        expect(await idOn("2026-12-31", f)).toBe("b");
+      });
+
+      it("a date in a completed iteration finds that iteration", async () => {
+        const f = field(
+          [{ id: "cur", startDate: "2026-12-17", duration: 14 }],
+          [{ id: "old", startDate: "2026-12-03", duration: 14 }]
+        );
+        expect(await idOn("2026-12-05", f)).toBe("old");
+      });
+
+      it("get_config lists completed iterations apart from the active ones", async () => {
+        mockTemplateService.listProjectFields.mockResolvedValueOnce([
+          field(
+            [{ id: "cur", startDate: "2026-12-17", duration: 14 }],
+            [{ id: "old", startDate: "2026-12-03", duration: 14 }]
+          ),
+        ]);
+        const config = await service.getIterationConfiguration({ projectId });
+        expect(config.iterations.map((i) => i.id)).toEqual(["cur"]);
+        expect(config.completedIterations.map((i) => i.id)).toEqual(["old"]);
+      });
+    });
+
     it("should return null for a date not in any iteration", async () => {
       const gapField: CustomField = {
         id: "PVTF_iter",

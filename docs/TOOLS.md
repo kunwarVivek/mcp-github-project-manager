@@ -343,7 +343,7 @@ Manage pull requests: create, list, update, merge, and review. Built from per-ac
 | `get` | read | `pullNumber` (req), `owner`, `repo` | The pull request in full: `{number, title, state, draft, user, url, body, head, base, merged, updatedAt}` |
 | `list` | read | `state` (`open` default \| `closed` \| `all`), `owner`, `repo`, `limit` (1-100, default 30), `cursor`, `view` (`summary` default \| `detail`) | `ListResult`: `items` (`summary`: `{number, title, state, draft, user, url}`; `detail` adds `body, head, base, merged, updatedAt`), `pageInfo {hasMore, nextCursor?}`, `truncated`, `view` |
 | `update` | write | `pullNumber` (req), `title`, `body`, `state` (`open` \| `closed`), `owner`, `repo` | `ActionOutcome` with `{number, title, state, url}` (next: `get`) |
-| `merge` | destructive | `pullNumber` (req), `mergeMethod` (`merge` default \| `squash` \| `rebase`), `commitTitle`, `commitMessage`, `sha`, `dryRun`, `owner`, `repo` | `ActionOutcome`. Merged: `{dryRun:false, merged:true, sha, message}`. `dryRun:true`: nothing is merged; `{dryRun:true, merged:false, wouldMerge, reasons[], headSha}` and, when `wouldMerge`, a `nextActions` merge call pinned to `headSha`. `ok:false`: `NOT_MERGEABLE` (GitHub refuses: conflicts, draft, required checks or reviews), `HEAD_CHANGED` (the head no longer matches `sha`) |
+| `merge` | destructive | `pullNumber` (req), `mergeMethod` (`merge` default \| `squash` \| `rebase`), `commitTitle`, `commitMessage`, `sha`, `dryRun`, `owner`, `repo` | `ActionOutcome`. Merged: `{dryRun:false, merged:true, sha, message}`. `dryRun:true`: nothing is merged; `{dryRun:true, merged:false, wouldMerge, reasons[], headSha}` and, when `wouldMerge`, a `nextActions` merge call pinned to `headSha`. `ok:false`: `NOT_MERGEABLE` (GitHub refuses: conflicts, draft, required checks or reviews; or the pull request is already merged, the message names its merge commit and nothing is merged again, the same `Already merged.` verdict a `dryRun` gives), `HEAD_CHANGED` (the head no longer matches `sha`) |
 | `list_reviews` | read | `pullNumber` (req), `owner`, `repo`, `limit` (1-100, default 30), `cursor`, `view` | `ListResult` of reviews (`summary`: `{id, user, state}`; `detail` adds `body`) |
 | `create_review` | write | `pullNumber` (req), `event` (req: `APPROVE` \| `REQUEST_CHANGES` \| `COMMENT`), `body`, `comments`, `owner`, `repo` | `ActionOutcome` with the review (next: `list_reviews`); `ok:false`: `BODY_REQUIRED` (`REQUEST_CHANGES`/`COMMENT` with neither body nor comments), `REVIEW_REJECTED` (GitHub refuses, e.g. approving your own pull request) |
 
@@ -411,6 +411,8 @@ Manage sprints, which are the iterations of a project's iteration field. Built f
 
 Every action requires `projectId`: a sprint is an iteration of that project's iteration field, and there is no "newest project" fallback. Issues are named by number as a digit string (`"42"`); anything else is rejected.
 
+**Dates.** `endDate` is the sprint's **last day, inclusive**: a sprint from 2026-12-17 to 2026-12-30 lasts 14 days (GitHub's `duration: 14`) and the next sprint starts on 2026-12-31 with no gap. A one-day sprint ends the day it starts; an `endDate` before `startDate` is refused. A sprint's `endDate` is read back as the last instant of that day (`2026-12-30T23:59:59.999Z`), so it is active through its last day; `find_by_date` accepts any date or time on or between the first and last day.
+
 ### Per-Action Parameters
 
 | Action | Effect | Parameters | Result |
@@ -425,7 +427,7 @@ Every action requires `projectId`: a sprint is an iteration of that project's it
 | `plan` | write | `projectId`, `sprint {title, startDate, endDate, goals}` (req), `description`, `issueIds`, `owner`, `repo` | Creates the iteration and assigns the issues (never milestones); result as `create` |
 | `delete` | destructive | `projectId`, `sprintId` (req), `dryRun`, `confirm` | `dryRun: true` previews `{assignedItems, openItems}`; otherwise `confirm: true` is required, else `ok:false` `CONFIRMATION_REQUIRED` with both calls as next actions. Irreversible: assigned items lose the sprint; an unknown sprint is ok:false SPRINT_NOT_FOUND (`list` shows the current ones) |
 | `list_items` | read | `projectId`, `sprintId` (req), `limit` (1-100, default 50), `cursor`, `view` | `ListResult` of `{issueNumber, state}` (`detail` adds `itemId`, `issueId`) |
-| `get_config` | read | `projectId`, `fieldName` | Iteration field: `fieldId`, `duration`, `startDay`, `iterations` |
+| `get_config` | read | `projectId`, `fieldName` | Iteration field: `fieldId`, `duration`, `startDay`, `iterations` (active and upcoming), `completedIterations` (ended; `find_by_date` searches both) |
 | `find_by_date` | read | `projectId`, `date` (req), `fieldName` | `ActionOutcome` with the iteration containing the date; none is `ok:false` `NO_ITERATION_FOR_DATE` |
 | `assign_items` | write | `projectId`, `sprintId`, `itemIds` (req, 1-200 project item IDs `PVTI_…`), `fieldName` | `ActionOutcome` `{succeeded}`; partial failure is `ok:false` `PARTIAL_FAILURE` with one failure per item |
 

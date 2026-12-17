@@ -21,6 +21,25 @@ const pr = (number: number): PullRequestDetails => ({
   updatedAt: "2026-01-01T00:00:00Z",
 });
 
+const openMergeable = {
+  number: 2,
+  state: "open",
+  merged: false,
+  draft: false,
+  mergeable: true,
+  mergeableState: "clean",
+  headSha: "h1",
+  mergeCommitSha: null,
+};
+const alreadyMerged = {
+  ...openMergeable,
+  state: "closed",
+  merged: true,
+  mergeable: null,
+  mergeableState: "unknown",
+  mergeCommitSha: "d437e96",
+};
+
 describe("PullRequestService", () => {
   let service: PullRequestService;
   let prRepo: Mocked<GitHubPullRequestRepository>;
@@ -85,6 +104,7 @@ describe("PullRequestService", () => {
 
   describe("mergePullRequest", () => {
     it("merges and reports the merge commit", async () => {
+      prRepo.getMergeability.mockResolvedValueOnce(openMergeable);
       prRepo.merge.mockResolvedValueOnce({ merged: true, message: "Merged", sha: "abc" });
 
       const result = await service.mergePullRequest({ pullNumber: 2, mergeMethod: "squash" });
@@ -108,6 +128,7 @@ describe("PullRequestService", () => {
         mergeable: false,
         mergeableState: "dirty",
         headSha: "h1",
+        mergeCommitSha: null,
       });
 
       const result = await service.mergePullRequest({ pullNumber: 2, dryRun: true, sha: "h0" });
@@ -134,6 +155,7 @@ describe("PullRequestService", () => {
         mergeable: true,
         mergeableState: "clean",
         headSha: "h1",
+        mergeCommitSha: null,
       });
 
       const result = await service.mergePullRequest({ pullNumber: 2, dryRun: true });
@@ -141,7 +163,34 @@ describe("PullRequestService", () => {
       expect(result.ok && result.value).toMatchObject({ wouldMerge: true, reasons: [] });
     });
 
+    it("refuses to merge an already-merged pull request: GitHub would answer a repeat merge with success", async () => {
+      prRepo.getMergeability.mockResolvedValueOnce(alreadyMerged);
+
+      const result = await service.mergePullRequest({ pullNumber: 2, mergeMethod: "squash" });
+
+      expect(result).toMatchObject({ ok: false, code: "NOT_MERGEABLE" });
+      expect(!result.ok && result.message).toMatch(/already merged.*d437e96/);
+      expect(prRepo.merge).not.toHaveBeenCalled();
+    });
+
+    it("a dry run of an already-merged pull request says it would not merge", async () => {
+      prRepo.getMergeability.mockResolvedValueOnce(alreadyMerged);
+
+      const result = await service.mergePullRequest({ pullNumber: 2, dryRun: true });
+
+      expect(result.ok && result.value).toMatchObject({
+        dryRun: true,
+        merged: false,
+        wouldMerge: false,
+      });
+      expect(result.ok && result.value.dryRun && result.value.reasons.join(" ")).toMatch(
+        /already merged/i
+      );
+      expect(prRepo.merge).not.toHaveBeenCalled();
+    });
+
     it("answers a pull request GitHub will not merge (405) as NOT_MERGEABLE", async () => {
+      prRepo.getMergeability.mockResolvedValueOnce(openMergeable);
       prRepo.merge.mockRejectedValueOnce(new GitHubApiError("Pull Request is not mergeable", 405));
 
       expect(await service.mergePullRequest({ pullNumber: 1 })).toMatchObject({
@@ -151,6 +200,7 @@ describe("PullRequestService", () => {
     });
 
     it("answers a moved head (409) as HEAD_CHANGED", async () => {
+      prRepo.getMergeability.mockResolvedValueOnce(openMergeable);
       prRepo.merge.mockRejectedValueOnce(new GitHubApiError("Head branch was modified", 409));
 
       expect(await service.mergePullRequest({ pullNumber: 1, sha: "old" })).toMatchObject({
@@ -161,6 +211,7 @@ describe("PullRequestService", () => {
     });
 
     it("keeps real failures as errors, not refusals", async () => {
+      prRepo.getMergeability.mockResolvedValueOnce(openMergeable);
       prRepo.merge.mockRejectedValueOnce(new RateLimitError("rate limited"));
 
       await expect(service.mergePullRequest({ pullNumber: 1 })).rejects.toThrow(DomainError);

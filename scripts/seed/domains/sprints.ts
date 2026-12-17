@@ -60,6 +60,13 @@ export const domain = defineDomain({
           args: { action: "delete", projectId, sprintId: id, confirm: true },
         },
       });
+      // endDate is the last day, inclusive: the sprint reads back with the day it was created with.
+      const lastDay = str(sprint.endDate, `manage_sprints/create ${title} endDate`).slice(0, 10);
+      if (lastDay !== isoDay(startOffset + SPRINT_DAYS - 1)) {
+        throw new Error(
+          `manage_sprints/create ${title}: endDate should read back as its last day ${isoDay(startOffset + SPRINT_DAYS - 1)}, observed ${lastDay}`
+        );
+      }
       return { id, title: tagged(ctx, title) };
     };
 
@@ -225,6 +232,8 @@ export const domain = defineDomain({
       );
     for (const [label, offset, expected] of [
       ["today", 0, current.id],
+      ["the last day of Sprint 1", SPRINT_DAYS - 1, current.id],
+      ["the first day of Sprint 2 (no gap after Sprint 1)", SPRINT_DAYS, next.id],
       ["inside Sprint 2", SPRINT_DAYS + 3, next.id],
       ["inside Sprint 3", 2 * SPRINT_DAYS + 3, plannedId],
     ] as const) {

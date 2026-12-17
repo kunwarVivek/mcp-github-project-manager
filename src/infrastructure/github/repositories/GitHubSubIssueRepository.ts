@@ -1,3 +1,4 @@
+import { ValidationError } from "../../../domain/errors";
 import { collectConnection } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
 import type {
@@ -48,6 +49,14 @@ interface ReprioritizeSubIssueResponse {
       title: string;
     };
   };
+}
+
+interface FirstSubIssueResponse {
+  node: {
+    id: string;
+    title: string;
+    subIssues: { nodes: Array<{ id: string }> };
+  } | null;
 }
 
 interface ListSubIssuesResponse {
@@ -127,6 +136,22 @@ const REPRIORITIZE_SUB_ISSUE_MUTATION = `
       issue {
         id
         title
+      }
+    }
+  }
+`;
+
+const FIRST_SUB_ISSUE_QUERY = `
+  query FirstSubIssue($issueId: ID!) {
+    node(id: $issueId) {
+      ... on Issue {
+        id
+        title
+        subIssues(first: 1) {
+          nodes {
+            id
+          }
+        }
       }
     }
   }
@@ -379,8 +404,12 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
    *
    * @param parentIssueId - Node ID of the parent issue
    * @param subIssueId - Node ID of the sub-issue to move
-   * @param afterId - Node ID of the sub-issue to place after, or null/undefined to move to beginning
+   * @param afterId - Node ID of the sub-issue to place after; omit to move to the top
    * @returns The parent issue whose sub-issue list was reordered
+   *
+   * GitHub requires exactly one of `beforeId` / `afterId` (both null is rejected), so the top
+   * position is expressed as `beforeId` = the parent's current first sub-issue. When the
+   * sub-issue is already first nothing is sent.
    */
   async reprioritizeSubIssue(
     parentIssueId: string,
@@ -388,13 +417,34 @@ export class GitHubSubIssueRepository extends BaseGitHubRepository {
     afterId?: string
   ): Promise<ReprioritizeSubIssueResult> {
     await this.assertNodesInAllowedRepos([parentIssueId, subIssueId]);
+    let position: { afterId: string } | { beforeId: string };
+    if (afterId) {
+      position = { afterId };
+    } else {
+      const head = await this.graphql<FirstSubIssueResponse>(FIRST_SUB_ISSUE_QUERY, {
+        issueId: parentIssueId,
+      });
+      if (!head.node) {
+        throw new Error(`Issue with ID ${parentIssueId} not found`);
+      }
+      const first = head.node.subIssues.nodes[0];
+      if (!first) {
+        throw new ValidationError(
+          `Issue ${subIssueId} is not a sub-issue of ${parentIssueId}: the parent has no sub-issues`
+        );
+      }
+      if (first.id === subIssueId) {
+        return { issue: { id: head.node.id, title: head.node.title } };
+      }
+      position = { beforeId: first.id };
+    }
     const response = await this.graphql<ReprioritizeSubIssueResponse>(
       REPRIORITIZE_SUB_ISSUE_MUTATION,
       {
         input: {
           issueId: parentIssueId,
           subIssueId: subIssueId,
-          afterId: afterId || null,
+          ...position,
         },
       }
     );

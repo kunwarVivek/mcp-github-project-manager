@@ -372,7 +372,10 @@ export function createResource<T>(type: ResourceType, data: T): T & { type: Reso
 export interface FieldConfig {
   iterationDuration?: number;
   iterationStart?: string | Date;
+  /** Active and upcoming iterations. */
   iterations?: Array<{ id: string; title: string; startDate: string; duration: number }>;
+  /** Iterations GitHub has moved out of `iterations` because they ended. */
+  completedIterations?: Array<{ id: string; title: string; startDate: string; duration: number }>;
   [key: string]: unknown;
 }
 

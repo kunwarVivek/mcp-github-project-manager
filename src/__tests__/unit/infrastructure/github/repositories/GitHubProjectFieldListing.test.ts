@@ -96,6 +96,40 @@ describe("GitHubProjectRepository - fields and views", () => {
     expect(fields[3].config).toMatchObject({ iterationDuration: 14, iterationStart: "2026-01-05" });
   });
 
+  it("listFields carries every iteration of the field, active and completed, into the config", async () => {
+    mockOctokit.graphql.mockResolvedValueOnce({
+      node: {
+        fields: {
+          nodes: [
+            {
+              ...sprint,
+              configuration: {
+                duration: 13,
+                startDay: 4,
+                iterations: [
+                  { id: "i2", title: "S2", startDate: "2026-12-17", duration: 13 },
+                  { id: "i3", title: "S3", startDate: "2026-12-31", duration: 13 },
+                ],
+                completedIterations: [
+                  { id: "i1", title: "S1", startDate: "2026-12-01", duration: 14 },
+                ],
+              },
+            },
+          ],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+
+    const [field] = await repository.listFields(PROJECT_ID);
+
+    expect(field.config?.iterations?.map((i) => i.id)).toEqual(["i2", "i3"]);
+    expect(field.config?.completedIterations).toEqual([
+      { id: "i1", title: "S1", startDate: "2026-12-01", duration: 14 },
+    ]);
+    expect(mockOctokit.graphql.mock.calls[0][0]).toContain("completedIterations");
+  });
+
   it("listFields follows pagination to the last page", async () => {
     mockOctokit.graphql
       .mockResolvedValueOnce({

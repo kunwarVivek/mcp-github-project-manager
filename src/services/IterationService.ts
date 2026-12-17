@@ -13,6 +13,36 @@ export interface IterationAssignment {
   failed: Array<{ itemId: string; reason: string }>;
 }
 
+const DAY_MS = 86_400_000;
+
+const toIterationRecord = (iter: IterationRecord): IterationRecord => ({
+  id: iter.id,
+  title: iter.title,
+  startDate: iter.startDate,
+  duration: iter.duration,
+});
+
+type IterationRecord = { id: string; title: string; startDate: string; duration: number };
+
+/** The iteration covering `at`: an iteration occupies `[startDate, startDate + duration days)` in UTC. */
+function iterationContaining(iterations: readonly IterationRecord[], at: Date) {
+  for (const iteration of iterations) {
+    const startMs = new Date(iteration.startDate).getTime();
+    const endMs = startMs + iteration.duration * DAY_MS;
+    if (at.getTime() >= startMs && at.getTime() < endMs) {
+      return {
+        id: iteration.id,
+        title: iteration.title,
+        startDate: iteration.startDate,
+        // The last instant of the iteration's last day, as `Sprint.endDate` reports it.
+        endDate: new Date(endMs - 1).toISOString(),
+        duration: iteration.duration,
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Service for managing GitHub Projects v2 iterations (sprints/cycles).
  *
@@ -48,7 +78,10 @@ export class IterationService {
     fieldName: string;
     duration: number;
     startDay: number;
-    iterations: Array<{ id: string; title: string; startDate: string; duration: number }>;
+    /** Active and upcoming iterations. */
+    iterations: IterationRecord[];
+    /** Iterations that have ended; GitHub reports them apart from `iterations`. */
+    completedIterations: IterationRecord[];
   }> {
     return safeCall(async () => {
       const fields = await this.templateService.listProjectFields({ projectId: data.projectId });
@@ -71,13 +104,9 @@ export class IterationService {
         startDay: iterationField.config.iterationStart
           ? new Date(iterationField.config.iterationStart).getDay()
           : 1,
-        iterations: (iterationField.config.iterations || []).map(
-          (iter: { id: string; title: string; startDate: string; duration: number }) => ({
-            id: iter.id,
-            title: iter.title,
-            startDate: iter.startDate,
-            duration: iter.duration,
-          })
+        iterations: (iterationField.config.iterations || []).map(toIterationRecord),
+        completedIterations: (iterationField.config.completedIterations || []).map(
+          toIterationRecord
         ),
       };
     });
@@ -92,25 +121,7 @@ export class IterationService {
   } | null> {
     return safeCall(async () => {
       const config = await this.getIterationConfiguration(data);
-      const now = new Date();
-
-      for (const iteration of config.iterations) {
-        const start = new Date(iteration.startDate);
-        const end = new Date(start);
-        end.setDate(end.getDate() + iteration.duration);
-
-        if (now >= start && now < end) {
-          return {
-            id: iteration.id,
-            title: iteration.title,
-            startDate: iteration.startDate,
-            endDate: end.toISOString(),
-            duration: iteration.duration,
-          };
-        }
-      }
-
-      return null;
+      return iterationContaining(config.iterations, new Date());
     });
   }
 
@@ -150,25 +161,11 @@ export class IterationService {
   } | null> {
     return safeCall(async () => {
       const config = await this.getIterationConfiguration(data);
-      const targetDate = new Date(data.date);
-
-      for (const iteration of config.iterations) {
-        const start = new Date(iteration.startDate);
-        const end = new Date(start);
-        end.setDate(end.getDate() + iteration.duration);
-
-        if (targetDate >= start && targetDate < end) {
-          return {
-            id: iteration.id,
-            title: iteration.title,
-            startDate: iteration.startDate,
-            endDate: end.toISOString(),
-            duration: iteration.duration,
-          };
-        }
-      }
-
-      return null;
+      // A past date lies in a completed iteration, which GitHub lists apart from the active ones.
+      return iterationContaining(
+        [...config.iterations, ...config.completedIterations],
+        new Date(data.date)
+      );
     });
   }
 

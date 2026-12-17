@@ -37,6 +37,8 @@ export interface PullRequestMergeability {
   mergeable: boolean | null;
   mergeableState: string;
   headSha: string;
+  /** The commit a merged pull request produced; null until it is merged. */
+  mergeCommitSha: string | null;
 }
 
 export interface PullRequestReview {
@@ -108,6 +110,7 @@ export class GitHubPullRequestRepository extends BaseGitHubRepository {
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
       headSha: pr.head.sha,
+      mergeCommitSha: pr.merge_commit_sha,
     };
   }
 
