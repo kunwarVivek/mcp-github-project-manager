@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Agent } from "../../../../domain/agent-orchestration-types";
+import type { GitHubApiError } from "../../../../domain/errors";
 import { AgentStore } from "../../../../infrastructure/agent/AgentStore";
 import { clearItemHeartbeatTargets } from "../../../../infrastructure/agent/ItemHeartbeatStore";
 import {
@@ -11,7 +12,12 @@ import { RegistryContentionError } from "../../../../infrastructure/agent/WriteC
 import type { AgentFieldProvisioner } from "../../../../services/agent/AgentFieldProvisioner";
 import { TaskCheckoutService } from "../../../../services/agent/TaskCheckoutService";
 import { BoardFake } from "../../../helpers/BoardFake";
-import { FakeGitHub } from "../../../helpers/FakeGitHub";
+import {
+  type CommitOnBranchInput,
+  FakeGitHub,
+  type FakeHeadRead,
+  GRAPHQL_BLOB_TEXT_LIMIT,
+} from "../../../helpers/FakeGitHub";
 
 const BRANCH = "agent-registry";
 const PROJECT = "P1";
@@ -20,7 +26,16 @@ interface Doc {
   n: number;
 }
 
-/** A slot over a JSON `{n}` file; reads the branch tip and records the commit each read was asked for. */
+/** A `{n}` file as the slots read it: a file that is missing (or the legacy `[]`) is `{ n: 0 }`. */
+function decode(text: string | undefined): Doc {
+  const parsed = text ? (JSON.parse(text) as Doc | unknown[]) : undefined;
+  return parsed && !Array.isArray(parsed) ? parsed : { n: 0 };
+}
+
+/**
+ * A slot over a JSON `{n}` file; `readAt` reads the branch tip and records the commit each read
+ * was asked for, so `reads` lists the files the head read did not bring in whole.
+ */
 function slot(
   fake: FakeGitHub,
   path: string,
@@ -35,9 +50,7 @@ function slot(
     async readAt(commitSha) {
       reads.push(commitSha);
       const text = fake.fileText(BRANCH, path);
-      const parsed = text ? (JSON.parse(text) as Doc | unknown[]) : undefined;
-      const value = parsed && !Array.isArray(parsed) ? parsed : { n: 0 };
-      return { value, sha: text ? path : undefined };
+      return { value: decode(text), sha: text ? path : undefined };
     },
     serialize: (value) => JSON.stringify(value),
   };
@@ -87,8 +100,46 @@ function world(maxWriteAttempts = 5) {
 
 const bump = (a: Doc, b: Doc) => ({ a: { n: a.n + 1 }, b: { n: b.n + 10 } });
 
+/**
+ * What the registry's requests look like to GitHub from the moment this is called: what each head
+ * read answered (the oid, `"no branch"`, or `"failed: <code>"`), the `expectedHeadOid` each commit
+ * named, and the ref reads of the REST API (a rival that reads the ref through it counts too).
+ */
+function watchTraffic(w: { fake: FakeGitHub; git: FakeGitHub["rest"]["git"] }) {
+  const answer = w.fake.graphql.getMockImplementation() as (
+    query: string,
+    variables?: Record<string, unknown>
+  ) => Promise<unknown>;
+  const headReads: string[] = [];
+  const commits: string[] = [];
+  w.fake.graphql.mockImplementation((async (
+    query: string,
+    variables: Record<string, unknown> = {}
+  ) => {
+    if (FakeGitHub.isCommitOnBranch(query)) {
+      commits.push((variables.input as CommitOnBranchInput).expectedHeadOid);
+    }
+    let result: unknown;
+    try {
+      result = await answer(query, variables);
+    } catch (error) {
+      if (FakeGitHub.isHeadRead(query)) headReads.push(`failed: ${(error as GitHubApiError).code}`);
+      throw error;
+    }
+    if (FakeGitHub.isHeadRead(query)) {
+      headReads.push((result as FakeHeadRead).repository.ref?.target.oid ?? "no branch");
+    }
+    return result;
+  }) as never);
+  return { headReads, commits, refReads: vi.spyOn(w.git, "getRef") };
+}
+
 /** Another process commits `claims.json` straight to the branch, behind this process's back. */
-async function rivalWritesClaims(fake: FakeGitHub, n: number): Promise<void> {
+async function rivalWritesClaims(
+  fake: FakeGitHub,
+  n: number,
+  extra: Record<string, unknown> = {}
+): Promise<void> {
   const { git } = fake.rest;
   const base = { owner: "test-owner", repo: "test-repo" };
   const ref = `heads/${BRANCH}`;
@@ -97,7 +148,14 @@ async function rivalWritesClaims(fake: FakeGitHub, n: number): Promise<void> {
   const { data: tree } = await git.createTree({
     ...base,
     base_tree: parent.tree.sha,
-    tree: [{ path: "claims.json", mode: "100644", type: "blob", content: JSON.stringify({ n }) }],
+    tree: [
+      {
+        path: "claims.json",
+        mode: "100644",
+        type: "blob",
+        content: JSON.stringify({ n, ...extra }),
+      },
+    ],
   });
   const { data: commit } = await git.createCommit({
     ...base,
@@ -250,11 +308,12 @@ describe("commitRegistryFiles", () => {
     ).rejects.toBeInstanceOf(RegistryContentionError);
   });
 
-  it("the second commit of a process starts from the head it wrote: no ref read, one request", async () => {
+  it("the second commit of a process starts from the head it wrote: no head read, one request", async () => {
     const w = world();
+    await rivalWritesClaims(w.fake, 0); // a repository that has seen a claim: both files exist
     const getRef = vi.spyOn(w.git, "getRef");
     const getCommit = vi.spyOn(w.git, "getCommit");
-    const commits = () => w.fake.graphql.mock.calls.length;
+    const traffic = watchTraffic(w);
     const run = () =>
       commitRegistryFiles(
         w.options,
@@ -264,13 +323,183 @@ describe("commitRegistryFiles", () => {
       );
 
     await run();
-    expect([getRef.mock.calls.length, commits()]).toEqual([1, 1]);
+    expect([traffic.headReads.length, traffic.commits.length]).toEqual([1, 1]);
     await run();
 
     // One request per commit; the head is read once. The tree is never read: GitHub builds it.
-    expect([getRef.mock.calls.length, commits()]).toEqual([1, 2]);
+    expect([traffic.headReads.length, traffic.commits.length]).toEqual([1, 2]);
+    expect(getRef).not.toHaveBeenCalled();
     expect(getCommit).not.toHaveBeenCalled();
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 2 });
+  });
+
+  it("a commit with no remembered head reads the head and both files in ONE request, and commits on that head", async () => {
+    const w = world();
+    await rivalWritesClaims(w.fake, 7); // claims.json is in the head commit too
+    const traffic = watchTraffic(w);
+    const reads: string[] = [];
+    const seen: Array<[number, number]> = [];
+
+    const out = await commitRegistryFiles(
+      w.options,
+      slot(w.fake, "claims.json", reads, true),
+      slot(w.fake, "registry.json", reads, true),
+      (a, b) => {
+        seen.push([a.n, b.n]);
+        return bump(a, b);
+      }
+    );
+
+    expect(seen).toEqual([[7, 0]]);
+    expect(out.a).toEqual({ n: 8 });
+    // One request named the head and returned both files: no ref read, no file read after it.
+    expect(traffic.headReads).toHaveLength(1);
+    expect(traffic.refReads).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
+    // The compare-and-swap is on the very oid those files were read from.
+    expect(traffic.commits).toEqual(traffic.headReads);
+  });
+
+  it("commits on the head its files were read from: a branch that moved right after the read loses the compare-and-swap instead of being overwritten", async () => {
+    const w = world();
+    await rivalWritesClaims(w.fake, 7);
+    const traffic = watchTraffic(w);
+    const watched = w.fake.graphql.getMockImplementation() as (
+      query: string,
+      variables?: Record<string, unknown>
+    ) => Promise<unknown>;
+    let rivalCommitted = false;
+    w.fake.graphql.mockImplementation((async (
+      query: string,
+      variables?: Record<string, unknown>
+    ) => {
+      const answer = await watched(query, variables);
+      if (FakeGitHub.isHeadRead(query) && !rivalCommitted) {
+        // Another process commits claims.json right after this head read was answered.
+        rivalCommitted = true;
+        await rivalWritesClaims(w.fake, 100);
+      }
+      return answer;
+    }) as never);
+    const seen: Array<[number, number]> = [];
+
+    const out = await commitRegistryFiles(
+      w.options,
+      slot(w.fake, "claims.json", [], true),
+      slot(w.fake, "registry.json", [], true),
+      (a, b) => {
+        seen.push([a.n, b.n]);
+        return bump(a, b);
+      }
+    );
+
+    // The first attempt worked on the files its head read returned and named THAT head, which the
+    // rival had already moved past: it lost. The second attempt read the rival's file and won.
+    expect(seen).toEqual([
+      [7, 0],
+      [100, 0],
+    ]);
+    expect(traffic.headReads).toHaveLength(2);
+    expect(traffic.headReads[1]).not.toBe(traffic.headReads[0]);
+    expect(traffic.commits).toEqual(traffic.headReads);
+    expect(out.a).toEqual({ n: 101 });
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
+  });
+
+  it("a file too big for the head read to return whole is read at the head it named, never parsed cut off", async () => {
+    const w = world();
+    // GitHub returns Blob.text cut at 512,000 bytes (flagged isTruncated) for a larger file.
+    const pad = "x".repeat(GRAPHQL_BLOB_TEXT_LIMIT);
+    await rivalWritesClaims(w.fake, 5, { pad });
+    const traffic = watchTraffic(w);
+    const reads: string[] = [];
+
+    const out = await commitRegistryFiles(
+      w.options,
+      slot(w.fake, "claims.json", reads, true),
+      slot(w.fake, "registry.json", reads, true),
+      (a, b) => ({ a: { ...a, n: a.n + 1 }, b })
+    );
+
+    expect(out.a).toMatchObject({ n: 6, pad });
+    // Only the file that did not come back whole is read again, at the commit the head read named.
+    expect(reads).toEqual([traffic.headReads[0]]);
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 6, pad });
+  });
+
+  it("a file that is not in the head commit fails the whole head read: the ref is read, then both files at it, and the file reads as absent", async () => {
+    const w = world(); // registry.json only: claims.json does not exist yet (the first claim)
+    const traffic = watchTraffic(w);
+    const reads: string[] = [];
+    const seen: Array<[number, number]> = [];
+
+    const out = await commitRegistryFiles(
+      w.options,
+      slot(w.fake, "claims.json", reads, true),
+      slot(w.fake, "registry.json", reads, true),
+      (a, b) => {
+        seen.push([a.n, b.n]);
+        return bump(a, b);
+      }
+    );
+
+    // GitHub answers NOT_FOUND for the whole request, so no file came back: the ref names the
+    // head and every file is read at that commit, which is also the commit that is written on.
+    const ref = (await traffic.refReads.mock.results[0]?.value) as {
+      data: { object: { sha: string } };
+    };
+    expect(traffic.headReads).toEqual(["failed: NOT_FOUND"]);
+    expect(traffic.refReads).toHaveBeenCalledTimes(1);
+    expect(reads).toEqual([ref.data.object.sha, ref.data.object.sha]);
+    expect(traffic.commits).toEqual([ref.data.object.sha]);
+    expect(seen).toEqual([[0, 0]]);
+    expect(out.a).toEqual({ n: 1 });
+    expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 1 });
+  });
+
+  it("a registry branch that does not exist yet is created by the store, then read", async () => {
+    const fake = new FakeGitHub(); // no registry branch
+    const ensureBranch = vi.fn(async () => {
+      fake.seedRegistry([]);
+    });
+    const options = {
+      factory: fake.asFactory(),
+      message: "test commit",
+      maxWriteAttempts: 3,
+      sleep: vi.fn(async (_ms: number) => {}),
+      ensureBranch,
+    };
+
+    const out = await commitRegistryFiles(
+      options,
+      slot(fake, "claims.json", [], true),
+      slot(fake, "registry.json", [], true),
+      bump
+    );
+
+    expect(ensureBranch).toHaveBeenCalledTimes(1);
+    expect(out).toEqual({ a: { n: 1 }, b: { n: 10 } });
+    expect(JSON.parse(fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 1 });
+  });
+
+  it("a branch the store could not create is an error, not a write", async () => {
+    const fake = new FakeGitHub();
+    const options = {
+      factory: fake.asFactory(),
+      message: "test commit",
+      maxWriteAttempts: 3,
+      sleep: vi.fn(async (_ms: number) => {}),
+      ensureBranch: vi.fn(async () => undefined),
+    };
+
+    await expect(
+      commitRegistryFiles(options, slot(fake, "claims.json"), slot(fake, "registry.json"), bump)
+    ).rejects.toThrow(/Not Found/);
+
+    expect(options.ensureBranch).toHaveBeenCalledTimes(1);
+    expect(fake.graphql.mock.calls.some(([query]) => FakeGitHub.isCommitOnBranch(query))).toBe(
+      false
+    );
   });
 
   it("a stale remembered head costs no attempt: another writer moved the branch, the write still lands with maxWriteAttempts 1", async () => {
@@ -294,6 +523,8 @@ describe("commitRegistryFiles", () => {
 
   it("the second commit does not read the files it just wrote, and a moved branch is still caught", async () => {
     const w = world(1);
+    await rivalWritesClaims(w.fake, 0); // both files are in the head commit
+    const traffic = watchTraffic(w);
     const reads: string[] = [];
     const run = () =>
       commitRegistryFiles(
@@ -303,19 +534,22 @@ describe("commitRegistryFiles", () => {
         bump
       );
     await run();
-    expect(reads).toHaveLength(2); // the first commit reads both files at the head
+    // The first commit's head read brought both files in whole: no file read at all.
+    expect([reads, traffic.headReads.length]).toEqual([[], 1]);
 
     await run();
-    expect(reads).toHaveLength(2); // the second holds their text: no read at all
+    // The second holds the text it wrote: neither a file read nor a head read.
+    expect([reads, traffic.headReads.length]).toEqual([[], 1]);
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 2 });
 
     // Another process commits claims.json: the held text is now stale. The commit on the old head
-    // loses the compare-and-swap, then reads the real files, so the rival's write is not overwritten.
+    // loses the compare-and-swap, then reads the real head and files, so the rival's write is not
+    // overwritten.
     await rivalWritesClaims(w.fake, 100);
     const out = await run();
 
     expect(out.a).toEqual({ n: 101 });
-    expect(reads).toHaveLength(4);
+    expect([reads, traffic.headReads.length]).toEqual([[], 2]);
     expect(JSON.parse(w.fake.fileText(BRANCH, "claims.json") as string)).toEqual({ n: 101 });
   });
 
@@ -348,24 +582,34 @@ describe("commitRegistryFiles", () => {
 
     // The held claims.json says n = 1; the real one says 100. A refusal that needs the real value
     // must not be answered from the held one.
+    const traffic = watchTraffic(w);
     const out = await run((a, b) => {
       if (a.n < 100) throw new Error("not found in the held view");
       return { a: { n: a.n + 1 }, b };
     });
 
     expect(out.a).toEqual({ n: 101 });
+    // The refusal was checked with ONE request that named the real head and returned its files,
+    // and the commit that followed is on exactly that head.
+    expect(traffic.headReads).toHaveLength(1);
+    expect(traffic.commits).toEqual(traffic.headReads);
+    expect(traffic.refReads).not.toHaveBeenCalled();
   });
 
-  it("a mutator that throws on the real head still throws", async () => {
+  it("a mutator that throws on the real head still throws, after one head read and with nothing committed", async () => {
     const w = world();
     const holds = (path: string) => slot(w.fake, path, [], true);
     await commitRegistryFiles(w.options, holds("claims.json"), holds("registry.json"), bump);
+    const traffic = watchTraffic(w);
 
     await expect(
       commitRegistryFiles(w.options, holds("claims.json"), holds("registry.json"), () => {
         throw new Error("refused");
       })
     ).rejects.toThrow("refused");
+
+    expect(traffic.headReads).toHaveLength(1);
+    expect(traffic.commits).toEqual([]);
   });
 
   it("a refusal decided on a stale remembered head is confirmed against the real head before it is reported", async () => {

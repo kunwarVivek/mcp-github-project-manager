@@ -22,10 +22,13 @@ function worker(id: string): Agent {
   };
 }
 
+/** The claims file of a repository that has seen a claim; the first claim of a bare one creates it. */
+const CLAIMS_FILE = { "claims.json": JSON.stringify({ version: 1, claims: {} }) };
+
 function world(maxWriteAttempts?: number) {
   clearItemHeartbeatTargets();
   const github = new FakeGitHub();
-  github.seedRegistry([worker("a")]);
+  github.seedRegistry([worker("a")], CLAIMS_FILE);
   const board = new BoardFake();
   for (const n of [1, 2]) {
     board.addIssue({ number: n, items: [{ id: `item-${n}`, projectId: PROJECT }] });
@@ -54,7 +57,9 @@ function world(maxWriteAttempts?: number) {
     gitCalls.length;
   const commitRequests = () =>
     board.graphql.mock.calls.filter(([query]) => FakeGitHub.isCommitOnBranch(query)).length;
-  return { github, board, service, gitCalls, requests, commitRequests };
+  const headReads = () =>
+    board.graphql.mock.calls.filter(([query]) => FakeGitHub.isHeadRead(query)).length;
+  return { github, board, service, gitCalls, requests, commitRequests, headReads };
 }
 
 const EXPECTED_CLAIM_REQUESTS = 11;
@@ -71,10 +76,12 @@ describe("registry commits of the worker loop", () => {
     const t2 = w.requests();
 
     expect(claimed.success && released.success).toBe(true);
-    // Each registry commit is ONE request (tree, commit and ref update server-side). The ref is
-    // read for the first one only; the release starts from the head the checkout wrote.
+    // Each registry commit is ONE request (tree, commit and ref update server-side). The head and
+    // both registry files are read in ONE request for the first one only (the ref is never read on
+    // its own); the release starts from the head the checkout wrote.
     expect(w.commitRequests()).toBe(2);
-    expect(w.gitCalls).toEqual(["getRef"]);
+    expect(w.headReads()).toBe(1);
+    expect(w.gitCalls).toEqual([]);
     // Was 16 / 13 (a blob per file, tree, commit, ref update, the head re-read every time); the
     // release also reads neither registry file again: it holds what the checkout committed.
     expect(t1 - t0).toBeLessThanOrEqual(EXPECTED_CLAIM_REQUESTS);

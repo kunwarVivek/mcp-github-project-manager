@@ -26,9 +26,16 @@ export interface BranchHead {
   commitSha: string;
 }
 
-/** A remembered head together with the files whose exact content at that head is known. */
+/**
+ * A branch head together with the files whose exact content at that head is held: the head this
+ * process last wrote ({@link RegistryReadGuard.knownHead}), or one just read together with its
+ * files (`readRegistryHead`).
+ */
 export interface KnownHead extends BranchHead {
-  /** The file as committed at this head, when this process wrote it there or on the way to it. */
+  /**
+   * The file as committed at this head, when it is held: this process wrote it there or on the
+   * way to it, or the request that read the head returned all of it.
+   */
   file(path: string): PinnedFile | undefined;
 }
 
@@ -36,7 +43,7 @@ export interface KnownHead extends BranchHead {
  * A remembered head older than this is read again. A stale head is harmless (the ref update is a
  * compare-and-swap and loses cleanly), it only costs the attempt that used it.
  */
-const HEAD_TTL_MS = 30_000;
+export const HEAD_TTL_MS = 30_000;
 
 /**
  * Read-your-writes for files on the `agent-registry` branch.

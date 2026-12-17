@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
+import { readRegistryHead } from "./RegistryHeadRead.js";
 import { type KnownHead, registryReadGuard } from "./RegistryReadGuard.js";
 import {
   errorMessage,
@@ -21,8 +22,9 @@ export interface RegistryFileSlot<T> {
   /** Exact text that is committed for `value`. */
   serialize(value: T): string;
   /**
-   * The file from text this process already holds (the commit it wrote), so a write on a
-   * remembered head need not read the file again. Omit it and the file is always read.
+   * The file from text this process already holds: the commit it wrote, or what the one request
+   * that read the head returned whole. Such a file is not read again. Omit it and the file is
+   * always read with {@link readAt}.
    */
   parse?(text: string, sha: string): { value: T; sha: string | undefined };
 }
@@ -66,10 +68,14 @@ function blobSha(text: string): string {
  *
  * Round trips of an uncontended commit: one. The first attempt starts from the head this process
  * itself last wrote (see {@link RegistryReadGuard.knownHead}) together with the text it
- * committed there, so it reads neither the ref nor the files; when that is unknown or proved
- * stale, the ref is read and then both files at that head (two reads at once). A stale guess
- * loses the commit like any race and is retried at once from the real head, without using up
- * an attempt.
+ * committed there, so it reads neither the ref nor the files. When that is unknown, expired or
+ * proved stale, the head and both files are read in ONE GraphQL request ({@link readRegistryHead}),
+ * so the files and the `expectedHeadOid` are one snapshot and a cold commit is two round trips.
+ * A file that request could not return whole (cut off above 512,000 bytes) is read with the
+ * slot's `readAt` at that same commit. When it cannot name the head at all (the branch does not
+ * exist yet, or a file is not in the commit: the first claim of a repository) the ref is read on
+ * its own and both files at the commit it names. A stale guess loses the commit like any race
+ * and is retried at once from the real head, without using up an attempt.
  *
  * `mutator` MUST be a pure function of its arguments (it runs once per
  * attempt, on private copies). A file whose serialized text did not change is
@@ -90,11 +96,18 @@ export async function commitRegistryFiles<A, B>(
   const ref = `heads/${AGENT_REGISTRY_BRANCH}`;
   const guard = registryReadGuard(factory);
 
-  const headCommit = async (): Promise<string> => {
+  /**
+   * The branch head as GitHub has it NOW, with the files at it when one request can give both.
+   * Otherwise (see {@link readRegistryHead}) the head is the ref on its own and holds no file:
+   * each slot is read at that commit.
+   */
+  const readHead = async (): Promise<KnownHead> => {
+    const head = await readRegistryHead(factory, slotA.path, slotB.path);
+    if (head) return head;
     const { data } = await octokit.rest.git.getRef({ owner, repo, ref });
-    return data.object.sha;
+    return { commitSha: data.object.sha, file: () => undefined };
   };
-  let current: { commitSha: string; file?: KnownHead["file"] };
+  let current: KnownHead;
   let fromGuess = false;
   const known = guard.knownHead();
   if (known) {
@@ -102,19 +115,19 @@ export async function commitRegistryFiles<A, B>(
     fromGuess = true;
   } else {
     try {
-      current = { commitSha: await headCommit() };
+      current = await readHead();
     } catch (error) {
       const status = httpStatus(error);
       const missing = status === 404 || (status === 409 && /empty/i.test(errorMessage(error)));
       if (!missing) throw error;
       await options.ensureBranch();
-      current = { commitSha: await headCommit() };
+      current = await readHead();
     }
   }
 
   for (let attempt = 0; attempt < maxWriteAttempts; attempt++) {
     const readSlot = <T>(slot: RegistryFileSlot<T>) => {
-      const held = current.file?.(slot.path);
+      const held = current.file(slot.path);
       return held && slot.parse
         ? Promise.resolve(slot.parse(held.text, held.sha))
         : slot.readAt(current.commitSha);
@@ -128,12 +141,12 @@ export async function commitRegistryFiles<A, B>(
       // process last wrote, which another process may have changed since (an agent it registered):
       // nothing would catch that, so the refusal is only believed on the real head.
       if (fromGuess) {
-        const real = await headCommit().catch(() => current.commitSha);
-        if (real !== current.commitSha) {
+        const real = await readHead().catch(() => current);
+        if (real.commitSha !== current.commitSha) {
           guard.forgetHead();
           fromGuess = false;
           attempt--;
-          current = { commitSha: real };
+          current = real;
           continue;
         }
       }
@@ -147,12 +160,12 @@ export async function commitRegistryFiles<A, B>(
       // Nothing is written, so nothing would catch a stale guess: a refusal or a no-op decided on
       // an old head must be confirmed against the real one before it is reported.
       if (fromGuess) {
-        const real = await headCommit();
-        if (real !== current.commitSha) {
+        const real = await readHead();
+        if (real.commitSha !== current.commitSha) {
           guard.forgetHead();
           fromGuess = false;
           attempt--;
-          current = { commitSha: real };
+          current = real;
           continue;
         }
       }
@@ -206,12 +219,12 @@ export async function commitRegistryFiles<A, B>(
       // The remembered head was only a guess: look at the real one without spending an attempt.
       fromGuess = false;
       attempt--;
-      current = { commitSha: await headCommit() };
+      current = await readHead();
       continue;
     }
     if (attempt + 1 < maxWriteAttempts) {
       await options.sleep(Math.random() * Math.min(2_000, 50 * 2 ** attempt));
-      current = { commitSha: await headCommit() };
+      current = await readHead();
     }
   }
 

@@ -81,7 +81,12 @@ review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
 - What a claim waits for is the sequential chain, not the request count
   (`TaskCheckoutService.requestPlan.test.ts` pins both on a fake clock). Warm:
   checkout = pool read -> registry commit -> board write; release = board
-  item read -> board clear -> registry commit -> comment. Each arrow is an
+  item read -> board clear -> registry commit -> comment. After a pause longer
+  than the remembered registry head lives (30 s) the commit is preceded by ONE
+  head read (`GET head` in the plan: the branch head and both registry files in a
+  single GraphQL query, `RegistryHeadRead.ts`), never a ref read followed by file
+  reads (except for the first claim of a repository, which has no `claims.json` yet:
+  GitHub fails that query, and the ref and the files are read as before). Each arrow is an
   invariant (the registry decides before the board shows it; the board is
   cleared before the registry drops the claim; the comment follows the commit),
   so do not overlap them. What may overlap does: a board scanned before is read

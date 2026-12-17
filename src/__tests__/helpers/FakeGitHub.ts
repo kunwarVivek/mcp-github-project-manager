@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { type Mocked, vi } from "vitest";
 import type { Agent } from "../../domain/agent-orchestration-types";
 import { AGENT_REGISTRY_BRANCH, AGENT_REGISTRY_FILE } from "../../domain/agent-orchestration-types";
+import { GitHubApiError } from "../../domain/errors";
+import { MCPErrorCode } from "../../domain/mcp-types";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
 import type { OctokitInstance } from "../../infrastructure/github/types";
 
@@ -228,6 +230,52 @@ export interface CommitOnBranchInput {
   fileChanges: { additions: Array<{ path: string; contents: string }> };
 }
 
+/** The variables of the registry's head read (`readRegistryHead`): a ref and two file paths. */
+interface HeadReadVariables {
+  branch: string;
+  pathA: string;
+  pathB: string;
+}
+
+/** The most bytes of `Blob.text` GitHub's GraphQL API returns; a longer blob is cut and flagged `isTruncated`. */
+export const GRAPHQL_BLOB_TEXT_LIMIT = 512_000;
+
+/** `Commit.file` as the head read selects it. */
+export interface FakeFileEntry {
+  oid: string;
+  object: { byteSize: number; isTruncated: boolean; text: string };
+}
+
+/**
+ * What api.github.com answers, through the executor's error mapping, when `Commit.file` names a
+ * path that is not in the commit (verified against the real API): a NOT_FOUND error for the WHOLE
+ * request, the files that are there dropped with it, not a `null` entry. `alias` is the alias the
+ * head read gives that file.
+ */
+export function fileNotInCommit(path: string, alias: "a" | "b"): GitHubApiError {
+  const message = `Could not resolve file for path '${path}'.`;
+  return new GitHubApiError(
+    `Resource not found while executing GraphQL operation: ${message}`,
+    undefined,
+    "NOT_FOUND",
+    MCPErrorCode.RESOURCE_NOT_FOUND,
+    {
+      graphqlErrors: [{ type: "NOT_FOUND", message, path: ["repository", "ref", "target", alias] }],
+      totalErrors: 1,
+    }
+  );
+}
+
+/**
+ * What the registry's head read gets back: the commit the branch points at and two files of it
+ * (`a`, `b`, in the order they were asked for). `ref` is `null` when the branch does not exist.
+ */
+export interface FakeHeadRead {
+  repository: {
+    ref: { target: { oid: string; a: FakeFileEntry; b: FakeFileEntry } } | null;
+  };
+}
+
 export class FakeGitHub {
   /** Issues living in the fake repository. */
   readonly issues: FakeIssue[] = [];
@@ -319,11 +367,12 @@ export class FakeGitHub {
 
   /**
    * Create the registry branch with `registry.json` holding `content`
-   * (agents are serialised; a string is stored verbatim, for corrupt files).
+   * (agents are serialised; a string is stored verbatim, for corrupt files), and `otherFiles`
+   * (path to text) beside it: `claims.json` there makes a repository that has seen a claim.
    */
-  seedRegistry(content: Agent[] | string): void {
+  seedRegistry(content: Agent[] | string, otherFiles: Record<string, string> = {}): void {
     const text = typeof content === "string" ? content : JSON.stringify(content, null, 2);
-    this.commitFiles(AGENT_REGISTRY_BRANCH, { [AGENT_REGISTRY_FILE]: text });
+    this.commitFiles(AGENT_REGISTRY_BRANCH, { ...otherFiles, [AGENT_REGISTRY_FILE]: text });
   }
 
   /** Whether a branch exists on the fake server. */
@@ -828,8 +877,9 @@ export class FakeGitHub {
   };
 
   /**
-   * GraphQL as the agent storage layer uses it: `createCommitOnBranch`, the single-request
-   * compare-and-swap commit of the registry branch. Anything else answers `{}`.
+   * GraphQL as the agent storage layer uses it: the registry's head read (the branch head and two
+   * of its files in one request) and `createCommitOnBranch`, the single-request compare-and-swap
+   * commit of the registry branch. Anything else answers `{}`.
    */
   readonly graphql = vi.fn(async (query: string, variables: Record<string, unknown> = {}) =>
     FakeGitHub.isCommitOnBranch(query)
@@ -843,6 +893,45 @@ export class FakeGitHub {
   /** Whether a GraphQL document is the registry's `createCommitOnBranch`. */
   static isCommitOnBranch(query: string): boolean {
     return query.includes("createCommitOnBranch");
+  }
+
+  /** Whether a GraphQL document is the registry's head read: a branch ref and files of its commit. */
+  static isHeadRead(query: string): boolean {
+    return query.includes("ref(qualifiedName:");
+  }
+
+  /**
+   * The registry's head read as GitHub answers it: the branch's commit and each named file of it.
+   * A blob over {@link GRAPHQL_BLOB_TEXT_LIMIT} bytes comes back cut off, flagged `isTruncated`,
+   * with its real `byteSize`; a branch that does not exist (an empty repository has none) is a
+   * `null` ref; a file the commit does not have fails the whole request ({@link fileNotInCommit}).
+   */
+  headRead(variables: HeadReadVariables): FakeHeadRead {
+    const tip = this.branches.get(FakeGitHub.branchOf(variables.branch, "refs/heads/"));
+    if (!tip) return { repository: { ref: null } };
+    const entries = this.treeEntries(tip);
+    const file = (path: string, alias: "a" | "b"): FakeFileEntry => {
+      const entry = entries.find((candidate) => candidate.path === path);
+      const text = entry ? this.blobs.get(entry.sha) : undefined;
+      if (!entry || text === undefined) throw fileNotInCommit(path, alias);
+      const bytes = Buffer.from(text, "utf8");
+      const truncated = bytes.length > GRAPHQL_BLOB_TEXT_LIMIT;
+      return {
+        oid: entry.sha,
+        object: {
+          byteSize: bytes.length,
+          isTruncated: truncated,
+          text: truncated ? bytes.subarray(0, GRAPHQL_BLOB_TEXT_LIMIT).toString("utf8") : text,
+        },
+      };
+    };
+    return {
+      repository: {
+        ref: {
+          target: { oid: tip, a: file(variables.pathA, "a"), b: file(variables.pathB, "b") },
+        },
+      },
+    };
   }
 
   /**

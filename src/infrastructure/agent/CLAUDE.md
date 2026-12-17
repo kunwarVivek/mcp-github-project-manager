@@ -17,11 +17,20 @@ Budget, checkout and staleness logic: `src/services/agent/CLAUDE.md`.
   concurrency); 422 `"sha" wasn't supplied` on a create. A rule/protection message
   is never retried. When every attempt loses, the store throws
   `RegistryContentionError`; callers turn it into a typed refusal (`CLAIM_CONFLICT`).
-- `commitRegistryFiles` (claim + agent in one commit) sends file contents inline in
-  `createTree` (no blob round trip) and starts from the head this process last wrote
-  (`RegistryReadGuard.knownHead`, fed by every write): a stale guess loses the ref
-  update, or is confirmed on a no-op, and is retried from the real head. Read the head
-  from GitHub only when it is unknown.
+- `commitRegistryFiles` (claim + agent in one commit) is ONE GraphQL
+  `createCommitOnBranch` and starts from the head this process last wrote
+  (`RegistryReadGuard.knownHead`, fed by every write): a stale guess loses the commit,
+  or is confirmed on a refusal or a no-op, and is retried from the real head. The head
+  is read from GitHub only when it is unknown, older than 30 s or proved stale, and
+  then together with both files in ONE GraphQL query (`RegistryHeadRead.ts`:
+  `ref.target.oid` + `Commit.file`), never as a ref read followed by file reads: the
+  oid and the files are one snapshot, and that oid is the commit's `expectedHeadOid`. A
+  file the query returns cut off (`Blob.text` stops at 512,000 bytes and flags
+  `isTruncated`) is read with the slot's `readAt` at that same oid. `Commit.file` on a
+  path that is not in the commit does NOT answer `null`: it fails the whole request with
+  NOT_FOUND and drops the files that are there. `readRegistryHead` then answers
+  `undefined` (as it does for a missing branch) and `commitRegistryFiles` reads the ref
+  and both files at that commit, as it did before: the first claim of a repository, once.
 - The token needs `contents: write`, and no branch ruleset may block the
   branch. A repo with no commits is refused: creating the file would make the
   orphan branch the default branch.
@@ -49,10 +58,11 @@ Budget, checkout and staleness logic: `src/services/agent/CLAUDE.md`.
 - **A claim and the agent's `currentTaskId` are ONE commit.** Checkout and
   release use `AgentStore.acquireIssueClaimWithAgent` /
   `releaseIssueClaimWithAgent`, which call `commitRegistryFiles`
-  (`RegistryAtomicCommit.ts`): read both files at the branch head commit, apply
-  a mutator, then blob → tree (`base_tree`) → commit → `updateRef` **without
-  force**. A non-fast-forward (422) is the CAS loss: re-read at the new head,
-  re-apply the mutator, jittered backoff, bounded by `maxWriteAttempts`. The
+  (`RegistryAtomicCommit.ts`): read the branch head and both files at it, apply
+  a mutator, then one `createCommitOnBranch` on that head (`expectedHeadOid`,
+  never a force update). A moved branch (`STALE_DATA`, or a 422 non-fast-forward)
+  is the CAS loss: re-read the head and files, re-apply the mutator, jittered
+  backoff, bounded by `maxWriteAttempts`. The
   mutator runs once per attempt, so it must be a pure function of its
   arguments. Never write the claim and the agent record as two commits again —
   a crash between them left an orphan claim. Single-file writers (Contents API

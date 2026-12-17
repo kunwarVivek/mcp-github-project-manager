@@ -12,8 +12,9 @@ export interface RecordedRequest {
 
 /**
  * Counts and times every GitHub request a service sends through a factory built over
- * {@link FakeGitHub} and {@link BoardFake}: the registry reads, the pool pages, the registry
- * commit, the board reads and writes and the comments.
+ * {@link FakeGitHub} and {@link BoardFake}: the registry reads (`GET <file>` by branch, `GET head`
+ * for the branch head with its files in one request), the pool pages, the registry commit, the
+ * board reads and writes and the comments.
  *
  * Each request takes `latencyMs(label)` on the fake clock before the fake answers, so a test run
  * under `vi.useFakeTimers()` measures the CRITICAL PATH of a call: requests sent together overlap,
@@ -109,6 +110,7 @@ export class RequestLedger {
 /** Names a GraphQL document the way {@link BoardFake} routes it. */
 function graphqlLabel(query: string, vars: Record<string, unknown>): string {
   if (FakeGitHub.isCommitOnBranch(query)) return "commit";
+  if (FakeGitHub.isHeadRead(query)) return "GET head";
   if (/items\(first: \d+/.test(query)) {
     return typeof vars.cursor === "string" ? `pool ${vars.cursor}` : "pool";
   }

@@ -370,5 +370,19 @@ describe("AgentStore", () => {
       ).rejects.toThrow(/no commits yet.*initial commit/s);
       expect(empty.hasBranch(AGENT_REGISTRY_BRANCH)).toBe(false);
     });
+
+    it("a repository with no commits explains how to proceed on the claim-and-agent commit too", async () => {
+      // GitHub shows an empty repository no branch at all: the head read finds none, the store
+      // is asked to create the registry branch and refuses with the same explanation.
+      const empty = new FakeGitHub([], { emptyRepository: true });
+
+      await expect(
+        new AgentStore(empty.asFactory()).acquireIssueClaimWithAgent(
+          { issueNumber: 1, agentId: "agent-1", claimedAt: "2026-01-01T00:00:00Z", kind: "work" },
+          (fresh) => fresh
+        )
+      ).rejects.toThrow(/no commits yet.*initial commit/s);
+      expect(empty.hasBranch(AGENT_REGISTRY_BRANCH)).toBe(false);
+    });
   });
 });
