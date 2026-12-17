@@ -263,4 +263,183 @@ describe("TaskMaterializationService", () => {
       expect(third.skipped).toHaveLength(1);
     });
   });
+
+  describe("re-running after GitHub failed part of the plan", () => {
+    /** GitHub's answer when a GraphQL mutation fails on its side: the write may or may not have landed. */
+    const GITHUB_INTERNAL =
+      "Request failed due to following response errors:\n - Something went wrong while executing your query on 2026-12-17T15:45:12Z. Please include `2363:1CBFCA:2046DA6:31877A8:6B240387` when reporting this issue.";
+    /** Three phases: Build API needs the schema, Build UI needs both. */
+    const chain = [
+      { id: "a", title: "Set up schema", description: "Create the tables" },
+      {
+        id: "b",
+        title: "Build API",
+        description: "Expose the endpoints",
+        dependencies: [{ id: "a", type: "blocks" }],
+      },
+      {
+        id: "c",
+        title: "Build UI",
+        description: "Call the API",
+        dependencies: [
+          { id: "a", type: "blocks" },
+          { id: "b", type: "blocks" },
+        ],
+      },
+    ];
+    const input = { tasks: chain, projectId: "P1", prd: "10" };
+    const edgeOf = (e: { task: string; blockedBy: string }) => [e.task, e.blockedBy];
+
+    it("writes only the task GitHub failed, keeps the others and writes nothing twice", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      gh.createIssue.mockRejectedValueOnce(new Error(GITHUB_INTERNAL));
+
+      const first = await svc.materialize(input);
+
+      expect(first.issues.map((i) => i.title)).toEqual(["Build API", "Build UI"]);
+      expect(first.errors).toEqual([{ title: "Set up schema", error: GITHUB_INTERNAL }]);
+      // The edge between the two issues that exist is written; the ones that need the missing task are not.
+      expect(first.dependencies.created.map(edgeOf)).toEqual([["Build UI", "Build API"]]);
+      expect(first.dependencies.failed.map((e) => [...edgeOf(e), e.error])).toEqual([
+        ["Build API", "Set up schema", "the blocking task's issue was not created"],
+        ["Build UI", "Set up schema", "the blocking task's issue was not created"],
+      ]);
+
+      // The preview of the re-run names exactly the task that is missing.
+      const preview = await svc.materialize({ ...input, dryRun: true });
+      expect(preview.plan.map((p) => [p.title, p.action])).toEqual([
+        ["Set up schema", "create"],
+        ["Build API", "exists"],
+        ["Build UI", "exists"],
+      ]);
+
+      const second = await svc.materialize(input);
+
+      expect(second.errors).toBeUndefined();
+      expect(second.issues.map((i) => i.title)).toEqual(["Set up schema"]);
+      expect(second.skipped.map((s) => s.title)).toEqual(["Build API", "Build UI"]);
+      expect(second.dependencies.created.map(edgeOf)).toEqual([
+        ["Build API", "Set up schema"],
+        ["Build UI", "Set up schema"],
+      ]);
+      expect(second.dependencies.skipped.map((e) => [...edgeOf(e), e.reason])).toEqual([
+        ["Build UI", "Build API", "edge already exists"],
+      ]);
+      expect(second.dependencies.failed).toEqual([]);
+
+      // Across both calls GitHub holds each thing once.
+      expect(gh.issues.map((i) => i.title).sort()).toEqual([
+        "Build API",
+        "Build UI",
+        "Set up schema",
+      ]);
+      expect(gh.blockedBy().sort()).toEqual([
+        ["Build API", "Set up schema"],
+        ["Build UI", "Build API"],
+        ["Build UI", "Set up schema"],
+      ]);
+      expect(gh.addIssueBlocker).toHaveBeenCalledTimes(3);
+      expect(gh.createMilestone).toHaveBeenCalledTimes(3);
+      expect(gh.createSprint).toHaveBeenCalledTimes(3);
+      expect(new Set(gh.labelNames).size).toBe(gh.labelNames.length);
+      expect(gh.addProjectItem).toHaveBeenCalledTimes(3);
+      expect(gh.subIssueLinks.map((l) => [l.parent, l.child]).sort()).toEqual([
+        [10, 1],
+        [10, 2],
+        [10, 3],
+      ]);
+      expect(gh.addIssuesToSprint.mock.calls.flatMap(([d]) => d.issueIds).sort()).toEqual([
+        "I_1",
+        "I_2",
+        "I_3",
+      ]);
+    });
+
+    it("finds an issue GitHub created before it answered with an error and completes it, instead of writing a second", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      gh.createIssue.mockImplementationOnce(async (d) => {
+        await gh.writeIssue(d);
+        throw new Error(GITHUB_INTERNAL);
+      });
+
+      const first = await svc.materialize(input);
+
+      // The write landed, but the answer was an error: the call can only report the task as not created.
+      expect(first.errors).toEqual([{ title: "Set up schema", error: GITHUB_INTERNAL }]);
+      expect(first.issues.map((i) => i.title)).toEqual(["Build API", "Build UI"]);
+      expect(gh.issues).toHaveLength(3);
+
+      const second = await svc.materialize(input);
+
+      expect(second.issues).toEqual([]);
+      expect(second.errors).toBeUndefined();
+      expect(second.repaired).toEqual([
+        { title: "Set up schema", issueNumber: 1, repairs: ["project item", "PRD sub-issue link"] },
+      ]);
+      expect(second.skipped.map((s) => s.title)).toEqual(["Build API", "Build UI"]);
+      expect(second.dependencies.created.map(edgeOf)).toEqual([
+        ["Build API", "Set up schema"],
+        ["Build UI", "Set up schema"],
+      ]);
+      expect(gh.issues).toHaveLength(3);
+      expect(gh.blockedBy()).toHaveLength(3);
+      expect(gh.addProjectItem).toHaveBeenCalledTimes(3);
+      expect(gh.subIssueLinks).toHaveLength(3);
+    });
+
+    it("writes only the blocked-by edge GitHub failed, not the edges that stood", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      gh.addIssueBlocker.mockRejectedValueOnce(new Error(GITHUB_INTERNAL));
+
+      const first = await svc.materialize(input);
+
+      expect(first.issues).toHaveLength(3);
+      expect(first.dependencies.failed.map((e) => [...edgeOf(e), e.error])).toEqual([
+        ["Build API", "Set up schema", GITHUB_INTERNAL],
+      ]);
+      expect(first.dependencies.created.map(edgeOf)).toEqual([
+        ["Build UI", "Set up schema"],
+        ["Build UI", "Build API"],
+      ]);
+
+      const second = await svc.materialize(input);
+
+      expect(second.issues).toEqual([]);
+      expect(second.skipped).toHaveLength(3);
+      expect(second.dependencies.created.map(edgeOf)).toEqual([["Build API", "Set up schema"]]);
+      expect(second.dependencies.skipped.map(edgeOf)).toEqual([
+        ["Build UI", "Set up schema"],
+        ["Build UI", "Build API"],
+      ]);
+      expect(second.dependencies.failed).toEqual([]);
+      expect(gh.blockedBy()).toHaveLength(3);
+      // The rejected write, then each of the three edges once.
+      expect(gh.addIssueBlocker).toHaveBeenCalledTimes(4);
+    });
+
+    it("writes no issue while the label a re-run finds them by is missing, so the re-run cannot write them twice", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      const labelled = { ...input, labelPrefix: "plan-x" };
+      gh.createLabel.mockRejectedValueOnce(new Error(GITHUB_INTERNAL));
+
+      const first = await svc.materialize(labelled);
+
+      expect(first.labels.failed).toEqual([{ label: "plan-x", error: GITHUB_INTERNAL }]);
+      expect(first.issues).toEqual([]);
+      expect(first.errors?.map((e) => e.title)).toEqual(["Set up schema", "Build API", "Build UI"]);
+      // GitHub drops a label that does not exist, and an issue without it is one the re-run cannot find.
+      expect(gh.issues).toEqual([]);
+
+      const second = await svc.materialize(labelled);
+
+      expect(second.errors).toBeUndefined();
+      expect(second.issues.map((i) => i.title)).toEqual(["Set up schema", "Build API", "Build UI"]);
+      expect(gh.issues).toHaveLength(3);
+      expect(gh.issues.every((i) => i.labels.includes("plan-x"))).toBe(true);
+    });
+  });
 });

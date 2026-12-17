@@ -17,6 +17,7 @@ import {
   outcome,
   parseNextActions,
   rec,
+  send,
   str,
 } from "./support";
 import {
@@ -452,6 +453,20 @@ export const journey = defineJourney({
     let created: Json = {};
     const issueByTitle = new Map<string, { number: number; nodeId: string; phase: number }>();
 
+    // Everything a materialize call wrote has a way out, whatever its outcome (see materializeRecorder).
+    const recordWritten = materializeRecorder(ctx.manifest, { domain: DOMAIN, projectId });
+
+    /** A call whose outcome the caller judges, ok or not, with whatever it wrote already on record. */
+    const call = async (tool: string, args: Record<string, unknown>): Promise<Outcome> => {
+      const result = outcome(await send(ctx, tool, args));
+      recordWritten(result.data);
+      return result;
+    };
+
+    /**
+     * The plan as one `materialize_tasks` call. The caller judges the outcome (`dataOf` fails the step on a
+     * refusal); what the call wrote is on record either way.
+     */
     const materialize = (extra: Record<string, unknown>) =>
       call("ai_generate", {
         action: "materialize_tasks",
@@ -461,6 +476,18 @@ export const journey = defineJourney({
         labelPrefix,
         ...extra,
       });
+
+    /** GitHub lists a new iteration a moment late; a rerun must find what the earlier call made. */
+    const sprintsListed = (ids: readonly unknown[]) =>
+      pollUntil(
+        "the sprints the first run created are listed",
+        async () =>
+          (
+            await listAll(ctx, "manage_sprints", { action: "list", projectId, limit: 100 })
+          ).items.map((s) => s.id),
+        (listed) => ids.every((id) => listed.includes(id)),
+        { timeoutMs: 45_000, everyMs: 3_000 }
+      );
 
     await j.step(
       "Decision: materializing previews first and then writes the plan once",
