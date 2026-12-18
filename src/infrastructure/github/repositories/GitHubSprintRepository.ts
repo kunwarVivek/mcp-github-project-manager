@@ -1,4 +1,5 @@
 import { IntegrationError, ValidationError } from "../../../domain/errors";
+import { parseRepoRef, sameRepo } from "../../../domain/repo-ref";
 import {
   ResourceNotFoundError,
   ResourceStatus,
@@ -50,6 +51,8 @@ interface IterationFieldNode {
 
 /** A project item that carries an issue, with its value on the iteration field. */
 interface ProjectIssueItem extends SprintItem {
+  /** `owner/repo` of the issue: a board holds issues of several repositories. */
+  repo: string;
   iterationId: string | null;
 }
 
@@ -102,7 +105,7 @@ const SPRINT_ITEMS_QUERY = `
           pageInfo { hasNextPage endCursor }
           nodes {
             id
-            content { ... on Issue { id number state } }
+            content { ... on Issue { id number state repository { nameWithOwner } } }
             sprintValue: fieldValueByName(name: $fieldName) {
               ... on ProjectV2ItemFieldIterationValue { iterationId }
             }
@@ -116,7 +119,7 @@ const SPRINT_ITEMS_QUERY = `
 const ADD_ITEM_MUTATION = `
   mutation($input: AddProjectV2ItemByIdInput!) {
     addProjectV2ItemById(input: $input) {
-      item { id content { ... on Issue { id number state } } }
+      item { id content { ... on Issue { id number state repository { nameWithOwner } } } }
     }
   }
 `;
@@ -311,7 +314,12 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
             pageInfo: { hasNextPage: boolean; endCursor: string | null };
             nodes: Array<{
               id: string;
-              content: { id?: string; number?: number; state?: string } | null;
+              content: {
+                id?: string;
+                number?: number;
+                state?: string;
+                repository?: { nameWithOwner: string };
+              } | null;
               sprintValue: { iterationId?: string } | null;
             } | null>;
           };
@@ -330,6 +338,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
             issueId: content.id,
             issueNumber: content.number,
             state: content.state ?? "OPEN",
+            repo: content.repository?.nameWithOwner ?? "",
             iterationId: node.sprintValue?.iterationId ?? null,
           });
         }
@@ -638,7 +647,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
 
   private issuesOf(items: ProjectIssueItem[], sprintId: SprintId): IssueId[] {
     return items
-      .filter((item) => item.iterationId === sprintId)
+      .filter((item) => item.iterationId === sprintId && this.isScopedRepo(item))
       .map((item) => String(item.issueNumber));
   }
 
@@ -722,7 +731,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     const { items, truncated } = await this.loadSprintContext(sprintId, projectId);
     return {
       items: items
-        .filter((item) => item.iterationId === sprintId)
+        .filter((item) => item.iterationId === sprintId && this.isScopedRepo(item))
         .map(({ itemId, issueId, issueNumber, state }) => ({
           itemId,
           issueId,
@@ -778,9 +787,15 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
     return this.applyRemove(context, sprintId, issueIds);
   }
 
+  /** Is the item's issue in the configured repository (bare issue numbers mean that repository)? */
+  private isScopedRepo(item: ProjectIssueItem): boolean {
+    const ref = parseRepoRef(item.repo);
+    return ref !== undefined && sameRepo(ref, this.config);
+  }
+
   private findItem(items: ProjectIssueItem[], ref: string): ProjectIssueItem | undefined {
     return isIssueNumber(ref)
-      ? items.find((item) => item.issueNumber === Number(ref))
+      ? items.find((item) => item.issueNumber === Number(ref) && this.isScopedRepo(item))
       : items.find((item) => item.issueId === ref);
   }
 
@@ -807,7 +822,12 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
             addProjectV2ItemById: {
               item: {
                 id: string;
-                content: { id?: string; number?: number; state?: string } | null;
+                content: {
+                  id?: string;
+                  number?: number;
+                  state?: string;
+                  repository?: { nameWithOwner: string };
+                } | null;
               };
             };
           }>(ADD_ITEM_MUTATION, {
@@ -822,6 +842,7 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
             issueId: node.content.id,
             issueNumber: node.content.number,
             state: node.content.state ?? "OPEN",
+            repo: node.content.repository?.nameWithOwner ?? "",
             iterationId: null,
           };
           context.items.push(item);
@@ -900,7 +921,10 @@ export class GitHubSprintRepository extends BaseGitHubRepository implements Spri
       issueIds.map((ref) => this.findItem(context.items, ref)?.itemId ?? `ref:${ref}`)
     );
     const stale = context.items
-      .filter((item) => item.iterationId === sprintId && !wanted.has(item.itemId))
+      .filter(
+        (item) =>
+          item.iterationId === sprintId && this.isScopedRepo(item) && !wanted.has(item.itemId)
+      )
       .map((item) => String(item.issueNumber));
 
     const removed = await this.applyRemove(context, sprintId, stale);

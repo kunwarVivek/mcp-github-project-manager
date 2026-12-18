@@ -11,6 +11,7 @@ import { NoopLogger } from "../../../infrastructure/logger";
 import { traceContext } from "../../../infrastructure/observability/CorrelationContext";
 import { AIResponseCache } from "../../../services/ai/AIResponseCache";
 import type { AIServiceFactory } from "../../../services/ai/AIServiceFactory";
+import { withAIMeta } from "../../../services/ai/context/response-meta";
 import {
   CONTEXT_GENERATION_CONFIGS,
   ImplementationGuidanceSchema,
@@ -130,6 +131,22 @@ describe("TaskContextGenerationService token budget", () => {
     expect(vi.mocked(generateText)).not.toHaveBeenCalledWith(
       expect.objectContaining({ output: { schema: ImplementationGuidanceSchema } })
     );
+  });
+
+  it("reports meta.degraded when the budget skipped an AI generation", async () => {
+    const service = new TaskContextGenerationService(
+      factory,
+      new NoopLogger(),
+      new AIResponseCache(),
+      new TokenBudgetManager(1)
+    );
+
+    const { meta } = await withAIMeta(() =>
+      inSession(() => service.generateTaskContext(task, "prd", config))
+    );
+
+    expect(meta.degraded).toBe(true);
+    expect(meta.degradedReason).toMatch(/token budget exhausted/i);
   });
 
   it("consumes no budget on a cache hit", async () => {

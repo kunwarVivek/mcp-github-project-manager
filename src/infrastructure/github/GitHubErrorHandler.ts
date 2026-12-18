@@ -368,7 +368,18 @@ export class GitHubErrorHandler {
 
       // Handle rate limit errors
       if (status === 429 || this.isRateLimitError(error)) {
-        const resetTimestamp = error.response?.headers?.["x-ratelimit-reset"];
+        const headers = error.response?.headers;
+        // `retry-after` is the explicit instruction and wins over the (possibly far) reset time.
+        const retryAfter = Number.parseInt(headers?.["retry-after"] ?? "", 10);
+        if (Number.isFinite(retryAfter)) {
+          const resetDate = new Date(Date.now() + retryAfter * 1000);
+          return new RateLimitError(
+            `GitHub API rate limit exceeded${contextMessage}. Retry after ${retryAfter}s.`,
+            resetDate,
+            { retryAfter }
+          );
+        }
+        const resetTimestamp = headers?.["x-ratelimit-reset"];
         const resetDate = resetTimestamp
           ? new Date(parseInt(resetTimestamp, 10) * 1000)
           : new Date(Date.now() + 60000); // Default to 1 minute from now
@@ -445,6 +456,18 @@ export class GitHubErrorHandler {
         );
       }
 
+      // A write that got a 5xx is never replayed, and the server may have committed it.
+      if (status !== undefined && status >= 500 && !idempotent && !this.isRefusedStream(error)) {
+        // `status` stays undefined: with one set, ToolValidator re-maps it to GITHUB_SERVER_ERROR.
+        return new GitHubApiError(
+          `GitHub answered ${status}${contextMessage}: the outcome is unknown. Check whether the write landed (read the resource back) before retrying; retrying blindly can duplicate it.`,
+          undefined,
+          "GITHUB_OUTCOME_UNKNOWN",
+          MCPErrorCode.GITHUB_OUTCOME_UNKNOWN,
+          { httpStatus: status, outcomeUnknown: true }
+        );
+      }
+
       // Handle other API errors
       return new GitHubApiError(
         `GitHub API error (${status})${contextMessage}: ${message}`,
@@ -464,8 +487,8 @@ export class GitHubErrorHandler {
   /**
    * Calculate delay for retry based on headers and error type
    */
-  calculateRetryDelay(headers: Record<string, string>): number {
-    return Math.min(this.uncappedRetryDelay(headers), this.maxRetryDelay);
+  calculateRetryDelay(headers: Record<string, string>, rateLimited = false): number {
+    return Math.min(this.uncappedRetryDelay(headers, rateLimited), this.maxRetryDelay);
   }
 
   /** The longest wait a retry is worth; a longer rate-limit window is reported, not slept through. */
@@ -474,15 +497,15 @@ export class GitHubErrorHandler {
   }
 
   /** The wait GitHub asked for, before the retry cap is applied. */
-  uncappedRetryDelay(headers: Record<string, string>): number {
-    const { jitter, baseDelay } = this.getRetryDelayParams(headers);
+  uncappedRetryDelay(headers: Record<string, string>, rateLimited = false): number {
+    const { jitter, baseDelay } = this.getRetryDelayParams(headers, rateLimited);
     return baseDelay + jitter;
   }
 
   /**
    * Extract parameters for calculating retry delay
    */
-  private getRetryDelayParams(headers: Record<string, string>): RetryDelay {
+  private getRetryDelayParams(headers: Record<string, string>, rateLimited: boolean): RetryDelay {
     // `retry-after` is the explicit instruction (secondary limits send it alongside a
     // reset that may be an hour away); the reset time is the fallback.
     const retryAfterHeader = headers["retry-after"];
@@ -490,8 +513,10 @@ export class GitHubErrorHandler {
       const baseDelay = parseInt(retryAfterHeader, 10) * 1000;
       return { baseDelay, jitter: Math.random() * (baseDelay * 0.1) };
     }
+    // The reset time is the end of the primary window, meaningful only for a rate limit;
+    // a 5xx that happens to carry the header must not sleep until it.
     const resetTimestamp = headers["x-ratelimit-reset"];
-    if (resetTimestamp) {
+    if (rateLimited && resetTimestamp) {
       const resetTime = parseInt(resetTimestamp, 10) * 1000;
       const now = Date.now();
       if (resetTime > now) {

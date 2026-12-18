@@ -92,6 +92,24 @@ describe("GitHubProjectSearchRepository", () => {
       });
     });
 
+    it("requests up to 100 labels and assignees so client-side filtering sees them all", async () => {
+      graphql.mockResolvedValueOnce({
+        node: {
+          items: {
+            totalCount: 0,
+            nodes: [],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      });
+
+      await repository.listProjectItems("PVT_1", 50);
+
+      const query = graphql.mock.calls[0][0] as string;
+      expect(query).toContain("labels(first: 100)");
+      expect(query).toContain("assignees(first: 100)");
+    });
+
     it("selects every member of the project field union", async () => {
       graphql.mockResolvedValueOnce({
         node: {

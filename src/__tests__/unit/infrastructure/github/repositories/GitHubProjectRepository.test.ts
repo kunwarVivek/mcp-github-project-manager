@@ -334,6 +334,14 @@ describe("GitHubProjectRepository", () => {
       await repository.update("PVT_1", { title: "x" });
       expect(inputsOf("updateProjectV2(")[2].public).toBeUndefined();
     });
+
+    it("update reports the project's real visibility when only the title changes", async () => {
+      (mockOctokit.graphql as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+        updateProjectV2: { projectV2: { ...projectPayload, public: true } },
+      });
+      const updated = await repository.update("PVT_1", { title: "x" });
+      expect(updated.visibility).toBe("public");
+    });
   });
 
   describe("findById", () => {
@@ -375,6 +383,27 @@ describe("GitHubProjectRepository", () => {
         updatedAt: mockProjectResponse.updatedAt,
         closed: false,
       });
+    });
+
+    it("maps public:true to visibility public", async () => {
+      mockOctokit.graphql.mockResolvedValueOnce({
+        node: {
+          id: "PVT_1",
+          title: "P",
+          shortDescription: null,
+          number: 7,
+          url: "https://github.com/orgs/test-owner/projects/7",
+          closed: false,
+          public: true,
+          createdAt: "2023-01-01T00:00:00Z",
+          updatedAt: "2023-01-01T00:00:00Z",
+        },
+      });
+
+      const result = await repository.findById("PVT_1");
+
+      expect(result?.visibility).toBe("public");
+      expect(String(mockOctokit.graphql.mock.calls[0][0])).toMatch(/\bpublic\b/);
     });
 
     it("should return null if project not found", async () => {

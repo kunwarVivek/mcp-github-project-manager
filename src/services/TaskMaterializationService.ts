@@ -151,6 +151,9 @@ const markerOf = (key: string) => `<!-- materialize-key:${key} -->`;
 const missingFrom = (wanted: string[], known?: { labels: string[] }): string[] =>
   wanted.filter((l) => !known?.labels.includes(l));
 
+/** The run in flight (or last queued) per `materialize` lock key. */
+const inFlight = new Map<string, Promise<void>>();
+
 /**
  * Plan and materialize generated tasks as a GitHub project hierarchy:
  * dependency analysis -> phases (milestones) -> sprints -> issues -> project items.
@@ -159,7 +162,27 @@ const missingFrom = (wanted: string[], known?: { labels: string[] }): string[] =
 export class TaskMaterializationService {
   constructor(private readonly pms: ProjectManagementService) {}
 
+  /**
+   * Runs are serialized per project + label prefix + PRD: a retry that overlaps a run still in
+   * flight reads its marker lookup only after that run finished, so it finds every issue it wrote.
+   */
   async materialize(args: MaterializeTasksParams): Promise<MaterializeResult> {
+    const lockKey = `${args.projectId}|${args.labelPrefix ?? "ai-generated"}|${args.prd ?? ""}`;
+    const previous = inFlight.get(lockKey) ?? Promise.resolve();
+    const run = previous.then(() => this.materializeUnlocked(args));
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    inFlight.set(lockKey, tail);
+    try {
+      return await run;
+    } finally {
+      if (inFlight.get(lockKey) === tail) inFlight.delete(lockKey);
+    }
+  }
+
+  private async materializeUnlocked(args: MaterializeTasksParams): Promise<MaterializeResult> {
     const { tasks, projectId, labelPrefix = "ai-generated", prdContent, prd } = args;
     const dryRun = args.dryRun === true;
 
@@ -361,14 +384,25 @@ export class TaskMaterializationService {
       const sprintLastDay = new Date(sprintStart.getTime() + 13 * 24 * 60 * 60 * 1000);
 
       // Deterministic titles make milestones and sprints reusable across runs.
-      const milestoneTitle = `${phaseName} — ${labelPrefix}`;
+      const scope = prd ? ` — PRD #${prd}` : "";
+      const milestoneTitle = `${phaseName} — ${labelPrefix}${scope}`;
       let milestoneNodeId: string | undefined;
       try {
-        const found = existingMilestones.find((m) => m.title === milestoneTitle);
+        // Milestone titles are unique in a repository whatever their state: a closed one of the
+        // same title blocks the create (422), so a fresh one takes a numbered title.
+        const found = existingMilestones.find(
+          (m) =>
+            m.status !== "closed" &&
+            (m.title === milestoneTitle || m.title.startsWith(`${milestoneTitle} (`))
+        );
+        let createTitle = milestoneTitle;
+        for (let n = 2; existingMilestones.some((m) => m.title === createTitle); n++) {
+          createTitle = `${milestoneTitle} (${n})`;
+        }
         const milestone =
           found ??
           (await svc.milestones.createMilestone({
-            title: milestoneTitle,
+            title: createTitle,
             description: `Phase ${phaseIdx + 1}/${phases.length}: ${countOf(phaseTaskIds.length, "task")}. ${phaseIdx > 0 ? "Requires prior phase completion." : "No dependencies — start here."}`,
             dueDate: sprintEnd.toISOString(),
           }));
@@ -386,10 +420,13 @@ export class TaskMaterializationService {
         });
       }
 
-      const sprintTitle = `${phaseName} Sprint — ${labelPrefix}`;
+      const sprintTitle = `${phaseName} Sprint — ${labelPrefix}${scope}`;
       let sprintId: string | undefined;
       try {
-        const found = existingSprints.find((s) => s.title === sprintTitle);
+        const today = new Date().toISOString().slice(0, 10);
+        const found = existingSprints.find(
+          (s) => s.title === sprintTitle && (!s.endDate || s.endDate.slice(0, 10) >= today)
+        );
         const sprint =
           found ??
           (await svc.sprints.createSprint({

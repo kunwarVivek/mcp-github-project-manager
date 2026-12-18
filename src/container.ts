@@ -58,12 +58,7 @@ import {
   effectiveInsightThresholds,
 } from "./domain/insights/thresholds";
 import type { OpsPolicyProvider } from "./domain/policy";
-import {
-  AGENT_RECLAIM_ENABLED,
-  AGENT_RECLAIM_INTERVAL_MS,
-  CACHE_DIRECTORY,
-  WEBHOOK_SECRET,
-} from "./env";
+import { AGENT_RECLAIM_ENABLED, AGENT_RECLAIM_INTERVAL_MS, CACHE_DIRECTORY } from "./env";
 import { AgentStore } from "./infrastructure/agent/AgentStore";
 import { OpsPolicyStore } from "./infrastructure/agent/OpsPolicyStore";
 import { WorkProductStore } from "./infrastructure/agent/WorkProductStore";
@@ -358,6 +353,7 @@ export function configureContainer(
             stale: document.stale,
             ackTtlHours: document.insights.ackTtlHours,
             thresholds: document.insights.thresholds,
+            bands: document.insights.bands,
           });
         },
         state: new InsightStateStore(c.resolve("GitHubRepositoryFactory"), {
@@ -448,7 +444,7 @@ export function configureContainer(
 
   // Components owned by the entry point. Singletons per configured container.
   container.register("GitHubWebhookHandler", {
-    useFactory: instanceCachingFactory(() => new GitHubWebhookHandler(WEBHOOK_SECRET)),
+    useFactory: instanceCachingFactory(() => new GitHubWebhookHandler()),
   });
 
   container.register("EventSubscriptionManager", {

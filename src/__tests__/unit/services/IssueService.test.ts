@@ -314,6 +314,15 @@ describe("IssueService", () => {
       });
 
       expect(result.milestoneId).toBeUndefined();
+      expect(mockIssueRepo.update).toHaveBeenCalledWith("issue-1", { milestoneId: null });
+    });
+
+    it("passes an empty description through so it clears the body", async () => {
+      mockIssueRepo.update.mockResolvedValue(mockIssue);
+
+      await service.updateIssue("issue-1", { description: "" });
+
+      expect(mockIssueRepo.update).toHaveBeenCalledWith("issue-1", { description: "" });
     });
   });
 

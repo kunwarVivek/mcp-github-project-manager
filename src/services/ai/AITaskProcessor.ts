@@ -420,8 +420,8 @@ export class AITaskProcessor {
       defaultPromptRegistry.render(config.userPromptId, {
         prdContent: InputSanitizer.sanitizePRDContent(params.prdContent),
         maxTasks: String(params.maxTasks || 30),
-        includeSubtasks: String(params.includeSubtasks || true),
-        autoEstimate: String(params.autoEstimate || true),
+        includeSubtasks: String(params.includeSubtasks ?? true),
+        autoEstimate: String(params.autoEstimate ?? true),
       }) + taskConstraints(params);
     try {
       const result = await trackedGenerateText({

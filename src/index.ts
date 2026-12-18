@@ -38,7 +38,9 @@ import {
   HTTP_PORT,
   INSIGHT_PUSH_INTERVAL_MS,
   INSIGHT_PUSH_MIN_SEVERITY,
+  MCP_DENY_ACTIONS,
   MCP_HTTP_ENABLED,
+  MCP_READ_ONLY,
   OAUTH_AUDIENCE,
   OAUTH_ISSUER,
   OAUTH_JWKS_URI,
@@ -71,7 +73,10 @@ import { createInboundAuthenticator } from "./infrastructure/http/auth/createInb
 import { HttpServer } from "./infrastructure/http/HttpServer";
 import type { A2aConfig } from "./infrastructure/http/routes/a2a";
 import type { AguiConfig } from "./infrastructure/http/routes/agui-hub";
-import { getIdempotencyStore } from "./infrastructure/idempotency/IdempotencyStore";
+import {
+  configureIdempotencyStore,
+  getIdempotencyStore,
+} from "./infrastructure/idempotency/IdempotencyStore";
 import type { InsightPushBaselineStore } from "./infrastructure/insights/InsightPushBaselineStore";
 import type { GracefulShutdown } from "./infrastructure/lifecycle/GracefulShutdown";
 import { type ILogger, logger, redactSecretPatterns } from "./infrastructure/logger/index";
@@ -112,6 +117,7 @@ import type { HistoryService } from "./services/history/HistoryService";
 import { InsightScheduler } from "./services/insights/InsightScheduler";
 import type { InsightService } from "./services/insights/InsightService";
 import type { ProjectSnapshotService } from "./services/insights/ProjectSnapshotService";
+import { parseActionPolicy } from "./services/ops/action-policy";
 import type { ProjectManagementService } from "./services/ProjectManagementService";
 import { PACKAGE_VERSION } from "./version";
 
@@ -431,7 +437,7 @@ class GitHubProjectManagerServer {
     this.insightScheduler = new InsightScheduler({
       intervalMs: INSIGHT_PUSH_INTERVAL_MS,
       minSeverity: InsightSeveritySchema.catch("high").parse(INSIGHT_PUSH_MIN_SEVERITY),
-      run: () => insights.listAll(PROJECT_ID),
+      run: () => insights.feed(PROJECT_ID),
       baseline: this.di.resolve<InsightPushBaselineStore>("InsightPushBaselineStore"),
       publish: async (push) => {
         await publisher.publish(insightPushToDomainEvent(push));
@@ -584,14 +590,21 @@ class GitHubProjectManagerServer {
 
   /** A2A adapter over the task pool; a missing `A2A_PROJECT_ID` aborts startup. */
   private buildA2aConfig(): A2aConfig {
-    return createA2aConfig(this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory"), {
-      projectId: A2A_PROJECT_ID,
-      label: A2A_TASK_LABEL,
-      publicUrl: A2A_PUBLIC_URL,
-      host: HTTP_HOST,
-      port: HTTP_PORT,
-      version: PACKAGE_VERSION,
-    });
+    return createA2aConfig(
+      this.di.resolve<GitHubRepositoryFactory>("GitHubRepositoryFactory"),
+      {
+        projectId: A2A_PROJECT_ID,
+        label: A2A_TASK_LABEL,
+        publicUrl: A2A_PUBLIC_URL,
+        host: HTTP_HOST,
+        port: HTTP_PORT,
+        version: PACKAGE_VERSION,
+      },
+      {
+        actionPolicy: () => parseActionPolicy(MCP_READ_ONLY, MCP_DENY_ACTIONS),
+        audit: this.audit,
+      }
+    );
   }
 
   /** AG-UI stream config: state from the shared snapshot service, tunables from env. */
@@ -657,6 +670,7 @@ class GitHubProjectManagerServer {
   async run() {
     try {
       await initTelemetry(this.telemetryConfig);
+      configureIdempotencyStore({ audit: this.audit });
       await this.hydrateIdempotency();
       void this.resolveTokenLogin();
 

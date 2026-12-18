@@ -77,7 +77,7 @@ describe("GitHubIssueRepository issue listing beyond one page", () => {
 
     await repository.findPage({
       state: "closed",
-      labels: ["bug", "p1"],
+      labels: ["bug"],
       assignee: "alice",
       sort: "updated",
       direction: "asc",
@@ -85,9 +85,44 @@ describe("GitHubIssueRepository issue listing beyond one page", () => {
 
     const vars = graphql.mock.calls[0][1];
     expect(vars.states).toEqual(["CLOSED"]);
-    expect(vars.labels).toEqual(["bug", "p1"]);
+    expect(vars.labels).toEqual(["bug"]);
     expect(vars.filterBy).toEqual({ assignee: "alice" });
     expect(vars.orderBy).toEqual({ field: "UPDATED_AT", direction: "ASC" });
+  });
+
+  it("findPage with two labels returns only issues carrying both", async () => {
+    const labelled = (n: number, names: string[]) => ({
+      ...node(n),
+      labels: { nodes: names.map((name) => ({ name })) },
+    });
+    const all = [labelled(1, ["bug"]), labelled(2, ["bug", "p1"])];
+    graphql.mockImplementation((query: string, vars: { searchQuery?: string }) => {
+      const page = (nodes: unknown[]) => ({
+        totalCount: nodes.length,
+        issueCount: nodes.length,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes,
+      });
+      if (query.includes("search(")) {
+        // GitHub search ANDs repeated label: qualifiers.
+        const wanted = [...(vars.searchQuery ?? "").matchAll(/label:"([^"]+)"/g)].map((m) => m[1]);
+        return Promise.resolve({
+          search: page(
+            all.filter((i) => wanted.every((w) => i.labels.nodes.some((l) => l.name === w)))
+          ),
+        });
+      }
+      // The issues connection treats `labels` as any-of.
+      return Promise.resolve({ repository: { issues: page(all) } });
+    });
+
+    const result = await repository.findPage({ labels: ["bug", "p1"], state: "all" });
+
+    expect(result.issues.map((i) => i.number)).toEqual([2]);
+    expect(result.totalCount).toBe(1);
+    const search = graphql.mock.calls[0][1].searchQuery as string;
+    expect(search).toContain("repo:o/r");
+    expect(search).toContain("is:issue");
   });
 
   it("findPage filters by a milestone NUMBER directly, without a node lookup", async () => {
@@ -169,5 +204,39 @@ describe("GitHubIssueRepository issue listing beyond one page", () => {
     const page = await repository.findPage({ state: "closed" });
 
     expect(page.issues[0].status).toBe("closed");
+  });
+
+  it("multi-label list with a milestone number does not look the milestone up twice", async () => {
+    graphql.mockImplementation((query: string, vars: { id?: string }) => {
+      if (query.includes("milestone(number")) {
+        return Promise.resolve({ repository: { milestone: { title: "v1" } } });
+      }
+      if (vars.id) return Promise.resolve({ node: { number: 7 } });
+      return Promise.resolve({
+        search: {
+          issueCount: 0,
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [],
+        },
+      });
+    });
+
+    await repository.findPage({ labels: ["a", "b"], milestoneId: "MI_abc" });
+
+    expect(graphql.mock.calls.filter(([q]) => (q as string).includes("node(id"))).toHaveLength(1);
+  });
+
+  it("multi-label list reports the 1000-result search cap as capped", async () => {
+    graphql.mockResolvedValue({
+      search: {
+        issueCount: 1500,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [node(1)],
+      },
+    });
+
+    const page = await repository.findIssuePage({ labels: ["a", "b"], limit: 1 });
+
+    expect(page.capped).toBe(true);
   });
 });

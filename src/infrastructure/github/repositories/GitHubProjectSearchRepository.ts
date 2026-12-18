@@ -67,8 +67,8 @@ const LIST_PROJECT_ITEMS_QUERY = `
                 id
                 title
                 state
-                labels(first: 10) { nodes { name } }
-                assignees(first: 5) { nodes { login } }
+                labels(first: 100) { nodes { name } }
+                assignees(first: 100) { nodes { login } }
               }
               ... on PullRequest {
                 id

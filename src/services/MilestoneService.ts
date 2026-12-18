@@ -183,26 +183,6 @@ export class MilestoneService {
     );
   }
 
-  /** Metrics for several milestones from ONE issue load, grouped by milestone. */
-  private async buildMetricsForMany(
-    milestones: Milestone[],
-    includeIssues: boolean
-  ): Promise<MilestoneMetrics[]> {
-    if (milestones.length === 0) return [];
-
-    const byMilestone = new Map<string, Issue[]>();
-    for (const issue of await this.issueRepo.findAll()) {
-      if (!issue.milestoneId) continue;
-      const group = byMilestone.get(issue.milestoneId);
-      if (group) group.push(issue);
-      else byMilestone.set(issue.milestoneId, [issue]);
-    }
-
-    return milestones.map((milestone) =>
-      this.buildMetrics(milestone, byMilestone.get(milestone.id) ?? [], includeIssues)
-    );
-  }
-
   /** Open milestones past their due date, oldest due date first. */
   private async overdueSorted(): Promise<Milestone[]> {
     // The repository returns open milestones whose due date has passed.
@@ -239,7 +219,7 @@ export class MilestoneService {
     includeIssues: boolean = false
   ): Promise<MilestoneMetrics[]> {
     return safeCall(async () =>
-      this.buildMetricsForMany((await this.overdueSorted()).slice(0, limit), includeIssues)
+      this.buildMetricsFromProgress((await this.overdueSorted()).slice(0, limit), includeIssues)
     );
   }
 
@@ -290,7 +270,7 @@ export class MilestoneService {
     includeIssues: boolean = false
   ): Promise<MilestoneMetrics[]> {
     return safeCall(async () =>
-      this.buildMetricsForMany(
+      this.buildMetricsFromProgress(
         (await this.upcomingSorted(daysAhead)).slice(0, limit),
         includeIssues
       )
@@ -305,7 +285,7 @@ export class MilestoneService {
   }): Promise<ListResult<MilestoneMetrics>> {
     return safeCall(async () => {
       const all = await this.upcomingSorted(options.daysAhead);
-      const items = await this.buildMetricsForMany(
+      const items = await this.buildMetricsFromProgress(
         all.slice(0, options.limit),
         options.includeIssues ?? false
       );

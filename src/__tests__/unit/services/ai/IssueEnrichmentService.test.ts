@@ -13,6 +13,7 @@ import {
   label,
   makeIssue,
   modelResult,
+  serveProjectItems,
 } from "./context/harness";
 
 vi.mock("ai", async (importOriginal) => ({
@@ -245,6 +246,24 @@ describe("IssueEnrichmentService", () => {
         { target: "PVTI_nope", reason: "Not an item of this project" },
       ]);
       expect(result.truncated).toBe(false);
+    });
+
+    it("enrich_bulk accepts an item id past position 200", async () => {
+      const items = Array.from({ length: 230 }, (_, i) => ({
+        id: `PVTI_${i + 1}`,
+        contentId: `I_node_${i + 1}`,
+        contentType: "ISSUE",
+      }));
+      serveProjectItems(fake, items);
+      generate.mockResolvedValue(modelResult(suggestion()));
+
+      const result = await service(fake).enrichIssues({
+        projectId: "P",
+        issueIds: ["PVTI_230"],
+      });
+
+      expect(result.failures).toEqual([]);
+      expect(result.enrichments.map((e) => e.issueId)).toEqual(["I_node_230"]);
     });
 
     it("applies per issue and reports one failing issue without losing the others", async () => {

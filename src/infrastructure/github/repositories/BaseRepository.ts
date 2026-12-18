@@ -277,9 +277,12 @@ export abstract class BaseGitHubRepository implements IGitHubRepository {
       `Labels of ${this.owner}/${this.repo}`
     );
 
-    const nameToId = new Map(labels.map((label) => [label.name, label.id]));
+    // GitHub label names are case-insensitive ("Bug" and "bug" are one label).
+    const nameToId = new Map(labels.map((label) => [label.name.toLowerCase(), label.id]));
 
-    return names.map((name) => nameToId.get(name)).filter((id): id is string => id != null);
+    return names
+      .map((name) => nameToId.get(name.toLowerCase()))
+      .filter((id): id is string => id != null);
   }
 
   /**

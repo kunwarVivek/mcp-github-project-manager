@@ -223,6 +223,18 @@ describe("GitHubIssueRepository", () => {
       expect(updateInput().labelIds).toEqual(["LA_bug"]);
     });
 
+    it("update resolves labels case-insensitively", async () => {
+      stubGraphql();
+      await repository.update("I_1", { labels: ["BUG"] });
+      expect(updateInput().labelIds).toEqual(["LA_bug"]);
+    });
+
+    it("update with milestoneId null sends milestoneId: null", async () => {
+      stubGraphql();
+      await repository.update("I_1", { milestoneId: null });
+      expect(updateInput()).toHaveProperty("milestoneId", null);
+    });
+
     it("a label-only update does not send a state, so a closed issue stays closed", async () => {
       stubGraphql();
       await repository.update("I_1", { labels: ["bug"] });

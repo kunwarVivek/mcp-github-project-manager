@@ -12,6 +12,7 @@ import type {
   IssueDependency,
   IssuePage,
   IssueProjectMembership,
+  IssueRepository,
   IssueStatus,
   IssueTypeDefinition,
 } from "../domain/types";
@@ -259,7 +260,10 @@ export class IssueService {
         limit: options.limit,
         after: connectionAfterFromCursor(options.cursor),
       });
-      return listFromConnection(page, (issue) => issue, { cursor: options.cursor });
+      return listFromConnection(page, (issue) => issue, {
+        cursor: options.cursor,
+        capped: page.capped,
+      });
     });
   }
 
@@ -276,19 +280,17 @@ export class IssueService {
     }
   ): Promise<Issue> {
     return safeCall(async () => {
-      const data: Partial<Issue> = {};
+      const data: Parameters<IssueRepository["update"]>[1] = {};
       if (updates.title) data.title = updates.title;
-      if (updates.description) data.description = updates.description;
+      // An empty description is a real edit (clears the body).
+      if (updates.description !== undefined) data.description = updates.description;
       if (updates.status) {
         data.status = updates.status;
       }
       if (updates.assignees) data.assignees = updates.assignees;
       if (updates.labels) data.labels = updates.labels;
-      if (updates.milestoneId === null) {
-        data.milestoneId = undefined;
-      } else if (updates.milestoneId !== undefined) {
-        data.milestoneId = updates.milestoneId;
-      }
+      // null is kept: the repository sends it to clear the milestone.
+      if (updates.milestoneId !== undefined) data.milestoneId = updates.milestoneId;
 
       // The issue type is a separate write (it is not part of the issue update
       // input). It goes first: an unknown type is refused before any field of

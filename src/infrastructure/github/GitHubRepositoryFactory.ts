@@ -6,7 +6,7 @@ import type { GitHubAuth } from "./auth/GitHubAuth";
 import { GitHubConfig } from "./GitHubConfig";
 import { GitHubErrorHandler } from "./GitHubErrorHandler";
 import { GitHubRequestExecutor } from "./GitHubRequestExecutor";
-import type { RateLimitManager } from "./RateLimitManager";
+import { RateLimitManager } from "./RateLimitManager";
 import { RepoNotAllowedError } from "./RepoNotAllowedError";
 import { installRequestResilience, parseRequestTimeoutMs } from "./RequestResilience";
 import { installRequestTrace } from "./RequestTrace";
@@ -47,6 +47,9 @@ export interface RepositoryFactoryOptions {
   /** Per-request deadline in ms (0 = none); default `GITHUB_REQUEST_TIMEOUT_MS`, else 20 s. */
   requestTimeoutMs?: number;
 }
+
+/** One rate-limit budget per credential identity, shared by every factory built for it. */
+const rateLimitByIdentity = new Map<string, RateLimitManager>();
 
 export class GitHubRepositoryFactory {
   private readonly octokit: OctokitInstance;
@@ -100,7 +103,15 @@ export class GitHubRepositoryFactory {
     });
     installRequestTrace(this.octokit);
 
-    this.executor = GitHubRequestExecutor.for(this.octokit);
+    // One budget per credential identity: a per-call factory (new Octokit) must still
+    // honour what earlier calls learned, or RATE_LIMIT_FLOOR never gates its first request.
+    const identity = `${auth.mode}:${auth.source}`;
+    let rateLimiter = rateLimitByIdentity.get(identity);
+    if (!rateLimiter) {
+      rateLimiter = new RateLimitManager();
+      rateLimitByIdentity.set(identity, rateLimiter);
+    }
+    this.executor = GitHubRequestExecutor.for(this.octokit, rateLimiter);
   }
 
   getErrorHandler(): GitHubErrorHandler {

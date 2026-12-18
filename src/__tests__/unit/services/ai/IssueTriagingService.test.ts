@@ -17,6 +17,7 @@ import {
   label,
   makeIssue,
   modelResult,
+  serveProjectItems,
 } from "./context/harness";
 
 vi.mock("ai", async (importOriginal) => ({
@@ -92,6 +93,16 @@ describe("IssueTriagingService", () => {
         assignees: ["octocat"],
       });
       expect(result.actions.every((a) => !a.applied)).toBe(true);
+    });
+
+    it("triageIssue apply:true does not call updateIssue when getIssue rejects", async () => {
+      fake.issues.getIssue.mockRejectedValue(new Error("GitHub 502"));
+      generate.mockResolvedValue(modelResult(triage([{ type: "label", value: "bug" }])));
+
+      await expect(make().triageIssue(params({ apply: true }))).rejects.toThrow(/not found/i);
+
+      expect(fake.issues.updateIssue).not.toHaveBeenCalled();
+      expect(fake.issues.createIssueComment).not.toHaveBeenCalled();
     });
 
     it("with apply: true performs one merged update plus the audit comment, keeping existing labels", async () => {
@@ -214,6 +225,23 @@ describe("IssueTriagingService", () => {
         issues.map((i) => ({ id: `PVTI_${i.number}`, contentId: i.id }))
       );
     };
+
+    it("triage_all reaches an untriaged issue whose project item is past position 200", async () => {
+      const issues = Array.from({ length: 230 }, (_, i) =>
+        makeIssue(i + 1, { labels: i === 229 ? [] : [TRIAGED_LABEL] })
+      );
+      fake = fakePMS({ issues });
+      fake.labels.listLabels.mockResolvedValue([label("bug"), label(TRIAGED_LABEL)]);
+      serveProjectItems(
+        fake,
+        issues.map((i) => ({ id: `PVTI_${i.number}`, contentId: i.id }))
+      );
+      generate.mockResolvedValue(modelResult(triage()));
+
+      const result = await make().triageAllIssues({ projectId: "P", onlyUntriaged: true });
+
+      expect(result.results.map((r) => r.issueId)).toEqual(["I_node_230"]);
+    });
 
     it("previews by default: nothing is labelled `triaged` or commented", async () => {
       projectOf([makeIssue(1), makeIssue(2)]);

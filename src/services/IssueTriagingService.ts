@@ -24,6 +24,7 @@ import {
 import type { ProjectManagementService } from "./ProjectManagementService";
 import { ensureLabel } from "./utils/ensureLabel";
 import { InputSanitizer } from "./utils/InputSanitizer";
+import { readProjectItems } from "./utils/projectItems";
 
 /** Issues triaged by one `triageAllIssues` call; the remainder is reported, not skipped silently. */
 export const MAX_TRIAGE_BATCH = 25;
@@ -149,10 +150,10 @@ export class IssueTriagingService {
   }): Promise<BatchTriageResult> {
     const { value, meta } = await withAIMeta(async () => {
       // Scope to the project: only issues that are items of `projectId` are triaged.
-      const projectItems = await this.projectService.linking.listProjectItems({
-        projectId: params.projectId,
-        limit: 200,
-      });
+      const { items: projectItems } = await readProjectItems(
+        this.projectService.linking,
+        params.projectId
+      );
       const projectIssueIds = new Set(
         projectItems.filter((item) => item.contentId).map((item) => item.contentId)
       );
@@ -253,6 +254,10 @@ export class IssueTriagingService {
           this.logger.warn(`Could not read issue ${params.issueId} for grounding`, error);
           return null;
         }));
+      // Without the issue read, the write would replace its labels and assignees with the proposals alone.
+      if (shouldApply(params.apply) && !issue) {
+        throw new Error(`Issue ${params.issueId} not found; triage not applied`);
+      }
 
       const issueTitle = InputSanitizer.sanitizeIssueContent(issue?.title ?? params.issueTitle);
       const rawDescription = issue?.description ?? params.issueDescription;

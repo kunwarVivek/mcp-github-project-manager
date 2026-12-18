@@ -1,5 +1,6 @@
 import type { ILogger } from "../../infrastructure/logger";
 import { AIResponseCache } from "../ai/AIResponseCache";
+import { markDegraded } from "../ai/context/response-meta";
 import {
   tokenBudgetManager as sharedTokenBudgetManager,
   TokenBudgetExceededError,
@@ -82,6 +83,7 @@ export class BudgetedAI {
         this.logger.warn(
           `AI token budget exhausted; skipping ${request.kind} generation: ${error.message}`
         );
+        markDegraded(`AI token budget exhausted: ${request.kind} skipped`);
         return null;
       }
       throw error;

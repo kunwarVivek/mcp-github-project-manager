@@ -22,6 +22,7 @@ import {
 } from "./ai/context/response-meta";
 import type { ProjectManagementService } from "./ProjectManagementService";
 import { InputSanitizer } from "./utils/InputSanitizer";
+import { readProjectItems } from "./utils/projectItems";
 
 const ITEM_READ_LIMIT = 200;
 const ITEMS_BUDGET_TOKENS = 3500;
@@ -114,10 +115,12 @@ export class RoadmapPlanningService {
       const { value, meta } = await withAIMeta(async () => {
         const model = requireModel(this.aiFactory);
 
-        const items = await this.projectService.linking.listProjectItems({
-          projectId: params.projectId,
-          limit: ITEM_READ_LIMIT,
-        });
+        // The same first ITEM_READ_LIMIT items `writeRoadmap` maps; the rest is reported, not shown.
+        const {
+          items,
+          total: itemTotal,
+          hasMore: moreItems,
+        } = await readProjectItems(this.projectService.linking, params.projectId, ITEM_READ_LIMIT);
         if (items.length === 0) {
           throw new Error("No issues found in project. Cannot generate roadmap.");
         }
@@ -143,7 +146,7 @@ export class RoadmapPlanningService {
           this.itemLine(item, issueByNodeId.get(item.contentId))
         );
         const fitted = fitToBudget(
-          `PROJECT ITEMS (${items.length} total) — reference them only by the ID in parentheses:`,
+          `PROJECT ITEMS (${itemTotal} total${moreItems ? `, the first ${items.length} shown` : ""}) — reference them only by the ID in parentheses:`,
           itemLines,
           ITEMS_BUDGET_TOKENS
         );
@@ -151,7 +154,7 @@ export class RoadmapPlanningService {
           source: "project",
           ref: params.projectId,
           items: fitted.included,
-          truncated: fitted.truncated,
+          truncated: fitted.truncated || moreItems,
         });
         const shownIds = new Set(items.slice(0, fitted.included).map((i) => String(i.id)));
 
@@ -209,7 +212,7 @@ REQUIREMENTS:
         return {
           ...plan,
           discardedIssueIds: [...new Set(discarded)],
-          itemsConsidered: { included: fitted.included, total: items.length },
+          itemsConsidered: { included: fitted.included, total: itemTotal },
         };
       });
       return { ...value, meta };

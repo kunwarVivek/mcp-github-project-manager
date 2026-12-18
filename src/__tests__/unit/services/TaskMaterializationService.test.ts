@@ -618,4 +618,52 @@ describe("TaskMaterializationService", () => {
       ]);
     });
   });
+
+  describe("phase containers", () => {
+    const common = [{ id: "t", title: "Set up CI", description: "Pipeline" }];
+
+    it("a second PRD with a closed same-named milestone and ended sprint creates fresh ones and does not attach issues to the old milestone", async () => {
+      const gh = materializationGitHub();
+      const service = new TaskMaterializationService(gh.pms);
+      await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+      for (const m of gh.milestones) Object.assign(m, { status: "closed" });
+      for (const s of gh.sprints) Object.assign(s, { endDate: "2020-01-01T00:00:00.000Z" });
+      const oldMilestone = gh.milestones[0]?.id;
+
+      await service.materialize({ tasks: common, projectId: "P1", prd: "20" });
+
+      expect(gh.milestones).toHaveLength(2);
+      expect(gh.sprints).toHaveLength(2);
+      expect(gh.issues[1]?.milestoneId).toBeDefined();
+      expect(gh.issues[1]?.milestoneId).not.toBe(oldMilestone);
+    });
+
+    it("re-materializing the same PRD after its milestone was closed creates a numbered one instead of a duplicate-title 422", async () => {
+      const gh = materializationGitHub();
+      const service = new TaskMaterializationService(gh.pms);
+      await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+      for (const m of gh.milestones) Object.assign(m, { status: "closed" });
+      const closedTitle = gh.milestones[0]?.title;
+
+      const second = await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+
+      expect(second.errors?.filter((e) => e.title.startsWith("Milestone"))).toBeUndefined();
+      expect(gh.milestones).toHaveLength(2);
+      expect(gh.milestones[1]?.title).toBe(`${closedTitle} (2)`);
+
+      const third = await service.materialize({ tasks: common, projectId: "P1", prd: "10" });
+      expect(gh.milestones).toHaveLength(2);
+      expect(third.errors).toBeUndefined();
+    });
+
+    it("two concurrent materialize calls with the same input create each issue once", async () => {
+      const gh = materializationGitHub();
+      const service = new TaskMaterializationService(gh.pms);
+      const input = { tasks, projectId: "P1" };
+
+      await Promise.all([service.materialize(input), service.materialize(input)]);
+
+      expect(gh.createIssue).toHaveBeenCalledTimes(tasks.length);
+    });
+  });
 });

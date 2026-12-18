@@ -110,7 +110,6 @@ export const AIModelConfigSchema = z.object({
 /** Numeric bounds for AI task generation. */
 export const AITaskConfigSchema = z.object({
   MAX_TASKS_PER_PRD: z.coerce.number().int().min(1).max(200).default(50),
-  DEFAULT_COMPLEXITY_THRESHOLD: z.coerce.number().int().min(1).max(10).default(7),
   MAX_SUBTASK_DEPTH: z.coerce.number().int().min(1).max(10).default(3),
   AI_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
   AI_SESSION_TOKEN_LIMIT: z.coerce.number().int().min(0).default(0),
@@ -207,7 +206,6 @@ export function validateConfig(rawEnv: Record<string, string | undefined>): Serv
     },
     aiTasks: {
       MAX_TASKS_PER_PRD: env.MAX_TASKS_PER_PRD,
-      DEFAULT_COMPLEXITY_THRESHOLD: env.DEFAULT_COMPLEXITY_THRESHOLD,
       MAX_SUBTASK_DEPTH: env.MAX_SUBTASK_DEPTH,
       AI_BATCH_SIZE: env.AI_BATCH_SIZE,
       AI_SESSION_TOKEN_LIMIT: env.AI_SESSION_TOKEN_LIMIT,

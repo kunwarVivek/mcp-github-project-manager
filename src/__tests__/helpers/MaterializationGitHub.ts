@@ -45,6 +45,10 @@ export function materializationGitHub() {
   };
   const createIssue = vi.fn(writeIssue);
   const createMilestone = vi.fn(async (d: { title: string }) => {
+    // Like GitHub: milestone titles are unique whatever the state.
+    if (milestones.some((m) => m.title === d.title)) {
+      throw Object.assign(new Error("Validation Failed: already_exists"), { status: 422 });
+    }
     const m = { id: `M_${milestones.length + 1}`, number: milestones.length + 1, title: d.title };
     milestones.push(m);
     return m;

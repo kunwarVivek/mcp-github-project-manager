@@ -22,6 +22,7 @@ import {
 } from "./ai/context/response-meta";
 import type { ProjectManagementService } from "./ProjectManagementService";
 import { InputSanitizer } from "./utils/InputSanitizer";
+import { readProjectItems } from "./utils/projectItems";
 
 /** Issues enriched by one `enrichIssues` call; the rest are reported, not silently skipped. */
 export const MAX_BULK_ENRICH = 25;
@@ -230,10 +231,7 @@ export class IssueEnrichmentService {
     const { value, meta } = await withAIMeta(async () => {
       const enrichments: IssueEnrichmentResult[] = [];
       const failures: ActionFailure[] = [];
-      const items = await this.projectService.linking.listProjectItems({
-        projectId: params.projectId,
-        limit: 200,
-      });
+      const { items } = await readProjectItems(this.projectService.linking, params.projectId);
 
       const ids = params.issueIds.slice(0, MAX_BULK_ENRICH);
       let handled = 0;

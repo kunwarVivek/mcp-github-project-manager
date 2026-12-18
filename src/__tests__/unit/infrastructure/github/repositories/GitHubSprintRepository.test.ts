@@ -102,6 +102,8 @@ describe("GitHubSprintRepository", () => {
     number: number;
     state: string;
     iterationId: string | null;
+    /** `owner/repo` of the issue; defaults to the configured repository. */
+    repo?: string;
   }
 
   const iter = (id: string, startDate: string, duration = 14): Iter => ({
@@ -159,7 +161,12 @@ describe("GitHubSprintRepository", () => {
                 },
                 nodes: page.map((item) => ({
                   id: item.id,
-                  content: { id: item.issueId, number: item.number, state: item.state },
+                  content: {
+                    id: item.issueId,
+                    number: item.number,
+                    state: item.state,
+                    repository: { nameWithOwner: item.repo ?? "test-owner/test-repo" },
+                  },
                   sprintValue: item.iterationId ? { iterationId: item.iterationId } : null,
                 })),
               },
@@ -216,7 +223,12 @@ describe("GitHubSprintRepository", () => {
             addProjectV2ItemById: {
               item: {
                 id: item.id,
-                content: { id: item.issueId, number: item.number, state: item.state },
+                content: {
+                  id: item.issueId,
+                  number: item.number,
+                  state: item.state,
+                  repository: { nameWithOwner: "test-owner/test-repo" },
+                },
               },
             },
           };
@@ -397,6 +409,38 @@ describe("GitHubSprintRepository", () => {
 
       expect(outcome).toEqual({ succeeded: ["7"], failed: [] });
       expect(projects.PVT_1.items[0].iterationId).toBe("a1");
+    });
+
+    it("picks the scoped repo's item for a bare number on a multi-repo board", async () => {
+      const other = { ...item(5, null), id: "PVTI_a", issueId: "I_a5", repo: "test-owner/other" };
+      const scoped = { ...item(5, null), id: "PVTI_b", issueId: "I_b5" };
+      const { repository, calls, projects } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [other, scoped] },
+      });
+
+      const outcome = await repository.addIssues("a1", ["5"], "PVT_1");
+
+      expect(outcome.failed).toEqual([]);
+      const sets = calls.filter((c) => c.query.includes("updateProjectV2ItemFieldValue"));
+      expect(sets.map((c) => (c.variables.input as { itemId: string }).itemId)).toEqual(["PVTI_b"]);
+      expect(projects.PVT_1.items.map((i) => i.iterationId)).toEqual([null, "a1"]);
+    });
+
+    it("removes and lists only the scoped repo's item for a bare number", async () => {
+      const other = { ...item(5, "a1"), id: "PVTI_a", issueId: "I_a5", repo: "test-owner/other" };
+      const scoped = { ...item(5, "a1"), id: "PVTI_b", issueId: "I_b5" };
+      const { repository, calls } = makeGitHub({
+        PVT_1: { iterations: [iter("a1", "2026-10-01")], items: [other, scoped] },
+      });
+
+      expect((await repository.getSprintItems("a1", "PVT_1")).items.map((i) => i.itemId)).toEqual([
+        "PVTI_b",
+      ]);
+      await repository.removeIssues("a1", ["5"], "PVT_1");
+      const clears = calls.filter((c) => c.query.includes("clearProjectV2ItemFieldValue"));
+      expect(clears.map((c) => (c.variables.input as { itemId: string }).itemId)).toEqual([
+        "PVTI_b",
+      ]);
     });
 
     it("adds a missing issue to the project first, by number or by node id", async () => {

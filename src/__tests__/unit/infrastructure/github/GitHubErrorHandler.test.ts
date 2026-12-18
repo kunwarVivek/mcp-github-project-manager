@@ -160,6 +160,18 @@ describe("GitHubErrorHandler GraphQL errors", () => {
     const rest = Object.assign(new Error("Not Found"), { status: 404 });
     expect(handler.handleError(rest).message).toBe("Resource not found: Not Found");
     const server = Object.assign(new Error("boom"), { status: 500 });
-    expect(handler.handleError(server).message).toBe("GitHub API error (500): boom");
+    expect(handler.handleError(server, undefined, true).message).toBe(
+      "GitHub API error (500): boom"
+    );
+  });
+
+  it("a refused HTTP/2 stream on a write is replayable, not an unknown outcome", () => {
+    const err = handler.handleError(
+      Object.assign(new Error("Stream closed with error code NGHTTP2_REFUSED_STREAM"), {
+        status: 503,
+      }),
+      "creating issue"
+    );
+    expect(err).not.toMatchObject({ code: "GITHUB_OUTCOME_UNKNOWN" });
   });
 });

@@ -40,11 +40,12 @@ export class GitHubRequestExecutor {
    * The executor shared by everything built on `octokit`, created on first use
    * and wired to observe that instance's response headers. Sharing it is what
    * makes the repositories of one factory draw on a single rate-limit budget.
+   * A caller-supplied `rateLimiter` lets several Octokits of one credential share a budget.
    */
-  static for(octokit: OctokitInstance): GitHubRequestExecutor {
+  static for(octokit: OctokitInstance, rateLimiter?: RateLimitManager): GitHubRequestExecutor {
     let executor = GitHubRequestExecutor.byOctokit.get(octokit);
     if (!executor) {
-      executor = new GitHubRequestExecutor();
+      executor = new GitHubRequestExecutor(rateLimiter);
       // Test doubles may not expose Octokit's hook collection; they have no headers to learn from.
       if (typeof octokit.hook?.after === "function") executor.rateLimiter.observe(octokit);
       GitHubRequestExecutor.byOctokit.set(octokit, executor);
@@ -83,9 +84,10 @@ export class GitHubRequestExecutor {
         }
         const headers = (error as GitHubError).response?.headers ?? {};
         // A rate-limit window longer than a retry is worth sleeping is reported, not retried.
+        const rateLimited = this.errorHandler.isRateLimited(error);
         const rateLimitedTooLong =
-          this.errorHandler.isRateLimited(error) &&
-          this.errorHandler.uncappedRetryDelay(headers) > this.errorHandler.maxRetryDelayMs;
+          rateLimited &&
+          this.errorHandler.uncappedRetryDelay(headers, true) > this.errorHandler.maxRetryDelayMs;
         if (
           !this.errorHandler.isRetryableError(error, idempotent) ||
           isLastAttempt ||
@@ -102,7 +104,7 @@ export class GitHubRequestExecutor {
           continue;
         }
         await new Promise((resolve) =>
-          setTimeout(resolve, this.errorHandler.calculateRetryDelay(headers))
+          setTimeout(resolve, this.errorHandler.calculateRetryDelay(headers, rateLimited))
         );
       }
     }

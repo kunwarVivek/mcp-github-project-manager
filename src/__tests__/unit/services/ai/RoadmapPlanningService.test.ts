@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
 import type { AIServiceError } from "../../../../services/ai/context/response-meta";
 import { RoadmapPlanningService } from "../../../../services/RoadmapPlanningService";
-import { type FakePMS, fakeFactory, fakePMS, makeIssue, modelResult } from "./context/harness";
+import {
+  type FakePMS,
+  fakeFactory,
+  fakePMS,
+  makeIssue,
+  modelResult,
+  serveProjectItems,
+} from "./context/harness";
 
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("ai")>()),
@@ -88,6 +95,20 @@ describe("RoadmapPlanningService", () => {
         expect.arrayContaining(["project", "milestones", "sprint"])
       );
       expect(result.itemsConsidered).toEqual({ included: 2, total: 2 });
+    });
+
+    it("reports a project larger than the item read cap as truncated, with its real total", async () => {
+      serveProjectItems(
+        fake,
+        Array.from({ length: 230 }, (_, i) => item(i + 1))
+      );
+      generate.mockResolvedValue(modelResult(plan()));
+
+      const result = await make().generateRoadmap(generateParams);
+
+      expect(generate.mock.calls[0][0].prompt).toContain("PROJECT ITEMS (230 total");
+      expect(result.itemsConsidered.total).toBe(230);
+      expect(result.meta.groundedOn.find((s) => s.source === "project")?.truncated).toBe(true);
     });
 
     it("drops issue ids the model invented so they can never reach a write, and reports them", async () => {

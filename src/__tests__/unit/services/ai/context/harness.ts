@@ -60,7 +60,7 @@ export interface FakePMS {
   labels: Record<"listLabels" | "createLabel", Mock>;
   sprints: { getCurrentSprint: Mock };
   milestones: Record<"listMilestones" | "createMilestone", Mock>;
-  linking: { listProjectItems: Mock };
+  linking: { listProjectItems: Mock; listProjectItemsPage: Mock };
 }
 
 /**
@@ -113,7 +113,19 @@ export function fakePMS(over: { issues?: Issue[] } = {}): FakePMS {
       title: d.title,
     })),
   };
-  const linking = { listProjectItems: vi.fn(async () => [] as unknown[]) };
+  const listProjectItems = vi.fn(async () => [] as unknown[]);
+  // One complete page of whatever `listProjectItems` is set to return; a test of paging replaces it.
+  const listProjectItemsPage = vi.fn(async () => {
+    const items = await listProjectItems();
+    return {
+      items,
+      total: items.length,
+      pageInfo: { hasMore: false },
+      truncated: false,
+      view: "summary" as const,
+    };
+  });
+  const linking = { listProjectItems, listProjectItemsPage };
   const pms = partialFake<ProjectManagementService>({
     issues,
     labels,
@@ -122,6 +134,31 @@ export function fakePMS(over: { issues?: Issue[] } = {}): FakePMS {
     linking,
   } as unknown as Partial<ProjectManagementService>);
   return { pms, issues, labels, sprints, milestones, linking } as unknown as FakePMS;
+}
+
+/**
+ * Makes the fake serve `items` the way GitHub does: `listProjectItems` stops at its `limit`,
+ * `listProjectItemsPage` pages by `limit` and an opaque cursor.
+ */
+export function serveProjectItems(fake: FakePMS, items: unknown[]): void {
+  fake.linking.listProjectItems.mockImplementation(async (d?: { limit?: number }) =>
+    items.slice(0, d?.limit ?? 50)
+  );
+  fake.linking.listProjectItemsPage.mockImplementation(
+    async (d: { limit: number; cursor?: string }) => {
+      const start = d.cursor ? Number(d.cursor) : 0;
+      const page = items.slice(start, start + d.limit);
+      const end = start + page.length;
+      const hasMore = end < items.length;
+      return {
+        items: page,
+        total: items.length,
+        pageInfo: { hasMore, ...(hasMore ? { nextCursor: String(end) } : {}) },
+        truncated: false,
+        view: "summary" as const,
+      };
+    }
+  );
 }
 
 export function label(name: string, description = "") {

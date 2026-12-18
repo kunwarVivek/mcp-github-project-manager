@@ -67,6 +67,7 @@ interface GitHubProject {
   number: number;
   url: string;
   closed: boolean;
+  public?: boolean;
   createdAt: string;
   updatedAt: string;
   version?: number;
@@ -438,6 +439,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
             number
             url
             closed
+            public
             updatedAt
           }
         }
@@ -465,7 +467,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       number: project.number,
       url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
-      visibility: data.visibility ?? "private",
+      visibility: project.public ? "public" : "private",
       views: [],
       fields: [],
       createdAt: new Date().toISOString(),
@@ -505,6 +507,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
             number
             url
             closed
+            public
             createdAt
             updatedAt
             fields(first: 100) {
@@ -536,7 +539,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       number: project.number,
       url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
-      visibility: "private",
+      visibility: project.public ? "public" : "private",
       views: (project.views?.nodes ?? []).map(mapViewNode),
       fields: mapListedFields(project.fields?.nodes ?? []),
       createdAt: project.createdAt,
@@ -557,6 +560,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
               number
               url
               closed
+              public
               createdAt
               updatedAt
             }
@@ -579,7 +583,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       number: project.number,
       url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
-      visibility: "private",
+      visibility: project.public ? "public" : "private",
       views: [],
       fields: [],
       createdAt: project.createdAt,
@@ -626,6 +630,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
                 number
                 url
                 closed
+                public
                 createdAt
                 updatedAt
               }
@@ -683,7 +688,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
       number: project.number,
       url: project.url,
       status: project.closed ? ResourceStatus.CLOSED : ResourceStatus.ACTIVE,
-      visibility: "private",
+      visibility: project.public ? "public" : "private",
       views: [],
       fields: [],
       createdAt: project.createdAt,
@@ -723,6 +728,7 @@ export class GitHubProjectRepository extends BaseGitHubRepository implements Pro
                 number
                 url
                 closed
+                public
                 createdAt
                 updatedAt
               }

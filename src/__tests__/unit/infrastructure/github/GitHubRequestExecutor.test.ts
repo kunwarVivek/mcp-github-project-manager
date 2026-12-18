@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { RateLimitError } from "../../../../domain/errors";
+import { MCPErrorCode } from "../../../../domain/mcp-types";
 import { GitHubRequestExecutor } from "../../../../infrastructure/github/GitHubRequestExecutor";
 import { RateLimitManager } from "../../../../infrastructure/github/RateLimitManager";
 import type { OctokitInstance } from "../../../../infrastructure/github/types";
+import { ToolValidator } from "../../../../infrastructure/tools/ToolValidator";
 import { asOctokit } from "../../../helpers/mockTypes";
 
 describe("GitHubRequestExecutor", () => {
@@ -97,6 +99,38 @@ describe("GitHubRequestExecutor", () => {
 
   describe("idempotency", () => {
     const badGateway = () => Object.assign(new Error("bad gateway"), { status: 502 });
+
+    it("a non-idempotent write answered 502 ends GITHUB_OUTCOME_UNKNOWN, and ToolValidator.mapGitHubError keeps that code", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const error = await executor
+        .run("rest", vi.fn().mockRejectedValue(badGateway()), "creating", { idempotent: false })
+        .catch((e: unknown) => e);
+
+      expect(error).toMatchObject({ mcpErrorCode: MCPErrorCode.GITHUB_OUTCOME_UNKNOWN });
+      expect(ToolValidator.mapGitHubError(error, "t").code).toBe(
+        MCPErrorCode.GITHUB_OUTCOME_UNKNOWN
+      );
+    });
+
+    it("retries a read 502 that carries a far x-ratelimit-reset after a short backoff", async () => {
+      const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));
+      const withHeaders = Object.assign(new Error("bad gateway"), {
+        status: 502,
+        response: {
+          headers: {
+            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3000),
+            "x-ratelimit-remaining": "4000",
+          },
+        },
+      });
+      const operation = vi.fn().mockRejectedValueOnce(withHeaders).mockResolvedValueOnce("ok");
+
+      const result = executor.run("rest", operation, "t", { idempotent: true });
+      await vi.advanceTimersByTimeAsync(2500);
+
+      await expect(result).resolves.toBe("ok");
+      expect(operation).toHaveBeenCalledTimes(2);
+    });
 
     it("retries a GraphQL query on 502", async () => {
       const executor = new GitHubRequestExecutor(new RateLimitManager({ floor: 0 }));

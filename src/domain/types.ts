@@ -153,7 +153,11 @@ export interface CreateIssue {
 
 export interface IssueRepository {
   create(data: CreateIssue): Promise<Issue>;
-  update(id: IssueId, data: Partial<Issue>): Promise<Issue>;
+  /** `milestoneId: null` clears the milestone. */
+  update(
+    id: IssueId,
+    data: Partial<Omit<Issue, "milestoneId">> & { milestoneId?: MilestoneId | null }
+  ): Promise<Issue>;
   delete(id: IssueId): Promise<void>;
   findById(id: IssueId): Promise<Issue | null>;
   findByMilestone(milestoneId: MilestoneId): Promise<Issue[]>;

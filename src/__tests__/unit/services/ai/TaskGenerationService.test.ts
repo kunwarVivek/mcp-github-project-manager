@@ -1,7 +1,10 @@
 import { generateText } from "ai";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { type TaskComplexity, TaskPriority, TaskStatus } from "../../../../domain/ai-types";
+import { traceContext } from "../../../../infrastructure/observability/CorrelationContext";
 import { AIServiceFactory } from "../../../../services/ai/AIServiceFactory";
+import { withAIMeta } from "../../../../services/ai/context/response-meta";
+import { TokenBudgetManager } from "../../../../services/ai/TokenBudgetManager";
 import { TaskGenerationService } from "../../../../services/TaskGenerationService";
 import { structuredOutputResult } from "../../../helpers/aiFakes";
 
@@ -178,6 +181,57 @@ describe("TaskGenerationService", () => {
           title: "Design component architecture",
         })
       );
+    });
+  });
+
+  describe("honoring the request", () => {
+    const aTask = (n: number) => ({
+      id: `task-${n}`,
+      title: `Task ${n}`,
+      description: `Do ${n}`,
+      complexity: 3,
+      estimatedHours: 4,
+      priority: "medium",
+      status: "pending",
+      dependencies: [],
+      acceptanceCriteria: [],
+      tags: [],
+      aiGenerated: true,
+      subtasks: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    it("generateTasksFromPRD caps at maxTasks and renders Include Subtasks: false", async () => {
+      vi.mocked(generateText).mockResolvedValue(
+        structuredOutputResult([aTask(1), aTask(2), aTask(3)])
+      );
+
+      const result = await service.generateTasksFromPRD({
+        prd: "A product",
+        maxTasks: 2,
+        includeSubtasks: false,
+        autoEstimate: false,
+      });
+
+      expect(result).toHaveLength(2);
+      const prompt = vi.mocked(generateText).mock.calls[0][0].prompt as string;
+      expect(prompt).toContain("Include Subtasks: false");
+      expect(prompt).toContain("Auto Estimate: false");
+    });
+
+    it("expandTaskIntoSubtasks under an exhausted TokenBudgetManager reports meta.degraded", async () => {
+      const budgeted = new TaskGenerationService(undefined, undefined, new TokenBudgetManager(1));
+
+      const { value, meta } = await withAIMeta(() =>
+        traceContext.run({ correlationId: "s-1", startTime: 0, operation: "test" }, () =>
+          budgeted.expandTaskIntoSubtasks({ task: aTask(1) as never })
+        )
+      );
+
+      expect(value).toEqual([]);
+      expect(meta.degraded).toBe(true);
+      expect(meta.degradedReason).toMatch(/token budget exhausted/i);
     });
   });
 

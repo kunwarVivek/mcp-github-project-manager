@@ -512,10 +512,6 @@ export const AI_PRD_BASE_URL = getOptionalConfigValue("AI_PRD_BASE_URL", "");
 
 // AI Task Generation configuration
 export const MAX_TASKS_PER_PRD = getNumericConfigValue("MAX_TASKS_PER_PRD", 50);
-export const DEFAULT_COMPLEXITY_THRESHOLD = getNumericConfigValue(
-  "DEFAULT_COMPLEXITY_THRESHOLD",
-  7
-);
 export const MAX_SUBTASK_DEPTH = getNumericConfigValue("MAX_SUBTASK_DEPTH", 3);
 export const AUTO_EFFORT_ESTIMATION = getBooleanConfigValue("AUTO_EFFORT_ESTIMATION", true);
 

@@ -151,6 +151,7 @@ export class TaskGenerationService {
     } catch (error) {
       if (fallback && error instanceof TokenBudgetExceededError) {
         this.logger.warn(`AI token budget exhausted; using fallback for ${kind}: ${error.message}`);
+        markDegraded(`AI token budget exhausted: ${kind} skipped`);
         return fallback();
       }
       throw error;
@@ -322,6 +323,12 @@ export class TaskGenerationService {
           );
         }
         tasks = within;
+      }
+
+      const cap = params.maxTasks || MAX_TASKS_PER_PRD;
+      if (tasks.length > cap) {
+        markDegraded(`generated ${tasks.length} tasks; kept the first ${cap} (maxTasks)`);
+        tasks = tasks.slice(0, cap);
       }
 
       // Auto-prioritize if requested

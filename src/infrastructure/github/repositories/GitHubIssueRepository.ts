@@ -9,6 +9,7 @@ import type {
   IssueProjectMembership,
   IssueRepository,
   IssueTypeDefinition,
+  MilestoneId,
 } from "../../../domain/types";
 import { type ConnectionPage, collectConnection } from "../util/paginate";
 import { BaseGitHubRepository } from "./BaseRepository";
@@ -173,6 +174,8 @@ interface GetIssueResponse {
 
 interface IssueConnection {
   totalCount: number;
+  /** The search connection stopped at GitHub's 1000-result cap with more matches than it served. */
+  capped?: boolean;
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
   nodes: GitHubIssue[];
 }
@@ -333,7 +336,10 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     return this.mapGitHubIssueToIssue(response.createIssue.issue);
   }
 
-  async update(id: IssueId, data: Partial<Issue>): Promise<Issue> {
+  async update(
+    id: IssueId,
+    data: Partial<Omit<Issue, "milestoneId">> & { milestoneId?: MilestoneId | null }
+  ): Promise<Issue> {
     // GraphQL updateIssue needs the node ID (e.g. "I_kwDO...").
     // Callers may pass a numeric string (issue number) — resolve it first.
     const nodeId = await this.resolveNodeId(id);
@@ -516,6 +522,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     nodes: Issue[];
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
     totalCount: number;
+    capped?: boolean;
   }> {
     const variables = await this.listVariables(filters);
     if (variables === null) {
@@ -533,6 +540,7 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
       nodes: connection.nodes.map((issue) => this.mapGitHubIssueToIssue(issue)),
       pageInfo: connection.pageInfo,
       totalCount: connection.totalCount,
+      ...(connection.capped ? { capped: true } : {}),
     };
   }
 
@@ -543,6 +551,11 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
   private async listVariables(filters: IssueListFilters): Promise<Record<string, unknown> | null> {
     // GraphQL `IssueFilters`: `null` means "has none", `*` means "has any".
     // Callers use the REST-style words `none` / `*` for the same filters.
+    // Several labels go through the search connection, which resolves the milestone itself.
+    if (filters.labels && filters.labels.length > 1) {
+      const searchQuery = await this.buildLabelSearchQuery(filters, filters.state ?? "open");
+      return searchQuery === null ? null : { searchQuery };
+    }
     const filterBy: Record<string, string | null> = {};
     if (filters.assignee) {
       filterBy.assignee = filters.assignee === "none" ? null : filters.assignee;
@@ -556,6 +569,9 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     }
 
     const state = filters.state ?? "open";
+    // The issues connection treats `labels` as any-of, but the filter is documented
+    // (and expected) as all-of: several labels go through the search connection,
+    // which ANDs repeated `label:` qualifiers and counts the matches itself (see above).
     return {
       states: state === "all" ? null : [state === "closed" ? "CLOSED" : "OPEN"],
       labels: filters.labels && filters.labels.length > 0 ? filters.labels : null,
@@ -565,6 +581,49 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
         direction: filters.direction === "asc" ? "ASC" : "DESC",
       },
     };
+  }
+
+  /** The search string equivalent of an issue listing filtered by several labels. */
+  private async buildLabelSearchQuery(
+    filters: IssueListFilters,
+    state: "open" | "closed" | "all"
+  ): Promise<string | null> {
+    const quote = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
+    const parts = [`repo:${this.owner}/${this.repo}`, "is:issue"];
+    if (state !== "all") parts.push(`state:${state}`);
+    for (const label of filters.labels ?? []) parts.push(`label:${quote(label)}`);
+    if (filters.assignee) {
+      parts.push(
+        filters.assignee === "none" ? "no:assignee" : `assignee:${quote(filters.assignee)}`
+      );
+    }
+    if (filters.milestoneId === "none") parts.push("no:milestone");
+    else if (filters.milestoneId === "*") parts.push("has:milestone");
+    else if (filters.milestoneId) {
+      // The search qualifier takes the milestone's title, not its number or node id.
+      const number = await this.resolveMilestoneNumber(filters.milestoneId);
+      if (number === null) return null;
+      const response = await this.graphql<{
+        repository: { milestone: { title: string } | null } | null;
+      }>(
+        `
+          query($owner: String!, $repo: String!, $number: Int!) {
+            repository(owner: $owner, name: $repo) {
+              milestone(number: $number) {
+                title
+              }
+            }
+          }
+        `,
+        { owner: this.owner, repo: this.repo, number }
+      );
+      const title = response.repository?.milestone?.title;
+      if (!title) return null;
+      parts.push(`milestone:${quote(title)}`);
+    }
+    const field = filters.sort === "updated" ? "updated" : "created";
+    parts.push(`sort:${field}-${filters.direction === "asc" ? "asc" : "desc"}`);
+    return parts.join(" ");
   }
 
   /** Every issue that matches `variables`, following cursors (bounded by MAX_CONNECTION_PAGES). */
@@ -585,6 +644,9 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
     after: string | null,
     first: number
   ): Promise<IssueConnection | undefined> {
+    if (typeof variables.searchQuery === "string") {
+      return this.querySearchPage(variables.searchQuery, after, first);
+    }
     const query = `
       query($owner: String!, $repo: String!, $first: Int!, $after: String, $states: [IssueState!], $labels: [String!], $filterBy: IssueFilters, $orderBy: IssueOrder) {
         repository(owner: $owner, name: $repo) {
@@ -630,6 +692,58 @@ export class GitHubIssueRepository extends BaseGitHubRepository implements Issue
       ...variables,
     });
     return response.repository?.issues;
+  }
+
+  private async querySearchPage(
+    searchQuery: string,
+    after: string | null,
+    first: number
+  ): Promise<IssueConnection | undefined> {
+    const query = `
+      query($searchQuery: String!, $first: Int!, $after: String) {
+        search(query: $searchQuery, type: ISSUE, first: $first, after: $after) {
+          issueCount
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ... on Issue {
+              id
+              number
+              title
+              body
+              state
+              createdAt
+              updatedAt
+              assignees(first: 100) {
+                nodes {
+                  login
+                }
+              }
+              labels(first: 100) {
+                nodes {
+                  name
+                }
+              }
+              milestone {
+                id
+              }
+            }
+          }
+        }
+      }
+    `;
+    const response = await this.graphql<{
+      search: Omit<IssueConnection, "totalCount"> & { issueCount: number };
+    }>(query, { searchQuery, first, after });
+    const { issueCount, pageInfo, nodes } = response.search;
+    return {
+      totalCount: issueCount,
+      pageInfo,
+      nodes: nodes.filter((node) => node?.id),
+      ...(issueCount > 1000 && !pageInfo.hasNextPage ? { capped: true } : {}),
+    };
   }
 
   /**

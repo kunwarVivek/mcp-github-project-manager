@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RateLimitError } from "../../../../domain/errors";
 import { createAppInstallationAuth } from "../../../../infrastructure/github/auth/credentials";
 import { GitHubRepositoryFactory } from "../../../../infrastructure/github/GitHubRepositoryFactory";
 import { tokenAuth } from "../../../helpers/githubAuth";
@@ -31,5 +32,16 @@ describe("GitHubRepositoryFactory.fromAuth", () => {
     expect(factory.getRateLimitManager()).toBe(
       (issues as unknown as { executor: { rateLimiter: unknown } }).executor.rateLimiter
     );
+  });
+
+  it("two factories for one credential identity share the rate-limit budget", async () => {
+    const a = GitHubRepositoryFactory.fromAuth(tokenAuth("pat"), "o", "r");
+    const b = GitHubRepositoryFactory.fromAuth(tokenAuth("pat"), "o", "r");
+    a.getRateLimitManager().record("graphql", {
+      remaining: 5,
+      resetAt: new Date(Date.now() + 10 * 60_000),
+    });
+
+    await expect(b.getRateLimitManager().acquire("graphql")).rejects.toBeInstanceOf(RateLimitError);
   });
 });
