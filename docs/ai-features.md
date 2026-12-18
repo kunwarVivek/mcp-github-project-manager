@@ -4,7 +4,7 @@ This document provides comprehensive documentation for the AI-powered task manag
 
 The AI features are exposed through **three compound tools** — `ai_generate`
 (<!-- count:actions:ai_generate -->10<!-- /count --> actions), `ai_analyze` (<!-- count:actions:ai_analyze -->8<!-- /count --> actions) and `ai_plan` (<!-- count:actions:ai_plan -->7<!-- /count --> actions). This page uses
-the `tool/action` notation, e.g. `ai_generate/generate_prd`.
+the `tool/action` notation, e.g. `ai_generate/draft_prd`.
 
 ## Overview
 
@@ -23,14 +23,13 @@ The AI features transform traditional project management by providing intelligen
 
 ### 1. PRD Management Tools (`ai_generate`)
 
-#### `ai_generate/generate_prd`
-Generates comprehensive Product Requirements Documents from project ideas using AI analysis.
+#### `ai_generate/draft_prd`
+Drafts a Product Requirements Document from a project idea, grounded on the real backlog and sprint. A **PRD is a GitHub issue** labelled `prd`; its id is the issue number as a digit string (`"42"`).
 
 **Features:**
+- Preview by default; `apply: true` stores the draft as a `prd` issue and returns its number
 - Multi-provider AI support (Anthropic, OpenAI, Google, Perplexity, and any OpenAI-compatible endpoint)
-- Comprehensive PRD structure with all standard sections
-- Quality assessment and completeness scoring
-- Market research integration (optional)
+- Optional market research (`includeResearch`, uses the research model role, else the prd role)
 - Industry-specific customization
 
 **Input Parameters:**
@@ -38,40 +37,36 @@ Generates comprehensive Product Requirements Documents from project ideas using 
 {
   projectIdea: string;           // The project concept (min 20 chars)
   projectName: string;           // Name of the project (min 3 chars)
+  author: string;                // PRD author
   targetUsers?: string[];        // Target user groups
   timeline?: string;             // Expected timeline
-  complexity: 'low' | 'medium' | 'high';
-  author: string;                // PRD author
+  complexity?: 'low' | 'medium' | 'high';
   stakeholders?: string[];       // Project stakeholders
   includeResearch?: boolean;     // Include market research
   industryContext?: string;      // Industry domain context
+  apply?: boolean;               // Store the draft as a `prd` issue
+  agentId?: string;
 }
 ```
 
-**Output:**
-- Complete PRD with objectives, features, user personas
-- Technical requirements and success metrics
-- Quality assessment with completeness score
-- Recommendations for improvement
+#### `ai_generate/get_prd`
+Reads a stored PRD (markdown, title, state, URL) by issue number (`prd`), with the tasks materialized from it (its sub-issues).
 
-#### `ai_generate/enhance_prd`
-Improves existing PRDs with AI-powered gap analysis and enhancements.
+#### `ai_generate/revise_prd`
+Revises a stored PRD (`prd`) with the model; `apply: true` writes the revision back to the PRD issue.
 
-**Enhancement Types:**
+**Enhancement Types (`enhancementType`, default `comprehensive`):**
 - `comprehensive`: Complete enhancement across all areas
 - `technical`: Focus on technical requirements and architecture
 - `user_focused`: Enhance user personas and journey mapping
 - `business_focused`: Improve business analysis and ROI
 
-#### `ai_generate/parse_prd`
-Parses PRDs and generates actionable development tasks with full traceability.
+`focusAreas` narrows the revision to named sections or topics.
 
-**Features:**
-- AI-powered task breakdown from PRD content
-- Automatic complexity and effort estimation
-- Priority assignment and dependency detection
-- Complete requirements traceability matrix creation
-- Use case generation from features
+#### `ai_generate/generate_tasks`
+Breaks a PRD into a task plan with dependencies and estimates. Give exactly one of `prd` (a stored PRD's issue number) or `prdContent` (PRD text, at least 100 characters). Nothing is written; the result's `nextActions` carry the `materialize_tasks` call that creates the issues.
+
+**Input:** `teamSkills`, `targetComplexity` (1-10), `maxTasks` (1-50), `includeSubtasks`, `projectId`, `agentId`.
 
 #### `ai_generate/materialize_tasks`
 Materializes AI-generated tasks into real GitHub issues, grouped into
@@ -80,14 +75,14 @@ milestones and sprints and sequenced by the dependency graph.
 ### 2. Task Management Tools (`ai_generate`)
 
 #### `ai_generate/get_next_task`
-Provides AI-powered recommendations for the next task to work on.
+Ranks the open, unblocked tasks of a project (or of the repository, without `projectId`) and returns the best ones to work on next. Deterministic: no AI is involved.
 
 **Features:**
-- Priority-based task recommendations
-- Team skill matching
-- Sprint capacity planning
-- Dependency analysis
-- Blocker identification
+- Priority-based ranking; `teamSkills` labels rank matching tasks higher within a priority
+- Filters: `featureId`, `assignee`, `currentPhase`, `maxComplexity`
+- Capacity packing: `capacity` is in **hours** (not points); each returned task gets `sprintFit`
+- Blocked tasks are excluded by default (`excludeBlocked`), `blockedCount` reports how many were dropped
+- `limit` (1-20, default 5) and `view` (`summary` or `detail`)
 
 #### `ai_generate/analyze_complexity`
 Performs detailed AI analysis of task complexity and risk assessment.
@@ -111,14 +106,12 @@ Breaks down complex tasks into manageable subtasks automatically.
 ### 3. Feature Lifecycle Management (`ai_generate`)
 
 #### `ai_generate/add_feature`
-Adds new features with complete lifecycle management and impact analysis.
+Analyses a feature request and plans its tasks and lifecycle **in memory**. Nothing is written to GitHub: create the issues afterwards with `materialize_tasks`.
 
 **Features:**
 - Business impact assessment
 - Technical feasibility analysis
-- Automatic task breakdown (8-12 tasks per feature)
-- Complete lifecycle tracking setup
-- Roadmap integration
+- Task breakdown and lifecycle plan (`expandToTasks`, `createLifecycle`)
 
 ### 4. Analysis Tools (`ai_analyze`)
 
@@ -141,7 +134,8 @@ Adds new features with complete lifecycle management and impact analysis.
 | `ai_plan/prioritize_backlog` | AI-prioritize the backlog |
 | `ai_plan/assess_risk` | Assess sprint risk |
 | `ai_plan/suggest_composition` | Suggest sprint composition |
-| `ai_plan/generate_roadmap` | Generate a project roadmap |
+| `ai_plan/generate_roadmap` | Generate a phased roadmap from requirements (nothing is written) |
+| `ai_plan/plan_project_roadmap` | Plan milestones from a project's own issues; `apply: true` creates them and assigns the issues |
 | `ai_plan/generate_visualization` | Generate visualization data |
 
 ### 6. Requirements Traceability (`ai_generate`)
@@ -232,7 +226,6 @@ Each role can also override its provider, key and endpoint independently:
 ```bash
 # AI Task Generation Configuration
 MAX_TASKS_PER_PRD=50
-DEFAULT_COMPLEXITY_THRESHOLD=7
 MAX_SUBTASK_DEPTH=3
 AUTO_EFFORT_ESTIMATION=true
 ```
@@ -272,9 +265,9 @@ for the flags the server runs the CLI with, limits and error handling.
 ### Complete Project Workflow
 
 ```json
-// 1. Generate PRD from project idea
+// 1. Draft a PRD from a project idea and store it as issue #N
 {"tool": "ai_generate", "arguments": {
-  "action": "generate_prd",
+  "action": "draft_prd",
   "projectIdea": "AI-powered task management system with real-time collaboration and advanced analytics",
   "projectName": "TaskAI Pro",
   "author": "product-team",
@@ -283,26 +276,33 @@ for the flags the server runs the CLI with, limits and error handling.
   "targetUsers": ["project-managers", "developers", "executives"],
   "stakeholders": ["engineering", "product", "design", "sales"],
   "includeResearch": true,
-  "industryContext": "productivity software"
+  "industryContext": "productivity software",
+  "apply": true
 }}
 
-// 2. Parse PRD and generate tasks with full traceability
+// 2. Plan its tasks (nothing is written), then create the issues
 {"tool": "ai_generate", "arguments": {
-  "action": "parse_prd",
-  "prdContent": "<generated PRD content>",
+  "action": "generate_tasks",
+  "prd": "42",
   "maxTasks": 35,
-  "createTraceabilityMatrix": true,
-  "includeUseCases": true,
-  "projectId": "task-ai-pro"
+  "projectId": "PVT_..."
+}}
+{"tool": "ai_generate", "arguments": {
+  "action": "materialize_tasks",
+  "projectId": "PVT_...",
+  "prd": "42",
+  "tasks": [{"id": "t1", "title": "Setup project", "description": "Initialize", "priority": "high", "dependencies": []}],
+  "dryRun": true
 }}
 
-// 3. Get next task recommendations
+// 3. Rank what to work on next (capacity is in hours)
 {"tool": "ai_generate", "arguments": {
   "action": "get_next_task",
-  "sprintCapacity": 40,
+  "projectId": "PVT_...",
   "teamSkills": ["react", "node.js", "typescript", "python"],
   "maxComplexity": 7,
-  "includeAnalysis": true
+  "capacity": 40,
+  "limit": 5
 }}
 
 // 4. Analyze complex tasks before starting
@@ -338,16 +338,14 @@ for the flags the server runs the CLI with, limits and error handling.
   "requestedBy": "product-manager",
   "businessJustification": "Increase user engagement by 40% and provide actionable insights for better project outcomes",
   "targetUsers": ["project-managers", "team-leads", "executives"],
-  "autoApprove": true,
-  "expandToTasks": true
+  "expandToTasks": true,
+  "createLifecycle": true
 }}
 
-// This automatically creates:
+// Returns (nothing is written to GitHub):
 // ✅ Business requirement analysis and impact assessment
-// ✅ Use cases with complete actor-goal-scenario structure
-// ✅ 8-12 implementation tasks with full traceability links
-// ✅ Lifecycle tracking for all generated tasks
-// ✅ Integration with existing project roadmap
+// ✅ An in-memory task plan with lifecycle tracking
+// Create the issues afterwards with ai_generate/materialize_tasks.
 ```
 
 ### Requirements Traceability Management

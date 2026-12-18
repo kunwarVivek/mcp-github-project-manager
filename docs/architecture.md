@@ -473,7 +473,7 @@ authorization-shaped keys and token-shaped substrings.
 - **Mutation audit log** — `MutationAuditLog` appends a redacted JSONL record of every
   state-changing tool call (actor = agent id or `token`) to `AUDIT_LOG_PATH`
   (default `.mcp-audit/mutations.jsonl`). On by default; `AUDIT_LOG_ENABLED=false` turns it off. The idempotency
-  store uses it to recover a replayed result that has aged out of memory.
+  store uses it to recover a replayed result that is no longer in memory after a restart.
 - **OpenTelemetry** — opt-in: set `OTEL_EXPORTER_OTLP_ENDPOINT` (and optionally
   `OTEL_SERVICE_NAME`) and each dispatched call runs inside a `tool.<name>` span.
   Unset, nothing is exported.
@@ -612,7 +612,6 @@ Each role also accepts `AI_<ROLE>_PROVIDER`, `AI_<ROLE>_API_KEY` and
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `MAX_TASKS_PER_PRD` | `50` | Max tasks generated per PRD |
-| `DEFAULT_COMPLEXITY_THRESHOLD` | `7` | Complexity threshold (1–10) for sub-task creation |
 | `MAX_SUBTASK_DEPTH` | `3` | Max nesting depth for sub-tasks |
 | `AI_BATCH_SIZE` | `10` | Batch size for parallel AI operations |
 | `AI_SESSION_TOKEN_LIMIT` | `0` | Per-session token budget for AI task generation (0 = unlimited) |
@@ -869,7 +868,7 @@ One home per fact. Decision state lives on GitHub and is safe to share between s
 | Agents, budgets, heartbeats of record | `registry.json` on the `agent-registry` branch | Contents API, blob-sha compare-and-swap |
 | Task claims (the arbiter; the board is its projection) | `claims.json` on the `agent-registry` branch | sha CAS |
 | Unpaid budget debits | `unpaid-debits.json` on the `agent-registry` branch | sha CAS |
-| Insight ack / snooze / first-seen | `insights/state.json` on the `agent-registry` branch | sha CAS |
+| Insight ack / snooze / first-seen (one file per project) | `insights/<projectKey>/state.json` on the `agent-registry` branch | sha CAS |
 | Insight push baseline (what was last pushed per role) | `insights/push-baseline.json` on the `agent-registry` branch | sha CAS |
 | Team policy: stale thresholds, work-loop gates ([ADR-021](adr/021-team-process-policy-on-the-registry-branch.md)) | `ops/policy.json` on the `agent-registry` branch | sha CAS (`system update_policy`) |
 | Task status, claim fields, heartbeat, progress | Project item fields (`agent_*`) | GraphQL |

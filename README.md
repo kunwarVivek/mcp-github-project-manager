@@ -114,26 +114,26 @@ Every tool takes an `action` string that routes to the underlying operation, so 
 
 | Tool | Group | Actions | Covers |
 |---|---|---|---|
-| `manage_project` | core | 37 | Projects v2: CRUD, close/reopen, fields, views, items, templates, repo/team linking, collaborators |
-| `manage_issues` | core | 22 | Issue CRUD, comments, drafts, advanced search, sub-issues, native blockers, issue types |
-| `manage_prs` | core | 7 | Create, get, list, update, merge (`dryRun`), reviews |
-| `manage_milestones` | core | 7 | CRUD, metrics, overdue and upcoming |
-| `manage_sprints` | core | 13 | Create, update, delete (`dryRun` or `confirm: true`), plan, add/remove issues, metrics, items, iteration config, find by date, assign items |
-| `manage_labels` | core | 2 | Create and list repository labels |
-| `manage_automation` | core | 3 | Project workflows: list, get, delete |
-| `manage_status_updates` | core | 3 | Project status updates: create, list, get |
-| `manage_branches` | core | 4 | Branch protection rules and branch listing |
-| `manage_releases` | core | 6 | Releases: create, list, get, update, delete, latest |
-| `manage_workflows` | core | 6 | GitHub Actions: list, dispatch, run status/logs, cancel |
-| `manage_events` | events | 3 | Subscribe (SSE), recent events, replay (CloudEvents) |
-| `ai_generate` | ai | 10 | PRD as an issue (draft, get, revise), tasks from a PRD, features, next task, complexity, expand, traceability, materialize |
-| `ai_analyze` | ai | 8 | Issue enrichment, triage, label suggestion, duplicate and related detection |
-| `ai_plan` | ai | 7 | Capacity, backlog priority, risk, sprint composition, roadmap, project roadmap, visualization |
-| `agent_work` | agents | 13 | Register, my state, checkout, release, complete, heartbeat, review (submit, approve, reject), task context, handoff |
-| `agent_manage` | agents | 24 | Registry, activity, work products, budgets, usage, attention and fleet budget, claims, PM coordination, convergence, Copilot delegation |
-| `system` | system | 5 | Health check, doctor, audit query, team policy (read and update) |
-| `analytics` | core | 10 | Read-only velocity, burndown, cycle time, throughput, project summary, plus milestone / sprint health, release readiness, status draft, sprint plan preview briefs |
-| `insights` | core | 5 | What needs attention, ranked for a role: list, list all, ack, snooze, unsnooze |
+| `manage_project` | core | <!-- count:actions:manage_project -->37<!-- /count --> | Projects v2: CRUD, close/reopen, fields, views, items, templates, repo/team linking, collaborators |
+| `manage_issues` | core | <!-- count:actions:manage_issues -->22<!-- /count --> | Issue CRUD, comments, drafts, advanced search, sub-issues, native blockers, issue types |
+| `manage_prs` | core | <!-- count:actions:manage_prs -->7<!-- /count --> | Create, get, list, update, merge (`dryRun`), reviews |
+| `manage_milestones` | core | <!-- count:actions:manage_milestones -->7<!-- /count --> | CRUD, metrics, overdue and upcoming |
+| `manage_sprints` | core | <!-- count:actions:manage_sprints -->13<!-- /count --> | Create, update, delete (`dryRun` or `confirm: true`), plan, add/remove issues, metrics, items, iteration config, find by date, assign items |
+| `manage_labels` | core | <!-- count:actions:manage_labels -->2<!-- /count --> | Create and list repository labels |
+| `manage_automation` | core | <!-- count:actions:manage_automation -->3<!-- /count --> | Project workflows: list, get, delete |
+| `manage_status_updates` | core | <!-- count:actions:manage_status_updates -->3<!-- /count --> | Project status updates: create, list, get |
+| `manage_branches` | core | <!-- count:actions:manage_branches -->4<!-- /count --> | Branch protection rules and branch listing |
+| `manage_releases` | core | <!-- count:actions:manage_releases -->6<!-- /count --> | Releases: create, list, get, update, delete, latest |
+| `manage_workflows` | core | <!-- count:actions:manage_workflows -->6<!-- /count --> | GitHub Actions: list, dispatch, run status/logs, cancel |
+| `manage_events` | events | <!-- count:actions:manage_events -->3<!-- /count --> | Subscribe (SSE), recent events, replay (CloudEvents) |
+| `ai_generate` | ai | <!-- count:actions:ai_generate -->10<!-- /count --> | PRD as an issue (draft, get, revise), tasks from a PRD, features, next task, complexity, expand, traceability, materialize |
+| `ai_analyze` | ai | <!-- count:actions:ai_analyze -->8<!-- /count --> | Issue enrichment, triage, label suggestion, duplicate and related detection |
+| `ai_plan` | ai | <!-- count:actions:ai_plan -->7<!-- /count --> | Capacity, backlog priority, risk, sprint composition, roadmap, project roadmap, visualization |
+| `agent_work` | agents | <!-- count:actions:agent_work -->15<!-- /count --> | Register, my state, checkout, release, complete, heartbeat, review (submit, approve, reject), task context, handoff |
+| `agent_manage` | agents | <!-- count:actions:agent_manage -->23<!-- /count --> | Registry, activity, work products, budgets, usage, attention and fleet budget, claims, PM coordination, convergence, Copilot delegation |
+| `system` | system | <!-- count:actions:system -->7<!-- /count --> | Health check, doctor, setup readiness, audit query and summary, team policy (read and update) |
+| `analytics` | core | <!-- count:actions:analytics -->22<!-- /count --> | Read-only velocity, burndown, cycle time, throughput, project summary, plus milestone / sprint health, release readiness, status draft, sprint plan preview briefs |
+| `insights` | core | <!-- count:actions:insights -->5<!-- /count --> | What needs attention, ranked for a role: list, list all, ack, snooze, unsnooze |
 | `discover_tools` | system | meta | Runtime discovery of tools, actions, and parameters |
 
 Call shape — one discriminator, action-specific parameters:
@@ -172,9 +172,9 @@ The AI tools are optional. Without a provider key, everything else works unchang
 ```json
 { "tool": "agent_work", "arguments": { "action": "register", "name": "claude-eng-1", "role": "engineer", "runtime": "claude-code", "capabilities": ["typescript", "testing"] } }
 { "tool": "agent_work", "arguments": { "action": "checkout_task", "agentId": "agent-abc123", "strategy": "highest_priority" } }
-{ "tool": "agent_work", "arguments": { "action": "get_task_context", "issueNumber": 42 } }
+{ "tool": "agent_work", "arguments": { "action": "get_task_context", "taskId": "42" } }
 { "tool": "agent_work", "arguments": { "action": "heartbeat", "agentId": "agent-abc123", "status": "working", "taskId": "42", "progress": 60, "currentBranch": "feat/42-add-login-form" } }
-{ "tool": "agent_manage", "arguments": { "action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "branch": "feat/42-add-login-form", "prNumber": 99, "summary": "Added login form with validation" } }
+{ "tool": "agent_work", "arguments": { "action": "submit_work_product", "agentId": "agent-abc123", "taskId": "42", "branch": "feat/42-add-login-form", "prNumber": 99, "summary": "Added login form with validation" } }
 { "tool": "agent_work", "arguments": { "action": "submit_for_review", "agentId": "agent-abc123", "taskId": "42", "summary": "Implemented and tested" } }
 { "tool": "agent_work", "arguments": { "action": "approve_task", "reviewerId": "reviewer-1", "taskId": "42", "summary": "LGTM" } }
 ```

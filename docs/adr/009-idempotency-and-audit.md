@@ -14,7 +14,7 @@ Agents retry. A create call whose response was lost (timeout, crash, model retry
 
 - same key + same fingerprint within the TTL (default **24 h**, bounded to 5,000 entries) → the original result, flagged `replayed: true`;
 - same key + different fingerprint → `IdempotencyConflictError` (a client bug);
-- a result that has aged out of memory but is found in the audit log is returned as its summary.
+- a result that is no longer in memory after a restart but is found in the audit log is returned as its summary.
 
 **Audit log.** `MutationAuditLog` appends a redacted JSONL record of every state-changing call (`.mcp-audit/mutations.jsonl`, `AUDIT_LOG_ENABLED` / `AUDIT_LOG_PATH`). The log is **on by default**; `AUDIT_LOG_ENABLED=false` turns it off. `ToolDispatcher` wraps mutating calls in `trackMutation`; the actor is the agent id or `token`. A call counts as mutating by the effect each action declares in its spec (`classifyActionEffect`, ADR-015): `read` actions are not audited; an undeclared action counts as a write. The log is flushed during graceful shutdown.
 

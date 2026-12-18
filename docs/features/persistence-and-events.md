@@ -37,7 +37,7 @@ the claims) are committed atomically.
 | `claims.json` | Issue-level claims: who holds an issue, worker or reviewer claim |
 | `agent-budgets.json` | Budget spend of deregistered identities |
 | `ops/policy.json` | The operations policy |
-| `insights/state.json` | Acknowledged and snoozed insights, per role |
+| `insights/<projectKey>/state.json` | Acknowledged and snoozed insights, per role, one file per project (a pre-upgrade `insights/state.json` is read once and copied on the first write) |
 | `insights/push-baseline.json` | Baseline for the insight push |
 | `history/<projectKey>/<YYYY-MM>.jsonl` | Append-only project history: one digest per project per day, one file per month |
 | `calibration/estimates.json` | Estimate calibration ledger |

@@ -354,7 +354,6 @@ overrides falls back to the global key and its model-prefix-detected provider.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MAX_TASKS_PER_PRD` | `50` | Maximum tasks generated per PRD |
-| `DEFAULT_COMPLEXITY_THRESHOLD` | `7` | Complexity threshold for task expansion |
 | `MAX_SUBTASK_DEPTH` | `3` | Maximum depth for subtask generation |
 | `AUTO_EFFORT_ESTIMATION` | `true` | Automatically estimate effort |
 
@@ -470,7 +469,7 @@ The old `WEBHOOK_PORT`, `WEBHOOK_HOST` and `WEBHOOK_TRUSTED_PROXIES` are gone: t
 | `HTTP_RATE_LIMIT` | `100` | Max requests per client IP per window, across every HTTP route |
 | `HTTP_RATE_WINDOW_MS` | `60000` | Rate-limit window (ms) |
 | `SSE_ENABLED` | `true` | Enable server-sent events streaming |
-| `MCP_HTTP_ENABLED` | `false` | Serve the MCP tools over stateless Streamable HTTP at `POST /mcp` on the HTTP listener (same tools, prompts, resources, policy and audit as stdio). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); a browser `Origin` must be on `HTTP_ALLOWED_ORIGINS`. See [deployment.md](deployment.md#remote-mcp). |
+| `MCP_HTTP_ENABLED` | `false` | Serve the MCP tools over stateless Streamable HTTP at `POST /mcp` on the HTTP listener (same tools, prompts, resources, policy and audit as stdio). Requires inbound auth (`EVENTS_AUTH_TOKEN` or `OAUTH_*`); a browser `Origin` must be on `HTTP_ALLOWED_ORIGINS` (an Origin equal to the request's `Host` is trusted only when that Host is loopback, `HTTP_HOST`, or the host of `A2A_PUBLIC_URL` / `OAUTH_RESOURCE_URL`). See [deployment.md](deployment.md#remote-mcp). |
 | `AGUI_ENABLED` | `false` | Stream dashboard state to a UI at `POST /agui` as an [AG-UI](https://docs.ag-ui.com) event stream (snapshot, JSON Patch deltas, domain events). Requires inbound auth. Starts the HTTP server. See [features/ag-ui.md](features/ag-ui.md). |
 | `AGUI_DEBOUNCE_MS` | `500` | Domain events arriving within this window share one state recomputation |
 | `AGUI_REFRESH_MS` | `0` (events only) | While someone watches, also recompute this often (costs GitHub reads); `0` = only when events arrive |
@@ -558,8 +557,8 @@ ignored when any credentials are configured.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AUDIT_LOG_ENABLED` | `true` | Write a JSONL record of every mutating tool call (actor = agent id, token login or `token`); set `false` to turn it off |
-| `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work); a refused call returns a `PolicyDenied` error naming the policy |
-| `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*` |
+| `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work), including A2A `SendMessage`/`CancelTask`; a refused call returns a `PolicyDenied` error naming the policy |
+| `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*`; A2A writes are `a2a.send_message` / `a2a.cancel_task` (or `a2a.*`) |
 | `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. A caller authenticated by the shared secret (`EVENTS_AUTH_TOKEN`) has the fixed principal `shared-token`: it is not an orchestrator unless `shared-token` is listed here, so it may act only as agents it registered itself. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
 | `AGENT_REGISTER_BUDGET_CAP_TOKENS` | `500000` | Most tokens a remote caller that is not an orchestrator may grant a **new** agent identity with `agent_work register budgetTokens` (larger requests are capped to it). `budgetTokens` never applies to an identity that already has a record: `register` resumes it with its budget and spend, and a deregistered identity gets its remembered spend back. `agent_manage set_budget` is for orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio only |
 | `PRINCIPAL_BUDGET_TOKENS` | `4 ×` `AGENT_REGISTER_BUDGET_CAP_TOKENS` (`2000000`) | Aggregate token ceiling of one remote principal across **all** agents it owns, deregistered ones included (their remembered spend counts until their budget period resets). An AI-spending call whose principal's spend in the current budget period plus the call's reservation would exceed it is refused `PRINCIPAL_BUDGET_EXHAUSTED`, even when the calling agent has budget left; only the operator can raise it (edit this variable and restart), `agent_manage set_budget` does not. Orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio are exempt. In-flight reservations are held per process: across replicas the ceiling can be overshot by at most the calls in flight at once (`20000` tokens each) |
@@ -1032,7 +1031,6 @@ PERPLEXITY_API_KEY=pplx-xxxx
 # AI Task Generation
 # ===========================
 MAX_TASKS_PER_PRD=50
-DEFAULT_COMPLEXITY_THRESHOLD=7
 MAX_SUBTASK_DEPTH=3
 AUTO_EFFORT_ESTIMATION=true
 

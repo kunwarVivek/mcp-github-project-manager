@@ -13,7 +13,7 @@
  *   <!-- count:actions -->175<!-- /count -->
  *   <!-- count:actions:ai_plan -->7<!-- /count -->   (one tool's action count)
  *
- * TOOLS.md additionally lists `[name](#name) (N actions)` per tool; those are
+ * TOOLS.md additionally checks each tool's "Action enum" line against the registry and lists `[name](#name) (N actions)` per tool; those are
  * checked against the registry too. package.json cannot hold comments, so its
  * `description` is checked against the "N tools (M actions)" phrase.
  *
@@ -39,7 +39,11 @@ const tools = ToolRegistry.getInstance()
   .getToolsForMCP()
   .map((tool) => {
     const actions = tool.inputSchema?.properties?.action?.enum;
-    return { name: tool.name, actions: Array.isArray(actions) ? actions.length : 0 };
+    return {
+      name: tool.name,
+      actions: Array.isArray(actions) ? actions.length : 0,
+      enum: Array.isArray(actions) ? actions : [],
+    };
   });
 
 const expected = {
@@ -105,6 +109,29 @@ for (const match of toolsDoc.matchAll(/^\d+\. \[(\w+)\]\(#\w+\) \((\d+) actions\
     errors.push(`docs/TOOLS.md: lists unknown tool ${name}`);
   } else if (Number(value) !== byName.get(name)) {
     errors.push(`docs/TOOLS.md: ${name} says ${value} actions, registry has ${byName.get(name)}`);
+  }
+}
+
+// docs/TOOLS.md "Action enum" lines, per tool section, against the registry enum.
+const enumsByName = new Map(tools.map((tool) => [tool.name, tool.enum]));
+let section = null;
+for (const line of toolsDoc.split("\n")) {
+  const heading = /^#{2,4} `?(\w+)`?\s*$/.exec(line);
+  if (heading) section = heading[1];
+  const enumLine = /^\*\*Action enum:\*\*(.*)$/.exec(line);
+  if (!enumLine) continue;
+  if (!section || !enumsByName.has(section)) {
+    errors.push(`docs/TOOLS.md: Action enum line outside a known tool section (${section})`);
+    continue;
+  }
+  const documented = [...enumLine[1].matchAll(/`(\w+)`/g)].map((m) => m[1]);
+  const actual = enumsByName.get(section);
+  const missing = actual.filter((a) => !documented.includes(a));
+  const extra = documented.filter((a) => !actual.includes(a));
+  if (missing.length > 0 || extra.length > 0) {
+    errors.push(
+      `docs/TOOLS.md: ${section} Action enum differs from registry (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"})`
+    );
   }
 }
 
