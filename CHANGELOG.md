@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+No unreleased changes.
+
+## [7.0.0] - 2026-12-18
+
 ### Breaking
 - `submit_work_product` moved from `agent_manage` to `agent_work` (no alias), so a worker's whole loop fits the `worker` preset. Role prompts and next actions now name only tools inside the role's preset.
 - `manage_sprints` delete of an unknown sprint, an unknown status update, draft or existing label, and an invalid `update_policy` patch now answer a typed refusal (`SPRINT_NOT_FOUND`, `STATUS_UPDATE_NOT_FOUND`, `DRAFT_NOT_FOUND`, `LABEL_EXISTS`, `POLICY_INVALID`) with a hint instead of a protocol error.
