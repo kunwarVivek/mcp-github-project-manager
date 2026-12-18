@@ -8,7 +8,9 @@ import { partialFake } from "./aiFakes";
  * can be driven against what the first one left. Every write is a `vi.fn` a test can fail or count.
  *
  * Like the real repository, an issue is created with the labels that exist and silently without the
- * others, which is why the labels are written first.
+ * others, which is why the labels are written first. An issue update replaces the label set (the
+ * labels that exist), as `updateIssue` does; sprint membership is its own record (the iteration
+ * value of a board item), not tied to `addProjectItem`.
  */
 export function materializationGitHub() {
   const issues: Array<{
@@ -17,17 +19,25 @@ export function materializationGitHub() {
     title: string;
     description: string;
     labels: string[];
+    milestoneId?: string;
   }> = [];
   const milestones: Array<{ id: string; number: number; title: string }> = [];
   const sprints: Array<{ id: string; title: string }> = [];
   const labelNames: string[] = ["ai-generated"];
 
   /** What a create that reached GitHub leaves behind. */
-  const writeIssue = async (d: { title: string; description: string; labels?: string[] }) => {
+  const writeIssue = async (d: {
+    title: string;
+    description: string;
+    labels?: string[];
+    milestoneId?: string;
+  }) => {
     const issue = {
       id: `I_${issues.length + 1}`,
       number: issues.length + 1,
-      ...d,
+      title: d.title,
+      description: d.description,
+      milestoneId: d.milestoneId,
       labels: (d.labels ?? []).filter((label) => labelNames.includes(label)),
     };
     issues.push(issue);
@@ -44,10 +54,31 @@ export function materializationGitHub() {
     if (!projectId) throw new Error("projectId is required");
     return sprints;
   });
-  const addIssuesToSprint = vi.fn(async (d: { projectId?: string; issueIds: string[] }) => {
-    if (!d.projectId) throw new Error("projectId is required");
-    return {};
-  });
+  // Sprint membership: the issue node ids holding each sprint's iteration value.
+  const sprintMembers = new Map<string, Set<string>>();
+  const addIssuesToSprint = vi.fn(
+    async (d: { sprintId: string; projectId?: string; issueIds: string[] }) => {
+      if (!d.projectId) throw new Error("projectId is required");
+      const members = sprintMembers.get(d.sprintId) ?? new Set<string>();
+      for (const id of d.issueIds) members.add(id);
+      sprintMembers.set(d.sprintId, members);
+      return {
+        success: true,
+        addedIssues: d.issueIds.length,
+        failed: [] as Array<{ issue: string; reason: string }>,
+        message: "",
+      };
+    }
+  );
+  const getSprintItems = vi.fn(async (sprintId: string, _projectId: string) => ({
+    items: [...(sprintMembers.get(sprintId) ?? [])].map((issueId) => ({
+      itemId: `PVTI_${issueId}`,
+      issueId,
+      issueNumber: issues.find((i) => i.id === issueId)?.number ?? 0,
+      state: "OPEN",
+    })),
+    truncated: false,
+  }));
   const createSprint = vi.fn(async (d: { title: string }) => {
     const s = { id: `S_${sprints.length + 1}`, title: d.title };
     sprints.push(s);
@@ -98,6 +129,15 @@ export function materializationGitHub() {
     const link = subIssueLinks.find((l) => l.child === child);
     return link ? { number: link.parent } : null;
   });
+  const updateIssue = vi.fn(
+    async (issueId: string, u: { milestoneId?: string; labels?: string[] }) => {
+      const issue = issues.find((i) => i.id === issueId);
+      if (!issue) throw new Error(`Issue not found: ${issueId}`);
+      if (u.milestoneId !== undefined) issue.milestoneId = u.milestoneId;
+      if (u.labels) issue.labels = u.labels.filter((label) => labelNames.includes(label));
+      return issue;
+    }
+  );
   const createLabel = vi.fn(async (d: { name: string }) => {
     labelNames.push(d.name);
     return { id: labelNames.length, name: d.name, color: "ededed", description: "" };
@@ -107,6 +147,7 @@ export function materializationGitHub() {
       listIssuesPaged,
       getIssueProjectMembership,
       createIssue,
+      updateIssue,
       addIssueBlocker,
       listIssueBlockers,
     } as never,
@@ -119,6 +160,7 @@ export function materializationGitHub() {
       listSprints,
       createSprint,
       addIssuesToSprint,
+      getSprintItems,
     } as never,
     linking: { addProjectItem } as never,
     subIssues: { addSubIssue, getParentIssue } as never,
@@ -134,6 +176,9 @@ export function materializationGitHub() {
     createSprint,
     listSprints,
     addIssuesToSprint,
+    getSprintItems,
+    sprintMembers,
+    updateIssue,
     addProjectItem,
     addSubIssue,
     subIssueLinks,

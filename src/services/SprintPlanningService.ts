@@ -9,7 +9,14 @@ import {
 import { ResourceNotFoundError } from "../domain/errors";
 import { ResourceStatus, ResourceType } from "../domain/resource-types";
 import { countOf } from "../domain/text";
-import type { CreateSprint, Issue, Sprint, SprintIssueFailure, SprintItem } from "../domain/types";
+import type {
+  CreateSprint,
+  Issue,
+  Sprint,
+  SprintIssueFailure,
+  SprintItem,
+  SprintItemList,
+} from "../domain/types";
 import { parseResourceStatus } from "../domain/utils/StatusParser";
 import { SprintMetrics as SprintMetricsVO } from "../domain/value-objects/SprintMetrics";
 import type { GitHubRepositoryFactory } from "../infrastructure/github/GitHubRepositoryFactory";
@@ -649,6 +656,15 @@ export class SprintPlanningService {
         view: data.view,
       });
     });
+  }
+
+  /**
+   * The issue items of a sprint, from one scan of the project's board (`truncated` when the
+   * board is larger than the scan cap, so `items` may be incomplete).
+   * @throws ResourceNotFoundError if the sprint does not exist
+   */
+  async getSprintItems(sprintId: string, projectId: string): Promise<SprintItemList> {
+    return safeCall(async () => this.sprintRepo.getSprintItems(sprintId, projectId));
   }
 
   /**

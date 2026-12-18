@@ -376,7 +376,11 @@ describe("TaskMaterializationService", () => {
       expect(second.issues).toEqual([]);
       expect(second.errors).toBeUndefined();
       expect(second.repaired).toEqual([
-        { title: "Set up schema", issueNumber: 1, repairs: ["project item", "PRD sub-issue link"] },
+        {
+          title: "Set up schema",
+          issueNumber: 1,
+          repairs: ["project item", "PRD sub-issue link", "sprint membership"],
+        },
       ]);
       expect(second.skipped.map((s) => s.title)).toEqual(["Build API", "Build UI"]);
       expect(second.dependencies.created.map(edgeOf)).toEqual([
@@ -440,6 +444,178 @@ describe("TaskMaterializationService", () => {
       expect(second.issues.map((i) => i.title)).toEqual(["Set up schema", "Build API", "Build UI"]);
       expect(gh.issues).toHaveLength(3);
       expect(gh.issues.every((i) => i.labels.includes("plan-x"))).toBe(true);
+    });
+  });
+
+  describe("re-running a plan whose tasks lack their milestone, sprint or labels", () => {
+    const one = [
+      {
+        id: "t",
+        title: "Set up CI",
+        description: "Pipeline",
+        priority: "high",
+        tags: ["infra"],
+      },
+    ];
+    /** GitHub failed right after it wrote the issue: it carries the label the re-run finds it by, and nothing else. */
+    const createdBare = (gh: ReturnType<typeof materializationGitHub>) =>
+      gh.createIssue.mockImplementationOnce(async (d) => {
+        await gh.writeIssue({
+          title: d.title,
+          description: d.description,
+          labels: ["ai-generated"],
+        });
+        throw new Error("GitHub 502");
+      });
+
+    it("gives it its milestone, its sprint and the labels it lacks, keeping the ones it has", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      createdBare(gh);
+      const first = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(first.issues).toEqual([]);
+      expect(gh.issues[0]).toMatchObject({ labels: ["ai-generated"], milestoneId: undefined });
+      expect(gh.sprintMembers.size).toBe(0);
+      // The labels the call created for the plan are gone again (as if its writes never landed).
+      gh.labelNames.splice(0, gh.labelNames.length, "ai-generated");
+      gh.createLabel.mockClear();
+
+      const second = await svc.materialize({ tasks: one, projectId: "P1" });
+
+      expect(second.errors).toBeUndefined();
+      expect(second.issues).toEqual([]);
+      expect(second.repaired).toEqual([
+        {
+          title: "Set up CI",
+          issueNumber: 1,
+          repairs: [
+            "project item",
+            "milestone",
+            "label phase:1",
+            "label priority:high",
+            "label infra",
+            "sprint membership",
+          ],
+        },
+      ]);
+      // One issue update carries the milestone and the labels (the label set it replaces keeps `ai-generated`).
+      expect(gh.updateIssue).toHaveBeenCalledTimes(1);
+      expect(gh.issues[0].milestoneId).toBe(gh.milestones[0].id);
+      expect(gh.issues[0].labels).toEqual(["ai-generated", "phase:1", "priority:high", "infra"]);
+      // The labels it lacked do not exist: they are created first, once.
+      expect(gh.createLabel.mock.calls.map(([l]) => l.name).sort()).toEqual([
+        "infra",
+        "phase:1",
+        "priority:high",
+      ]);
+      expect([...(gh.sprintMembers.get(gh.sprints[0].id) ?? [])]).toEqual(["I_1"]);
+
+      // Nothing is left to repair.
+      const third = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(third.repaired).toEqual([]);
+      expect(third.skipped).toHaveLength(1);
+      expect(gh.updateIssue).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes only what is missing: a label alone, then a milestone alone, then a sprint alone", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      await svc.materialize({ tasks: one, projectId: "P1" });
+      const [issue] = gh.issues;
+      const sprintId = gh.sprints[0].id;
+      const milestoneId = gh.milestones[0].id;
+      const reset = () => {
+        gh.updateIssue.mockClear();
+        gh.addIssuesToSprint.mockClear();
+        gh.createLabel.mockClear();
+      };
+
+      reset();
+      issue.labels = issue.labels.filter((l) => l !== "priority:high");
+      const labelOnly = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(labelOnly.repaired.map((r) => r.repairs)).toEqual([["label priority:high"]]);
+      expect(gh.updateIssue).toHaveBeenCalledTimes(1);
+      // The milestone it has is not sent again; the labels are the ones it carries plus the missing one.
+      expect(gh.updateIssue.mock.calls[0][1]).toEqual({
+        labels: expect.arrayContaining(["ai-generated", "phase:1", "infra", "priority:high"]),
+      });
+      expect(gh.addIssuesToSprint).not.toHaveBeenCalled();
+      expect(gh.createLabel).not.toHaveBeenCalled();
+
+      reset();
+      issue.milestoneId = undefined;
+      const milestoneOnly = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(milestoneOnly.repaired.map((r) => r.repairs)).toEqual([["milestone"]]);
+      expect(gh.updateIssue.mock.calls).toEqual([[issue.id, { milestoneId }]]);
+      expect(gh.addIssuesToSprint).not.toHaveBeenCalled();
+
+      reset();
+      gh.sprintMembers.get(sprintId)?.delete(issue.id);
+      const sprintOnly = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(sprintOnly.repaired.map((r) => r.repairs)).toEqual([["sprint membership"]]);
+      expect(gh.updateIssue).not.toHaveBeenCalled();
+      expect(gh.addIssuesToSprint.mock.calls.map(([d]) => d.issueIds)).toEqual([[issue.id]]);
+    });
+
+    it("leaves a milestone the issue was moved to alone", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      await svc.materialize({ tasks: one, projectId: "P1" });
+      gh.issues[0].milestoneId = "M_elsewhere";
+      gh.updateIssue.mockClear();
+
+      const rerun = await svc.materialize({ tasks: one, projectId: "P1" });
+
+      expect(rerun.repaired).toEqual([]);
+      expect(gh.updateIssue).not.toHaveBeenCalled();
+      expect(gh.issues[0].milestoneId).toBe("M_elsewhere");
+    });
+
+    it("writes nothing when the call before it was clean", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      await svc.materialize({ tasks, projectId: "P1", prd: "10" });
+      const writes = [
+        gh.createIssue,
+        gh.updateIssue,
+        gh.createLabel,
+        gh.createMilestone,
+        gh.createSprint,
+        gh.addProjectItem,
+        gh.addSubIssue,
+        gh.addIssueBlocker,
+        gh.addIssuesToSprint,
+      ];
+      for (const w of writes) w.mockClear();
+
+      const rerun = await svc.materialize({ tasks, projectId: "P1", prd: "10" });
+
+      expect(rerun.skipped).toHaveLength(2);
+      expect(rerun.repaired).toEqual([]);
+      expect(rerun.errors).toBeUndefined();
+      expect(writes.map((w) => w.mock.calls.length)).toEqual(writes.map(() => 0));
+    });
+
+    it("reports a repair that GitHub refused and finishes it on the next call", async () => {
+      const gh = materializationGitHub();
+      const svc = new TaskMaterializationService(gh.pms);
+      createdBare(gh);
+      await svc.materialize({ tasks: one, projectId: "P1" });
+      gh.updateIssue.mockRejectedValueOnce(new Error("GitHub 502"));
+
+      const second = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(second.errors?.map((e) => e.error)).toEqual([
+        "Issue #1 exists but could not be given its milestone and labels: GitHub 502",
+      ]);
+      expect(second.repaired.map((r) => r.repairs)).toEqual([
+        ["project item", "sprint membership"],
+      ]);
+
+      const third = await svc.materialize({ tasks: one, projectId: "P1" });
+      expect(third.errors).toBeUndefined();
+      expect(third.repaired.map((r) => r.repairs)).toEqual([
+        ["milestone", "label phase:1", "label priority:high", "label infra"],
+      ]);
     });
   });
 });

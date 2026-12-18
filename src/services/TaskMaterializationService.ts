@@ -57,8 +57,9 @@ export interface MaterializeResult {
   /** Tasks whose issue already existed from an earlier run and was complete; nothing was written for them. */
   skipped: Array<{ title: string; issueNumber: number }>;
   /**
-   * Tasks whose issue existed from an earlier run but was half-created (not a project
-   * item, not linked to its PRD); the missing pieces were written now.
+   * Tasks whose issue existed from an earlier run but was half-created (not a project item, not
+   * linked to its PRD, without its milestone, sprint or labels); the missing pieces were written
+   * now, each named in `repairs`. Something the issue already has is left as it is.
    */
   repaired: Array<{ title: string; issueNumber: number; repairs: string[] }>;
   errors?: Array<{ title: string; error: string }>;
@@ -128,6 +129,15 @@ function labelsForTask(
   return labels;
 }
 
+/** An issue an earlier call wrote: its node id and number, and what it carries of the task's plan. */
+interface KnownIssue {
+  id: string;
+  number: number;
+  labels: string[];
+  /** Node id of its milestone, when it has one. */
+  milestoneId?: string;
+}
+
 const emptyDependencies = (): MaterializeResult["dependencies"] => ({
   created: [],
   skipped: [],
@@ -136,6 +146,10 @@ const emptyDependencies = (): MaterializeResult["dependencies"] => ({
 const emptyLabels = (): MaterializeResult["labels"] => ({ created: [], existing: [], failed: [] });
 
 const markerOf = (key: string) => `<!-- materialize-key:${key} -->`;
+
+/** The labels of `wanted` the issue does not carry (all of them when it does not exist yet). */
+const missingFrom = (wanted: string[], known?: { labels: string[] }): string[] =>
+  wanted.filter((l) => !known?.labels.includes(l));
 
 /**
  * Plan and materialize generated tasks as a GitHub project hierarchy:
@@ -211,7 +225,7 @@ export class TaskMaterializationService {
     }
 
     // ── 2. Look up what an earlier run already created ───────────
-    const existingByKey = new Map<string, { id: string; number: number }>();
+    const existingByKey = new Map<string, KnownIssue>();
     const markerRe = /<!-- materialize-key:([0-9a-f]{16}) -->/;
     // Every issue this tool creates carries the label prefix, so the lookup pages
     // through exactly that set (not the whole repository, and not a capped list).
@@ -227,7 +241,14 @@ export class TaskMaterializationService {
       });
       for (const issue of page.items) {
         const m = markerRe.exec(issue.description ?? "");
-        if (m) existingByKey.set(m[1], { id: issue.id, number: issue.number });
+        if (m) {
+          existingByKey.set(m[1], {
+            id: issue.id,
+            number: issue.number,
+            labels: issue.labels,
+            milestoneId: issue.milestoneId,
+          });
+        }
       }
       cursor = page.pageInfo.hasMore ? page.pageInfo.nextCursor : undefined;
     } while (cursor);
@@ -278,12 +299,14 @@ export class TaskMaterializationService {
     // An issue create silently drops a label that does not exist, so every
     // missing label is created first (once, however many issues use it).
     const labelReport = emptyLabels();
+    // A task an earlier call created needs the labels it still lacks, so those are created too.
     const wanted = new Set<string>();
     plan.forEach((p) => {
       const task = taskMap.get(p.taskId);
-      if (task && p.action === "create") {
-        for (const l of labelsForTask(task, labelPrefix, p.phase)) wanted.add(l);
-      }
+      if (!task) return;
+      const labels = labelsForTask(task, labelPrefix, p.phase);
+      const known = existingByKey.get(materializeKey(projectId, labelPrefix, task.title, prd));
+      for (const l of p.action === "create" ? labels : missingFrom(labels, known)) wanted.add(l);
     });
     if (wanted.size > 0) {
       let present: string[] | undefined;
@@ -387,6 +410,8 @@ export class TaskMaterializationService {
       }
 
       const phaseIssueIds: string[] = [];
+      // Tasks of this phase an earlier call created: judged after the loop, once their sprint membership is known.
+      const phaseExisting: Array<{ title: string; known: KnownIssue; repairs: string[] }> = [];
       for (const taskId of phaseTaskIds) {
         const task = taskMap.get(taskId);
         if (!task) continue;
@@ -402,14 +427,13 @@ export class TaskMaterializationService {
             projectId,
             prd,
             addToProject: args.addToProject !== false,
+            milestoneId: milestoneNodeId,
+            labels: missingFrom(labelsForTask(task, labelPrefix, phaseIdx), existing).filter(
+              (l) => !labelReport.failed.some((f) => f.label === l)
+            ),
             errors,
           });
-          if (repairs.length === 0) {
-            skipped.push({ title: task.title, issueNumber: existing.number });
-          } else {
-            repaired.push({ title: task.title, issueNumber: existing.number, repairs });
-            if (repairs.includes("project item")) phaseIssueIds.push(existing.id);
-          }
+          phaseExisting.push({ title: task.title, known: existing, repairs });
           tick(`task "${task.title}" already exists`);
           continue;
         }
@@ -445,7 +469,12 @@ export class TaskMaterializationService {
             priority: task.priority,
             milestoneId: milestoneNodeId,
           });
-          existingByKey.set(key, { id: issue.id, number: issue.number });
+          existingByKey.set(key, {
+            id: issue.id,
+            number: issue.number,
+            labels,
+            milestoneId: milestoneNodeId,
+          });
 
           // Add to the project so agents can claim it via checkout_task
           if (args.addToProject !== false) {
@@ -493,14 +522,53 @@ export class TaskMaterializationService {
         }
       }
 
-      if (sprintId && phaseIssueIds.length > 0) {
+      // Issues an earlier call created that are not in this phase's sprint yet join it with the new ones.
+      const joining = new Map(phaseIssueIds.map((id): [string, string] => [id, id]));
+      const missingFromSprint = new Set<string>();
+      if (sprintId && phaseExisting.length > 0) {
         try {
-          await svc.sprints.addIssuesToSprint({ sprintId, issueIds: phaseIssueIds, projectId });
+          const { items } = await svc.sprints.getSprintItems(sprintId, projectId);
+          const members = new Set(items.map((item) => item.issueId));
+          for (const { known } of phaseExisting) {
+            if (members.has(known.id)) continue;
+            missingFromSprint.add(known.id);
+            joining.set(known.id, `#${known.number}`);
+          }
+        } catch (e) {
+          errors.push({
+            title: `Sprint membership: ${phaseName}`,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+      if (sprintId && joining.size > 0) {
+        try {
+          const outcome = await svc.sprints.addIssuesToSprint({
+            sprintId,
+            issueIds: [...joining.keys()],
+            projectId,
+          });
+          for (const f of outcome.failed) {
+            missingFromSprint.delete(f.issue);
+            errors.push({
+              title: `Sprint assignment: ${phaseName}`,
+              error: `${joining.get(f.issue) ?? f.issue}: ${f.reason}`,
+            });
+          }
         } catch (sprintErr) {
+          missingFromSprint.clear();
           errors.push({
             title: `Sprint assignment: ${phaseName}`,
             error: sprintErr instanceof Error ? sprintErr.message : String(sprintErr),
           });
+        }
+      }
+      for (const { title, known, repairs } of phaseExisting) {
+        if (missingFromSprint.has(known.id)) repairs.push("sprint membership");
+        if (repairs.length === 0) {
+          skipped.push({ title, issueNumber: known.number });
+        } else {
+          repaired.push({ title, issueNumber: known.number, repairs });
         }
       }
     }
@@ -533,16 +601,23 @@ export class TaskMaterializationService {
 
   /**
    * Completes the wiring of an issue an earlier run created: adds it to the
-   * project when it is not an item, and links it to its PRD when it is not that
-   * PRD's sub-issue. Returns the repairs made (empty when it was complete).
+   * project when it is not an item, links it to its PRD when it is not that
+   * PRD's sub-issue, and gives it the milestone it has none of and the `labels` it lacks
+   * (one issue update, labels added to the ones it carries). What the issue already has is
+   * never written. Returns the repairs made (empty when it was complete); sprint membership
+   * is the caller's, as it is read once per sprint.
    * A failed check or write is reported in `errors`, never thrown.
    */
   private async repairExisting(p: {
-    existing: { id: string; number: number };
+    existing: KnownIssue;
     title: string;
     projectId: string;
     prd?: string;
     addToProject: boolean;
+    /** The phase's milestone; `undefined` when it could not be found or created. */
+    milestoneId?: string;
+    /** Labels the task should carry and the issue lacks. */
+    labels: string[];
     errors: Array<{ title: string; error: string }>;
   }): Promise<string[]> {
     const repairs: string[] = [];
@@ -577,6 +652,20 @@ export class TaskMaterializationService {
         }
       } catch (e) {
         fail(`exists but could not be linked as a sub-issue of PRD #${p.prd}`, e);
+      }
+    }
+
+    const setMilestone = p.milestoneId !== undefined && !p.existing.milestoneId;
+    if (setMilestone || p.labels.length > 0) {
+      try {
+        await this.pms.issues.updateIssue(p.existing.id, {
+          ...(setMilestone ? { milestoneId: p.milestoneId } : {}),
+          ...(p.labels.length > 0 ? { labels: [...p.existing.labels, ...p.labels] } : {}),
+        });
+        if (setMilestone) repairs.push("milestone");
+        for (const label of p.labels) repairs.push(`label ${label}`);
+      } catch (e) {
+        fail("exists but could not be given its milestone and labels", e);
       }
     }
     return repairs;
