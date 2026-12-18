@@ -3,6 +3,7 @@ import { GitHubApiError, ResourceNotFoundError } from "../../../../domain/errors
 import { MCPErrorCode } from "../../../../domain/mcp-types";
 import { ResourceType } from "../../../../domain/resource-types";
 import { GitHubErrorHandler } from "../../../../infrastructure/github/GitHubErrorHandler";
+import { IdempotencyConflictError } from "../../../../infrastructure/idempotency";
 import type { ILogger } from "../../../../infrastructure/logger/index";
 import { ToolDispatcher } from "../../../../infrastructure/mcp/ToolDispatcher";
 import { createMutationAuditLog } from "../../../../infrastructure/observability/MutationAuditLog";
@@ -116,6 +117,16 @@ describe("refusals reach the client with a stable code and a hint, never -32000"
     const outcome = result.structuredContent as { state: { hint: string }; nextActions: unknown[] };
     expect(outcome.state.hint).toContain("999999");
     expect(outcome.nextActions.length).toBeGreaterThan(0);
+  });
+
+  it("an idempotencyKey reused with different arguments is IDEMPOTENCY_CONFLICT with the key", async () => {
+    pms.labels.createLabel.mockRejectedValue(new IdempotencyConflictError("key-1"));
+
+    const result = await dispatcher.dispatch("manage_labels", { action: "create", name: "bug" });
+
+    expect(result.isError).toBe(true);
+    expect(result._meta?.error).toMatchObject({ code: "IDEMPOTENCY_CONFLICT", key: "key-1" });
+    expect(JSON.stringify(result.content)).toContain("already used with different arguments");
   });
 
   it("manage_labels create for an existing label is LABEL_EXISTS", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectOf, effectOfCall } from "../../../../../infrastructure/tools/compound/shared/spec";
+import { effectOf } from "../../../../../infrastructure/tools/compound/shared/spec";
 import { specTools } from "../../../../../infrastructure/tools/compound/tools";
 import { DEFAULT_INSIGHT_POLICY, DETECTORS } from "../../../../../services/insights/detectors";
 import { healthySnapshot, NOW } from "../snapshotFixture";
@@ -39,7 +39,7 @@ describe("registry_drift: an orphan board claim", () => {
     );
     expect(declared).toBe("destructive");
     for (const call of releases) {
-      expect(call.effect).toBe(effectOfCall(declared ?? "write", call.args));
+      expect(call.effect).toBe(declared ?? "write");
     }
   });
 });

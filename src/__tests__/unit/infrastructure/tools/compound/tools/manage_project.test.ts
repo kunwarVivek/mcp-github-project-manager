@@ -99,9 +99,17 @@ describe("manage_project", () => {
     update: vi.fn(),
     delete: vi.fn(),
     createView: vi.fn(),
+    deleteView: vi.fn(),
     listFields: vi.fn(),
   };
-  const linkingRepo = { listItemsPage: vi.fn(), linkRepository: vi.fn(), listTeams: vi.fn() };
+  const linkingRepo = {
+    listItemsPage: vi.fn(),
+    linkRepository: vi.fn(),
+    listTeams: vi.fn(),
+    removeItem: vi.fn(),
+    unlinkRepository: vi.fn(),
+    unlinkTeam: vi.fn(),
+  };
   const templateRepo = {
     listOrganizationTemplates: vi.fn(),
     markAsTemplate: vi.fn(),
@@ -584,6 +592,48 @@ describe("manage_project", () => {
 
       expect(linkingRepo.linkRepository).toHaveBeenCalledWith("PVT_1", "acme", "app");
       expect(outcome.data.nameWithOwner).toBe("acme/app");
+    });
+  });
+
+  describe("dryRun on destructive actions", () => {
+    it("previews delete_view, remove_item, unlink_from_repo and unlink_from_team without writing", async () => {
+      const calls = [
+        { action: "delete_view", projectId: "PVT_1", viewId: "PVTV_1", dryRun: true },
+        { action: "remove_item", projectId: "PVT_1", itemId: "PVTI_1", dryRun: true },
+        { action: "unlink_from_repo", projectId: "PVT_1", dryRun: true },
+        {
+          action: "unlink_from_team",
+          projectId: "PVT_1",
+          org: "acme",
+          teamSlug: "core",
+          dryRun: true,
+        },
+      ];
+
+      for (const call of calls) {
+        const out = (await executeManageProject(manageProjectTool.schema.parse(call))) as {
+          ok: boolean;
+          data: { dryRun?: boolean };
+        };
+        expect(out.ok, call.action).toBe(true);
+        expect(out.data.dryRun, call.action).toBe(true);
+      }
+
+      expect(projectRepo.deleteView).not.toHaveBeenCalled();
+      expect(linkingRepo.removeItem).not.toHaveBeenCalled();
+      expect(linkingRepo.unlinkRepository).not.toHaveBeenCalled();
+      expect(linkingRepo.unlinkTeam).not.toHaveBeenCalled();
+    });
+
+    it("still removes the item when dryRun is not set", async () => {
+      await executeManageProject(
+        manageProjectTool.schema.parse({
+          action: "remove_item",
+          projectId: "PVT_1",
+          itemId: "PVTI_1",
+        })
+      );
+      expect(linkingRepo.removeItem).toHaveBeenCalledWith("PVT_1", "PVTI_1");
     });
   });
 

@@ -16,24 +16,31 @@ import {
 } from "../../env";
 import {
   type AgentBudgetService,
+  AgentNotRegisteredError,
   type BudgetDebitFailure,
   BudgetExhaustedError,
   PrincipalBudgetExhaustedError,
 } from "../../services/agent/AgentBudgetService";
 import { PRDStoreError } from "../../services/ai/context/PRDStore";
 import { AIServiceError } from "../../services/ai/context/response-meta";
-import { classifyActionEffect, parseActionPolicy } from "../../services/ops/action-policy";
+import {
+  assertDenyEntriesKnown,
+  classifyActionEffect,
+  parseActionPolicy,
+} from "../../services/ops/action-policy";
 import { resolveProjectId } from "../../services/project/default-project";
 import { rootCause } from "../../services/utils/ErrorMapper";
+import { A2A_ACTION_EFFECTS, A2A_TOOL } from "../a2a/PoolRequestHandler";
 import { DOMAIN_EVENT_KINDS, publishDomainEvent } from "../events/DomainEventPublisher";
 import { ProjectNotAllowedError, type ProjectScopeGuard } from "../github/ProjectScopeGuard";
 import { getLastRateLimitReading, type RateLimitReading } from "../github/RateLimitManager";
 import { RepoNotAllowedError } from "../github/RepoNotAllowedError";
+import { IdempotencyConflictError } from "../idempotency";
 import type { ILogger } from "../logger/index";
 import { traceContext } from "../observability/CorrelationContext";
 import type { MutationAuditLog } from "../observability/MutationAuditLog";
 import { withSpan } from "../observability/otel";
-import { isAiSpendingTool } from "../tools/ai-spending-tools";
+import { isAiSpendingCall } from "../tools/ai-spending-tools";
 import { TOOL_SCHEMA_VERSIONS } from "../tools/compound/schema-version";
 import { notFoundGuidance } from "../tools/compound/shared/errors";
 import { ToolResultFormatter } from "../tools/ToolResultFormatter";
@@ -61,6 +68,9 @@ export const POLICY_DENIED_CODE = "PolicyDenied";
 
 /** Error code of a GitHub not-found that no executor turned into an entity-specific code. */
 export const NOT_FOUND_CODE = "NOT_FOUND";
+
+/** Error code of an `idempotencyKey` reused with different arguments. */
+export const IDEMPOTENCY_CONFLICT_CODE = "IDEMPOTENCY_CONFLICT";
 
 /** Error code of a GitHub 422 (REST `VALIDATION_FAILED`, GraphQL `UNPROCESSABLE`) that no executor turned into its own refusal. */
 export const VALIDATION_FAILED_CODE = "VALIDATION_FAILED";
@@ -262,11 +272,13 @@ function projectIdsOf(args: unknown): string[] {
   return [...ids];
 }
 
-/** Owner logins `manage_project` is asked to act under (`owner` creates/links, `org` teams/templates). */
+/** Owner logins `manage_project` is asked to act under (`owner` creates/links, `org` teams/templates, `targetOwner` where a template copy lands). */
 function projectOwnersOf(toolName: string, args: unknown): string[] {
   if (toolName !== "manage_project") return [];
   const bag = asArgs(args);
-  return [bag.owner, bag.org].filter((v): v is string => typeof v === "string" && v !== "");
+  return [bag.owner, bag.org, bag.targetOwner].filter(
+    (v): v is string => typeof v === "string" && v !== ""
+  );
 }
 
 /** The root agents `principal` registered, from the DI registry (imported lazily like `registryAgentOwner`). */
@@ -340,6 +352,14 @@ export class ToolDispatcher {
   constructor(private readonly deps: ToolDispatcherDeps) {
     // Resolved once: a malformed MCP_DENY_ACTIONS fails at startup, not on first call.
     const fromEnv = deps.policy ? undefined : parseActionPolicy(MCP_READ_ONLY, MCP_DENY_ACTIONS);
+    // An entry naming no registered tool or action would deny nothing: refuse it at startup too.
+    // `a2a` is the A2A pseudo-tool: not registered, but its writes are policed and audited.
+    if (fromEnv)
+      assertDenyEntriesKnown(fromEnv, (name) =>
+        name === A2A_TOOL
+          ? { actionEffects: A2A_ACTION_EFFECTS }
+          : deps.registry.getTool<unknown>(name)
+      );
     this.policy = deps.policy ?? (() => fromEnv ?? DEFAULT_ACTION_POLICY);
   }
 
@@ -458,7 +478,7 @@ export class ToolDispatcher {
       return denied;
     }
 
-    const binding = await this.bindAgent(toolName, named);
+    const binding = await this.bindAgent(toolName, validatedArgs, named);
     if ("refusal" in binding) {
       ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
       return binding.refusal;
@@ -468,7 +488,7 @@ export class ToolDispatcher {
     // The gate reserves the call's worst-case spend until its debit has landed, so concurrent
     // calls cannot all pass a budget only one of them fits in.
     let release = (): void => undefined;
-    if (agentId && isAiSpendingTool(toolName)) {
+    if (agentId && isAiSpendingCall(toolName, validatedArgs)) {
       const gate = await this.budgetGate(agentId);
       if ("refusal" in gate) {
         ToolTelemetry.getInstance().recordCall(toolName, Date.now() - start, true);
@@ -628,6 +648,13 @@ export class ToolDispatcher {
         content: [{ type: "text", text: error.message }],
         isError: true,
         _meta: { error: { code: error.code, hint: error.hint } },
+      };
+    }
+    if (error instanceof IdempotencyConflictError) {
+      return {
+        content: [{ type: "text", text: error.message }],
+        isError: true,
+        _meta: { error: { code: IDEMPOTENCY_CONFLICT_CODE, key: error.key } },
       };
     }
     if (error instanceof PRDStoreError) {
@@ -892,10 +919,11 @@ export class ToolDispatcher {
    */
   private async bindAgent(
     toolName: string,
+    args: unknown,
     named: string | undefined
   ): Promise<{ agentId: string | undefined } | { refusal: CallToolResult }> {
     const principal = currentPrincipal();
-    if (named !== undefined || principal === undefined || !isAiSpendingTool(toolName)) {
+    if (named !== undefined || principal === undefined || !isAiSpendingCall(toolName, args)) {
       return { agentId: named };
     }
     const orchestrators = (this.deps.orchestratorPrincipals ?? getRemoteOrchestratorPrincipals)();
@@ -990,6 +1018,23 @@ export class ToolDispatcher {
               },
             },
           },
+        };
+      }
+      if (error instanceof AgentNotRegisteredError) {
+        const nextActions: NextAction[] = [
+          {
+            tool: "agent_work",
+            args: { action: "register" },
+            effect: "write",
+            reason: "Register your agent so AI calls are charged to its budget.",
+          },
+        ];
+        return {
+          refusal: this.budgetRefusal(
+            `${error.message} The call was rejected before any AI request was made. Register an agent with agent_work register, then pass its id as agentId.`,
+            AGENT_ID_REQUIRED_CODE,
+            { agentId, nextActions }
+          ),
         };
       }
       if (!(error instanceof BudgetExhaustedError)) {

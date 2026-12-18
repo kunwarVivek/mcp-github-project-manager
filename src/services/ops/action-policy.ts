@@ -40,3 +40,32 @@ export function parseActionPolicy(readOnly: boolean, denyActions: string): Actio
   }
   return parsed.data;
 }
+
+/**
+ * Check every deny entry names a tool the server registers and an action that tool has: an entry
+ * that matches nothing guards nothing, and a typo must not pass as a guard. A tool built from
+ * action specs knows its actions; any other tool has the single action `call`.
+ *
+ * @throws {Error} naming the first entry that matches no registered tool or action.
+ */
+export function assertDenyEntriesKnown(
+  policy: ActionPolicy,
+  getTool: (name: string) => EffectSource | undefined
+): void {
+  for (const entry of policy.deny) {
+    const [toolName, action] = entry.split(".") as [string, string];
+    const tool = getTool(toolName);
+    if (!tool) {
+      throw new Error(
+        `Invalid MCP_DENY_ACTIONS entry "${entry}": unknown tool "${toolName}". Use discover_tools to list the tools.`
+      );
+    }
+    if (action === "*") continue;
+    const known = tool.actionEffects ? Object.keys(tool.actionEffects) : ["call"];
+    if (!known.includes(action)) {
+      throw new Error(
+        `Invalid MCP_DENY_ACTIONS entry "${entry}": unknown action "${action}" for ${toolName}. Known actions: ${known.join(", ")}.`
+      );
+    }
+  }
+}

@@ -7,8 +7,8 @@
  * to refresh src/__tests__/unit/infrastructure/tools/fixtures/compound-schema-snapshot.json.
  */
 export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
-  manage_project: "2.2.0",
-  manage_issues: "3.0.1",
+  manage_project: "2.3.0",
+  manage_issues: "3.1.0",
   manage_prs: "2.1.0",
   manage_milestones: "2.3.0",
   manage_sprints: "3.4.0",
@@ -19,15 +19,15 @@ export const TOOL_SCHEMA_VERSIONS: Record<string, string> = {
   ai_generate: "2.3.0",
   ai_analyze: "4.0.0",
   ai_plan: "3.1.0",
-  agent_work: "4.2.0",
+  agent_work: "4.3.0",
   agent_manage: "4.0.0",
-  system: "3.3.0",
+  system: "3.4.0",
   discover_tools: "1.2.0",
   manage_branches: "2.1.0",
   manage_releases: "2.1.0",
   manage_workflows: "2.1.0",
   analytics: "2.3.0",
-  insights: "2.4.0",
+  insights: "2.5.0",
 };
 
 export function schemaVersionOf(tool: string): string {

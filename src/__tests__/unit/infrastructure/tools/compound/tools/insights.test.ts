@@ -21,10 +21,10 @@ vi.mock("../../../../../../infrastructure/tools/compound/shared/runtime", async 
 
 class MemoryState implements InsightStatePort {
   doc: InsightStateDocument = emptyInsightState(NOW);
-  async read() {
+  async read(_projectId: string) {
     return structuredClone(this.doc);
   }
-  async update(mutator: (fresh: InsightStateDocument) => InsightStateDocument) {
+  async update(_projectId: string, mutator: (fresh: InsightStateDocument) => InsightStateDocument) {
     this.doc = mutator(structuredClone(this.doc));
     return this.doc;
   }
@@ -276,7 +276,9 @@ describe("insights ack and snooze", () => {
   });
 
   it("treats unsnooze of something never snoozed as success", async () => {
-    expect(await executeInsights({ action: "unsnooze", insightId: "x" } as never)).toMatchObject({
+    expect(
+      await executeInsights({ action: "unsnooze", projectId: "PVT_1", insightId: "x" } as never)
+    ).toMatchObject({
       ok: true,
       data: { removed: false },
     });

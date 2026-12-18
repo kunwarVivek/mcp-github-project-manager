@@ -556,6 +556,13 @@ describe("trendsBrief", () => {
     expect(brief.caveats.some((c) => c.includes("History starts"))).toBe(false);
   });
 
+  it("trends without periodDays uses 7", async () => {
+    const series = vi.fn(async () => [digest("2026-12-07", {})]);
+    const brief = await trendsBrief({ ...depsFor(snap()), history: { series } }, "PVT_1");
+    expect(brief.periodDays).toBe(7);
+    expect(series).toHaveBeenCalledWith("PVT_1", 7);
+  });
+
   it("says when history starts instead of inventing a trend", async () => {
     const brief = await trendsBrief(
       { ...depsFor(snap()), history: { series: async () => [digest("2026-12-07", {})] } },

@@ -1,6 +1,7 @@
 import { APICallError } from "@ai-sdk/provider";
 import { type MockInstance, vi } from "vitest";
 import { AIResiliencePolicy } from "../../../../infrastructure/resilience/AIResiliencePolicy";
+import { CliProviderError } from "../../../../services/ai/CliLanguageModel";
 import { SamplingUnavailableError } from "../../../../services/ai/SamplingLanguageModel";
 
 const apiError = (statusCode: number, isRetryable: boolean) =>
@@ -91,5 +92,32 @@ describe("AIResiliencePolicy retry semantics", () => {
       .catch(() => undefined);
 
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("request-specific failures do not open the provider breaker", async () => {
+    const policy = new AIResiliencePolicy({
+      consecutiveFailures: 2,
+      maxRetries: 0,
+      timeoutMs: 5000,
+    });
+    await attempts(policy, apiError(400, false), "x");
+    await attempts(policy, apiError(400, false), "x");
+    await attempts(policy, Object.assign(new Error("unsupported"), { retryable: false }), "x");
+    expect(policy.getCircuitState("x")).toBe("closed");
+
+    await attempts(policy, apiError(503, true), "x");
+    await attempts(policy, apiError(503, true), "x");
+    expect(policy.getCircuitState("x")).toBe("open");
+  });
+
+  it("CLI provider outages (not logged in) open the breaker although they are not retryable", async () => {
+    const policy = new AIResiliencePolicy({
+      consecutiveFailures: 2,
+      maxRetries: 0,
+      timeoutMs: 5000,
+    });
+    await attempts(policy, new CliProviderError("not-logged-in", "log in"), "cli");
+    await attempts(policy, new CliProviderError("not-logged-in", "log in"), "cli");
+    expect(policy.getCircuitState("cli")).toBe("open");
   });
 });

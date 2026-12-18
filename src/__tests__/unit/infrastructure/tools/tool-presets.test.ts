@@ -28,10 +28,12 @@ const names = (preset: ToolPreset) =>
 
 /**
  * Context-cost budget of `tools/list` (bead 3ib.10): measured 147 KB for `all`
- * after trimming (it was 248 KB); the budget is that plus ~10% headroom, so a new
- * action fits but a regression to repeated per-action schemas does not.
+ * after trimming (it was 248 KB). Re-baselined in wave 8 (bead 8s6) at 165.5 KB,
+ * after `dryRun` on every destructive action and new scoping params; the budget is
+ * that plus ~4% headroom, so a new action fits but a regression to repeated
+ * per-action schemas does not.
  */
-const ALL_BUDGET_BYTES = 165_000;
+const ALL_BUDGET_BYTES = 172_000;
 const WORKER_BUDGET_BYTES = 60_000;
 /** The listing carries only the result envelope per tool (~270 B each); measured 5.7 KB for `all`, 3 KB for `worker`. */
 const ALL_OUTPUT_BUDGET_BYTES = 6_500;

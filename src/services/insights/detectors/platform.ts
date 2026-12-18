@@ -150,7 +150,7 @@ export const detectRegistryDrift: Detector = (snapshot, policy, now) => {
           staleAfterMinutes: policy.stale.defaultMinutes,
           dryRun: true,
         },
-        "read",
+        "destructive",
         "Preview registry cleanup (dry run)"
       ),
     ];
@@ -175,7 +175,7 @@ export const detectRegistryDrift: Detector = (snapshot, policy, now) => {
         toolCall(
           "agent_manage",
           { action: "release_claim", taskId: d.taskId, dryRun: true },
-          "read",
+          "destructive",
           "Preview freeing the orphan board claim (dry run)"
         ),
         toolCall(

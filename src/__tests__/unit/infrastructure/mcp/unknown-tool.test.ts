@@ -13,6 +13,8 @@ import {
   findToolReplacement,
   listLegacyToolNames,
 } from "../../../../infrastructure/tools/compound/legacy-tool-replacements";
+import { TOOL_SCHEMA_VERSIONS } from "../../../../infrastructure/tools/compound/schema-version";
+import { specTools } from "../../../../infrastructure/tools/compound/tools";
 import { ToolRegistry } from "../../../../infrastructure/tools/ToolRegistry";
 
 const publicTools = ToolRegistry.getInstance().getToolsForMCP();
@@ -106,9 +108,9 @@ describe("guardUnknownTools on a real McpServer", () => {
   // Built the way src/index.ts builds it: McpServer without `capabilities.tools`,
   // guard, then registerTool. The SDK installs tools/call in the constructor when
   // it sees `capabilities.tools`, which made a later guard a silent no-op.
-  async function connectedClient(capabilities: { tools?: object }) {
+  async function connectedClient(capabilities: { tools?: object }, specs: typeof specTools = []) {
     const server = new McpServer({ name: "t", version: "0" }, { capabilities });
-    guardUnknownTools(server.server, publicTools);
+    guardUnknownTools(server.server, publicTools, specs);
     const handler = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }] }));
     for (const tool of publicTools) {
       server.registerTool(
@@ -145,6 +147,28 @@ describe("guardUnknownTools on a real McpServer", () => {
     expect(text).toContain("frobnicate");
     for (const action of actionsOf("manage_milestones")) expect(text).toContain(action);
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("invalid action and strict-schema violation both carry _meta.error.code and _meta.schemaVersion", async () => {
+    const { client } = await connectedClient({}, specTools);
+
+    const badAction = await client.callTool({
+      name: "manage_labels",
+      arguments: { action: "frobnicate" },
+    });
+    const badArgs = await client.callTool({
+      name: "manage_labels",
+      arguments: { action: "list", per_page: 5 },
+    });
+
+    for (const result of [badAction, badArgs]) {
+      expect(result.isError).toBe(true);
+      expect(result._meta?.error).toMatchObject({
+        code: "InvalidArguments",
+        tool: "manage_labels",
+      });
+      expect(result._meta?.schemaVersion).toBe(TOOL_SCHEMA_VERSIONS.manage_labels);
+    }
   });
 
   it("runs a valid call untouched", async () => {

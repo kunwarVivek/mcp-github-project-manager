@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AGENT_FIELDS } from "../../../../domain/agent-orchestration-types";
-import { effectOf, effectOfCall } from "../../../../infrastructure/tools/compound/shared/spec";
+import { effectOf } from "../../../../infrastructure/tools/compound/shared/spec";
 import { specTools } from "../../../../infrastructure/tools/compound/tools";
 import {
   type DoctorConfig,
@@ -477,7 +477,7 @@ describe("DoctorService findings always say how to resolve them", () => {
         declared,
         `${finding.id}: ${call.tool}.${String(call.args.action)} is not a spec action`
       ).toBeDefined();
-      expect(call.effect, finding.id).toBe(effectOfCall(declared ?? "write", call.args));
+      expect(call.effect, finding.id).toBe(declared ?? "write");
     }
   });
 });

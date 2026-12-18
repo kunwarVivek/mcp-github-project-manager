@@ -169,10 +169,18 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
     }
 
     case "deregister": {
-      const result = await new AgentRegistrationService(getSharedAgentStore()).deregister(
-        args.agentId,
-        { dryRun: args.dryRun }
-      );
+      const store = getSharedAgentStore();
+      const result = await new AgentRegistrationService(
+        store,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        new AgentBudgetService(store)
+      ).deregister(args.agentId, { dryRun: args.dryRun });
       if (result.ok) {
         return okOutcome(result, {
           nextActions: result.dryRun
@@ -200,7 +208,15 @@ export async function executeAgentManage(args: AgentManageArgs): Promise<unknown
                     "Inspect the exhausted budget before deciding to raise it"
                   ),
                 ]
-              : [],
+              : result.code === "DEBITS_UNSETTLED"
+                ? [
+                    nextAction(
+                      agentManageTool,
+                      { action: "deregister", agentId: args.agentId },
+                      "Retry once the registry accepts the owed token debits"
+                    ),
+                  ]
+                : [],
       });
     }
 

@@ -499,9 +499,7 @@ export async function checkNextActions(
     const label = `${what} nextActions[${i}] ${na.tool}.${String(na.args.action)}`;
     const spec = catalog.get(`${na.tool}.${String(na.args.action)}`);
     if (!spec) throw new Error(`${label}: no such published tool action`);
-    // A dryRun of a write is a preview an agent may follow freely: it may say `read`.
-    const preview = na.args.dryRun === true && na.effect === "read" && spec.effect !== "read";
-    if (spec.effect !== na.effect && !preview) {
+    if (spec.effect !== na.effect) {
       throw new Error(
         `${label}: effect ${na.effect} but the action is published as ${spec.effect}`
       );

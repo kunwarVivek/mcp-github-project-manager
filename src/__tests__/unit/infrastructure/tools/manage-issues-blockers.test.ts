@@ -34,6 +34,7 @@ describe("manage_issues blocker actions", () => {
       action: "remove_blocker",
       issueId: "I_blocked",
       blockingIssueId: "I_blocker",
+      dryRun: false,
     });
 
     expect(removeIssueBlocker).toHaveBeenCalledWith("I_blocked", "I_blocker");

@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { ActionEffect } from "../../domain/contract";
 import {
   GitHubApiError,
+  RateLimitError,
   ResourceNotFoundError,
   UnauthorizedError,
   ValidationError,
@@ -256,6 +257,34 @@ export const ToolValidator = {
         networkErrors.handleError(error, `calling ${toolName}`, readOnly),
         toolName
       );
+    }
+
+    // A RateLimitError has status 429 but no raw response: its wait lives in `details`.
+    if (error instanceof RateLimitError) {
+      const details = error.details ?? {};
+      const resetMs = error.resetDate?.getTime();
+      const retryAfter =
+        typeof details.retryAfter === "number"
+          ? details.retryAfter
+          : resetMs !== undefined
+            ? Math.max(0, Math.ceil((resetMs - Date.now()) / 1000))
+            : 0;
+      data.rateLimit = {
+        limit: 0,
+        remaining: typeof details.remaining === "number" ? details.remaining : 0,
+        reset: resetMs !== undefined ? Math.floor(resetMs / 1000) : 0,
+        retryAfter: retryAfter || undefined,
+      };
+      const wait = retryAfter
+        ? ` Retry after ${retryAfter}s.`
+        : error.resetDate
+          ? ` Reset at ${error.resetDate.toISOString()}.`
+          : "";
+      return {
+        code: MCPErrorCode.GITHUB_RATE_LIMITED,
+        message: `GitHub API rate limit exceeded for ${toolName}.${wait} Reduce request volume or wait for the limit to reset.`,
+        data,
+      };
     }
 
     if (hasStatus(error)) {

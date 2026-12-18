@@ -3,11 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  configureIdempotencyStore,
   fingerprintOf,
+  getIdempotencyStore,
   IdempotencyConflictError,
   IdempotencyStore,
   isIdempotentCreate,
 } from "../../../../infrastructure/idempotency/IdempotencyStore";
+import {
+  createMutationAuditLog,
+  type MutationAuditLog,
+} from "../../../../infrastructure/observability/MutationAuditLog";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -176,5 +182,30 @@ describe("IdempotencyStore", () => {
       IdempotencyConflictError
     );
     expect((await store.run("old", "fp1", async () => ++calls)).replayed).toBe(false);
+  });
+
+  it("a store configured with a MutationAuditLog writes a record a fresh store hydrates and replays without re-running fn", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "idem-audit-"));
+    dirs.push(dir);
+    const path = join(dir, "audit.jsonl");
+    const audit: MutationAuditLog = createMutationAuditLog({ enabled: true, path });
+    configureIdempotencyStore({ audit });
+    const writer = getIdempotencyStore();
+    await writer.run(
+      "k-write",
+      "fp-write",
+      async () => ({ number: 9 }),
+      (v) => v
+    );
+    await audit.flush();
+    await audit.close();
+
+    const fresh = new IdempotencyStore();
+    expect(await fresh.hydrateFromAuditLog(path)).toBe(1);
+    let calls = 0;
+    const replay = await fresh.run("k-write", "fp-write", async () => ++calls);
+    expect(replay.replayed).toBe(true);
+    expect(replay.summary).toEqual({ number: 9 });
+    expect(calls).toBe(0);
   });
 });

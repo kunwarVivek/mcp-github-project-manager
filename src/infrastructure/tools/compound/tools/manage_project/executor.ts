@@ -182,6 +182,11 @@ async function updateProject(args: Args<"update">): Promise<ActionOutcome<Projec
   });
 }
 
+/** What a `dryRun` of a removal answers: the action is described and nothing is written. */
+function previewRemoval(message: string): ActionOutcome {
+  return okOutcome({ success: true, message: `${message}; nothing was changed`, dryRun: true });
+}
+
 async function deleteProject(args: Args<"delete">): Promise<ActionOutcome> {
   const result = await getPMS().projects.deleteProject({
     projectId: args.projectId,
@@ -342,6 +347,9 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
         )
       );
     case "delete_view":
+      if (args.dryRun) {
+        return previewRemoval(`Would delete view ${args.viewId} from project ${args.projectId}`);
+      }
       return okOutcome(
         await svc.templates.deleteProjectView({ projectId: args.projectId, viewId: args.viewId })
       );
@@ -350,6 +358,9 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
     case "add_item":
       return addItem(args);
     case "remove_item":
+      if (args.dryRun) {
+        return previewRemoval(`Would remove item ${args.itemId} from project ${args.projectId}`);
+      }
       return okOutcome(
         await svc.linking.removeProjectItem({ projectId: args.projectId, itemId: args.itemId })
       );
@@ -472,6 +483,9 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
     }
     case "unlink_from_repo": {
       const { owner, repo } = getRepoFactory(args).getConfig();
+      if (args.dryRun) {
+        return previewRemoval(`Would unlink ${owner}/${repo} from project ${args.projectId}`);
+      }
       return okOutcome(
         await svc.linking.unlinkProjectFromRepository({ projectId: args.projectId, owner, repo })
       );
@@ -493,6 +507,9 @@ async function dispatchManageProject(args: ManageProjectArgs): Promise<unknown> 
       });
     }
     case "unlink_from_team":
+      if (args.dryRun) {
+        return previewRemoval(`Would unlink team ${args.teamSlug} from project ${args.projectId}`);
+      }
       return okOutcome(
         await svc.linking.unlinkProjectFromTeam({
           projectId: args.projectId,

@@ -455,7 +455,7 @@ export const detectRejectionLoop: Detector = (snapshot, policy, now) => {
               ],
               dryRun: true,
             },
-            "read",
+            "write",
             "Preview splitting the task into smaller pieces (edit the subtasks, then rerun without dryRun)"
           ),
         ],

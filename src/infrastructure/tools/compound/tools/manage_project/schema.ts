@@ -138,7 +138,12 @@ const deletionSchema = z.object({
   message: z.string(),
   itemCount: z.number().int().nonnegative().optional(),
 });
-const doneSchema = z.object({ success: z.boolean(), message: z.string() });
+const doneSchema = z.object({
+  success: z.boolean(),
+  message: z.string(),
+  dryRun: z.boolean().optional(),
+});
+const dryRunInput = z.boolean().default(false).describe("Preview only; change nothing");
 const templateFlagSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -351,7 +356,7 @@ const deleteView = defineAction({
   name: "delete_view",
   effect: "destructive",
   summary: "Delete a view from a project (items are not affected)",
-  input: z.strictObject({ projectId, viewId }),
+  input: z.strictObject({ projectId, viewId, dryRun: dryRunInput }),
   output: actionOutcomeSchema(doneSchema),
 });
 
@@ -374,7 +379,7 @@ const removeItem = defineAction({
   name: "remove_item",
   effect: "destructive",
   summary: "Remove an item from a project (the issue or pull request itself stays)",
-  input: z.strictObject({ projectId, itemId }),
+  input: z.strictObject({ projectId, itemId, dryRun: dryRunInput }),
   output: actionOutcomeSchema(doneSchema),
 });
 
@@ -533,7 +538,7 @@ const unlinkFromRepo = defineAction({
   effect: "destructive",
   summary:
     "Unlink a project from a repository; sprints, issue listing and task checkout find projects through this link",
-  input: z.strictObject({ projectId, ...repoScopeInput }),
+  input: z.strictObject({ projectId, ...repoScopeInput, dryRun: dryRunInput }),
   output: actionOutcomeSchema(doneSchema),
 });
 
@@ -549,7 +554,7 @@ const unlinkFromTeam = defineAction({
   name: "unlink_from_team",
   effect: "destructive",
   summary: "Unlink a project from an organization team",
-  input: z.strictObject({ projectId, org, teamSlug: z.string().min(1) }),
+  input: z.strictObject({ projectId, org, teamSlug: z.string().min(1), dryRun: dryRunInput }),
   output: actionOutcomeSchema(doneSchema),
 });
 

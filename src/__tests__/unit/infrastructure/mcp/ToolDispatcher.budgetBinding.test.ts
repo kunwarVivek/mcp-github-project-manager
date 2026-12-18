@@ -8,15 +8,24 @@ import {
   type MutationAuditRecord,
 } from "../../../../infrastructure/observability/MutationAuditLog";
 import type { ToolDefinition } from "../../../../infrastructure/tools/ToolValidator";
+import {
+  AgentNotRegisteredError,
+  BudgetExhaustedError,
+} from "../../../../services/agent/AgentBudgetService";
 import { partialFake } from "../../../helpers/aiFakes";
 
 const aiGenerate = {
   name: "ai_generate",
   description: "d",
-  schema: z.object({ action: z.string(), agentId: z.string().optional() }),
+  schema: z.looseObject({ action: z.string(), agentId: z.string().optional() }),
 } as unknown as ToolDefinition<unknown>;
 
-function setup(options: { owned: string[] | Error; orchestrators?: string[] }) {
+function setup(options: {
+  owned: string[] | Error;
+  orchestrators?: string[];
+  /** What `reserveSpend` throws, when the gate should refuse. */
+  reserveError?: Error;
+}) {
   const reserved: string[] = [];
   const release = vi.fn();
   const execute = vi.fn(async () => ({ ok: true }));
@@ -27,6 +36,7 @@ function setup(options: { owned: string[] | Error; orchestrators?: string[] }) {
       partialFake({
         reserveSpend: vi.fn(async (id: string) => {
           reserved.push(id);
+          if (options.reserveError) throw options.reserveError;
           return { release };
         }),
         debitMeteredWithRetry: vi.fn(),
@@ -109,5 +119,70 @@ describe("the budget gate binds the acting agent server-side", () => {
 
     expect(orch.reserved).toEqual([]);
     expect(stdio.reserved).toEqual([]);
+  });
+});
+
+describe("the budget gate refuses what it cannot charge", () => {
+  it("runAsCaller(alice) ai_generate with agentId agent-ghost → isError AgentIdRequired, executor not called", async () => {
+    const { dispatcher, execute, release } = setup({
+      owned: ["agent-alice"],
+      reserveError: new AgentNotRegisteredError("agent-ghost"),
+    });
+
+    const result = await runAsCaller("alice", () =>
+      dispatcher.dispatch("ai_generate", { action: "generate_prd", agentId: "agent-ghost" })
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result._meta?.error).toMatchObject({
+      code: "AgentIdRequired",
+      agentId: "agent-ghost",
+      nextActions: [{ tool: "agent_work", args: { action: "register" } }],
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it("agent_work get_task_context with an exhausted hardStop budget is refused BudgetExhausted before any model call", async () => {
+    const status = {
+      agentId: "agent-alice",
+      totalTokens: 1000,
+      usedTokens: 1000,
+      remainingTokens: 0,
+    };
+    const { dispatcher, execute, reserved } = setup({
+      owned: ["agent-alice"],
+      reserveError: new BudgetExhaustedError("agent-alice", status as never),
+    });
+
+    const named = await dispatcher.dispatch("agent_work", {
+      action: "get_task_context",
+      taskId: "7",
+      agentId: "agent-alice",
+    });
+    const bound = await runAsCaller("alice", () =>
+      dispatcher.dispatch("agent_work", { action: "get_task_context", taskId: "7" })
+    );
+
+    for (const result of [named, bound]) {
+      expect(result._meta?.error).toMatchObject({ code: "BudgetExhausted" });
+    }
+    expect(reserved).toEqual(["agent-alice", "agent-alice"]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("gates agent_work checkout_task only for the ai strategy; other agent_work actions stay ungated", async () => {
+    const { dispatcher, reserved } = setup({ owned: ["agent-alice"] });
+
+    await runAsCaller("alice", async () => {
+      await dispatcher.dispatch("agent_work", { action: "checkout_task", strategy: "ai" });
+      await dispatcher.dispatch("agent_work", {
+        action: "checkout_task",
+        strategy: "oldest_first",
+      });
+      await dispatcher.dispatch("agent_work", { action: "get_my_state" });
+    });
+
+    expect(reserved).toEqual(["agent-alice"]);
   });
 });

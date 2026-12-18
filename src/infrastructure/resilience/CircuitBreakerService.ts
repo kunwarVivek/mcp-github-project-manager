@@ -16,6 +16,7 @@ import {
   ConsecutiveBreaker,
   circuitBreaker,
   handleAll,
+  handleWhen,
 } from "cockatiel";
 
 /**
@@ -33,6 +34,12 @@ export interface CircuitBreakerConfig {
    * Default: 5
    */
   consecutiveFailures?: number;
+
+  /**
+   * Whether a failure counts toward opening the circuit. Default: every failure.
+   * Use it to ignore request-specific errors that say nothing about the dependency.
+   */
+  shouldCount?: (error: unknown) => boolean;
 }
 
 /**
@@ -61,10 +68,13 @@ export class CircuitBreakerService {
     const consecutiveFailures = config?.consecutiveFailures ?? 5;
 
     // Create the circuit breaker with consecutive failure tracking
-    this.circuitBreaker = circuitBreaker(handleAll, {
-      halfOpenAfter,
-      breaker: new ConsecutiveBreaker(consecutiveFailures),
-    });
+    this.circuitBreaker = circuitBreaker(
+      config?.shouldCount ? handleWhen(config.shouldCount) : handleAll,
+      {
+        halfOpenAfter,
+        breaker: new ConsecutiveBreaker(consecutiveFailures),
+      }
+    );
 
     // Track state changes for observability
     this.circuitBreaker.onStateChange((state: CircuitState) => {

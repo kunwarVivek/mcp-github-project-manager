@@ -139,13 +139,18 @@ export class IdempotencyStore {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly maxEntries: number;
-  private readonly audit?: MutationAuditLog;
+  private audit?: MutationAuditLog;
 
   constructor(opts: IdempotencyStoreOptions = {}) {
     this.ttlMs = opts.ttlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS;
     this.now = opts.now ?? Date.now;
     this.maxEntries = opts.maxEntries ?? DEFAULT_IDEMPOTENCY_MAX_ENTRIES;
     this.audit = opts.audit;
+  }
+
+  /** Route successful keyed creates to the audit log so a restart can replay them. */
+  useAudit(audit: MutationAuditLog | undefined): void {
+    this.audit = audit;
   }
 
   async run<T>(
@@ -319,4 +324,13 @@ let singleton: IdempotencyStore | undefined;
 export function getIdempotencyStore(): IdempotencyStore {
   singleton ??= new IdempotencyStore();
   return singleton;
+}
+
+/**
+ * Attach the audit log to the process-wide store. Call once at startup, before
+ * the first tool call, so every keyed create leaves a record that
+ * `hydrateFromAuditLog` can restore after a restart.
+ */
+export function configureIdempotencyStore(opts: { audit?: MutationAuditLog }): void {
+  getIdempotencyStore().useAudit(opts.audit);
 }

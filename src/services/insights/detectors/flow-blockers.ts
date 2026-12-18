@@ -237,7 +237,7 @@ export const detectUnownedReadyWork: Detector = (snapshot, policy, now) => {
           toolCall(
             "agent_manage",
             { action: "smart_assign", projectId: snapshot.meta.projectId, dryRun: true },
-            "read",
+            "write",
             "Preview which idle agents would take which ready items (dry run)"
           ),
           toolCall(

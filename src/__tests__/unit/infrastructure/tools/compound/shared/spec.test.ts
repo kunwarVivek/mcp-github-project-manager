@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { actionDenialReason } from "../../../../../../domain/policy";
 import { toMcpTool } from "../../../../../../infrastructure/tools/compound/compound-tool-definitions";
+import { nextAction } from "../../../../../../infrastructure/tools/compound/shared/contract";
 import {
   defineAction,
   defineSpecTool,
@@ -10,6 +11,7 @@ import {
   explainInvalidCall,
   specToolDefinition,
 } from "../../../../../../infrastructure/tools/compound/shared/spec";
+import { aiGenerateTool } from "../../../../../../infrastructure/tools/compound/tools/ai_generate/schema";
 import { executeDiscoverTools } from "../../../../../../infrastructure/tools/compound/tools/discover_tools/executor";
 import { manageLabelsTool } from "../../../../../../infrastructure/tools/compound/tools/manage_labels/schema";
 import { ToolValidator } from "../../../../../../infrastructure/tools/ToolValidator";
@@ -159,5 +161,28 @@ describe("defineAction conventions", () => {
     expect(() =>
       defineAction({ name: "x", effect: "read", summary: "s", input: z.object({}) })
     ).toThrow(/strictObject/);
+  });
+});
+
+describe("next-action effects match what read-only policy enforces", () => {
+  it("never advertises a call as read when read-only mode refuses it (dryRun included)", () => {
+    const next = nextAction(
+      aiGenerateTool,
+      {
+        action: "materialize_tasks",
+        projectId: "PVT_x",
+        prdContent: "x".repeat(120),
+        tasks: [{ title: "t", description: "d" }],
+        dryRun: true,
+      },
+      "preview"
+    );
+    const policy = parseActionPolicy(true, "");
+    const action = String(next.args.action);
+    // What the dispatcher enforces is the declared effect.
+    const enforced = effectOf(aiGenerateTool, action) ?? "write";
+    const refused = actionDenialReason(policy, next.tool, action, enforced) !== undefined;
+    if (refused) expect(next.effect).not.toBe("read");
+    expect(next.effect).toBe(enforced);
   });
 });

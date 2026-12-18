@@ -97,7 +97,7 @@ function stack(agents: Agent[], readyItems = 3) {
         acks: {},
         snoozes: {},
       }),
-      update: async (mutate) =>
+      update: async (_projectId, mutate) =>
         mutate({
           version: 1,
           updatedAt: NOW.toISOString(),
@@ -329,11 +329,12 @@ describe("attention and swarm status are bounded, sorted and grouped (3ib.7)", (
     ),
   ];
 
-  it("keeps the default attention response under 2KB for 61 agents", async () => {
+  // ~2 KB; dry-run next calls carry their declared write/destructive effect (8s6.21), not "read".
+  it("keeps the default attention response under 2.1KB for 61 agents", async () => {
     const { briefs } = stack(bigFleet());
     const brief = await briefs.swarmAttention("PVT_1", { limit: 3, view: "summary" });
     expect(brief.swarm.agentsTotal).toBe(61);
-    expect(JSON.stringify(brief).length).toBeLessThan(2048);
+    expect(JSON.stringify(brief).length).toBeLessThan(2100);
   });
 
   it("groups by reason with a count, three examples and one bulk call, most urgent group first", async () => {

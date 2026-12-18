@@ -304,7 +304,7 @@ function groupRows(rows: readonly Row[], projectId: string, readyCount: number) 
           {
             tool: "agent_manage",
             args: { action: "smart_assign", projectId, dryRun: true },
-            effect: "read",
+            effect: "write",
             reason: "Preview assigning the ready work",
           },
         ];

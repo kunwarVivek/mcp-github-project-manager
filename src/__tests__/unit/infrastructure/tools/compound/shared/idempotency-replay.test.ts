@@ -1,11 +1,13 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fingerprintOf,
   getIdempotencyStore,
+  IdempotencyStore,
 } from "../../../../../../infrastructure/idempotency/IdempotencyStore";
+import { createMutationAuditLog } from "../../../../../../infrastructure/observability/MutationAuditLog";
 import {
   executeManageIssues,
   executeManageMilestones,
@@ -86,17 +88,18 @@ describe("idempotent replay is part of the output contract", () => {
     const args = { action: "create", title: "Launch", idempotencyKey: key } as const;
     const dir = mkdtempSync(join(tmpdir(), "idem-"));
     const log = join(dir, "audit.jsonl");
-    writeFileSync(
-      log,
-      `${JSON.stringify({
-        ts: new Date().toISOString(),
-        outcome: "success",
-        idempotencyKey: key,
-        fingerprint: fingerprintOf("manage_milestones", "create", args),
-        resultSummary: { id: "M_1", number: 7, title: "Launch" },
-      })}\n`
+    const audit = createMutationAuditLog({ enabled: true, path: log });
+    // Write side: a store wired to the audit log records the keyed create it ran.
+    await new IdempotencyStore({ audit }).run(
+      key,
+      fingerprintOf("manage_milestones", "create", args),
+      async () => ({ id: "M_1" }),
+      () => ({ id: "M_1", number: 7, title: "Launch" })
     );
-    await getIdempotencyStore().hydrateFromAuditLog(log);
+    await audit.flush();
+    await audit.close();
+    // Restart: the process-wide store has never seen the key; restore it from the log.
+    expect(await getIdempotencyStore().hydrateFromAuditLog(log)).toBe(1);
 
     const replay = await executeManageMilestones(args);
 

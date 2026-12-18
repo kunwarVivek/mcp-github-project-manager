@@ -81,4 +81,16 @@ describe("a call that names a project", () => {
     expect(result._meta?.error).toMatchObject({ code: "PROJECT_NOT_ALLOWED", owner: "evil" });
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it("copy_from_template into a foreign targetOwner is refused PROJECT_NOT_ALLOWED and the executor never runs", async () => {
+    const { dispatcher, execute } = setup();
+    const result = await dispatcher.dispatch("manage_project", {
+      action: "copy_from_template",
+      projectId: "P_mine",
+      title: "t",
+      targetOwner: "evil",
+    });
+    expect(result._meta?.error).toMatchObject({ code: "PROJECT_NOT_ALLOWED", owner: "evil" });
+    expect(execute).not.toHaveBeenCalled();
+  });
 });

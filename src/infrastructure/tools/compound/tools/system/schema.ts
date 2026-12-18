@@ -216,7 +216,7 @@ const updatePolicy = defineAction({
       "requireReview: a task completes only through an approved review; requireLinkedPr: a work product must link a PR that closes the issue; reviewerRoleRequired: only agents with the reviewer role may approve or reject (default false)"
     ),
     insights: InsightsPolicyPatchSchema.optional().describe(
-      "ackTtlHours: hours an acknowledged insight stays hidden when the ack names no ttl (default 168); thresholds: per-key overrides of the insight thresholds (e.g. stalledItemDays, prdUnplannedDays, unownedReadyMaxAgeDays, reviewQueueHours), a number sets one, null restores its default; an unknown key is refused with POLICY_INVALID"
+      "ackTtlHours: hours an acknowledged insight stays hidden when the ack names no ttl (default 168); thresholds: per-key overrides of the insight thresholds (e.g. stalledItemDays, prdUnplannedDays, unownedReadyMaxAgeDays, reviewQueueHours), a number sets one, null restores its default; an unknown key is refused with POLICY_INVALID; bands: {critical, high, medium} score cut-offs for the severity bands (default 75/50/25), replaced as a whole and strictly descending within (0, 100]"
     ),
   }),
   output: actionOutcomeSchema(policyReportSchema),

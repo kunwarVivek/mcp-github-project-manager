@@ -6,7 +6,7 @@ import {
   type NextAction,
 } from "../../../../domain/contract";
 import { defaultProjectId } from "../../../../services/project/default-project";
-import { effectOf, effectOfCall, type SpecInput, type SpecTool } from "./spec";
+import { effectOf, type SpecInput, type SpecTool } from "./spec";
 
 /**
  * Tool-layer helpers of response contract v2 (ADR-013, ADR-015). List builders
@@ -84,7 +84,7 @@ export function nextAction<T extends SpecTool>(
   return {
     tool: tool.name,
     args: { action, ...args },
-    effect: effectOfCall(declared, args),
+    effect: declared,
     reason,
   };
 }

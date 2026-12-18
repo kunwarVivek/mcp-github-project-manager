@@ -102,6 +102,7 @@ describe("manage_issues", () => {
   let issueRepo: ReturnType<typeof fakeIssueRepo>;
   const commentRepo = {
     pages: [] as number[],
+    delete: vi.fn(async () => undefined),
     listPage: vi.fn(
       async (_issue: number, { page, perPage }: { page: number; perPage: number }) => {
         commentRepo.pages.push(page);
@@ -110,6 +111,7 @@ describe("manage_issues", () => {
     ),
   };
   const draftRepo = {
+    delete: vi.fn(async () => undefined),
     create: vi.fn(async (data: { title: string }) => ({
       itemId: "PVTI_1",
       draftIssueId: "DI_1",
@@ -119,6 +121,7 @@ describe("manage_issues", () => {
   };
 
   beforeEach(() => {
+    vi.clearAllMocks();
     issueRepo = fakeIssueRepo();
     commentRepo.pages = [];
     pms.issues = new IssueService(
@@ -553,6 +556,44 @@ describe("manage_issues", () => {
 
       expect(seen).toEqual([1, 2, 3]);
       expect(searchRepo.searchIssues).toHaveBeenCalledWith("is:open label:bug", 2, undefined);
+    });
+  });
+
+  describe("dryRun on destructive actions", () => {
+    it("previews delete_comment, delete_draft, remove_blocker and remove_sub_issue without writing", async () => {
+      const subRepo = {
+        getIssueNodeId: vi.fn(async () => "I_x"),
+        removeSubIssue: vi.fn(async () => undefined),
+      };
+      pms.subIssues = new SubIssueService(asFactory({ createSubIssueRepository: () => subRepo }));
+      const calls = [
+        { action: "delete_comment", commentId: 7, dryRun: true },
+        { action: "delete_draft", projectId: "PVT_1", itemId: "PVTI_1", dryRun: true },
+        { action: "remove_blocker", issueId: "1", blockingIssueId: "2", dryRun: true },
+        { action: "remove_sub_issue", parentIssueNumber: 10, subIssueNumber: 11, dryRun: true },
+      ] as const;
+
+      for (const call of calls) {
+        const parsed = manageIssuesTool.schema.parse(call);
+        const out = (await executeManageIssues(parsed)) as {
+          ok: boolean;
+          data: { dryRun?: boolean };
+        };
+        expect(out.ok, call.action).toBe(true);
+        expect(out.data.dryRun, call.action).toBe(true);
+      }
+
+      expect(commentRepo.delete).not.toHaveBeenCalled();
+      expect(draftRepo.delete).not.toHaveBeenCalled();
+      expect(issueRepo.removeBlocker).not.toHaveBeenCalled();
+      expect(subRepo.removeSubIssue).not.toHaveBeenCalled();
+    });
+
+    it("still deletes the comment when dryRun is not set", async () => {
+      await executeManageIssues(
+        manageIssuesTool.schema.parse({ action: "delete_comment", commentId: 7 })
+      );
+      expect(commentRepo.delete).toHaveBeenCalledWith(7);
     });
   });
 

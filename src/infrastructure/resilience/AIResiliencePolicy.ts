@@ -24,6 +24,7 @@ import {
   timeout,
   wrap,
 } from "cockatiel";
+import { CliProviderError } from "../../services/ai/CliLanguageModel.js";
 import { redactSecretPatterns } from "../logger/redaction.js";
 import { CircuitBreakerService, type CircuitBreakerState } from "./CircuitBreakerService.js";
 
@@ -84,6 +85,26 @@ function isRetryable(error: unknown): boolean {
   if (error instanceof BrokenCircuitError) return false;
   if ((error as { retryable?: unknown } | null)?.retryable === false) return false;
   if (APICallError.isInstance(error)) return error.isRetryable;
+  return true;
+}
+
+/**
+ * Whether a failure says the provider is unhealthy. A request-specific failure (a
+ * `retryable: false` error, a provider 4xx other than auth or rate limit) would fail
+ * the same way for any caller, so it must not open the process-wide breaker. 401/403
+ * stay counted: a bad key affects every caller and drives failover.
+ */
+function countsTowardBreaker(error: unknown): boolean {
+  // A CLI that is missing, logged out, out of quota or timing out is down for every caller,
+  // even though repeating the call is pointless (`retryable: false`).
+  if (error instanceof CliProviderError) return true;
+  if ((error as { retryable?: unknown } | null)?.retryable === false) return false;
+  if (APICallError.isInstance(error)) {
+    const status = error.statusCode;
+    if (status !== undefined && status >= 400 && status < 500) {
+      return status === 401 || status === 403 || status === 429;
+    }
+  }
   return true;
 }
 
@@ -235,6 +256,7 @@ export class AIResiliencePolicy {
       breaker = new CircuitBreakerService(`AI:${key}`, {
         halfOpenAfter: this.config.halfOpenAfterMs,
         consecutiveFailures: this.config.consecutiveFailures,
+        shouldCount: countsTowardBreaker,
       });
       this.circuitBreakers.set(key, breaker);
     }

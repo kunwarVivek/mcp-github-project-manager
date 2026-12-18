@@ -10,7 +10,7 @@ export interface HistoryDeps {
   history?: { series(projectId: string, days: number): Promise<DailyDigest[]> };
 }
 
-const DEFAULT_PERIOD_DAYS = 14;
+const DEFAULT_PERIOD_DAYS = 7;
 
 /**
  * Tokens spent per day: the rise of each budget owner's cumulative counter since the previous

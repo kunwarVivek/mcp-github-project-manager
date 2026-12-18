@@ -8,7 +8,7 @@ import {
 } from "../../../../../domain/insights/types";
 import { DEFAULT_STALE_POLICY } from "../../../../../domain/policy";
 import { isAiSpendingTool } from "../../../../../infrastructure/tools/ai-spending-tools";
-import { effectOf, effectOfCall } from "../../../../../infrastructure/tools/compound/shared/spec";
+import { effectOf } from "../../../../../infrastructure/tools/compound/shared/spec";
 import { compoundSchemas, specTools } from "../../../../../infrastructure/tools/compound/tools";
 import {
   DEFAULT_INSIGHT_POLICY,
@@ -80,7 +80,7 @@ describe("detectors", () => {
             expect(
               call.effect,
               `${call.tool}.${action} advertised as ${call.effect} but declared ${declared}`
-            ).toBe(effectOfCall(declared ?? "write", call.args));
+            ).toBe(declared ?? "write");
           }
         }
       }
@@ -508,7 +508,7 @@ describe("every insight names the call that resolves it", () => {
   it("unowned_ready_work offers a real assignment when agents are idle, and a worker when none is", () => {
     const [idle] = detect(FIRING.unowned_ready_work(), "unowned_ready_work");
     expect(idle?.next.map((n) => [n.args, n.effect])).toEqual([
-      [{ action: "smart_assign", projectId: "PVT_1", dryRun: true }, "read"],
+      [{ action: "smart_assign", projectId: "PVT_1", dryRun: true }, "write"],
       [{ action: "smart_assign", projectId: "PVT_1" }, "write"],
     ]);
     const none = withHealthy({

@@ -201,7 +201,10 @@ const getTaskContext = defineAction({
   effect: "read",
   summary:
     "Show a task's issue, parent, milestone, related issues, acceptance criteria and suggested branch",
-  input: z.strictObject({ taskId: taskIdSchema }),
+  input: z.strictObject({
+    taskId: taskIdSchema,
+    agentId: agentIdSchema.optional(),
+  }),
   output: actionOutcomeSchema(payload),
 });
 

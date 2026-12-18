@@ -125,12 +125,18 @@ const issueTypeSchema = issueTypeSummarySchema.extend({
   isEnabled: z.boolean().optional(),
 });
 
-const removedSchema = z.object({ success: z.boolean(), message: z.string() });
+const removedSchema = z.object({
+  success: z.boolean(),
+  message: z.string(),
+  dryRun: z.boolean().optional(),
+});
 const blockerRemovedSchema = z.object({
   issueId: z.string(),
   blockingIssueId: z.string(),
   message: z.string(),
+  dryRun: z.boolean().optional(),
 });
+const dryRunInput = z.boolean().default(false).describe("Preview only; change nothing");
 
 // ---------------------------------------------------------------- actions: issues
 
@@ -285,6 +291,7 @@ const deleteComment = defineAction({
       .positive()
       .describe("Comment id, from create_comment or list_comments"),
     ...repoScopeInput,
+    dryRun: dryRunInput,
   }),
   output: actionOutcomeSchema(removedSchema),
 });
@@ -341,6 +348,7 @@ const deleteDraft = defineAction({
   input: z.strictObject({
     projectId,
     itemId: z.string().min(1).describe("Project item id (PVTI_…), `itemId` of create_draft"),
+    dryRun: dryRunInput,
   }),
   output: actionOutcomeSchema(removedSchema),
 });
@@ -421,6 +429,7 @@ const removeSubIssue = defineAction({
     parentIssueNumber: issueNumber,
     subIssueNumber: issueNumber,
     ...repoScopeInput,
+    dryRun: dryRunInput,
   }),
   output: actionOutcomeSchema(removedSchema),
 });
@@ -462,6 +471,7 @@ const removeBlocker = defineAction({
     issueId: issueRef.describe("The blocked issue: number or node id"),
     blockingIssueId: issueRef.describe("The issue that blocks it: number or node id"),
     ...repoScopeInput,
+    dryRun: dryRunInput,
   }),
   output: actionOutcomeSchema(blockerRemovedSchema),
 });

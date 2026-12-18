@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { RateLimitError } from "../../../../domain/errors";
 import { MCPErrorCode } from "../../../../domain/mcp-types";
+import { GitHubErrorHandler } from "../../../../infrastructure/github/GitHubErrorHandler";
 import { ToolResultFormatter } from "../../../../infrastructure/tools/ToolResultFormatter";
 import { ToolArgumentError, ToolValidator } from "../../../../infrastructure/tools/ToolValidator";
 
@@ -52,6 +53,26 @@ describe("ToolValidator", () => {
     expect(ToolValidator.mapGitHubError(new RateLimitError(), "t").code).toBe(
       MCPErrorCode.GITHUB_RATE_LIMITED
     );
+  });
+
+  it("a RateLimitError from handleError keeps retry-after", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const err = new GitHubErrorHandler().handleError(
+      Object.assign(new Error("You have exceeded a secondary rate limit"), {
+        status: 403,
+        response: {
+          headers: {
+            "retry-after": "60",
+            "x-ratelimit-remaining": "4000",
+            "x-ratelimit-reset": String(now + 3000),
+          },
+        },
+      })
+    );
+    const mapped = ToolValidator.mapGitHubError(err, "t");
+    expect(mapped.code).toBe(MCPErrorCode.GITHUB_RATE_LIMITED);
+    expect(mapped.data?.rateLimit?.retryAfter).toBe(60);
+    expect(mapped.message).toContain("60s");
   });
 
   it("never exposes a stack trace for plain errors", () => {

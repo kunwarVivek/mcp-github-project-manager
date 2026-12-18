@@ -737,7 +737,7 @@ export const detectSinglePointOfFailure: Detector = (snapshot, policy, now) => {
             agentIds: idleOthers.map((a) => a.agent.id),
             dryRun: true,
           },
-          "read",
+          "write",
           "Preview handing unclaimed work to the other idle agents (dry run)"
         ),
         toolCall(

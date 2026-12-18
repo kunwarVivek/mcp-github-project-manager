@@ -3,7 +3,7 @@ import type { SwarmAttentionBrief } from "../../../../domain/briefs";
 import { NextActionSchema } from "../../../../domain/contract/actions";
 import { ValidationError } from "../../../../domain/errors";
 import { type ProjectSnapshot, ProjectSnapshotSchema } from "../../../../domain/insights/snapshot";
-import { effectOf, effectOfCall } from "../../../../infrastructure/tools/compound/shared/spec";
+import { effectOf } from "../../../../infrastructure/tools/compound/shared/spec";
 import {
   compoundSchemas,
   manageStatusUpdatesSchema,
@@ -79,7 +79,7 @@ function expectValidActions(actions: unknown[]) {
     const tool = specTools.find((t) => t.name === a.tool);
     const declared = tool ? effectOf(tool, String(a.args.action)) : undefined;
     if (declared !== undefined) {
-      expect(a.effect, `${a.tool}.${String(a.args.action)}`).toBe(effectOfCall(declared, a.args));
+      expect(a.effect, `${a.tool}.${String(a.args.action)}`).toBe(declared);
     }
   }
 }

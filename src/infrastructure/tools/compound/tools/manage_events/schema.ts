@@ -48,34 +48,38 @@ const cloudEventSchema = z.object({
   }),
 });
 
+/** One subscription filter; shared with `POST /events/subscribe`. */
+export const subscriptionFilterSchema = z.strictObject({
+  resourceType,
+  eventType,
+  kind,
+  resourceId,
+  source: z.enum(["github", "api", "system"]).optional(),
+  tags: z.array(z.string()).optional(),
+});
+
+/** The subscribe request body; shared with `POST /events/subscribe`. */
+export const subscribeInputSchema = z.strictObject({
+  clientId: z.string().min(1).describe("Stable id of the subscribing client"),
+  filters: z
+    .array(subscriptionFilterSchema)
+    .default([])
+    .describe("Match any of these filters; none = every event"),
+  transport: z
+    .enum(["sse", "internal"])
+    .default("sse")
+    .describe(
+      "How events are delivered: sse = the client's GET /events/stream connection with this clientId; internal = in-process cache invalidation only"
+    ),
+  expiresAt: z.iso.datetime({ offset: true }).optional().describe("When the subscription ends"),
+});
+
 const subscribe = defineAction({
   name: "subscribe",
   effect: "write",
   summary:
     "Register a subscription that receives matching events over SSE (default; the client connects to GET /events/stream with the same clientId) or internally, and return its id",
-  input: z.strictObject({
-    clientId: z.string().min(1).describe("Stable id of the subscribing client"),
-    filters: z
-      .array(
-        z.strictObject({
-          resourceType,
-          eventType,
-          kind,
-          resourceId,
-          source: z.enum(["github", "api", "system"]).optional(),
-          tags: z.array(z.string()).optional(),
-        })
-      )
-      .default([])
-      .describe("Match any of these filters; none = every event"),
-    transport: z
-      .enum(["sse", "internal"])
-      .default("sse")
-      .describe(
-        "How events are delivered: sse = the client's GET /events/stream connection with this clientId; internal = in-process cache invalidation only"
-      ),
-    expiresAt: z.iso.datetime({ offset: true }).optional().describe("When the subscription ends"),
-  }),
+  input: subscribeInputSchema,
   output: actionOutcomeSchema(
     z.object({ subscriptionId: z.string(), clientId: z.string(), transport: z.string() })
   ),

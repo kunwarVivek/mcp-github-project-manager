@@ -101,7 +101,7 @@ export async function capacityBrief(deps: BriefDeps, projectId: string): Promise
     nextActions.push({
       tool: "agent_manage",
       args: { action: "smart_assign", projectId, dryRun: true },
-      effect: "read",
+      effect: "write",
       reason: `Preview matching ${countOf(idle, "idle agent")} to ${countOf(ready.length, "ready item")}.`,
     });
   } else if (ready.length > 0) {

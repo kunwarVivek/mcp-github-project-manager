@@ -160,7 +160,7 @@ export function staleBulkNext(stale: readonly ClassifiedAgent[]): NextAction[] {
         ...(only ? { agentIds: [only.id] } : {}),
         dryRun: true,
       },
-      effect: "read",
+      effect: "write",
       reason: `Preview freeing ${holding.length} stale claim${holding.length === 1 ? "" : "s"}`,
     });
   }
@@ -173,7 +173,7 @@ export function staleBulkNext(stale: readonly ClassifiedAgent[]): NextAction[] {
         ...(limit === DEFAULT_CLEANUP_STALE_MINUTES ? {} : { staleAfterMinutes: limit }),
         dryRun: true,
       },
-      effect: "read",
+      effect: "destructive",
       reason: `Preview removing ${idle.length} stale agent${idle.length === 1 ? "" : "s"} with no claim`,
     });
   }

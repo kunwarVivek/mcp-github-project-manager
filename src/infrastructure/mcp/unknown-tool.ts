@@ -1,5 +1,6 @@
 import { type CallToolResult, INVALID_PARAMS, ProtocolError } from "@modelcontextprotocol/server";
 import { findToolReplacement } from "../tools/compound/legacy-tool-replacements";
+import { TOOL_SCHEMA_VERSIONS } from "../tools/compound/schema-version";
 import { explainInvalidCall, type SpecTool } from "../tools/compound/shared/spec";
 
 const MAX_SUGGESTIONS = 5;
@@ -102,6 +103,9 @@ export function actionsOfSchema(inputSchema: unknown): string[] {
   return Array.isArray(action?.enum) ? action.enum.filter((a) => typeof a === "string") : [];
 }
 
+/** Stable `_meta.error.code` of a call whose arguments do not satisfy the tool's schema. */
+export const INVALID_ARGUMENTS_CODE = "InvalidArguments";
+
 /**
  * The tool error for a call whose `action` is missing or not one of the tool's
  * actions. The SDK's own message ("must be equal to one of the allowed
@@ -118,11 +122,16 @@ export function invalidActionResult(tool: string, received: unknown, actions: re
         text: `${got} for tool '${tool}'. Valid actions: ${actions.join(", ")}.`,
       },
     ],
+    _meta: {
+      error: {
+        code: INVALID_ARGUMENTS_CODE,
+        tool,
+        action: received,
+        validActions: [...actions],
+      } as Record<string, unknown>,
+    },
   };
 }
-
-/** Stable `_meta.error.code` of a call whose arguments do not satisfy the tool's schema. */
-export const INVALID_ARGUMENTS_CODE = "InvalidArguments";
 
 /**
  * The tool error for a call to a spec tool whose arguments are wrong, with the
@@ -134,6 +143,15 @@ export function invalidArgumentsResult(tool: string, action: string, explanation
     content: [{ type: "text" as const, text: explanation }],
     _meta: { error: { code: INVALID_ARGUMENTS_CODE, tool, action } },
   };
+}
+
+/** A guard-path result carrying the tool's contract version, as `ToolDispatcher` stamps every other result. */
+function withSchemaVersion<T extends { _meta?: Record<string, unknown> }>(
+  tool: string,
+  result: T
+): T {
+  if (!Object.hasOwn(TOOL_SCHEMA_VERSIONS, tool)) return result;
+  return { ...result, _meta: { ...result._meta, schemaVersion: TOOL_SCHEMA_VERSIONS[tool] } };
 }
 
 /** The permission-policy refusal for a call (`undefined` = policy allows it); the dispatcher owns the rules. */
@@ -177,7 +195,7 @@ export function guardUnknownTools(
             if (actions.length > 0) {
               const action = (args as { action?: unknown } | undefined)?.action;
               if (typeof action !== "string" || !actions.includes(action)) {
-                return invalidActionResult(name, action, actions);
+                return withSchemaVersion(name, invalidActionResult(name, action, actions));
               }
               const specTool = specToolsByName.get(name);
               const explanation = specTool && explainInvalidCall(specTool, args);
@@ -185,7 +203,8 @@ export function guardUnknownTools(
               // is PolicyDenied whatever its arguments look like.
               if (explanation) {
                 return (
-                  policyRefusal?.(name, args) ?? invalidArgumentsResult(name, action, explanation)
+                  policyRefusal?.(name, args) ??
+                  withSchemaVersion(name, invalidArgumentsResult(name, action, explanation))
                 );
               }
             }

@@ -1,11 +1,11 @@
 {
   "manage_project": {
-    "version": "2.2.0",
-    "hash": "a9cc96c49962fc5809ebc594aed223e8d9303db3642e8c6fedf8df3cb2312998"
+    "version": "2.3.0",
+    "hash": "2c78c480a8b6154442180b5ba1a5b8a313e552b337b627e161d18841512f7247"
   },
   "manage_issues": {
-    "version": "3.0.1",
-    "hash": "480e04d1dcbb8acfac59b6b454a9d57223f97173dda2e263ec9d1a91b55bcc03"
+    "version": "3.1.0",
+    "hash": "25170b8f2f4c28b16a6b5d25d136fb0a348a2d2131ca59bae5fc9ddbc7ec91cb"
   },
   "manage_prs": {
     "version": "2.1.0",
@@ -48,24 +48,24 @@
     "hash": "6a67bea75d7dc13c2452f7a9e7eb44249e0412ef9ca1bc0310c335aae28df846"
   },
   "agent_work": {
-    "version": "4.2.0",
-    "hash": "d8555a73bba52f725f9f3f88ec13dc00d66d6a08e42b7d39e2718d570600827b"
+    "version": "4.3.0",
+    "hash": "dba030bb77315d1aaa997410228f5741fa0da8d0086cd58927312b3d1d0f3921"
   },
   "agent_manage": {
     "version": "4.0.0",
     "hash": "37af9f49f191c44f74f164bd7e71dfda90ef9f7c927eea01eee84ce9837b2114"
   },
   "system": {
-    "version": "3.3.0",
-    "hash": "afff98ac304cd9b07e26d8e8c07369daa405c5f8073c86452384614961198fc2"
+    "version": "3.4.0",
+    "hash": "45e78378856a68903b06ddcbc71d74dcbfa4c173d491cd2ab6652d791b4256a2"
   },
   "discover_tools": {
     "version": "1.2.0",
     "hash": "c6d67b16af356d643c81597bb9dc3ce84ea001950c8bd70e1d8d18fce18d4e75"
   },
   "insights": {
-    "version": "2.4.0",
-    "hash": "0d6a7fdeca54f9569c73c9598c4825ef558c490fd4e1ecbaf9ee743e587fdab2"
+    "version": "2.5.0",
+    "hash": "63eb5f722382fa249393e990c2fc5b58026229c88650da02974e9018a07330f1"
   },
   "manage_branches": {
     "version": "2.1.0",

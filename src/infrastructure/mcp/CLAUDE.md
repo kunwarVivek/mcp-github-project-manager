@@ -4,12 +4,16 @@
 1. `getTool` — unknown name throws `ProtocolError(METHOD_NOT_FOUND)`.
 2. `ToolValidator.validate` — coercion + zod. (The MCP SDK already validated
    against the declared `inputSchema` before the handler ran.)
-3. Budget gate — only when the tool is in `AI_SPENDING_TOOL_NAMES`. A remote
+3. Budget gate — only for a call `isAiSpendingCall` names: the tools in
+   `AI_SPENDING_TOOL_NAMES`, plus `agent_work` `get_task_context` and `checkout_task`
+   with `strategy: "ai"`. A remote
    caller that names no `agentId` is bound server-side to the one root agent its
    principal registered (several → `AgentIdRequired`; orchestrators and stdio are
    not bound). `AgentBudgetService.reserveSpend` admits the call and holds its
    worst-case spend until the debit has landed, so concurrent calls cannot all pass
-   one budget. Exhausted or fully reserved → `BudgetExhausted`. The gate **fails
+   one budget; debits parked unpaid in the ledger count against it until settled.
+   A remote caller naming an agent that is not registered → `AgentIdRequired`.
+   Exhausted or fully reserved → `BudgetExhausted`. The gate **fails
    closed**: a registry read error is `BudgetUnverified`, never "proceed".
 4. Execute inside `traceContext.run`; mutating calls go through
    `audit.trackMutation` (read vs mutate comes from the action's declared

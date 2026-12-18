@@ -83,6 +83,11 @@ const toIssueTypeSummary = ({ name, description }: IssueTypeDefinition) => ({
 });
 
 /** The repository a sub-issue action targets: the configured one unless `owner`/`repo` say otherwise. */
+/** What a `dryRun` of a removal answers: the action is described and nothing is written. */
+function previewRemoval(message: string): ActionOutcome {
+  return okOutcome({ success: true, message: `${message}; nothing was changed`, dryRun: true });
+}
+
 function subIssues(scope: RepoScope): SubIssueService {
   return getPMS(scope).subIssues;
 }
@@ -436,6 +441,7 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
       return okOutcome(comment);
     }
     case "delete_comment":
+      if (args.dryRun) return previewRemoval(`Would delete comment ${args.commentId}`);
       return okOutcome(await svc.deleteIssueComment({ commentId: args.commentId }));
     case "list_comments": {
       const page = await svc.listIssueCommentsPage({
@@ -459,6 +465,11 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
         })
       );
     case "delete_draft":
+      if (args.dryRun) {
+        return previewRemoval(
+          `Would delete draft item ${args.itemId} from project ${args.projectId}`
+        );
+      }
       return refusable(
         async () =>
           okOutcome(await svc.deleteDraftIssue({ projectId: args.projectId, itemId: args.itemId })),
@@ -499,6 +510,11 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
         { NOT_FOUND: SUB_ISSUE_NOT_FOUND }
       );
     case "remove_sub_issue":
+      if (args.dryRun) {
+        return previewRemoval(
+          `Would unlink issue #${args.subIssueNumber} from parent #${args.parentIssueNumber}`
+        );
+      }
       return refusable(
         async () => {
           await subIssues(repoScopeOf(args)).removeSubIssue(
@@ -521,6 +537,14 @@ async function dispatchManageIssues(args: ManageIssuesArgs): Promise<unknown> {
     case "add_blocker":
       return addBlocker(args);
     case "remove_blocker":
+      if (args.dryRun) {
+        return okOutcome({
+          issueId: args.issueId,
+          blockingIssueId: args.blockingIssueId,
+          message: `Would remove the 'blocked by' edge ${args.issueId} <- ${args.blockingIssueId}; nothing was changed`,
+          dryRun: true,
+        });
+      }
       return refusable(
         async () => {
           await svc.removeIssueBlocker(args.issueId, args.blockingIssueId);

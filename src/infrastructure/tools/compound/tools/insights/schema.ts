@@ -161,7 +161,7 @@ const unsnooze = defineAction({
   effect: "write",
   summary:
     "Remove a snooze so the insight shows again at once (your role's, or every role's when role is omitted); succeeds when none was set",
-  input: z.strictObject({ insightId, role: InsightRoleSchema.optional() }),
+  input: z.strictObject({ insightId, role: InsightRoleSchema.optional(), projectId }),
   output: actionOutcomeSchema(z.object({ removed: z.boolean() })),
 });
 
