@@ -8,6 +8,27 @@ export interface BlockerSubject {
 }
 
 /**
+ * The issue numbers a body declares as blockers: `Blocked by #1, #2`, `Blocker: 3`,
+ * `Depends on 4 and 5`, `Depends: 6` (the emulation that predates the native edge).
+ */
+export function declaredBlockerNumbers(body: string): number[] {
+  const referenceList = String.raw`#?\d+(?:\s*(?:,|and|&)\s*#?\d+)*`;
+  const patterns = [
+    new RegExp(String.raw`blocked\s+by\s+(${referenceList})`, "gi"),
+    new RegExp(String.raw`blocker\s*:\s*(${referenceList})`, "gi"),
+    new RegExp(String.raw`depends\s+on\s+(${referenceList})`, "gi"),
+    new RegExp(String.raw`depends\s*:\s*(${referenceList})`, "gi"),
+  ];
+  const numbers: number[] = [];
+  for (const pattern of patterns) {
+    for (const match of body.matchAll(pattern)) {
+      for (const ref of match[1]?.match(/#?\d+/g) ?? []) numbers.push(Number(ref.replace("#", "")));
+    }
+  }
+  return numbers;
+}
+
+/**
  * Detect whether an issue declares blockers that are still open.
  *
  * The native `blockedBy` edge is authoritative; the label and body
@@ -27,24 +48,5 @@ export function hasOpenBlocker(issue: BlockerSubject, openNumbers: ReadonlySet<n
 
   const labels = issue.labels.map((l) => l.toLowerCase());
   if (labels.includes("blocked")) return true;
-  const body = issue.body;
-
-  const referenceList = String.raw`#?\d+(?:\s*(?:,|and|&)\s*#?\d+)*`;
-  const patterns = [
-    new RegExp(String.raw`blocked\s+by\s+(${referenceList})`, "gi"),
-    new RegExp(String.raw`blocker\s*:\s*(${referenceList})`, "gi"),
-    new RegExp(String.raw`depends\s+on\s+(${referenceList})`, "gi"),
-    new RegExp(String.raw`depends\s*:\s*(${referenceList})`, "gi"),
-  ];
-  for (const pattern of patterns) {
-    let match = pattern.exec(body);
-    while (match !== null) {
-      const refs = match[1]?.match(/#?\d+/g) ?? [];
-      if (refs.some((ref) => openNumbers.has(Number(ref.replace("#", ""))))) {
-        return true;
-      }
-      match = pattern.exec(body);
-    }
-  }
-  return false;
+  return declaredBlockerNumbers(issue.body).some((number) => openNumbers.has(number));
 }

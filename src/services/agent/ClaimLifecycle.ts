@@ -203,21 +203,7 @@ export class ClaimLifecycle {
       };
       const pool = await (poolRead ?? this.pool.readClaimPool(config.owner, config.repo, options));
       if (pool.error) return { success: false, code: "VIEW_UNUSABLE", message: pool.error };
-      let issues = pool.issues;
       const viewOrder = pool.viewOrder;
-
-      // A rejected task is held for its author while the window lasts: the
-      // pool does not offer it to anyone else. A direct assignment is exempt.
-      if (!options.issueNumber) {
-        const held = tasksReservedForOthers(registry, agentId, (await policyRead).stale);
-        if (held.size > 0) issues = issues.filter((i) => !held.has(i.number));
-        // The review queue offers only what the caller may give a verdict on: the oldest item
-        // it submitted (or its own subagent tree did) must not hide the ones behind it.
-        if (options.reviewQueue) {
-          const barred = tasksBarredFromReview(registry, agentId);
-          if (barred.size > 0) issues = issues.filter((i) => !barred.has(i.number));
-        }
-      }
 
       // An issue with a LIVE claim in the registry is not offered, whatever the board says: the
       // board is only its projection and may lag (AG-01). A claim whose holder no longer holds
@@ -229,7 +215,25 @@ export class ClaimLifecycle {
           .filter((c) => c.agentId !== agentId && !isOrphanClaim(c, holders.get(c.agentId)))
           .map((c) => c.issueNumber)
       );
-      if (live.size > 0) issues = issues.filter((i) => !live.has(i.number));
+
+      // What the pool read leaves for this caller. A rejected task is held for its author while
+      // the window lasts: the pool does not offer it to anyone else (a direct assignment is
+      // exempt).
+      const offered = async (read: IssueWithProject[]): Promise<IssueWithProject[]> => {
+        let kept = read;
+        if (!options.issueNumber) {
+          const held = tasksReservedForOthers(registry, agentId, (await policyRead).stale);
+          if (held.size > 0) kept = kept.filter((i) => !held.has(i.number));
+          // The review queue offers only what the caller may give a verdict on: the oldest item
+          // it submitted (or its own subagent tree did) must not hide the ones behind it.
+          if (options.reviewQueue) {
+            const barred = tasksBarredFromReview(registry, agentId);
+            if (barred.size > 0) kept = kept.filter((i) => !barred.has(i.number));
+          }
+        }
+        return live.size > 0 ? kept.filter((i) => !live.has(i.number)) : kept;
+      };
+      let issues = await offered(pool.issues);
 
       // PM direct assignment: if issueNumber is specified, claim that exact issue
       let candidate: { issue: IssueWithProject; rationale?: string } | null;
@@ -293,20 +297,31 @@ export class ClaimLifecycle {
             : options.strategy === "ai"
               ? await this.pool.pickCandidateWithAI(issues, options, claimant, viewOrder)
               : this.pool.pickCandidate(issues, options, claimant.capabilities, viewOrder);
-        candidate = await pick();
-
         // A task tracked on several boards may be claimed on another one. That
         // is only visible per issue, so the chosen candidate is verified lazily.
-        for (
-          let checks = 0;
-          candidate?.issue.onOtherBoards && checks < MAX_OTHER_BOARD_CHECKS;
-          checks++
-        ) {
-          const picked = candidate.issue;
-          const item = this.pool.selectProjectItem(picked, options?.projectId);
-          if (!item || !(await this.ctx.board.claimedOnAnotherBoard(picked.number, item.id))) break;
-          issues = issues.filter((i) => i.number !== picked.number);
-          candidate = await pick();
+        const choose = async () => {
+          let chosen = await pick();
+          for (
+            let checks = 0;
+            chosen?.issue.onOtherBoards && checks < MAX_OTHER_BOARD_CHECKS;
+            checks++
+          ) {
+            const picked = chosen.issue;
+            const item = this.pool.selectProjectItem(picked, options?.projectId);
+            if (!item || !(await this.ctx.board.claimedOnAnotherBoard(picked.number, item.id))) {
+              break;
+            }
+            issues = issues.filter((i) => i.number !== picked.number);
+            chosen = await pick();
+          }
+          return chosen;
+        };
+        candidate = await choose();
+        // A pool read filtered by label can trail GitHub's search index (a label added a moment
+        // ago): before answering that no task is free, look at the whole board once.
+        if (!candidate && pool.widen) {
+          issues = await offered(await pool.widen());
+          candidate = await choose();
         }
       }
       if (!candidate) {

@@ -38,8 +38,8 @@ includes `**/*.test.ts`, `*.spec.ts`, `*.e2e.ts`.
 |------|--------|
 | Agent registry with CAS / 409 / interleaved writers | `helpers/FakeGitHub.ts` |
 | Agent registry without CAS | `helpers/InMemoryAgentStore.ts` |
-| The project board the claim path reads and writes (pool pages with cursors, item fields, rejected writes, held pool reads) | `helpers/BoardFake.ts` |
-| The order and the critical-path time of the GitHub requests of one call, on a fake clock | `helpers/RequestLedger.ts` (wraps a factory; `sent()`, `one(label)`, `failNext`) |
+| The project board the claim path reads and writes (pool pages with cursors, item fields, rejected writes, held pool reads, the `label:` project filter and a search index that lags the board: `freezeSearchIndex`) | `helpers/BoardFake.ts` |
+| The order and the critical-path time of the GitHub requests of one call, on a fake clock (a filtered pool page is `pool filtered`) | `helpers/RequestLedger.ts` (wraps a factory; `sent()`, `one(label)`, `failNext`) |
 | The GitHub a task plan is written to (issues found by label, labels GitHub silently drops, milestones, sprints, board items, blockers, sub-issue links; every write a `vi.fn` to fail or count, so a re-run can be driven against what the first call left) | `helpers/MaterializationGitHub.ts` (`materializationGitHub()`) |
 | AI models | `helpers/aiFakes.ts` |
 | `gh` CLI | `helpers/fakeGhRunner.ts` |

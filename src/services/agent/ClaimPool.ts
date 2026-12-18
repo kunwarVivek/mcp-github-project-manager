@@ -14,6 +14,7 @@ import {
   readNamedField,
 } from "../../infrastructure/github/board-item-fields";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
+import { anyLabelFilter } from "../../infrastructure/github/project-filter";
 import { scanPages } from "../../infrastructure/github/util/paginate";
 import type { AIServiceFactory } from "../ai/AIServiceFactory";
 import { trackedGenerateText } from "../ai/context/response-meta";
@@ -22,7 +23,7 @@ import { isExternalWorker } from "./AgentStaleness";
 import { isWorkContainer } from "./ClaimableWork";
 import { ageMs, reasonOf } from "./ClaimContext";
 import { labelPriorityScore } from "./priority";
-import { hasOpenBlocker as issueHasOpenBlocker } from "./TaskBlockers";
+import { declaredBlockerNumbers, hasOpenBlocker as issueHasOpenBlocker } from "./TaskBlockers";
 import { parseTaskId } from "./task-id";
 
 /** Whether `issue` is in the milestone the caller asked for (always true when none was asked). */
@@ -103,12 +104,15 @@ interface Candidate {
  * Connection sizes are kept small on purpose (GraphQL cost is the number of requested nodes /
  * 100). `projectItems(first: 1) { totalCount }` only tells whether an issue sits on other
  * boards; the claim on those is checked lazily for the one candidate that is chosen.
+ *
+ * `$filter` is GitHub's project filter (`items(query:)`, see `project-filter.ts`): left out, the
+ * pages are the board's own and whole.
  */
 const PROJECT_POOL_QUERY = `
-  query($projectId: ID!, $cursor: String) {
+  query($projectId: ID!, $cursor: String, $filter: String) {
     node(id: $projectId) {
       ... on ProjectV2 {
-        items(first: 50, after: $cursor) {
+        items(first: 50, after: $cursor, query: $filter) {
           nodes {
             id
             isArchived
@@ -231,7 +235,7 @@ function skipsBlocked(options?: CheckoutOptions): boolean {
   return options?.skipBlocked !== false;
 }
 
-/** Max pages of project items to scan for checkout (50 items, ~21 points each). */
+/** Max pages of project items to scan for checkout (50 items, 2 rate-limit points each as `rateLimit.cost` reports). */
 const MAX_PROJECT_POOL_PAGES = 20;
 
 /**
@@ -255,8 +259,15 @@ export function clearPoolPageGuesses(): void {
   poolPageGuesses.clear();
 }
 
-/** The options that decide how deep a scan of the board goes (not what it returns). */
-function poolScanKey(options: CheckoutOptions, viewOrder: ViewOrder | undefined): string {
+/**
+ * The options that decide how deep a scan of the board goes (not what it returns). A filtered scan
+ * pages a different connection than a whole one, so its cursors are remembered apart.
+ */
+function poolScanKey(
+  options: CheckoutOptions,
+  viewOrder: ViewOrder | undefined,
+  filtered: boolean
+): string {
   return JSON.stringify([
     options.projectId,
     viewOrder !== undefined,
@@ -264,6 +275,7 @@ function poolScanKey(options: CheckoutOptions, viewOrder: ViewOrder | undefined)
     options.labels ?? [],
     options.milestone ?? null,
     skipsBlocked(options),
+    filtered,
   ]);
 }
 
@@ -325,6 +337,13 @@ export interface PoolRefusal {
   message: string;
 }
 
+/** One read of the claiming pool: the issues, and whether they are only what a label filter selected. */
+export interface PoolRead {
+  issues: IssueWithProject[];
+  /** The issues are the filtered read's: a task GitHub's index has not caught up with may be missing (see {@link ClaimPool.fetchPool}). */
+  narrowed: boolean;
+}
+
 /**
  * The claiming pool: what one project offers, which task a strategy picks from it and why a
  * direct assignment is refused. Read-only: it never writes to the board or the registry.
@@ -338,19 +357,35 @@ export class ClaimPool {
   /**
    * Resolve the named view, then read the claiming pool. A view that cannot be
    * used is reported as `error` before any pool query is paid for.
+   *
+   * `widen` is there when `issues` came from a label-filtered read: it reads the whole board, for
+   * a caller whose offer ran dry (every task the filtered read held is held back, or none is
+   * left) before it answers that no task is free.
    */
   async readClaimPool(
     owner: string,
     repo: string,
     options: CheckoutOptions
-  ): Promise<{ issues: IssueWithProject[]; viewOrder?: ViewOrder; error?: string }> {
+  ): Promise<{
+    issues: IssueWithProject[];
+    viewOrder?: ViewOrder;
+    error?: string;
+    widen?: () => Promise<IssueWithProject[]>;
+  }> {
     let viewOrder: ViewOrder | undefined;
     if (!options.issueNumber) {
       const view = await this.resolveViewOrder(options);
       if (view.error) return { issues: [], error: view.error };
       viewOrder = view.order;
     }
-    return { issues: await this.fetchPool(owner, repo, options, viewOrder), viewOrder };
+    const read = await this.fetchPool(owner, repo, options, viewOrder);
+    return {
+      issues: read.issues,
+      viewOrder,
+      ...(read.narrowed
+        ? { widen: () => this.scanBoard(owner, repo, options, viewOrder, undefined) }
+        : {}),
+    };
   }
 
   /**
@@ -390,24 +425,79 @@ export class ClaimPool {
    * by a field that board order does not reflect, so it reads the whole
    * bounded pool. A board scanned before is paged in parallel (`scanPages`);
    * the result is the one a sequential scan returns.
+   *
+   * A request with `labels` first reads only the items GitHub's project filter selects for them
+   * (`anyLabelFilter`: ANY of the labels, as `pickCandidate` judges them): a small page where a
+   * scan of a big board is many, and the quicker request. The selection comes from GitHub's
+   * search index, which is EVENTUALLY CONSISTENT (it trails a board change by a second or two),
+   * while every row it returns carries live data. So the filter only decides which rows are read;
+   * each row is judged as ever (exact label, state, claim fields, blockers). A stale positive (a
+   * label removed, an issue closed a moment ago) is dropped there; a task the index has not yet
+   * caught up with (freshly labelled or added) is found by reading the whole board whenever the
+   * filtered read holds nothing to offer ({@link ClaimPool.narrowedReadAnswers}), or the offer
+   * runs dry later (`readClaimPool`'s `widen`): a task that just appeared is never reported as
+   * "no task". A request the filter cannot take (no labels, a label with a quote, a direct
+   * assignment, the review queue, which ignores labels) reads the whole board.
    */
   async fetchPool(
     owner: string,
     repo: string,
     options: CheckoutOptions,
     viewOrder?: ViewOrder
+  ): Promise<PoolRead> {
+    const filter =
+      options.issueNumber || options.reviewQueue ? undefined : anyLabelFilter(options.labels);
+    if (filter !== undefined) {
+      const issues = await this.scanBoard(owner, repo, options, viewOrder, filter);
+      if (this.narrowedReadAnswers(issues, options)) return { issues, narrowed: true };
+    }
+    const issues = await this.scanBoard(owner, repo, options, viewOrder, undefined);
+    return { issues, narrowed: false };
+  }
+
+  /**
+   * Whether a label-filtered read can stand for the whole board. It must hold a task the caller
+   * may claim, and every such task must be judgeable on what the read holds: a body that names a
+   * blocker the read does not hold ("Depends on #12") cannot be judged, since #12 may be open on
+   * the board without the label, and only a whole read says so. (Native `blockedBy` edges carry
+   * their state and need nothing else.)
+   */
+  private narrowedReadAnswers(issues: IssueWithProject[], options: CheckoutOptions): boolean {
+    const open = new Set(issues.map((i) => i.number));
+    let claimable = false;
+    for (const issue of issues) {
+      if (!this.isPoolCandidate(issue, options, open)) continue;
+      if (declaredBlockerNumbers(issue.body).some((number) => !open.has(number))) return false;
+      claimable = true;
+    }
+    return claimable;
+  }
+
+  /** One scan of the board's items, selected by the project filter when there is one. */
+  private async scanBoard(
+    owner: string,
+    repo: string,
+    options: CheckoutOptions,
+    viewOrder: ViewOrder | undefined,
+    filter: string | undefined
   ): Promise<IssueWithProject[]> {
     const { projectId } = options;
     const all: IssueWithProject[] = [];
     let claimable = 0;
     // A direct assignment stops wherever its issue sits; only a scan the board's size decides repeats.
-    const key = options.issueNumber ? undefined : poolScanKey(options, viewOrder);
+    const key = options.issueNumber
+      ? undefined
+      : poolScanKey(options, viewOrder, filter !== undefined);
 
     const followed = await scanPages<ProjectPoolResponse>(
       {
         maxPages: MAX_PROJECT_POOL_PAGES,
         fetchPage: (cursor) =>
-          this.factory.graphql<ProjectPoolResponse>(PROJECT_POOL_QUERY, { projectId, cursor }),
+          this.factory.graphql<ProjectPoolResponse>(PROJECT_POOL_QUERY, {
+            projectId,
+            cursor,
+            filter,
+          }),
         take: (resp) => {
           const items = resp.node?.items;
           if (!items) throw new Error(`Project ${projectId} not found or not accessible`);

@@ -5,6 +5,7 @@ import { clearItemHeartbeatTargets } from "../../../infrastructure/agent/ItemHea
 import { AgentAssignmentService } from "../../../services/agent/AgentAssignmentService";
 import { AgentBudgetService } from "../../../services/agent/AgentBudgetService";
 import type { AgentFieldProvisioner } from "../../../services/agent/AgentFieldProvisioner";
+import { clearPoolPageGuesses } from "../../../services/agent/ClaimPool";
 import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
 import { BoardFake, type BoardIssueSeed } from "../../helpers/BoardFake";
 import { FakeGitHub } from "../../helpers/FakeGitHub";
@@ -121,6 +122,144 @@ describe("checkout claim pool", () => {
 
     expect(result).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
     expect(result.message).toMatch(/awaiting review/);
+  });
+});
+
+describe("a claim for labels", () => {
+  const FILTER = 'label:"probe"';
+  const probe = { projectId: PROJECT, labels: ["probe"] };
+
+  beforeEach(() => {
+    clearItemHeartbeatTargets();
+    clearPoolPageGuesses();
+  });
+
+  it("claims from the labelled items GitHub's project filter selects, in one filtered read", async () => {
+    const w = world(
+      [worker("a")],
+      [onProject(1), onProject(2, { labels: ["probe"] }), onProject(3)]
+    );
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: true, issueNumber: 2 });
+    expect(w.board.poolFilters).toEqual([FILTER]);
+  });
+
+  it("is offered the tasks with ANY of the labels, and nothing with none of them", async () => {
+    const w = world(
+      [worker("a"), worker("b"), worker("c")],
+      [
+        onProject(1, { labels: ["frontend"] }),
+        onProject(2, { labels: ["backend"] }),
+        onProject(3, { labels: ["docs"] }),
+      ]
+    );
+    const labels = ["frontend", "backend"];
+
+    const first = await w.service.checkoutTask("a", { projectId: PROJECT, labels });
+    const second = await w.service.checkoutTask("b", { projectId: PROJECT, labels });
+    const third = await w.service.checkoutTask("c", { projectId: PROJECT, labels });
+
+    expect([first.issueNumber, second.issueNumber].sort()).toEqual([1, 2]);
+    expect(third).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
+    expect(w.board.field("item-3", "agent_claimed_by")).toBeUndefined();
+    // The first two found their task in the filtered read; the third found none and read the board.
+    const any = 'label:"frontend","backend"';
+    expect(w.board.poolFilters).toEqual([any, any, any, undefined]);
+  });
+
+  it("still claims by a label with a quote in it, from a read of the whole board", async () => {
+    const label = 'say "hi"';
+    const w = world([worker("a")], [onProject(1), onProject(2, { labels: [label] })]);
+
+    const result = await w.service.checkoutTask("a", { projectId: PROJECT, labels: [label] });
+
+    expect(result).toMatchObject({ success: true, issueNumber: 2 });
+    expect(w.board.poolFilters).toEqual([undefined]);
+  });
+
+  it("never claims a task whose label was removed a moment ago, which the index still selects", async () => {
+    const w = world([worker("a")], [onProject(1, { labels: ["probe"] })]);
+    w.board.freezeSearchIndex();
+    w.board.setLabels(1, []);
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
+    expect(w.board.field("item-1", "agent_claimed_by")).toBeUndefined();
+  });
+
+  it("never claims an issue closed a moment ago, and claims the next labelled one", async () => {
+    const w = world(
+      [worker("a")],
+      [onProject(1, { labels: ["probe"] }), onProject(2, { labels: ["probe"] })]
+    );
+    w.board.freezeSearchIndex();
+    w.board.closeIssue(1);
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: true, issueNumber: 2 });
+    expect(w.board.field("item-1", "agent_claimed_by")).toBeUndefined();
+  });
+
+  it("claims a task the index has not caught up with instead of reporting that there is none", async () => {
+    const w = world([worker("a")], [onProject(1), onProject(2)]);
+    w.board.freezeSearchIndex();
+    // Labelled a moment ago: the filter does not select it yet.
+    w.board.setLabels(2, ["probe"]);
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: true, issueNumber: 2 });
+    expect(w.board.poolFilters).toEqual([FILTER, undefined]);
+  });
+
+  it("reads the whole board before reporting no task when the registry holds back what the filter selected", async () => {
+    const w = world(
+      [worker("a"), worker("b")],
+      [onProject(1, { labels: ["probe"] }), onProject(2)]
+    );
+    // b holds #1 in the registry while the board still shows it free: the projection lags the claim.
+    await w.service.checkoutTask("b", probe);
+    w.board.setField("item-1", "agent_claimed_by", "");
+    w.board.setField("item-1", "agent_status", "unclaimed");
+    // #2 was labelled a moment ago: the filter does not select it yet.
+    w.board.freezeSearchIndex();
+    w.board.setLabels(2, ["probe"]);
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: true, issueNumber: 2 });
+    expect(w.board.poolFilters).toEqual([FILTER, FILTER, undefined]);
+  });
+
+  it("does not claim a labelled task that depends on an open issue the filter did not select", async () => {
+    const w = world(
+      [worker("a")],
+      [onProject(1), onProject(2, { labels: ["probe"], body: "Depends on #1" })]
+    );
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
+    expect(w.board.field("item-2", "agent_claimed_by")).toBeUndefined();
+  });
+
+  it("claims the dependency first when both are labelled", async () => {
+    const w = world(
+      [worker("a")],
+      [
+        onProject(1, { labels: ["probe"] }),
+        onProject(2, { labels: ["probe"], body: "Depends on #1" }),
+      ]
+    );
+
+    const result = await w.service.checkoutTask("a", probe);
+
+    expect(result).toMatchObject({ success: true, issueNumber: 1 });
+    expect(w.board.poolFilters).toEqual([FILTER]);
   });
 });
 

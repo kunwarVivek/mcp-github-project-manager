@@ -95,6 +95,21 @@ review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
   before; a wrong guess costs requests, never rows), and the field ids start
   loading beside the registry commit (checkout) or the board item read
   (release), never before `ensure`.
+- A checkout with `labels` reads the pool through GitHub's project filter first
+  (`items(query: "label:\"a\",\"b\"")`, `anyLabelFilter` in
+  `infrastructure/github/project-filter.ts`: ANY of the labels, as the pool
+  judges them): one small page instead of every page of the board. The filter's
+  SELECTION is eventually consistent (it trails the board by 1-2 s; the rows it
+  returns are live), so it only decides which rows are read. Every row is still
+  judged on its live data (a stale positive is dropped), and the whole board is
+  read when the filtered read holds no claimable task, when a claimable task's
+  body names a blocker the filtered read does not hold (`narrowedReadAnswers`),
+  or when the registry holds back every task it offered (`readClaimPool().widen`,
+  used by `checkoutTask`): a task that just appeared is never reported as "no
+  task". The review queue and a direct assignment ignore `labels` and never
+  narrow; a label the filter cannot take literally (a quote, a comma, `*`, ...)
+  skips the filter, and so does any request with one such label among others.
+  Do not add `is:open` or other qualifiers without the same fallback rule.
 - `checkoutTask` takes the registry claim first (`acquireIssueClaim`), then
   writes the board; a lost race is `CLAIM_CONFLICT`, a failed board write rolls
   the registry claim back. `clearClaimFields(issue, status, holders)` is owner-

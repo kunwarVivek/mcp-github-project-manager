@@ -4,7 +4,7 @@ import { FakeGitHub } from "./FakeGitHub";
 
 /** One GitHub request as the ledger saw it; times are on the clock the test runs (fake timers). */
 export interface RecordedRequest {
-  /** What the request is: `GET claims.json`, `pool`, `pool after:item-100`, `commit`, `board write`, ... */
+  /** What the request is: `GET claims.json`, `pool`, `pool after:item-100`, `pool filtered`, `commit`, `board write`, ... */
   label: string;
   sentAt: number;
   answeredAt: number;
@@ -112,7 +112,9 @@ function graphqlLabel(query: string, vars: Record<string, unknown>): string {
   if (FakeGitHub.isCommitOnBranch(query)) return "commit";
   if (FakeGitHub.isHeadRead(query)) return "GET head";
   if (/items\(first: \d+/.test(query)) {
-    return typeof vars.cursor === "string" ? `pool ${vars.cursor}` : "pool";
+    // A page read through GitHub's project filter is a different request from one of the whole board.
+    const read = typeof vars.filter === "string" ? "pool filtered" : "pool";
+    return typeof vars.cursor === "string" ? `${read} ${vars.cursor}` : read;
   }
   if (/(update|clear)ProjectV2ItemFieldValue/.test(query)) return "board write";
   if (typeof vars.number === "number") return "board read";

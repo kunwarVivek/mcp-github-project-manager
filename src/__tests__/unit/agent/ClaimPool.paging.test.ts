@@ -18,7 +18,14 @@ import { RequestLedger } from "../../helpers/RequestLedger";
 
 const PROJECT = "P1";
 const PAGE_MS = 850;
-const PROBE = "probe";
+/**
+ * The label most of these boards carry. It has a quote, which GitHub's project filter has no
+ * verified way to take literally, so a read for it scans the whole board: that scan is what most
+ * tests here are about.
+ */
+const PROBE = 'probe "x"';
+/** A label the project filter takes: a read for it asks GitHub for the labelled items only. */
+const FILTERED = "probe";
 /** Items per pool page. */
 const PAGE = 50;
 
@@ -32,14 +39,14 @@ function together(count: number): number[] {
   return Array(count).fill(0);
 }
 
-/** A project of `size` unclaimed issues; the last `labelled` of them carry the `probe` label. */
-function board(size: number, labelled = 1) {
+/** A project of `size` unclaimed issues; the last `labelled` of them carry `label`. */
+function board(size: number, labelled = 1, label = PROBE) {
   const github = new FakeGitHub();
   const fake = new BoardFake();
   for (let n = 1; n <= size; n++) {
     fake.addIssue({
       number: n,
-      labels: n > size - labelled ? [PROBE] : [],
+      labels: n > size - labelled ? [label] : [],
       items: [{ id: `item-${n}`, projectId: PROJECT }],
     });
   }
@@ -49,16 +56,16 @@ function board(size: number, labelled = 1) {
     {} as unknown as AIServiceFactory
   );
   /** The pool as a claim reads it, and the moments its pool pages were requested at. */
-  const read = async (options: Partial<CheckoutOptions> = { labels: [PROBE] }) => {
+  const read = async (options: Partial<CheckoutOptions> = { labels: [label] }) => {
     ledger.clear();
     const started = Date.now();
     const reading = pool.fetchPool("test-owner", "test-repo", { projectId: PROJECT, ...options });
     await vi.runAllTimersAsync();
-    const issues = await reading;
+    const { issues, narrowed } = await reading;
     const requested = ledger.requests
       .filter((request) => request.label.startsWith("pool"))
       .map((request) => request.sentAt - started);
-    return { issues, requested };
+    return { issues, narrowed, requested };
   };
   return { fake, read };
 }
@@ -190,5 +197,68 @@ describe("ClaimPool paging", () => {
     // Issue 150 ends the third page: three pages one after the other, no guessed fourth.
     expect(direct.requested).toEqual(oneAfterTheOther(3));
     expect(direct.issues.some((issue) => issue.number === 150)).toBe(true);
+  });
+});
+
+/** Hand the issues `from`..`to` to someone: they stay on the board but are nothing to claim. */
+function hold(fake: BoardFake, from: number, to: number): void {
+  for (let n = from; n <= to; n++) fake.setField(`item-${n}`, "agent_claimed_by", "someone");
+}
+
+describe("ClaimPool paging through the label filter", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clearPoolPageGuesses();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks for the labelled items only, and stops at the page that holds enough of them", async () => {
+    // 130 of 250 issues carry the label, the last 130: a scan of the whole board reaches the 50th
+    // claimable one on its fourth page, a filtered read on its first.
+    const whole = await board(250, 130, PROBE).read();
+    const filtered = await board(250, 130, FILTERED).read();
+
+    expect(whole.narrowed).toBe(false);
+    expect(whole.requested).toEqual(oneAfterTheOther(4));
+    expect(filtered.narrowed).toBe(true);
+    expect(filtered.requested).toEqual([0]);
+    expect(filtered.issues).toHaveLength(PAGE);
+    expect(
+      filtered.issues.every((issue) => issue.labels.nodes.some((label) => label.name === FILTERED))
+    ).toBe(true);
+  });
+
+  it("pages through a filtered set bigger than a page, together once it has read it", async () => {
+    // Only #250 is left to claim, so the filtered read has to go through all 130 labelled items.
+    const b = board(250, 130, FILTERED);
+    hold(b.fake, 121, 249);
+
+    const cold = await b.read();
+    const warm = await b.read();
+
+    expect(cold.narrowed).toBe(true);
+    expect(cold.issues).toHaveLength(130);
+    expect(cold.requested).toEqual(oneAfterTheOther(3));
+    expect(warm.requested).toEqual(together(3));
+    expect(warm.issues).toEqual(cold.issues);
+  });
+
+  it("keeps the pages of a filtered scan apart from those of the whole scan it fell back to", async () => {
+    // Every labelled issue is held: the filtered read has nothing to offer, the whole board is read.
+    const b = board(250, 130, FILTERED);
+    hold(b.fake, 121, 250);
+
+    const cold = await b.read();
+    const warm = await b.read();
+
+    expect(cold.narrowed).toBe(false);
+    expect(cold.issues).toHaveLength(250);
+    // Three filtered pages, then the five of the whole board, each after the one before.
+    expect(cold.requested).toEqual(oneAfterTheOther(8));
+    // Each scan guesses its own pages: the filtered three together, then the whole board's five.
+    expect(warm.requested).toEqual([...together(3), ...Array(5).fill(PAGE_MS)]);
+    expect(warm.issues).toEqual(cold.issues);
   });
 });
