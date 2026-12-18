@@ -4,6 +4,7 @@ import { AIServiceFactory } from "../ai/AIServiceFactory";
 import { trackedGenerateText } from "../ai/context/response-meta";
 import { InputSanitizer } from "../utils/InputSanitizer";
 import { safeCall } from "../utils/safeCall";
+import { isAiContextEnabled } from "./ai-context-flag";
 
 // ---------------------------------------------------------------------------
 // GraphQL response types (private to this module)
@@ -119,11 +120,6 @@ const FILE_CONTENT_QUERY = `
  * related issues, repository coding standards, and a branch name suggestion
  * into a single AgentTaskContext payload.
  */
-/** Whether `get_task_context` may call the model (`AGENT_AI_CONTEXT=false` opts out); the budget gate shares it. */
-export function isAiContextEnabled(): boolean {
-  return process.env.AGENT_AI_CONTEXT !== "false";
-}
-
 export class AgentContextService {
   private readonly factory: GitHubRepositoryFactory;
   private readonly aiFactory: AIServiceFactory;

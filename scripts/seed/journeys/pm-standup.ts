@@ -171,7 +171,7 @@ export const journey = defineJourney({
         );
 
         const unsnoozed = dataOf(
-          await act(ctx, "insights", { action: "unsnooze", insightId: id }),
+          await act(ctx, "insights", { action: "unsnooze", projectId, insightId: id }),
           "unsnooze"
         );
         j.equal(unsnoozed.removed, true, "unsnooze reports it removed the snooze");
@@ -181,7 +181,7 @@ export const journey = defineJourney({
           `unsnoozed insight ${id} did not come back`
         );
         // Unsnoozing what is not snoozed succeeds: the end state is the one asked for.
-        await act(ctx, "insights", { action: "unsnooze", insightId: id });
+        await act(ctx, "insights", { action: "unsnooze", projectId, insightId: id });
       }
     );
 

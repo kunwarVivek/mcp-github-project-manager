@@ -1,4 +1,4 @@
-import { isAiContextEnabled } from "../../services/agent/AgentContextService";
+import { isAiContextEnabled } from "../../services/agent/ai-context-flag";
 
 /**
  * Public tools whose actions all spend server-side AI tokens. Used for AI-degradation

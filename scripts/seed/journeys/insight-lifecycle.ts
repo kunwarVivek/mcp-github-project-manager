@@ -257,6 +257,7 @@ export const journey = defineJourney({
           const removed = dataOf(
             await act(ctx, "insights", {
               action: "unsnooze",
+              projectId,
               insightId,
               role: "orchestrator",
             }),

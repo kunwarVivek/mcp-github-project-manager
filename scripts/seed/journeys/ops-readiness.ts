@@ -166,8 +166,11 @@ export const journey = defineJourney({
           const ai = cap(caps, "ai_planning");
           if (!aiAvailable) {
             j.equal(ai.status, "unavailable", "no AI provider: AI planning is unavailable");
+            // `ai.sampling-unsupported` when the MCP-sampling fallback is registered but the client lacks sampling.
             j.expect(
-              ai.findingIds.includes("ai.unavailable"),
+              ai.findingIds.some(
+                (id) => id === "ai.unavailable" || id === "ai.sampling-unsupported"
+              ),
               `and the finding says why: ${JSON.stringify(ai.findingIds)}`
             );
             j.expect(ai.fix !== undefined && ai.fix !== "", "with a fix");
