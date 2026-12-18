@@ -146,7 +146,7 @@
     "@modelcontextprotocol/client": "^2.5.0",
     "@octokit/types": "^18.0.0",
     "@types/graphlib": "^2.1.12",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
