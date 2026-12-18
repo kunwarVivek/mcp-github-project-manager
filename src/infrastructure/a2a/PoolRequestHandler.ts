@@ -32,8 +32,10 @@ import {
   UnsupportedOperationError,
 } from "@a2a-js/sdk/errors";
 import type { A2ARequestHandler, ServerCallContext } from "@a2a-js/sdk/server";
+import type { ActionEffect } from "../../domain/contract/actions";
 import type { DomainEvent } from "../../domain/events/DomainEvent";
 import { domainEventBus } from "../../domain/events/DomainEventBus";
+import { type ActionPolicy, actionDenialReason } from "../../domain/policy";
 import {
   type A2ATaskPool,
   InvalidPageTokenError,
@@ -45,6 +47,7 @@ import {
   parsePoolTaskId,
 } from "../../services/a2a/A2ATaskPool";
 import { isTerminalPoolState, type PoolTaskState } from "../../services/a2a/pool-task-state";
+import type { MutationAuditLog } from "../observability/MutationAuditLog";
 
 /** `ServerCallContext.state` key holding the AbortSignal that ends a stream (client gone or credential expired). */
 export const A2A_ABORT_SIGNAL_KEY = "abortSignal";
@@ -67,7 +70,20 @@ const CONTEXT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 /** Without a domain event (another process, a human closing the issue) a stream re-reads this often. */
 export const DEFAULT_STREAM_POLL_MS = 30_000;
 
+/** Pseudo-tool name under which A2A writes are policed and audited (`a2a.send_message`, `a2a.*`). */
+export const A2A_TOOL = "a2a";
+
+/** Policy table of the pseudo-tool: each A2A write action and its effect (see `guardedWrite` callers). */
+export const A2A_ACTION_EFFECTS: Readonly<Record<string, ActionEffect>> = {
+  send_message: "write",
+  cancel_task: "destructive",
+};
+
 export interface PoolRequestHandlerOptions {
+  /** `MCP_READ_ONLY` / `MCP_DENY_ACTIONS`, read per call like the tool dispatcher and the dashboard. */
+  actionPolicy: () => ActionPolicy;
+  /** Every pool write, and every refusal of one, is recorded here. */
+  audit: Pick<MutationAuditLog, "trackMutation">;
   /** Re-read cadence of an open stream when no event arrives. */
   streamPollMs?: number;
 }
@@ -261,12 +277,16 @@ function mapPoolError(error: unknown): never {
 export class PoolRequestHandler implements A2ARequestHandler {
   private readonly pokes = new EventEmitter();
   private readonly streamPollMs: number;
+  private readonly actionPolicy: () => ActionPolicy;
+  private readonly audit: Pick<MutationAuditLog, "trackMutation">;
 
   constructor(
     private readonly pool: A2ATaskPool,
     private readonly card: AgentCard,
-    options: PoolRequestHandlerOptions = {}
+    options: PoolRequestHandlerOptions
   ) {
+    this.actionPolicy = options.actionPolicy;
+    this.audit = options.audit;
     this.streamPollMs = options.streamPollMs ?? DEFAULT_STREAM_POLL_MS;
     this.pokes.setMaxListeners(0);
   }
@@ -339,15 +359,43 @@ export class PoolRequestHandler implements A2ARequestHandler {
     }
   }
 
-  async cancelTask(params: CancelTaskRequest, _context: ServerCallContext): Promise<Task> {
+  async cancelTask(params: CancelTaskRequest, context: ServerCallContext): Promise<Task> {
     const number = taskId(params.id);
-    try {
-      const task = await this.pool.cancelTask(number);
-      this.pokes.emit("changed", number);
-      return toA2ATask(task);
-    } catch (error) {
-      return mapPoolError(error);
+    return this.guardedWrite(context, "cancel_task", "destructive", `issue:${number}`, async () => {
+      try {
+        const task = await this.pool.cancelTask(number);
+        this.pokes.emit("changed", number);
+        return toA2ATask(task);
+      } catch (error) {
+        return mapPoolError(error);
+      }
+    });
+  }
+
+  /**
+   * The one path an A2A pool write takes: the permission policy first (a refusal is audited
+   * as an error, like a refused tool call), then the write under one audit record.
+   */
+  private async guardedWrite<T>(
+    context: ServerCallContext,
+    action: string,
+    effect: ActionEffect,
+    target: string,
+    run: () => Promise<T>
+  ): Promise<T> {
+    const meta = { tool: A2A_TOOL, action, target, actor: context.user?.userName || "anonymous" };
+    const denial = actionDenialReason(this.actionPolicy(), A2A_TOOL, action, effect);
+    if (denial !== undefined) {
+      await this.audit.trackMutation(
+        meta,
+        async () => undefined,
+        () => `PolicyDenied: ${denial}`
+      );
+      throw new UnsupportedOperationError(
+        `${denial}. Change MCP_READ_ONLY / MCP_DENY_ACTIONS in the server environment and restart the server.`
+      );
     }
+    return this.audit.trackMutation(meta, run);
   }
 
   async *resubscribe(
@@ -424,25 +472,28 @@ export class PoolRequestHandler implements A2ARequestHandler {
     const submitter = context.user?.isAuthenticated
       ? context.user.userName || undefined
       : undefined;
-    try {
-      if (message.taskId) {
-        const number = taskId(message.taskId);
-        const task = await this.pool.addMessage(number, input.text, {
+    const target = message.taskId ? `issue:${taskId(message.taskId)}` : "task-pool";
+    return this.guardedWrite(context, "send_message", "write", target, async () => {
+      try {
+        if (message.taskId) {
+          const number = taskId(message.taskId);
+          const task = await this.pool.addMessage(number, input.text, {
+            submitter,
+            expectedContextId: message.contextId || undefined,
+          });
+          this.pokes.emit("changed", number);
+          return task;
+        }
+        return await this.pool.createTask({
+          title: input.title,
+          body: input.body,
+          contextId: message.contextId || undefined,
           submitter,
-          expectedContextId: message.contextId || undefined,
         });
-        this.pokes.emit("changed", number);
-        return task;
+      } catch (error) {
+        return mapPoolError(error);
       }
-      return await this.pool.createTask({
-        title: input.title,
-        body: input.body,
-        contextId: message.contextId || undefined,
-        submitter,
-      });
-    } catch (error) {
-      return mapPoolError(error);
-    }
+    });
   }
 
   /** Listen for changes to one task: domain events about it, and local pokes (cancel, message). */

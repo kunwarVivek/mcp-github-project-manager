@@ -2,7 +2,7 @@ import { A2ATaskPool } from "../../services/a2a/A2ATaskPool";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
 import type { A2aConfig } from "../http/routes/a2a";
 import { buildAgentCard } from "./agent-card";
-import { PoolRequestHandler } from "./PoolRequestHandler";
+import { PoolRequestHandler, type PoolRequestHandlerOptions } from "./PoolRequestHandler";
 
 export interface A2aSettings {
   projectId: string;
@@ -27,7 +27,8 @@ export function a2aBaseUrl(settings: Pick<A2aSettings, "publicUrl" | "host" | "p
  */
 export function createA2aConfig(
   factory: GitHubRepositoryFactory,
-  settings: A2aSettings
+  settings: A2aSettings,
+  guards: Pick<PoolRequestHandlerOptions, "actionPolicy" | "audit">
 ): A2aConfig {
   if (!settings.projectId) {
     throw new Error(
@@ -36,5 +37,5 @@ export function createA2aConfig(
   }
   const pool = new A2ATaskPool(factory, { projectId: settings.projectId, label: settings.label });
   const agentCard = buildAgentCard({ baseUrl: a2aBaseUrl(settings), version: settings.version });
-  return { requestHandler: new PoolRequestHandler(pool, agentCard), agentCard };
+  return { requestHandler: new PoolRequestHandler(pool, agentCard, guards), agentCard };
 }

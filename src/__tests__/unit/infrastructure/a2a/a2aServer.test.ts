@@ -20,9 +20,13 @@ import nock from "nock";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TaskCheckedOutEvent, TaskCompletedEvent } from "../../../../domain/events";
 import { domainEventBus } from "../../../../domain/events/DomainEventBus";
+import type { ActionPolicy } from "../../../../domain/policy";
 import { buildAgentCard } from "../../../../infrastructure/a2a/agent-card";
 import { a2aBaseUrl, createA2aConfig } from "../../../../infrastructure/a2a/create-a2a-config";
-import { PoolRequestHandler } from "../../../../infrastructure/a2a/PoolRequestHandler";
+import {
+  PoolRequestHandler,
+  type PoolRequestHandlerOptions,
+} from "../../../../infrastructure/a2a/PoolRequestHandler";
 import type { EventStore } from "../../../../infrastructure/events/EventStore";
 import type { EventSubscriptionManager } from "../../../../infrastructure/events/EventSubscriptionManager";
 import type { GitHubWebhookHandler } from "../../../../infrastructure/events/GitHubWebhookHandler";
@@ -115,7 +119,16 @@ describe("A2A v1 server adapter", () => {
     for (const s of servers.splice(0)) await s.stop();
   });
 
-  async function start(streamPollMs = 60_000): Promise<Running> {
+  const openPolicy: ActionPolicy = { readOnly: false, deny: [] };
+  const noAudit = { trackMutation: async <T>(_meta: unknown, fn: () => Promise<T>) => fn() };
+
+  async function start(
+    streamPollMs = 60_000,
+    guards: Pick<PoolRequestHandlerOptions, "actionPolicy" | "audit"> = {
+      actionPolicy: () => openPolicy,
+      audit: noAudit,
+    }
+  ): Promise<Running> {
     const github = new FakePoolGitHub();
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
@@ -123,7 +136,7 @@ describe("A2A v1 server adapter", () => {
     const requestHandler = new PoolRequestHandler(
       new A2ATaskPool(github.factory, { projectId: github.projectId, label: "a2a" }, logger),
       agentCard,
-      { streamPollMs }
+      { streamPollMs, ...guards }
     );
     const server = new HttpServer(
       {} as unknown as GitHubWebhookHandler,
@@ -243,6 +256,44 @@ describe("A2A v1 server adapter", () => {
     expect(body.error?.code).toBe(-32002);
     expect(body.error?.message).toContain("claimed by agent w-1");
     expect(github.get(1).state).toBe("OPEN");
+  });
+
+  it("a read-only server refuses SendMessage and CancelTask, creates no issue, and audits the refusal", async () => {
+    const recorded: { meta: { tool: string; action: string; actor?: string }; error?: string }[] =
+      [];
+    const audit = {
+      trackMutation: async <T>(
+        meta: { tool: string; action: string; actor?: string },
+        fn: () => Promise<T>,
+        failureOf?: (result: T) => string | undefined
+      ) => {
+        const result = await fn();
+        recorded.push({ meta, error: failureOf?.(result) });
+        return result;
+      },
+    };
+    const { base, github, client } = await start(60_000, {
+      actionPolicy: () => ({ readOnly: true, deny: [] }),
+      audit,
+    });
+    github.seed("Existing task");
+
+    const sent = await client.sendMessage(message("do it")).then(
+      () => undefined,
+      (error: Error) => error
+    );
+    const canceled = await rpcBody(await rpc(base, "CancelTask", { id: "1" }));
+
+    expect(sent?.message).toContain("MCP_READ_ONLY");
+    expect(canceled.error?.message).toContain("MCP_READ_ONLY");
+    expect(github.issues).toHaveLength(1);
+    expect(github.get(1).state).toBe("OPEN");
+    expect(
+      recorded.map((r) => [r.meta.tool, r.meta.action, r.error?.startsWith("PolicyDenied")])
+    ).toEqual([
+      ["a2a", "send_message", true],
+      ["a2a", "cancel_task", true],
+    ]);
   });
 
   it("answers the spec's error codes for unknown tasks, bad ids and unsupported methods", async () => {
@@ -427,14 +478,18 @@ describe("A2A v1 server adapter", () => {
     it("refuses to start A2A without a pool project instead of accepting tasks nobody can claim", () => {
       const github = new FakePoolGitHub();
       expect(() =>
-        createA2aConfig(github.factory, {
-          projectId: "",
-          label: "a2a",
-          publicUrl: "",
-          host: "127.0.0.1",
-          port: 3001,
-          version: "1.0.0",
-        })
+        createA2aConfig(
+          github.factory,
+          {
+            projectId: "",
+            label: "a2a",
+            publicUrl: "",
+            host: "127.0.0.1",
+            port: 3001,
+            version: "1.0.0",
+          },
+          { actionPolicy: () => openPolicy, audit: noAudit }
+        )
       ).toThrow(/A2A_PROJECT_ID/);
     });
 

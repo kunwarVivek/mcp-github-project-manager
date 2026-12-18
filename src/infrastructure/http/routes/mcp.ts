@@ -141,9 +141,10 @@ export function mcpRoutes(deps: HttpRouteDeps): HttpRoute[] {
         });
 
         const request = toWebRequest(req, body, abort.signal);
-        const response = await runAsCaller(ctx.auth?.subject, () =>
-          handlerFor(preset).fetch(request)
-        );
+        // An unauthenticated caller (dev opt-out) is gated as an ordinary principal, not as the stdio operator.
+        const principal =
+          ctx.auth?.subject ?? (ctx.auth?.method === "unauthenticated" ? "anonymous" : undefined);
+        const response = await runAsCaller(principal, () => handlerFor(preset).fetch(request));
         await sendWebResponse(response, res);
       },
       async onStop() {

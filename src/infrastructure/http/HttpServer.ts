@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
+  A2A_PUBLIC_URL,
   DASHBOARD_WRITE_SCOPE,
   EVENTS_ALLOW_UNAUTHENTICATED,
   getSecret,
@@ -12,6 +13,7 @@ import {
   HTTP_TIMEOUT_MS,
   HTTP_TRUSTED_PROXIES,
   OAUTH_ISSUER,
+  OAUTH_RESOURCE_URL,
   SSE_ENABLED,
 } from "../../env";
 import type { DashboardApi } from "../dashboard/DashboardApi";
@@ -109,6 +111,24 @@ function isSameOrigin(origin: string | undefined, host: string | undefined): boo
     return new URL(origin).host.toLowerCase() === host.toLowerCase();
   } catch {
     return false;
+  }
+}
+
+const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function hostnameOf(authority: string): string | undefined {
+  try {
+    return new URL(`http://${authority}`).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function hostnameOfUrl(url: string): string | undefined {
+  try {
+    return url ? new URL(url).hostname.toLowerCase() : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -512,6 +532,18 @@ export class HttpServer {
     }
   }
 
+  /** True when `host` (the request's Host header) is loopback, the bind host, or a configured public URL. */
+  private answersToHost(host: string | undefined): boolean {
+    const name = host ? hostnameOf(host) : undefined;
+    if (!name) return false;
+    return (
+      LOOPBACK_HOSTNAMES.has(name) ||
+      name === hostnameOf(this.options.host) ||
+      name === hostnameOfUrl(A2A_PUBLIC_URL) ||
+      name === hostnameOfUrl(OAUTH_RESOURCE_URL)
+    );
+  }
+
   /**
    * Resolve the allowed origin from request against the allowlist.
    * Returns the reflected origin, '*', or undefined (no CORS headers).
@@ -519,7 +551,14 @@ export class HttpServer {
   private resolveAllowedOrigin(req: http.IncomingMessage): string | undefined {
     // The page's own origin is never cross-origin: the bundled /ui (and any same-origin
     // fetch a browser tags with Origin) must work with no allowlist configured.
-    if (isSameOrigin(req.headers.origin, req.headers.host)) return req.headers.origin;
+    // Only for a Host this server answers to: a DNS-rebound page sends Origin and Host both
+    // naming the attacker's domain, so "same as Host" alone proves nothing.
+    if (
+      isSameOrigin(req.headers.origin, req.headers.host) &&
+      this.answersToHost(req.headers.host)
+    ) {
+      return req.headers.origin;
+    }
     const cfg = this.options.allowedOrigins.trim();
     if (!cfg) return undefined; // empty = reject cross-origin
     if (cfg === "*") return "*";

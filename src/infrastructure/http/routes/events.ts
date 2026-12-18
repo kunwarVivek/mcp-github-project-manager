@@ -1,9 +1,17 @@
 import type * as http from "node:http";
+import { z } from "zod";
 import { toCloudEvent } from "../../events/EventEnvelope";
 import { InvalidEventCursorError } from "../../events/EventStore";
 import { SubscriptionLimitError } from "../../events/EventSubscriptionManager";
+import { subscribeInputSchema } from "../../tools/compound/tools/manage_events/schema";
 import type { SSEConnection } from "./sse-hub";
 import type { HttpRoute, HttpRouteContext, HttpRouteDeps } from "./types";
+
+const subscribeBodySchema = subscribeInputSchema.extend({
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+const REPLAY_PAGE = 100;
 
 // setTimeout's delay ceiling.
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -46,11 +54,12 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
       clientId,
       createdAt: new Date().toISOString(),
     };
-    sse.add(connection);
     sse.sendEvent(res, "connected", { connectionId, clientId });
 
     let expiryTimer: NodeJS.Timeout | undefined;
+    let closed = false;
     req.on("close", () => {
+      closed = true;
       clearTimeout(expiryTimer);
       sse.remove(connectionId);
       logger.debug(`SSE connection ${connectionId} closed`);
@@ -73,15 +82,47 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
       armExpiry();
     }
 
-    if (lastEventId) {
-      try {
-        const missedEvents = await eventStore.getEventsSince(lastEventId, 100);
-        for (const event of missedEvents) {
-          sse.sendResourceEvent(res, event);
+    // Replays every stored event after `cursor` that this client subscribed to, page by page,
+    // recording the ids it wrote; stops as soon as the client is gone.
+    const replayFrom = async (start: string, replayed: Set<string>): Promise<void> => {
+      let cursor = start;
+      for (;;) {
+        const page = await eventStore.getEventsSince(cursor, REPLAY_PAGE);
+        for (const event of page) {
+          if (closed) return;
+          const wanted = subscriptionManager
+            .getSubscriptionsForEvent(event)
+            .some((s) => s.clientId === clientId && s.transport === "sse");
+          if (wanted) {
+            sse.sendResourceEvent(res, event);
+            replayed.add(event.id);
+          }
         }
+        if (page.length > 0) cursor = page[page.length - 1].id;
+        if (page.length < REPLAY_PAGE || closed) return;
+      }
+    };
+
+    if (lastEventId) {
+      // Register first so no live event is missed, but queue live frames until the replay is
+      // done; then flush them in arrival order, skipping ids the replay already wrote.
+      const replayed = new Set<string>();
+      connection.pending = [];
+      if (!closed) sse.add(connection);
+      try {
+        await replayFrom(lastEventId, replayed);
       } catch (error) {
         logger.error("Error sending missed events:", error);
       }
+      const queued = connection.pending;
+      connection.pending = undefined;
+      if (!closed) {
+        for (const event of queued) {
+          if (!replayed.has(event.id)) sse.sendResourceEvent(res, event);
+        }
+      }
+    } else if (!closed) {
+      sse.add(connection);
     }
 
     logger.info(`SSE connection established: ${connectionId} for client ${clientId}`);
@@ -104,12 +145,17 @@ export function eventRoutes(deps: HttpRouteDeps): HttpRoute[] {
         ctx.error(400, "Unsupported transport: use 'sse' (default) or 'internal'");
         return;
       }
+      const parsed = subscribeBodySchema.safeParse({ ...data, transport });
+      if (!parsed.success) {
+        ctx.error(400, `Invalid subscription data: ${parsed.error.issues[0]?.message}`);
+        return;
+      }
       const subscriptionId = subscriptionManager.subscribe({
-        clientId: data.clientId,
-        filters: data.filters || [],
-        transport,
-        expiresAt: data.expiresAt,
-        metadata: data.metadata,
+        clientId: parsed.data.clientId,
+        filters: parsed.data.filters,
+        transport: parsed.data.transport,
+        expiresAt: parsed.data.expiresAt,
+        metadata: parsed.data.metadata,
       });
       ctx.json(201, { subscriptionId, success: true });
     } catch (error) {

@@ -11,6 +11,11 @@ export interface SSEConnection {
   lastEventId?: string;
   clientId: string;
   createdAt: string;
+  /**
+   * Live events that arrived while a Last-Event-ID replay was still writing. Set while the
+   * connection is replaying; `broadcast` queues here instead of interleaving with the replay.
+   */
+  pending?: ResourceEvent[];
 }
 
 /** Writes one SSE frame. A dead socket is logged, never thrown. */
@@ -57,12 +62,11 @@ export class SseHub {
 
   /** Delivers `event` to every connection whose clientId belongs to one of the subscriptions. */
   broadcast(subscriptions: EventSubscription[], event: ResourceEvent): void {
-    for (const subscription of subscriptions) {
-      for (const connection of this.connections.values()) {
-        if (connection.clientId === subscription.clientId) {
-          this.sendResourceEvent(connection.response, event);
-        }
-      }
+    const clients = new Set(subscriptions.map((s) => s.clientId));
+    for (const connection of this.connections.values()) {
+      if (!clients.has(connection.clientId)) continue;
+      if (connection.pending) connection.pending.push(event);
+      else this.sendResourceEvent(connection.response, event);
     }
   }
 

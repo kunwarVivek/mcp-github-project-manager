@@ -200,9 +200,10 @@ export class AguiHub {
     };
     try {
       channel.ready ??= this.load(channel);
-      const state = await channel.ready;
+      const first = await channel.ready;
       return {
-        state,
+        // The memoized first state is stale once a delta was published.
+        state: channel.state ?? first,
         connect: (connection) => {
           if (left) return;
           attached = connection;

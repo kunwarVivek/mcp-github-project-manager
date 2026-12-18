@@ -652,6 +652,41 @@ describe("AguiHub channel sharing", () => {
     expect(subscriptions.getStats().totalSubscriptions).toBe(0);
   });
 
+  it("a viewer joining after a delta gets the current state, not the first snapshot", async () => {
+    const subscriptions = new EventSubscriptionManager(logger);
+    let used = 10;
+    const hub = new AguiHub(
+      {
+        source: { compute: vi.fn(async () => dashboardState(used)) },
+        debounceMs: 5,
+        refreshMs: 0,
+        keepAliveMs: 1000,
+        maxQueue: 10,
+      },
+      subscriptions,
+      logger
+    );
+    const a = viewer();
+    const sessionA = await hub.join("P1", "pm");
+    sessionA.connect(a.connection);
+    used = 60;
+    await subscriptions.notifySubscribers({
+      id: "e1",
+      type: "updated",
+      resourceType: ResourceType.ISSUE,
+      resourceId: "1",
+      timestamp: "2026-12-07T10:00:00.000Z",
+      data: {},
+      source: "api",
+      kind: "mutation.completed",
+    });
+    await vi.waitFor(() => expect(a.written.join("")).toContain("STATE_DELTA"));
+    const sessionB = await hub.join("P1", "pm");
+    expect(sessionB.state).toEqual(dashboardState(60));
+    sessionA.leave();
+    sessionB.leave();
+  });
+
   it("does not leave a channel behind when the first computation fails", async () => {
     const subscriptions = new EventSubscriptionManager(logger);
     const hub = new AguiHub(

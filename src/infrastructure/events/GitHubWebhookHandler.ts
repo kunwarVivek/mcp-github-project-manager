@@ -1,6 +1,6 @@
 import * as crypto from "node:crypto";
 import { ResourceType } from "../../domain/resource-types";
-import { WEBHOOK_ALLOW_UNSIGNED, WEBHOOK_SECRET } from "../../env";
+import { getSecret, WEBHOOK_ALLOW_UNSIGNED } from "../../env";
 import { type ILogger, Logger } from "../logger/index";
 
 /** A GitHub resource object embedded in a webhook payload. */
@@ -113,16 +113,22 @@ function fieldChangeOf(
 
 export class GitHubWebhookHandler {
   private readonly logger: ILogger;
-  private readonly webhookSecret: string;
+  /** Read on every delivery so a rotated `SECRETS_DIR/WEBHOOK_SECRET` needs no restart. */
+  private readonly secret: () => string;
   private readonly allowUnsigned: boolean;
   private contentResolver?: ContentRefResolver;
 
   constructor(
-    webhookSecret?: string,
+    webhookSecret?: string | (() => string),
     allowUnsigned: boolean = WEBHOOK_ALLOW_UNSIGNED,
     logger?: ILogger
   ) {
-    this.webhookSecret = webhookSecret || WEBHOOK_SECRET;
+    this.secret =
+      typeof webhookSecret === "function"
+        ? webhookSecret
+        : webhookSecret
+          ? () => webhookSecret
+          : () => getSecret("WEBHOOK_SECRET") ?? "";
     this.allowUnsigned = allowUnsigned;
     this.logger = logger ?? Logger.getInstance();
   }
@@ -141,7 +147,8 @@ export class GitHubWebhookHandler {
    * unsigned webhooks from injecting resource events in production.
    */
   async validateSignature(payload: Buffer | string, signature: string): Promise<boolean> {
-    if (!this.webhookSecret) {
+    const secret = this.secret();
+    if (!secret) {
       if (this.allowUnsigned) {
         this.logger.warn(
           "WEBHOOK_ALLOW_UNSIGNED is enabled and no webhook secret is configured — " +
@@ -166,7 +173,7 @@ export class GitHubWebhookHandler {
       const expectedSignature = signature.startsWith("sha256=") ? signature : `sha256=${signature}`;
 
       // GitHub signs the raw request bytes; hash a Buffer as-is, never a decoded string.
-      const hmac = crypto.createHmac("sha256", this.webhookSecret);
+      const hmac = crypto.createHmac("sha256", secret);
       if (typeof payload === "string") hmac.update(payload, "utf8");
       else hmac.update(payload);
       const computedSignature = `sha256=${hmac.digest("hex")}`;

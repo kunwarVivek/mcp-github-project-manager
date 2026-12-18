@@ -244,7 +244,11 @@ describe("HttpServer lifecycle and webhook ingestion", () => {
     const requestHandler = new PoolRequestHandler(
       new A2ATaskPool(github.factory, { projectId: github.projectId, label: "a2a" }, logger),
       agentCard,
-      { streamPollMs: 600_000 }
+      {
+        streamPollMs: 600_000,
+        actionPolicy: () => ({ readOnly: false, deny: [] }),
+        audit: { trackMutation: async (_meta, fn) => fn() },
+      }
     );
     const { base, server } = await start(
       { port, a2a: { requestHandler, agentCard }, shutdownGraceMs: 500 },

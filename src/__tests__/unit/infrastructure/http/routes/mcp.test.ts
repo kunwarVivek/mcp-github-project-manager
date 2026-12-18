@@ -1,3 +1,4 @@
+import * as http from "node:http";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import nock from "nock";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ const subjects: Record<string, string> = { "Bearer alice": "alice", "Bearer bob"
 
 class StubAuthenticator implements InboundAuthenticator {
   async authenticate(header: string | undefined): Promise<InboundAuthResult> {
+    if (header === "Bearer open") return { ok: true, method: "unauthenticated" };
     const subject = header ? subjects[header] : undefined;
     if (subject) return { ok: true, method: "oauth", subject };
     return { ok: false, status: 401, reason: "bad_token", error: "invalid_token" };
@@ -220,6 +222,14 @@ describe("remote MCP over Streamable HTTP (POST /mcp)", () => {
     expect(calls).toEqual([{ tool: toolName, principal: "alice", marker: "1" }]);
   });
 
+  it("gates an unauthenticated caller as the anonymous principal, never the stdio operator", async () => {
+    const client = await connect(await start(), "open");
+
+    await client.callTool({ name: toolName, arguments: { action: "get", issueId: "1" } });
+
+    expect(calls).toEqual([{ tool: toolName, principal: "anonymous", marker: "1" }]);
+  });
+
   it("keeps concurrent clients apart: each call is attributed to its own caller", async () => {
     const url = await start();
     const [alice, bob] = await Promise.all([connect(url, "alice"), connect(url, "bob")]);
@@ -274,6 +284,36 @@ describe("remote MCP over Streamable HTTP (POST /mcp)", () => {
       Origin: "https://app.example.com",
     });
     expect(good.status).toBe(200);
+  });
+
+  it("rejects a rebound Origin whose Host is not a name this server answers to with 403", async () => {
+    const url = await start("");
+    const port = new URL(url).port;
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/mcp",
+          method: "POST",
+          headers: {
+            Host: `evil.example:${port}`,
+            Origin: `http://evil.example:${port}`,
+            Authorization: "Bearer alice",
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        }
+      );
+      req.on("error", reject);
+      req.end("{}");
+    });
+    expect(status).toBe(403);
+    expect(serversBuilt).toBe(0);
   });
 
   it("has no standing stream: GET /mcp is 405 for an authenticated caller", async () => {

@@ -465,6 +465,19 @@ describe("inbound HTTP authentication", () => {
       expect((await fetch(`${url}/events/recent`, bearer(noExp))).status).toBe(401);
     });
 
+    it("a JWT without sub is 401 invalid_token", async () => {
+      const { url } = await startServer(createInboundAuthenticator(oauthConfig(), logger));
+      const noSub = await new SignJWT({})
+        .setProtectedHeader({ alg: "RS256", kid: KID })
+        .setIssuer(authServer.issuer)
+        .setAudience(AUDIENCE)
+        .setExpirationTime("5m")
+        .sign(signingKey);
+      const res = await fetch(`${url}/events/recent`, bearer(noSub));
+      expect(res.status).toBe(401);
+      expect(res.headers.get("www-authenticate")).toContain("invalid_token");
+    });
+
     it("rejects a token that is not a JWT at all", async () => {
       const { url } = await startServer(createInboundAuthenticator(oauthConfig(), logger));
       expect((await fetch(`${url}/events/recent`, bearer("ghp_notajwt"))).status).toBe(401);

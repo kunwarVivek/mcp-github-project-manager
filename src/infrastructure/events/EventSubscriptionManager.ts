@@ -113,14 +113,11 @@ export class EventSubscriptionManager extends EventEmitter {
       active: true,
     };
 
-    // Store subscription
-    this.subscriptions.set(subscriptionId, fullSubscription);
-
-    // Index by client
-    addToSetIndex(this.clientSubscriptions, subscription.clientId, subscriptionId);
-
-    // Index by resource types and event types in filters
+    // Index by resource types and event types in filters first: a throw leaves nothing stored.
     this.indexSubscription(subscriptionId, fullSubscription);
+
+    this.subscriptions.set(subscriptionId, fullSubscription);
+    addToSetIndex(this.clientSubscriptions, subscription.clientId, subscriptionId);
 
     this.logger.info(`Created subscription ${subscriptionId} for client ${subscription.clientId}`);
     this.emit("subscriptionCreated", fullSubscription);

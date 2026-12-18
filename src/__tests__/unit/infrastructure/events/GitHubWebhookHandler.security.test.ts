@@ -1,5 +1,18 @@
 import * as crypto from "node:crypto";
-import { describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
+// The secret resolver reads SECRETS_DIR once at module load, so it must be set before the import.
+const secretsDir = vi.hoisted(() => {
+  const nodeFs = require("node:fs") as typeof import("node:fs");
+  const dir = nodeFs.mkdtempSync(
+    require("node:path").join(require("node:os").tmpdir(), "webhook-secret-")
+  );
+  process.env.SECRETS_DIR = dir;
+  return dir;
+});
+
 import { GitHubWebhookHandler } from "../../../../infrastructure/events/GitHubWebhookHandler";
 
 /**
@@ -52,6 +65,28 @@ describe("GitHubWebhookHandler signature validation (security)", () => {
       const handler = new GitHubWebhookHandler(secret, false);
       const signature = sign(secret, payload);
       await expect(handler.validateSignature(`${payload}tampered`, signature)).resolves.toBe(false);
+    });
+  });
+
+  describe("secret rotation", () => {
+    afterAll(() => fs.rmSync(secretsDir, { recursive: true, force: true }));
+
+    it("a rotated SECRETS_DIR/WEBHOOK_SECRET is used for the next delivery", async () => {
+      const file = path.join(secretsDir, "WEBHOOK_SECRET");
+      fs.writeFileSync(file, "secret-a");
+      const handler = new GitHubWebhookHandler(undefined, false);
+      await expect(handler.validateSignature(payload, sign("secret-a", payload))).resolves.toBe(
+        true
+      );
+
+      fs.writeFileSync(file, "secret-b");
+
+      await expect(handler.validateSignature(payload, sign("secret-b", payload))).resolves.toBe(
+        true
+      );
+      await expect(handler.validateSignature(payload, sign("secret-a", payload))).resolves.toBe(
+        false
+      );
     });
   });
 });

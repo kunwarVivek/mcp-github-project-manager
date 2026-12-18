@@ -180,7 +180,7 @@ export class OAuthResourceServerAuthenticator implements InboundAuthenticator {
         audience: this.config.audience,
         algorithms: ALLOWED_JWT_ALGORITHMS,
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
-        requiredClaims: ["exp"],
+        requiredClaims: ["exp", "sub"],
       }));
     } catch (error) {
       if (isInvalidTokenError(error)) {
