@@ -406,7 +406,7 @@ async function dispatchWrite(
     if (role === undefined) {
       throw new BadRequest(`role is required: one of ${InsightRoleSchema.options.join(", ")}`);
     }
-    return api.unsnooze(insightId, role, viewer);
+    return api.unsnooze(await projectId(), insightId, role, viewer);
   }
   return undefined;
 }

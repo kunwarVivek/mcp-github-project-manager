@@ -676,9 +676,14 @@ export class DashboardApi {
     );
   }
 
-  unsnooze(insightId: string, role: InsightRole, viewer: string): Promise<DashboardUnsnoozeResult> {
-    return this.write("unsnooze", insightId, viewer, { role }, () =>
-      this.deps.insights().unsnooze({ insightId, role })
+  unsnooze(
+    projectId: string,
+    insightId: string,
+    role: InsightRole,
+    viewer: string
+  ): Promise<DashboardUnsnoozeResult> {
+    return this.write("unsnooze", insightId, viewer, { projectId, role }, () =>
+      this.deps.insights().unsnooze({ projectId, insightId, role })
     );
   }
 

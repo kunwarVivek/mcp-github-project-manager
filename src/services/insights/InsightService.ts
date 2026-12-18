@@ -49,15 +49,20 @@ export interface SnapshotSource {
   take(projectId: string, options?: { fresh?: boolean }): Promise<ProjectSnapshot>;
 }
 
-/** What the service needs from the state storage (`InsightStateStore` satisfies it). */
+/**
+ * What the service needs from the state storage (`InsightStateStore` satisfies it). Insight ids
+ * carry no project, so the state is kept per project: one project's acks, snoozes and first-seen
+ * times are never visible to, or pruned by, another's.
+ */
 export interface InsightStatePort {
-  read(): Promise<InsightStateDocument>;
+  read(projectId: string): Promise<InsightStateDocument>;
   /**
    * Applies `mutator` to the fresh document. `maybeLanded` is true when the call is a replay of a
    * write GitHub failed ambiguously, so the document may already hold the mutator's own write; a
    * state that cannot replay leaves it out.
    */
   update(
+    projectId: string,
     mutator: (fresh: InsightStateDocument, maybeLanded?: boolean) => InsightStateDocument
   ): Promise<InsightStateDocument>;
 }
@@ -111,10 +116,35 @@ export interface SnoozeInput extends Omit<AckInput, "ttlHours"> {
   until: string;
 }
 
+/** The insights a push feed compares tick to tick, and whether this run saw everything. */
+export interface InsightFeedResult {
+  insights: Insight[];
+  /**
+   * False when the run is partial (a detector failed, the snapshot was truncated or the registry
+   * unreadable): an insight missing from it may merely be unseen, not resolved.
+   */
+  complete: boolean;
+}
+
 interface Current {
   snapshot: ProjectSnapshot;
   insights: Insight[];
   failures: DetectorFailure[];
+}
+
+/** Whether a run covered every detector over a whole, readable snapshot. */
+function isCompleteRun(
+  snapshot: ProjectSnapshot,
+  failures: readonly DetectorFailure[],
+  types: readonly InsightType[] | undefined
+): boolean {
+  const { truncation } = snapshot.meta;
+  return (
+    types === undefined &&
+    failures.length === 0 &&
+    !(truncation.items || truncation.pullRequests || truncation.milestones) &&
+    snapshot.platform.registryError === undefined
+  );
 }
 
 function hasPrunable(state: InsightStateDocument, active: ReadonlySet<string>, now: Date): boolean {
@@ -182,7 +212,7 @@ export class InsightService {
 
     let state: InsightStateDocument;
     try {
-      state = await this.store.read();
+      state = await this.store.read(query.projectId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn("insight state unreadable; showing insights without ack/snooze", {
@@ -196,12 +226,9 @@ export class InsightService {
       snapshot.meta.truncation.items ||
       snapshot.meta.truncation.pullRequests ||
       snapshot.meta.truncation.milestones;
-    const complete =
-      query.types === undefined &&
-      failures.length === 0 &&
-      !truncated &&
-      snapshot.platform.registryError === undefined;
-    const activeIds = new Set(insights.map((i) => i.id));
+    const complete = isCompleteRun(snapshot, failures, query.types);
+    // A member folded into a cause is still raised: it keeps its first-seen time and its ack.
+    const activeIds = new Set(insights.flatMap((i) => [i.id, ...(i.foldedIds ?? [])]));
     const reconcile = (doc: InsightStateDocument): InsightStateDocument => {
       const seen = recordFirstSeen(doc, [...activeIds], now);
       return complete && hasPrunable(seen, activeIds, now)
@@ -212,7 +239,7 @@ export class InsightService {
     const reconciled = reconcile(state);
     if (reconciled !== state) {
       try {
-        await this.store.update(reconcile);
+        await this.store.update(query.projectId, reconcile);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn("could not persist insight first-seen state", { error: message });
@@ -248,17 +275,32 @@ export class InsightService {
    * role would. Read-only: it never writes state. An unreadable state shows everything.
    */
   async listAll(projectId: string, options: { fresh?: boolean } = {}): Promise<Insight[]> {
-    const { insights, now } = await this.detect(projectId, options);
+    return (await this.feed(projectId, options)).insights;
+  }
+
+  /**
+   * {@link listAll} plus whether the run was `complete`: what the push scheduler diffs, so a
+   * partial run (failed detector, truncated snapshot, unreadable registry) never reads as
+   * "resolved". Read-only.
+   */
+  async feed(projectId: string, options: { fresh?: boolean } = {}): Promise<InsightFeedResult> {
+    const { snapshot, insights, failures, now } = await this.detect(projectId, options);
+    const complete = isCompleteRun(snapshot, failures, undefined);
     let state: InsightStateDocument;
     try {
-      state = await this.store.read();
+      state = await this.store.read(projectId);
     } catch (error) {
       this.logger.warn("insight state unreadable; push feed ignores ack/snooze", {
         error: error instanceof Error ? error.message : String(error),
       });
-      return collapseSimilar(insights);
+      return { insights: collapseSimilar(insights), complete };
     }
-    return collapseSimilar(insights.filter((insight) => !isInsightSuppressed(insight, state, now)));
+    return {
+      insights: collapseSimilar(
+        insights.filter((insight) => !isInsightSuppressed(insight, state, now))
+      ),
+      complete,
+    };
   }
 
   /**
@@ -301,7 +343,7 @@ export class InsightService {
     const { insights, now, policy } = await this.detect(input.projectId);
     let state: InsightStateDocument;
     try {
-      state = await this.store.read();
+      state = await this.store.read(input.projectId);
     } catch {
       state = emptyInsightState(now);
     }
@@ -370,7 +412,7 @@ export class InsightService {
     const { targets, groupId, now, policy } = found;
     const ttlHours = input.ttlHours ?? policy.ackTtlHours;
     const written: InsightAck[] = [];
-    await this.store.update((fresh) => {
+    await this.store.update(input.projectId, (fresh) => {
       written.length = 0;
       let next = recordFirstSeen(
         fresh,
@@ -422,7 +464,7 @@ export class InsightService {
       });
     }
     const written: InsightSnooze[] = [];
-    await this.store.update((fresh) => {
+    await this.store.update(input.projectId, (fresh) => {
       written.length = 0;
       let next = recordFirstSeen(
         fresh,
@@ -461,12 +503,13 @@ export class InsightService {
    * (and any legacy role-less one); without, every snooze on the insight. Idempotent.
    */
   async unsnooze(input: {
+    projectId: string;
     insightId: string;
     role?: InsightRole;
   }): Promise<ActionOutcome<{ removed: boolean }>> {
     const now = this.clock();
     const outcome = { removed: false };
-    await this.store.update((fresh, maybeLanded) => {
+    await this.store.update(input.projectId, (fresh, maybeLanded) => {
       const doomed = Object.entries(fresh.snoozes)
         .filter(
           ([key, s]) =>

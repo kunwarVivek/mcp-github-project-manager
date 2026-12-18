@@ -12,11 +12,21 @@ import {
 } from "../agent/WriteConflict";
 import { WriteReplay } from "../agent/WriteReplay";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
+import { projectKey } from "../history/RegistryHistoryStore";
 
-/** Path of the insight ack/snooze state on the `agent-registry` orphan branch. */
-export const INSIGHT_STATE_FILE = "insights/state.json";
+/**
+ * Path of one project's insight ack/snooze state on the `agent-registry` orphan branch. Insight
+ * ids carry no project, so each project owns a file: an ack on one never reaches another, and
+ * one project's complete list never prunes another's entries.
+ */
+export function insightStateFile(projectId: string): string {
+  return `insights/${projectKey(projectId)}/state.json`;
+}
 
-const LOCATION = `${AGENT_REGISTRY_BRANCH}:${INSIGHT_STATE_FILE}`;
+/** Pre-per-project shared state file; read once as a fallback on upgrade. */
+const LEGACY_STATE_FILE = "insights/state.json";
+
+const location = (path: string): string => `${AGENT_REGISTRY_BRANCH}:${path}`;
 
 export interface InsightStateStoreOptions {
   /** Write attempts before a contended write throws. */
@@ -41,7 +51,7 @@ interface StateRead {
 }
 
 /**
- * Persists insight acks, snoozes and first-seen times as `insights/state.json` on the
+ * Persists insight acks, snoozes and first-seen times as `insights/<projectKey>/state.json` on the
  * `agent-registry` orphan branch, through the Contents API with sha compare-and-swap
  * (the same discipline as `AgentStore`; see `src/infrastructure/agent/CLAUDE.md`).
  *
@@ -77,11 +87,20 @@ export class InsightStateStore {
   }
 
   /** Current state; an empty document when nothing was ever persisted. Never writes. */
-  async read(): Promise<InsightStateDocument> {
-    return (await this.fetch()).document;
+  async read(projectId: string): Promise<InsightStateDocument> {
+    return (await this.fetch(insightStateFile(projectId))).document;
   }
 
-  private async fetch(): Promise<StateRead> {
+  private async fetch(path: string): Promise<StateRead> {
+    const current = await this.fetchFile(path);
+    if (current.sha !== undefined || path === LEGACY_STATE_FILE) return current;
+    // No per-project file yet: carry forward a pre-upgrade shared file once. sha stays
+    // undefined so the next update seeds the per-project file with it.
+    const legacy = await this.fetchFile(LEGACY_STATE_FILE);
+    return legacy.sha === undefined ? current : { document: legacy.document, sha: undefined };
+  }
+
+  private async fetchFile(path: string): Promise<StateRead> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
 
@@ -90,47 +109,49 @@ export class InsightStateStore {
       ({ data } = await octokit.rest.repos.getContent({
         owner,
         repo,
-        path: INSIGHT_STATE_FILE,
+        path,
         ref: AGENT_REGISTRY_BRANCH,
       }));
     } catch (error) {
       const status = httpStatus(error);
       const emptyRepository = status === 409 && /empty/i.test(errorMessage(error));
       if (status === 404 || emptyRepository) {
-        const pinned = registryReadGuard(this.factory).resolve(INSIGHT_STATE_FILE, undefined);
+        const pinned = registryReadGuard(this.factory).resolve(path, undefined);
         return pinned
-          ? this.parse(pinned.text, pinned.sha)
+          ? this.parse(path, pinned.text, pinned.sha)
           : { document: emptyInsightState(this.now()), sha: undefined };
       }
       throw error;
     }
 
     if (Array.isArray(data) || data.type !== "file") {
-      throw new Error(`${LOCATION} is not a file; the insight state cannot be read.`);
+      throw new Error(`${location(path)} is not a file; the insight state cannot be read.`);
     }
     if (data.encoding !== "base64") {
       throw new Error(
-        `${LOCATION} is ${data.size} bytes and was returned as "${data.encoding}"; the insight state cannot be read.`
+        `${location(path)} is ${data.size} bytes and was returned as "${data.encoding}"; the insight state cannot be read.`
       );
     }
-    const pinned = registryReadGuard(this.factory).resolve(INSIGHT_STATE_FILE, data.sha);
-    if (pinned) return this.parse(pinned.text, pinned.sha);
-    return this.parse(Buffer.from(data.content, "base64").toString("utf8"), data.sha);
+    const pinned = registryReadGuard(this.factory).resolve(path, data.sha);
+    if (pinned) return this.parse(path, pinned.text, pinned.sha);
+    return this.parse(path, Buffer.from(data.content, "base64").toString("utf8"), data.sha);
   }
 
-  private parse(text: string, sha: string): StateRead {
+  private parse(path: string, text: string, sha: string): StateRead {
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch (error) {
-      throw new Error(`Insight state ${LOCATION} contains malformed JSON: ${errorMessage(error)}`);
+      throw new Error(
+        `Insight state ${location(path)} contains malformed JSON: ${errorMessage(error)}`
+      );
     }
     const checked = InsightStateDocumentSchema.safeParse(parsed);
     if (!checked.success) {
       const details = checked.error.issues
         .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
         .join("; ");
-      throw new Error(`Insight state ${LOCATION} is invalid: ${details}`);
+      throw new Error(`Insight state ${location(path)} is invalid: ${details}`);
     }
     return { document: checked.data, sha };
   }
@@ -143,11 +164,13 @@ export class InsightStateStore {
    * after a failure that left open whether the write applied (see `WriteReplay`).
    */
   async update(
+    projectId: string,
     mutator: (fresh: InsightStateDocument, maybeLanded: boolean) => InsightStateDocument
   ): Promise<InsightStateDocument> {
+    const path = insightStateFile(projectId);
     const replay = new WriteReplay();
     const guard = registryReadGuard(this.factory);
-    let state = await this.fetch();
+    let state = await this.fetch(path);
     let branchEnsured = false;
 
     for (let attempt = 0; attempt < this.maxWriteAttempts; attempt++) {
@@ -160,14 +183,14 @@ export class InsightStateStore {
       await replay.pause(this.sleep);
       let outcome: "committed" | "conflict" | "no_branch";
       try {
-        outcome = await this.write(text, state.sha);
+        outcome = await this.write(path, text, state.sha);
       } catch (error) {
         replay.failed(
           error,
-          [{ path: INSIGHT_STATE_FILE, text, previousSha: state.sha }],
+          [{ path, text, previousSha: state.sha }],
           attempt + 1 < this.maxWriteAttempts
         );
-        state = await replay.reread(() => this.fetch());
+        state = await replay.reread(() => this.fetch(path));
         continue;
       }
       if (outcome === "committed") return next;
@@ -181,7 +204,7 @@ export class InsightStateStore {
         }
         await this.ensureBranch();
         branchEnsured = true;
-        state = await this.fetch();
+        state = await this.fetch(path);
         continue;
       }
 
@@ -193,16 +216,17 @@ export class InsightStateStore {
               InsightStateStore.BACKOFF_BASE_MS * 2 ** attempt
             )
         );
-        state = await this.fetch();
+        state = await this.fetch(path);
       }
     }
 
     throw new RegistryContentionError(
-      `Could not update the insight state (${LOCATION}): ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. The state is intact; retry the operation.`
+      `Could not update the insight state (${location(path)}): ${this.maxWriteAttempts} writes in a row lost the compare-and-swap to concurrent writers. The state is intact; retry the operation.`
     );
   }
 
   private async write(
+    path: string,
     text: string,
     sha: string | undefined
   ): Promise<"committed" | "conflict" | "no_branch"> {
@@ -213,13 +237,13 @@ export class InsightStateStore {
       const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,
-        path: INSIGHT_STATE_FILE,
+        path,
         branch: AGENT_REGISTRY_BRANCH,
         message: "Update insight state",
         content: Buffer.from(text, "utf8").toString("base64"),
         ...(sha === undefined ? {} : { sha }),
       });
-      registryReadGuard(this.factory).recordContentsWrite(INSIGHT_STATE_FILE, sha, response, text);
+      registryReadGuard(this.factory).recordContentsWrite(path, sha, response, text);
       return "committed";
     } catch (error) {
       const status = httpStatus(error);
@@ -234,7 +258,7 @@ export class InsightStateStore {
       if (status === 404 && sha === undefined && /branch/i.test(message)) return "no_branch";
       if (status === 403 || status === 404 || isRuleRejection(error)) {
         throw new Error(
-          `Cannot write insight state (${LOCATION}): GitHub answered ${status ?? "an error"} "${message}". ` +
+          `Cannot write insight state (${location(path)}): GitHub answered ${status ?? "an error"} "${message}". ` +
             `The token needs the "contents: write" permission on this repository, ` +
             `and no branch ruleset or branch protection may block writes to the ${AGENT_REGISTRY_BRANCH} branch.`,
           { cause: error }

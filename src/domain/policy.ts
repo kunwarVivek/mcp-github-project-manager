@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ActionEffect } from "./contract/actions";
+import { type InsightBands, validateBands } from "./insights/scoring";
 import {
   InsightThresholdOverridesSchema,
   InsightThresholdPatchSchema,
@@ -83,14 +84,27 @@ export const DEFAULT_WORK_LOOP_POLICY: WorkLoopPolicy = {
   reviewerRoleRequired: false,
 };
 
+/** Severity bands: a score at or above `critical` is critical, and so on down; strictly descending in (0, 100]. */
+export const InsightBandsSchema = z
+  .strictObject({
+    critical: z.number(),
+    high: z.number(),
+    medium: z.number(),
+  })
+  .refine((bands: InsightBands) => validateBands(bands), {
+    message: "bands must be strictly descending within (0, 100]: critical > high > medium > 0",
+  });
+
 /**
  * Insight handling. `ackTtlHours`: how long an acknowledgement hides an insight when the caller
  * names no ttl. `thresholds`: the team's overrides of DEFAULT_INSIGHT_THRESHOLDS (only the keys
- * it changed; the rest stay at the defaults).
+ * it changed; the rest stay at the defaults). `bands`: the team's severity bands; absent means
+ * DEFAULT_INSIGHT_BANDS.
  */
 export const InsightsPolicySchema = z.object({
   ackTtlHours: z.number().positive().default(168),
   thresholds: InsightThresholdOverridesSchema.default({}),
+  bands: InsightBandsSchema.optional(),
 });
 export type InsightsPolicy = z.infer<typeof InsightsPolicySchema>;
 
@@ -144,6 +158,8 @@ export const InsightsPolicyPatchSchema = z.strictObject({
   ackTtlHours: z.number().positive().optional(),
   /** Per key: a number sets the override, `null` drops it; an unknown key is refused. */
   thresholds: InsightThresholdPatchSchema.optional(),
+  /** Replaces the severity bands as a whole (all three keys). */
+  bands: InsightBandsSchema.optional(),
 });
 export const OpsPolicyPatchSchema = z
   .strictObject({
@@ -159,6 +175,7 @@ export const OpsPolicyPatchSchema = z
       patch.workLoop?.requireLinkedPr !== undefined ||
       patch.workLoop?.reviewerRoleRequired !== undefined ||
       patch.insights?.ackTtlHours !== undefined ||
+      patch.insights?.bands !== undefined ||
       Object.values(patch.insights?.thresholds ?? {}).some((value) => value !== undefined),
     { message: "the patch changes nothing: set at least one of stale.*, workLoop.* or insights.*" }
   );
@@ -191,6 +208,9 @@ export function applyOpsPolicyPatch(
     insights: {
       ackTtlHours: patch.insights?.ackTtlHours ?? document.insights.ackTtlHours,
       thresholds: patchInsightThresholds(document.insights.thresholds, patch.insights?.thresholds),
+      ...((patch.insights?.bands ?? document.insights.bands) === undefined
+        ? {}
+        : { bands: patch.insights?.bands ?? document.insights.bands }),
     },
   };
   const changed =

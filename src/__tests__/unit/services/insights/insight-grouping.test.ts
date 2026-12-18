@@ -10,7 +10,7 @@ function serviceFor(snap: ProjectSnapshot) {
   const doc = emptyInsightState(NOW);
   return new InsightService({
     snapshots: { take: async () => snap },
-    state: { read: async () => doc, update: async (mutate) => mutate(doc) },
+    state: { read: async () => doc, update: async (_projectId, mutate) => mutate(doc) },
     now: () => NOW,
   });
 }
@@ -80,7 +80,7 @@ describe("insights.list grouping and ranking (3ib.6)", () => {
           snapshots: { take: async () => snap },
           state: {
             read: async () => doc,
-            update: async (mutate) => {
+            update: async (_projectId, mutate) => {
               const next = mutate(doc);
               Object.assign(doc, next);
               return next;
@@ -176,7 +176,11 @@ describe("insights.list grouping and ranking (3ib.6)", () => {
         until: inFuture(3 * DAY),
       });
       expect(Object.keys(doc.snoozes)).toHaveLength(3);
-      await mk(board(3)).unsnooze({ insightId: group?.id as string, role: "exec" });
+      await mk(board(3)).unsnooze({
+        projectId: "PVT_1",
+        insightId: group?.id as string,
+        role: "exec",
+      });
       expect(Object.keys(doc.snoozes)).toHaveLength(0);
     });
   });

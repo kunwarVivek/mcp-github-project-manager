@@ -2,29 +2,42 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProjectSnapshot } from "../../../../domain/insights/snapshot";
 import { emptyInsightState } from "../../../../domain/insights/state";
 import type { InsightStateDocument } from "../../../../domain/insights/types";
+import { resolveInsightPolicy } from "../../../../services/insights/detectors";
 import {
   InsightService,
   type InsightStatePort,
 } from "../../../../services/insights/InsightService";
-import { DAY, healthySnapshot, item, MIN, NOW } from "./snapshotFixture";
+import { ago, DAY, healthySnapshot, item, MIN, NOW } from "./snapshotFixture";
 
-/** In-memory state port; `fail` makes reads/writes throw. */
+/** In-memory state port, one document per project; `fail` makes reads/writes throw. */
 class MemoryState implements InsightStatePort {
-  doc: InsightStateDocument = emptyInsightState(NOW);
+  docs = new Map<string, InsightStateDocument>();
   writes = 0;
   failRead: Error | undefined;
   failWrite: Error | undefined;
-  async read(): Promise<InsightStateDocument> {
+  /** The document of the default test project. */
+  get doc(): InsightStateDocument {
+    return this.docOf("PVT_1");
+  }
+  set doc(value: InsightStateDocument) {
+    this.docs.set("PVT_1", value);
+  }
+  docOf(projectId: string): InsightStateDocument {
+    return this.docs.get(projectId) ?? emptyInsightState(NOW);
+  }
+  async read(projectId: string): Promise<InsightStateDocument> {
     if (this.failRead) throw this.failRead;
-    return structuredClone(this.doc);
+    return structuredClone(this.docOf(projectId));
   }
   async update(
+    projectId: string,
     mutator: (fresh: InsightStateDocument) => InsightStateDocument
   ): Promise<InsightStateDocument> {
     if (this.failWrite) throw this.failWrite;
-    const next = mutator(structuredClone(this.doc));
-    if (JSON.stringify(next) !== JSON.stringify(this.doc)) {
-      this.doc = next;
+    const current = this.docOf(projectId);
+    const next = mutator(structuredClone(current));
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      this.docs.set(projectId, next);
       this.writes++;
     }
     return next;
@@ -266,12 +279,12 @@ describe("ack / snooze", () => {
       by: "bob",
       until,
     });
-    const out = await service.unsnooze({ insightId: RATE_ID });
+    const out = await service.unsnooze({ projectId: "PVT_1", insightId: RATE_ID });
     expect(out).toMatchObject({ ok: true, data: { removed: true } });
     expect((await service.list({ projectId: "PVT_1", role: "orchestrator" })).items).toHaveLength(
       1
     );
-    expect(await service.unsnooze({ insightId: RATE_ID })).toMatchObject({
+    expect(await service.unsnooze({ projectId: "PVT_1", insightId: RATE_ID })).toMatchObject({
       data: { removed: false },
     });
   });
@@ -336,6 +349,112 @@ describe("state failures do not blind the digest", () => {
     const later = await service.list({ projectId: "PVT_1", role: "orchestrator" });
     expect(firstSeen(first)).toBe(NOW.toISOString());
     expect(firstSeen(later)).toBe(NOW.toISOString());
+  });
+});
+
+describe("state is per project", () => {
+  function twoProjects() {
+    const state = new MemoryState();
+    const holder = { now: NOW };
+    const snapshots: Record<string, ProjectSnapshot> = {
+      A: healthySnapshot(),
+      B: withRate(900),
+    };
+    const service = new InsightService({
+      snapshots: { take: async (projectId) => snapshots[projectId] as ProjectSnapshot },
+      state,
+      now: () => holder.now,
+    });
+    return { state, holder, service };
+  }
+
+  it("an ack on project B survives a complete list of project A", async () => {
+    const { service, holder, state } = twoProjects();
+    const firstB = await service.list({ projectId: "B", role: "orchestrator" });
+    const firstSeen = firstB.items.find((i) => i.id === RATE_ID)?.firstSeenAt;
+    await service.ack({ projectId: "B", insightId: RATE_ID, role: "orchestrator", by: "alice" });
+
+    expect((await service.list({ projectId: "A", role: "orchestrator" })).items).toEqual([]);
+    holder.now = new Date(NOW.getTime() + 10 * MIN);
+    const b = await service.list({ projectId: "B", role: "orchestrator" });
+
+    expect(b.items).toEqual([]);
+    expect(b.suppressed.count).toBe(1);
+    expect(state.docOf("B").firstSeen[RATE_ID]).toBe(firstSeen);
+    expect(state.docOf("A").acks).toEqual({});
+  });
+
+  it("an unsnooze on project A leaves project B's snooze", async () => {
+    const { service } = twoProjects();
+    const until = new Date(NOW.getTime() + 24 * 60 * MIN).toISOString();
+    await service.snooze({
+      projectId: "B",
+      insightId: RATE_ID,
+      role: "orchestrator",
+      by: "bob",
+      until,
+    });
+    expect(await service.unsnooze({ projectId: "A", insightId: RATE_ID })).toMatchObject({
+      data: { removed: false },
+    });
+    expect((await service.list({ projectId: "B", role: "orchestrator" })).items).toEqual([]);
+  });
+
+  it("an acked insight folded into a cause keeps its ack and first-seen", async () => {
+    // #60 was claimed three days ago with no PR; once its agent's budget is spent the claim
+    // stalls because of that, so the cause absorbs the symptom.
+    const claimed = (spent: boolean) => {
+      const base = healthySnapshot();
+      return {
+        ...base,
+        items: [...base.items, item({ number: 60, claimedBy: "a1", claimedAt: ago(3 * DAY) })],
+        agents: base.agents.map((a) => ({
+          ...a,
+          budget: { ...(a.budget as NonNullable<typeof a.budget>), used: spent ? 1000 : 100 },
+        })),
+      };
+    };
+    const { state, holder, service } = setup(claimed(false));
+    const before = await service.list({ projectId: "PVT_1", role: "orchestrator" });
+    const blocked = before.items.find((i) => i.type === "claim_without_progress");
+    expect(blocked).toBeDefined();
+    await service.ack({
+      projectId: "PVT_1",
+      insightId: blocked?.id as string,
+      role: "orchestrator",
+      by: "alice",
+    });
+
+    holder.snapshot = claimed(true);
+    holder.now = new Date(NOW.getTime() + 60 * MIN);
+    const folded = await service.list({ projectId: "PVT_1", role: "orchestrator" });
+    expect(folded.items.find((i) => i.type === "budget_exhausted")?.foldedIds).toContain(
+      blocked?.id
+    );
+    expect(state.doc.acks[`orchestrator|${blocked?.id}`]).toBeDefined();
+    expect(state.doc.firstSeen[blocked?.id as string]).toBe(NOW.toISOString());
+  });
+});
+
+describe("severity bands", () => {
+  it("team bands list an insight whose score is below the default critical cut-off as critical", async () => {
+    const defaults = setup(withRate(900));
+    const [base] = (await defaults.service.list({ projectId: "PVT_1", role: "orchestrator" }))
+      .items;
+    expect(base?.severity).not.toBe("critical");
+    const score = base?.score as number;
+
+    const service = new InsightService({
+      snapshots: { take: async () => withRate(900) },
+      state: new MemoryState(),
+      now: () => NOW,
+      getPolicy: async () =>
+        resolveInsightPolicy({
+          bands: { critical: Math.max(3, Math.floor(score)), high: 2, medium: 1 },
+        }),
+    });
+    const [team] = (await service.list({ projectId: "PVT_1", role: "orchestrator" })).items;
+    expect(team?.severity).toBe("critical");
   });
 });
 

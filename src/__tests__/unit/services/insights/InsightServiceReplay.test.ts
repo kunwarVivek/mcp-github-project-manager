@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_REGISTRY_BRANCH } from "../../../../domain/agent-orchestration-types";
 import {
-  INSIGHT_STATE_FILE,
   InsightStateStore,
+  insightStateFile,
 } from "../../../../infrastructure/insights/InsightStateStore";
 import { InsightService } from "../../../../services/insights/InsightService";
 import { FakeGitHub } from "../../../helpers/FakeGitHub";
@@ -45,9 +45,11 @@ const snooze = (service: InsightService) =>
 
 /** Another writer touches the state file on top of whatever it holds now. */
 const rivalTouches = (fake: FakeGitHub) => () => {
-  const document = JSON.parse(fake.fileText(AGENT_REGISTRY_BRANCH, INSIGHT_STATE_FILE) ?? "");
+  const document = JSON.parse(
+    fake.fileText(AGENT_REGISTRY_BRANCH, insightStateFile("PVT_1")) ?? ""
+  );
   fake.rivalWrite(
-    INSIGHT_STATE_FILE,
+    insightStateFile("PVT_1"),
     JSON.stringify({ ...document, updatedAt: "2026-03-10T12:30:00.000Z" }, null, 2)
   );
 };
@@ -60,7 +62,7 @@ describe("InsightService over a state write answered with a 5xx", () => {
     const out = await snooze(w.service);
 
     expect(out.ok).toBe(true);
-    expect(Object.keys((await w.state.read()).snoozes)).toHaveLength(1);
+    expect(Object.keys((await w.state.read("PVT_1")).snoozes)).toHaveLength(1);
     expect(w.fake.contentWrites.map((write) => write.outcome)).toEqual(["committed"]);
   });
 
@@ -76,7 +78,7 @@ describe("InsightService over a state write answered with a 5xx", () => {
     });
 
     expect(out.ok).toBe(true);
-    expect(Object.keys((await w.state.read()).acks)).toHaveLength(1);
+    expect(Object.keys((await w.state.read("PVT_1")).acks)).toHaveLength(1);
   });
 
   it("unsnooze: a removal that landed reports it removed the snooze", async () => {
@@ -84,10 +86,10 @@ describe("InsightService over a state write answered with a 5xx", () => {
     await snooze(w.service);
     w.fake.failContentWrites(SERVER_ERROR, { times: 1, landed: true });
 
-    const out = await w.service.unsnooze({ insightId: RATE_ID });
+    const out = await w.service.unsnooze({ projectId: "PVT_1", insightId: RATE_ID });
 
     expect(out).toMatchObject({ ok: true, data: { removed: true } });
-    expect((await w.state.read()).snoozes).toEqual({});
+    expect((await w.state.read("PVT_1")).snoozes).toEqual({});
   });
 
   it("unsnooze: a removal that landed, with another writer on top, still reports it removed the snooze", async () => {
@@ -99,10 +101,10 @@ describe("InsightService over a state write answered with a 5xx", () => {
       afterLanding: rivalTouches(w.fake),
     });
 
-    const out = await w.service.unsnooze({ insightId: RATE_ID });
+    const out = await w.service.unsnooze({ projectId: "PVT_1", insightId: RATE_ID });
 
     expect(out).toMatchObject({ ok: true, data: { removed: true } });
-    expect((await w.state.read()).snoozes).toEqual({});
+    expect((await w.state.read("PVT_1")).snoozes).toEqual({});
   });
 
   it("unsnooze: nothing to remove stays 'nothing removed' through a replay", async () => {
@@ -110,7 +112,7 @@ describe("InsightService over a state write answered with a 5xx", () => {
     w.fake.failContentWrites(SERVER_ERROR, { times: 1, landed: false });
     // Another writer's change makes the state file differ so that the unsnooze has a write to make
     // and fail; with no snooze held it writes nothing, so the flaky write is never met.
-    const out = await w.service.unsnooze({ insightId: RATE_ID });
+    const out = await w.service.unsnooze({ projectId: "PVT_1", insightId: RATE_ID });
 
     expect(out).toMatchObject({ ok: true, data: { removed: false } });
   });

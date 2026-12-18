@@ -11,10 +11,11 @@ import { agent, ago, DAY, healthySnapshot, item, MIN, NOW, pr } from "./snapshot
 class MemoryState implements InsightStatePort {
   doc: InsightStateDocument = emptyInsightState(NOW);
   writes = 0;
-  async read(): Promise<InsightStateDocument> {
+  async read(_projectId: string): Promise<InsightStateDocument> {
     return structuredClone(this.doc);
   }
   async update(
+    _projectId: string,
     mutator: (fresh: InsightStateDocument) => InsightStateDocument
   ): Promise<InsightStateDocument> {
     const next = mutator(structuredClone(this.doc));
@@ -98,11 +99,11 @@ describe("ack and snooze belong to the role that made them", () => {
     await service.snooze({ projectId: P, insightId: LOOP_ID, role: "pm", by: "pam", until });
     await service.snooze({ projectId: P, insightId: LOOP_ID, role: "em", by: "eve", until });
 
-    await service.unsnooze({ insightId: LOOP_ID, role: "pm" });
+    await service.unsnooze({ projectId: "PVT_1", insightId: LOOP_ID, role: "pm" });
     expect((await service.list({ projectId: P, role: "pm" })).items).toHaveLength(1);
     expect((await service.list({ projectId: P, role: "em" })).items).toEqual([]);
 
-    await service.unsnooze({ insightId: LOOP_ID });
+    await service.unsnooze({ projectId: "PVT_1", insightId: LOOP_ID });
     expect((await service.list({ projectId: P, role: "em" })).items).toHaveLength(1);
   });
 });

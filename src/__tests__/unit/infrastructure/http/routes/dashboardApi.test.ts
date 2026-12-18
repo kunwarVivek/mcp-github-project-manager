@@ -89,10 +89,10 @@ class StubAuthenticator implements InboundAuthenticator {
 
 class MemoryInsightState {
   doc: InsightStateDocument = emptyInsightState(NOW);
-  async read() {
+  async read(_projectId: string) {
     return structuredClone(this.doc);
   }
-  async update(mutator: (fresh: InsightStateDocument) => InsightStateDocument) {
+  async update(_projectId: string, mutator: (fresh: InsightStateDocument) => InsightStateDocument) {
     this.doc = mutator(structuredClone(this.doc));
     return this.doc;
   }

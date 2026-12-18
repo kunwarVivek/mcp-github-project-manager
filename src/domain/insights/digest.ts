@@ -76,8 +76,18 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
   // Fold only what is still visible: acked/snoozed members leave, and the group re-forms
   // from the rest (a new member is never hidden by an earlier ack of its look-alikes).
   const folded = foldSimilar(visible);
-  const membersOf = new Map(folded.map((g) => [g.insight.id, g.members]));
-  const rows = folded.map((g) => g.insight);
+  // The age that breaks a score tie is the one the reader sees: the persisted first-seen time
+  // (the earliest of a group's members), not the detector's `now`.
+  const firstSeenOf = new Map<string, string>();
+  const rows = folded.map(({ insight, members }) => {
+    const seen = (insight.group === undefined ? [insight] : members)
+      .map((m) => state.firstSeen[m.id])
+      .filter((t): t is string => t !== undefined)
+      .sort();
+    const firstSeenAt = seen[0] ?? insight.firstSeenAt;
+    firstSeenOf.set(insight.id, firstSeenAt);
+    return { ...insight, firstSeenAt };
+  });
   rows.sort(compareInsights);
   const perPage = Math.max(1, limit);
   const page = restPageFromCursor(options.cursor);
@@ -98,14 +108,7 @@ export function buildAttentionDigest(options: BuildDigestOptions): AttentionDige
     generatedAt: now.toISOString(),
     items: kept.map((row) => {
       const annotated = annotateInsight(row, state, role, now);
-      const members = row.group === undefined ? undefined : membersOf.get(row.id);
-      if (members === undefined) return annotated;
-      const seen = members
-        .map((m) => state.firstSeen[m.id])
-        .filter((t): t is string => t !== undefined);
-      return seen.length === 0
-        ? annotated
-        : { ...annotated, firstSeenAt: seen.sort()[0] as string };
+      return { ...annotated, firstSeenAt: firstSeenOf.get(row.id) ?? annotated.firstSeenAt };
     }),
     pageInfo: paging.pageInfo,
     ...(paging.total === undefined ? {} : { total: paging.total }),

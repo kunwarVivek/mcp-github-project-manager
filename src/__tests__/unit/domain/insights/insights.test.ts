@@ -207,6 +207,26 @@ describe("attention digest and state", () => {
     expect(next.pageInfo.hasMore).toBe(false);
   });
 
+  it("equal scores rank the longest-standing first", () => {
+    const young = make({ ref: "#1", score: 50, type: "stalled_item" });
+    const old = make({ ref: "#2", score: 50, type: "stalled_item" });
+    const state = {
+      ...emptyInsightState(NOW),
+      firstSeen: {
+        [young.id]: "2026-12-07T10:00:00.000Z",
+        [old.id]: "2026-12-01T10:00:00.000Z",
+      },
+    };
+    const d = buildAttentionDigest({
+      role: "pm",
+      insights: [young, old],
+      now: NOW,
+      limit: 1,
+      state,
+    });
+    expect(d.items.map((i) => i.subject.ref)).toEqual(["#2"]);
+  });
+
   it("only includes insights addressed to the role and honours minSeverity", () => {
     const insights = [
       make({ ref: "#1", roles: ["exec"], score: 80, severity: "critical" }),

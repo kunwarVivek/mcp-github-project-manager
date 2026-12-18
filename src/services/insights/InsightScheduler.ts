@@ -30,9 +30,19 @@ export interface PushBaselinePort {
   save(scores: Record<string, number>): Promise<void>;
 }
 
+/** One run of the insight feed. */
+export interface InsightFeed {
+  insights: Insight[];
+  complete: boolean;
+}
+
 export interface InsightSchedulerOptions {
-  /** Produces the current insights (the InsightService feed). Must not act on them. */
-  run: () => Promise<Insight[]>;
+  /**
+   * Produces the current insights (the InsightService feed). Must not act on them. `complete`
+   * is false when the run is partial (a detector failed, the snapshot was truncated or the
+   * registry unreadable): an insight missing from it may merely be unseen, so nothing resolves.
+   */
+  run: () => Promise<InsightFeed>;
   /** Delivers one push event. A rejection leaves that insight eligible for retry next tick. */
   publish: (event: InsightPushEvent) => Promise<unknown>;
   /** Where the announced scores persist; without it the baseline lives in memory only. */
@@ -151,9 +161,12 @@ export class InsightScheduler {
         return result;
       }
       let insights: Insight[];
+      let complete: boolean;
       try {
         const floor = this.options.minSeverity ?? "low";
-        insights = (await this.options.run()).filter((i) => meetsMinSeverity(i.severity, floor));
+        const feed = await this.options.run();
+        complete = feed.complete;
+        insights = feed.insights.filter((i) => meetsMinSeverity(i.severity, floor));
       } catch (error) {
         this.logger.warn("Insight push: computing insights failed; keeping previous state", error);
         result.skipped = "run-failed";
@@ -186,7 +199,7 @@ export class InsightScheduler {
         (kind === "insight.raised" ? result.raised : result.worsened).push(insight.id);
       }
 
-      for (const [id, previousScore] of [...this.baseline]) {
+      for (const [id, previousScore] of complete ? [...this.baseline] : []) {
         if (seen.has(id)) continue;
         const insight = this.lastSeen.get(id);
         try {

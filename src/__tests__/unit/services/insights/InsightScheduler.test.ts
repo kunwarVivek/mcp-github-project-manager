@@ -31,7 +31,7 @@ function setup(initial: Insight[]) {
     published.push(e);
   });
   const scheduler = new InsightScheduler({
-    run: async () => current,
+    run: async () => ({ insights: current, complete: true }),
     publish,
     intervalMs: 1000,
     logger,
@@ -120,7 +120,7 @@ describe("InsightScheduler", () => {
     const scheduler = new InsightScheduler({
       run: async () => {
         if (fail) throw new Error("GitHub 502");
-        return [insight("#1", 60)];
+        return { insights: [insight("#1", 60)], complete: true };
       },
       publish,
       intervalMs: 1000,
@@ -134,9 +134,31 @@ describe("InsightScheduler", () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
+  it("an incomplete run resolves nothing and keeps the baseline", async () => {
+    let feed: { insights: Insight[]; complete: boolean } = {
+      insights: [insight("#1", 60)],
+      complete: true,
+    };
+    const published: InsightPushEvent[] = [];
+    const scheduler = new InsightScheduler({
+      run: async () => feed,
+      publish: async (e) => {
+        published.push(e);
+      },
+      intervalMs: 1000,
+      logger,
+    });
+    expect((await scheduler.tick()).raised).toEqual(["stuck_issue:issue:#1"]);
+    feed = { insights: [], complete: false };
+    expect((await scheduler.tick()).resolved).toEqual([]);
+    feed = { insights: [insight("#1", 60)], complete: true };
+    expect((await scheduler.tick()).raised).toEqual([]);
+    expect(published.map((e) => e.kind)).toEqual(["insight.raised"]);
+  });
+
   it("is off when the interval is 0", () => {
     const scheduler = new InsightScheduler({
-      run: async () => [],
+      run: async () => ({ insights: [], complete: true }),
       publish: async () => {},
       intervalMs: 0,
       logger,
@@ -155,7 +177,7 @@ describe("InsightScheduler severity gate", () => {
     let current = [at("#1", "critical", 90), at("#2", "high", 60), at("#3", "medium", 40)];
     const published: InsightPushEvent[] = [];
     const scheduler = new InsightScheduler({
-      run: async () => current,
+      run: async () => ({ insights: current, complete: true }),
       publish: async (e) => {
         published.push(e);
       },
@@ -203,7 +225,7 @@ describe("InsightScheduler persisted baseline", () => {
     const published: InsightPushEvent[] = [];
     const make = () =>
       new InsightScheduler({
-        run: async () => initial,
+        run: async () => ({ insights: initial, complete: true }),
         publish: async (e) => {
           published.push(e);
         },
