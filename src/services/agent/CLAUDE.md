@@ -137,6 +137,8 @@ review/lineage rules are the pure `src/domain/claim-state-machine.ts`.
 - `UnpaidDebitLedger` is in-memory only (`shared` singleton, max entries, TTL);
   it is lost on restart. `checkout_task` settles it first and **refuses** the
   checkout while any debit stays unsettled. A debit for an unregistered agent is dropped.
+  `deregister` settles the debits its roots owe first and is refused `DEBITS_UNSETTLED`
+  while any stays unpaid, so a re-registration (new id) cannot shed them.
 - The per-session `TokenBudgetManager` (`AI_SESSION_TOKEN_LIMIT`, 0 = unlimited)
   is a different budget. Do not merge them.
 

@@ -30,4 +30,49 @@ describe("checkPrLinksIssue", () => {
 
     await expect(checkPrLinksIssue(factory, 42, 7)).rejects.toThrow("rate limited");
   });
+
+  const prWith = (body: string, refs: unknown[] = [], state = "OPEN") =>
+    factoryWith(async () => ({
+      repository: {
+        pullRequest: {
+          number: 7,
+          url: "https://github.com/o/r/pull/7",
+          state,
+          body,
+          closingIssuesReferences: { nodes: refs },
+        },
+      },
+    }));
+
+  it("a closing reference to another repository's issue does not link", async () => {
+    await expect(checkPrLinksIssue(prWith("Closes other/repo#42"), 42, 7)).resolves.toMatchObject({
+      ok: false,
+      code: "PR_NOT_LINKED",
+    });
+    await expect(
+      checkPrLinksIssue(
+        prWith("", [{ number: 42, repository: { nameWithOwner: "other/repo" } }]),
+        42,
+        7
+      )
+    ).resolves.toMatchObject({ ok: false, code: "PR_NOT_LINKED" });
+  });
+
+  it("a closing reference to this repository's issue links, qualified or not", async () => {
+    await expect(checkPrLinksIssue(prWith("Closes O/R#42"), 42, 7)).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(checkPrLinksIssue(prWith("Fixes #42"), 42, 7)).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(
+      checkPrLinksIssue(prWith("", [{ number: 42, repository: { nameWithOwner: "o/r" } }]), 42, 7)
+    ).resolves.toMatchObject({ ok: true });
+  });
+
+  it("a PR closed without merging is refused PR_CLOSED", async () => {
+    await expect(
+      checkPrLinksIssue(prWith("Closes #42", [], "CLOSED"), 42, 7)
+    ).resolves.toMatchObject({ ok: false, code: "PR_CLOSED" });
+  });
 });

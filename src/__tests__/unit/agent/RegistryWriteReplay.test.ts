@@ -446,6 +446,7 @@ describe("services over a registry write answered with a 5xx", () => {
   });
 
   function serviceWorld(agents: Agent[]) {
+    const closeIssue = vi.fn(async (_params?: unknown) => ({ data: {} }));
     const github = new FakeGitHub();
     github.seedRegistry(agents);
     const board = new BoardFake();
@@ -456,7 +457,7 @@ describe("services over a registry write answered with a 5xx", () => {
         ...github.rest,
         issues: {
           ...github.rest.issues,
-          update: vi.fn(async () => ({ data: {} })),
+          update: closeIssue,
           get: vi.fn(async () => ({ data: { state: "open" } })),
         },
       },
@@ -476,7 +477,7 @@ describe("services over a registry write answered with a 5xx", () => {
         },
       }
     );
-    return { github, board, store, service };
+    return { github, board, store, service, closeIssue };
   }
 
   const registered = (github: FakeGitHub, id: string) =>
@@ -594,6 +595,58 @@ describe("services over a registry write answered with a 5xx", () => {
     expect(withdrawn.success).toBe(true);
     expect(registered(w.github, "a")).toMatchObject({ currentTaskId: "1", status: "working" });
     expect(w.board.field("item-1", "agent_claimed_by")).toBe("a");
+  });
+
+  /** `a` submitted #1 for review; `r` is the reviewer. */
+  async function submitted() {
+    const w = serviceWorld([makeAgent("a"), makeAgent("r", { role: "reviewer" })]);
+    await w.service.checkoutTask("a", { projectId: PROJECT });
+    expect((await w.service.submitForReview("a", "1", "ready")).success).toBe(true);
+    return w;
+  }
+  const landedWithRival = (w: { github: FakeGitHub }) =>
+    w.github.failCommits(badGateway(), {
+      times: 1,
+      landed: true,
+      afterLanding: rivalRegisters(w.github, "rival"),
+    });
+
+  it("approve: a verdict whose commit landed, with a rival on top, closes the issue", async () => {
+    const w = await submitted();
+    landedWithRival(w);
+
+    const approved = await w.service.approveTask("r", "1");
+
+    expect(approved).toMatchObject({ success: true });
+    expect(w.closeIssue).toHaveBeenCalledWith(expect.objectContaining({ state: "closed" }));
+    expect(w.board.field("item-1", "agent_status")).toBe("completed");
+    expect(registered(w.github, "a")?.currentTaskId).toBeUndefined();
+  });
+
+  it("reject: a verdict whose commit landed, with a rival on top, returns the task to the pool", async () => {
+    const w = await submitted();
+    landedWithRival(w);
+
+    const rejected = await w.service.rejectTask("r", "1", "needs tests");
+
+    expect(rejected).toMatchObject({ success: true });
+    expect(w.board.field("item-1", "agent_status")).toBe("unclaimed");
+    expect(registered(w.github, "a")?.currentTaskId).toBeUndefined();
+  });
+
+  it("reclaim: a reclaim whose commit landed, with a rival on top, clears the board", async () => {
+    const w = serviceWorld([makeAgent("a")]);
+    await w.service.checkoutTask("a", { projectId: PROJECT });
+    const old = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    await w.store.updateAgent("a", (fresh) => ({ ...fresh, lastHeartbeat: old }));
+    w.board.setField("item-1", "agent_heartbeat_at", old);
+    landedWithRival(w);
+
+    const sweep = await w.service.reclaimStaleTasks(30);
+
+    expect(sweep.reclaimed).toBe(1);
+    expect(w.board.field("item-1", "agent_claimed_by")).toBeUndefined();
+    expect(w.board.field("item-1", "agent_status")).toBe("unclaimed");
   });
 
   it("budget: a debit whose write landed is counted once", async () => {

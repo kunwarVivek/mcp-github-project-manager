@@ -9,7 +9,7 @@ const PULL_REQUEST_LINKS_QUERY = `
         url
         state
         body
-        closingIssuesReferences(first: 50) { nodes { number } }
+        closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
       }
     }
   }
@@ -22,7 +22,9 @@ interface PullRequestLinksResponse {
       url: string;
       state?: string;
       body: string | null;
-      closingIssuesReferences: { nodes: Array<{ number: number }> };
+      closingIssuesReferences: {
+        nodes: Array<{ number: number; repository?: { nameWithOwner: string } }>;
+      };
     } | null;
   };
 }
@@ -35,27 +37,35 @@ export type PrLinkCheck =
       message: string;
     };
 
-/** `Closes #42`, `fixes #42`, `Resolved owner/repo#42`, ... in a PR description. */
-function hasClosingKeyword(body: string, issueNumber: number): boolean {
+/**
+ * `Closes #42`, `fixes #42`, `Resolved owner/repo#42`, ... in a PR description. A reference qualified
+ * with another repository does not close this repository's issue of the same number.
+ */
+function hasClosingKeyword(body: string, issueNumber: number, repository: string): boolean {
   const pattern = new RegExp(
-    `\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+(?:[\\w.-]+/[\\w.-]+)?#${issueNumber}(?!\\d)`,
-    "i"
+    `\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+([\\w.-]+/[\\w.-]+)?#${issueNumber}(?!\\d)`,
+    "gi"
   );
-  return pattern.test(body);
+  return [...body.matchAll(pattern)].some(
+    (match) => match[1] === undefined || sameRepository(match[1], repository)
+  );
+}
+
+function sameRepository(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 /**
  * Whether pull request `prNumber` exists and closes issue `issueNumber`: the
- * issue is in GitHub's `closingIssuesReferences` of the PR, or the description
- * carries a closing keyword for it. A task's PR that does not name its issue
- * leaves the review and the issue lifecycle disconnected.
+ * issue (of THIS repository) is in GitHub's `closingIssuesReferences` of the PR, or
+ * the description carries a closing keyword for it. A task's PR that does not name
+ * its issue leaves the review and the issue lifecycle disconnected. A PR closed
+ * without merging is no evidence: `PR_CLOSED`.
  */
 export async function checkPrLinksIssue(
   factory: GitHubRepositoryFactory,
   issueNumber: number,
-  prNumber: number,
-  /** `verdict`: the PR must still be open or merged (a PR closed without merging is not evidence). */
-  options: { verdict?: boolean } = {}
+  prNumber: number
 ): Promise<PrLinkCheck> {
   const { owner, repo } = factory.getConfig();
   let pr: PullRequestLinksResponse["repository"]["pullRequest"];
@@ -84,9 +94,13 @@ export async function checkPrLinksIssue(
       message: `Pull request #${prNumber} does not exist in ${owner}/${repo}. Open the PR, then submit its number.`,
     };
   }
+  const repository = `${owner}/${repo}`;
   const linked =
-    pr.closingIssuesReferences.nodes.some((n) => n.number === issueNumber) ||
-    hasClosingKeyword(pr.body ?? "", issueNumber);
+    pr.closingIssuesReferences.nodes.some(
+      (n) =>
+        n.number === issueNumber &&
+        (n.repository === undefined || sameRepository(n.repository.nameWithOwner, repository))
+    ) || hasClosingKeyword(pr.body ?? "", issueNumber, repository);
   if (!linked) {
     return {
       ok: false,
@@ -96,7 +110,7 @@ export async function checkPrLinksIssue(
         `Add "Closes #${issueNumber}" to the PR description, then submit again.`,
     };
   }
-  if (options.verdict && pr.state === "CLOSED") {
+  if (pr.state === "CLOSED") {
     return {
       ok: false,
       code: "PR_CLOSED",

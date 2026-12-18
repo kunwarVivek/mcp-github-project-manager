@@ -503,7 +503,12 @@ export class AgentStore {
   /** Commit `claims.json` and `registry.json` together in one Git commit. */
   private async commitClaimsAndRegistry<R>(
     message: string,
-    mutator: (claims: ClaimsDocument, agents: Agent[], maybeLanded: boolean) => R
+    mutator: (
+      claims: ClaimsDocument,
+      agents: Agent[],
+      maybeLanded: boolean,
+      landed: boolean | undefined
+    ) => R
   ): Promise<R> {
     let result: R | undefined;
     const claims = this.claimStore();
@@ -518,8 +523,8 @@ export class AgentStore {
         },
         claims.slot(),
         this.registrySlot(),
-        (doc, agents, maybeLanded) => {
-          result = mutator(doc, agents, maybeLanded);
+        (doc, agents, maybeLanded, landed) => {
+          result = mutator(doc, agents, maybeLanded, landed);
           return { a: doc, b: agents };
         }
       );
@@ -576,8 +581,25 @@ export class AgentStore {
     agentIds: readonly string[],
     mutateAgent: (fresh: Agent, held: IssueClaim | undefined) => Agent | undefined
   ): Promise<ClaimEnd> {
-    return this.commitClaimsAndRegistry("Release issue and update agent", (doc, agents) =>
-      applyAtomicEnd(doc, agents, issueNumber, holders, agentIds, mutateAgent)
+    // The first attempt's end, kept for a replay: when that attempt's commit landed and a rival
+    // wrote the registry on top, the guard refuses the fresh state and `earlier` is the answer.
+    let earlier: ClaimEnd | undefined;
+    return this.commitClaimsAndRegistry(
+      "Release issue and update agent",
+      (doc, agents, maybeLanded, landed) => {
+        const end = applyAtomicEnd(
+          doc,
+          agents,
+          issueNumber,
+          holders,
+          agentIds,
+          mutateAgent,
+          maybeLanded ? earlier : undefined,
+          landed
+        );
+        if (end.ended && end !== earlier) earlier = end;
+        return end;
+      }
     );
   }
 

@@ -384,6 +384,30 @@ describe("AgentBudgetService", () => {
       await expect(service.reserveSpend("agent-1")).rejects.toThrow("registry unreachable");
     });
 
+    it("a parked unpaid debit counts against the hard stop: ledger debit equal to remaining tokens → reserveSpend rejects BudgetExhaustedError", async () => {
+      const ledger = new UnpaidDebitLedger();
+      const parked = new AgentBudgetService(mockStore as unknown as AgentStore, ledger);
+      mockStore.getAgent.mockImplementation(async (id) =>
+        id === "child"
+          ? makeAgent("child", { parentAgentId: "agent-1" })
+          : makeAgent("agent-1", { budget: { ...budgetOf(70_000, true), totalTokens: 100_000 } })
+      );
+      // 30_000 left; a debit the registry refused (spent by a subagent) owes all of it.
+      ledger.record({ agentId: "child", budgetOwnerId: "agent-1", tokens: 30_000, error: "down" });
+
+      const error = await parked.reserveSpend("agent-1").catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BudgetExhaustedError);
+      // A debit of another budget owner does not count.
+      const other = new UnpaidDebitLedger();
+      other.record({ agentId: "x", budgetOwnerId: "agent-2", tokens: 30_000, error: "down" });
+      (
+        await new AgentBudgetService(mockStore as unknown as AgentStore, other).reserveSpend(
+          "agent-1"
+        )
+      ).release();
+    });
+
     it("resets a daily budget that is due", async () => {
       const lastReset = new Date(Date.now() - 2 * 86_400_000).toISOString();
       mockStore.getAgent.mockResolvedValue(

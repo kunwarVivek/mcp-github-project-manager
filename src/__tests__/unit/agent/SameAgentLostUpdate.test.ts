@@ -76,7 +76,7 @@ describe("same-agent concurrent writers keep each other's fields", () => {
 
   beforeEach(() => {
     github = new FakeGitHub();
-    github.seedRegistry([budgetedAgent("agent-x")]);
+    github.seedRegistry([{ ...budgetedAgent("agent-x"), status: "offline" }]);
   });
 
   it("a metered debit and a heartbeat that changes status both survive", async () => {
@@ -89,7 +89,7 @@ describe("same-agent concurrent writers keep each other's fields", () => {
       () =>
         checkout.processHeartbeat({
           agentId: "agent-x",
-          status: "blocked",
+          status: "working",
           timestamp: "2026-10-28T10:00:00.000Z",
         })
     );
@@ -97,7 +97,7 @@ describe("same-agent concurrent writers keep each other's fields", () => {
     const [agent] = github.registryAgents();
     expect(agent.budget?.meteredTokens).toBe(700);
     expect(agent.budget?.usedTokens).toBe(700);
-    expect(agent.status).toBe("blocked");
+    expect(agent.status).toBe("idle");
   });
 
   it("two concurrent metered debits both count", async () => {

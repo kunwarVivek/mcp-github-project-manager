@@ -64,6 +64,17 @@ export class PrincipalBudgetExhaustedError extends Error {
   }
 }
 
+/**
+ * A remote caller named an agent that is not in the registry: there is no budget to charge, and
+ * running the call anyway would spend outside every budget and past the principal's ceiling.
+ */
+export class AgentNotRegisteredError extends Error {
+  constructor(readonly agentId: string) {
+    super(`Agent ${agentId} is not registered, so its AI spend cannot be charged to a budget.`);
+    this.name = "AgentNotRegisteredError";
+  }
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -320,6 +331,43 @@ export class AgentBudgetService {
     return { settledTokens, outstanding };
   }
 
+  /**
+   * The parked debits `agentId`'s budget owes, without paying or dropping any (a dry run's view).
+   * Same ownership rule as {@link settleUnpaidDebits}; a debit whose owner the registry cannot
+   * say is counted as owed. Reads the durable copy into the in-process cache but writes nothing.
+   */
+  async owedDebits(agentId: string): Promise<UnpaidDebit[]> {
+    if (this.durable) {
+      try {
+        for (const debit of await this.durable.load()) {
+          if (this.ledger.adopt(debit)) this.ledger.markDurable(debit.id);
+        }
+      } catch (error) {
+        this.logger.warn("Could not read unpaid debits from the registry branch", error);
+      }
+    }
+    const owed: UnpaidDebit[] = [];
+    for (const debit of this.ledger.pending()) {
+      if (debit.agentId === agentId) {
+        owed.push(debit);
+        continue;
+      }
+      let ownerId = debit.budgetOwnerId;
+      if (ownerId === undefined) {
+        try {
+          const spender = await this.agentStore.getAgent(debit.agentId);
+          if (!spender) continue;
+          ownerId = (await this.resolveBudgetOwner(spender)).id;
+        } catch {
+          owed.push(debit);
+          continue;
+        }
+      }
+      if (ownerId === agentId) owed.push(debit);
+    }
+    return owed;
+  }
+
   /** Drop a paid (or never-owed) debit from the cache and, best-effort, from the durable copy. */
   private async forget(id: string): Promise<void> {
     this.ledger.remove(id);
@@ -384,8 +432,12 @@ export class AgentBudgetService {
    * A bare "is the budget spent?" check lets N concurrent calls all pass a budget only one fits in.
    * Here each admitted call holds up to {@link SPEND_RESERVATION_TOKENS} of the budget owner's
    * remaining tokens, in this process, and a call is refused once the remainder is spoken for.
-   * An agent that is not registered has no budget to protect. A registry that cannot be read
-   * throws: the caller must treat that as a refusal.
+   * An agent that is not registered has no budget to protect, unless the caller is a remote
+   * principal under the ceiling: that call is refused (`AgentNotRegisteredError`), not admitted
+   * uncharged. A registry that cannot be read throws: the caller must treat that as a refusal.
+   *
+   * Debits the registry refused (parked in the ledger, not yet paid) are spent tokens too: they
+   * count against the hard stop and the principal ceiling until they are settled.
    *
    * A remote caller that is not an orchestrator is also held to `PRINCIPAL_BUDGET_TOKENS`: the
    * spend of every agent its principal owns (live ones from the registry read this call already
@@ -394,25 +446,44 @@ export class AgentBudgetService {
    * In-flight holds are per process; replicas each admit their own in-flight calls, so across
    * processes the ceiling can be overshot by the calls in flight at once, never by settled spend.
    *
+   * @throws {AgentNotRegisteredError} when a remote principal under the ceiling names an unknown agent.
    * @throws {BudgetExhaustedError} when the budget is spent or fully reserved by calls in flight.
    * @throws {PrincipalBudgetExhaustedError} when the principal's ceiling is spent or fully reserved.
    */
   async reserveSpend(agentId: string): Promise<SpendReservation> {
+    // A parked debit another replica already paid must not count against this call.
+    if (this.ledger.pending().length > 0) await this.syncDurable();
     const principal = this.ceilingPrincipal();
     const registry = principal === undefined ? undefined : await this.agentStore.listAgents();
+    const owned = new Set(
+      (registry ?? []).filter((a) => a.ownerPrincipal === principal).map((a) => a.id)
+    );
     const agent = registry
       ? registry.find((a) => a.id === agentId)
       : await this.agentStore.getAgent(agentId);
-    if (!agent) return { release: () => undefined };
+    if (!agent) {
+      if (principal !== undefined) throw new AgentNotRegisteredError(agentId);
+      return { release: () => undefined };
+    }
     const principalSpent =
       principal === undefined || registry === undefined
         ? 0
-        : await this.principalSpend(principal, registry);
+        : (await this.principalSpend(principal, registry)) +
+          this.parkedDebitTokens(
+            (d) =>
+              owned.has(d.agentId) || (d.budgetOwnerId !== undefined && owned.has(d.budgetOwnerId))
+          );
 
     const owner = await this.resolveBudgetOwner(agent);
     const status = await this.getBudgetStatus(agentId, agent);
     const hardStop = (owner.budget ?? defaultBudget()).hardStop !== false;
-    const held = inFlightSpend.get(status.agentId) ?? 0;
+    // Tokens spent by calls whose debit the registry refused: out of the budget, not yet in its counters.
+    const unpaid = this.parkedDebitTokens(
+      (d) =>
+        d.agentId === agentId || d.agentId === status.agentId || d.budgetOwnerId === status.agentId
+    );
+    const inFlight = inFlightSpend.get(status.agentId) ?? 0;
+    const held = inFlight + unpaid;
     if (status.isExhausted || (hardStop && status.remainingTokens - held <= 0)) {
       throw new BudgetExhaustedError(agentId, status);
     }
@@ -428,7 +499,7 @@ export class AgentBudgetService {
       principalHold = Math.min(SPEND_RESERVATION_TOKENS, room);
     }
     const hold = hardStop ? Math.min(SPEND_RESERVATION_TOKENS, status.remainingTokens - held) : 0;
-    inFlightSpend.set(status.agentId, held + hold);
+    inFlightSpend.set(status.agentId, inFlight + hold);
     if (principal !== undefined) {
       inFlightPrincipalSpend.set(
         principal,
@@ -444,6 +515,13 @@ export class AgentBudgetService {
         if (principal !== undefined) giveBack(inFlightPrincipalSpend, principal, principalHold);
       },
     };
+  }
+
+  /** Tokens of the parked unpaid debits that `owes` selects. In memory: no registry read. */
+  private parkedDebitTokens(owes: (debit: UnpaidDebit) => boolean): number {
+    let tokens = 0;
+    for (const debit of this.ledger.pending()) if (owes(debit)) tokens += debit.tokens;
+    return tokens;
   }
 
   /** The remote principal whose ceiling applies to this call; none for stdio and orchestrators. */

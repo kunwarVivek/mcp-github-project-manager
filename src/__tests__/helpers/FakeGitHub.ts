@@ -225,7 +225,7 @@ function gitObjectSha(kind: string, payload: string): string {
 /** The `CreateCommitOnBranchInput` the registry sends. */
 export interface CommitOnBranchInput {
   branch: { repositoryNameWithOwner: string; branchName: string };
-  message: { headline: string };
+  message: { headline: string; body?: string };
   expectedHeadOid: string;
   fileChanges: { additions: Array<{ path: string; contents: string }> };
 }
@@ -315,6 +315,7 @@ export class FakeGitHub {
   private readonly trees = new Map<string, Array<{ path: string; sha: string }>>();
   private readonly commits = new Map<string, FakeCommit>();
   private readonly branches = new Map<string, string>();
+  private readonly commitBodies = new Map<string, string>();
   private contentWriteFailure: { status: number; message: string } | undefined;
   private flakyContentWrites:
     | {
@@ -745,6 +746,22 @@ export class FakeGitHub {
     },
 
     repos: {
+      /** Newest first from `sha` back through first parents, with a commit body appended to its message. */
+      listCommits: async (params: { sha: string; per_page?: number }) => {
+        const out: Array<{ sha: string; commit: { message: string } }> = [];
+        let cursor: string | undefined = this.branches.get(params.sha) ?? params.sha;
+        while (cursor && out.length < (params.per_page ?? 30)) {
+          const commit = this.commits.get(cursor);
+          if (!commit) break;
+          const body = this.commitBodies.get(cursor);
+          out.push({
+            sha: cursor,
+            commit: { message: body ? `${commit.message}\n\n${body}` : commit.message },
+          });
+          cursor = commit.parents[0];
+        }
+        return { data: out };
+      },
       getContent: async (params: GetContentParams) => {
         this.contentReads++;
         const branch = params.ref ?? "main";
@@ -1041,6 +1058,7 @@ export class FakeGitHub {
       tree: tree.sha,
       parents: [input.expectedHeadOid],
     } as CreateCommitParams);
+    if (input.message.body) this.commitBodies.set(commit.sha, input.message.body);
     try {
       await git.updateRef({
         ref: `heads/${input.branch.branchName}`,

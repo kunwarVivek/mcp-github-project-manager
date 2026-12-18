@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import { readRegistryHead } from "./RegistryHeadRead.js";
@@ -83,6 +84,11 @@ interface CreateCommitOnBranchResult {
  * not rewritten; when neither changed nothing is committed. Its third argument, `maybeLanded`, is
  * true on a replay after such an error: the files it is given may already hold the failed
  * attempt's own write, which a mutator able to tell its own write from a rival's treats as done.
+ * Its fourth, `landed`, is the evidence for that when the head moved on: every attempt's commit
+ * carries a unique nonce in its message, and the commits between the head the first failed
+ * attempt started from and the head now are searched for one (`true`: an attempt of this call is
+ * in the history, `false`: none is, `undefined`: no failed attempt yet, or the history could not
+ * be read whole). Equal files are no evidence: a rival may write exactly what this call would.
  *
  * @returns the committed (or unchanged) values.
  * @throws {RegistryContentionError} when every attempt lost the compare-and-swap.
@@ -91,7 +97,7 @@ export async function commitRegistryFiles<A, B>(
   options: RegistryAtomicCommitOptions,
   slotA: RegistryFileSlot<A>,
   slotB: RegistryFileSlot<B>,
-  mutator: (a: A, b: B, maybeLanded: boolean) => { a: A; b: B }
+  mutator: (a: A, b: B, maybeLanded: boolean, landed: boolean | undefined) => { a: A; b: B }
 ): Promise<{ a: A; b: B }> {
   const { factory, maxWriteAttempts } = options;
   const octokit = factory.getOctokit();
@@ -99,6 +105,30 @@ export async function commitRegistryFiles<A, B>(
   const ref = `heads/${AGENT_REGISTRY_BRANCH}`;
   const guard = registryReadGuard(factory);
   const replay = new WriteReplay();
+  /** Nonces of this call's attempts that failed ambiguously, and the head the first of them started from. */
+  const nonces: string[] = [];
+  let firstBase: string | undefined;
+  let landed: boolean | undefined;
+
+  /** Whether a commit carrying one of `nonces` lies between `base` (exclusive) and `head`; undefined when unreadable. */
+  const nonceLanded = async (head: string, base: string): Promise<boolean | undefined> => {
+    if (head === base) return false;
+    try {
+      const { data } = await octokit.rest.repos.listCommits({
+        owner,
+        repo,
+        sha: head,
+        per_page: 100,
+      });
+      for (const entry of data) {
+        if (entry.sha === base) return false;
+        if (nonces.some((nonce) => entry.commit.message.includes(nonce))) return true;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  };
 
   /**
    * The branch head as GitHub has it NOW, with the files at it when one request can give both.
@@ -147,7 +177,8 @@ export async function commitRegistryFiles<A, B>(
       next = mutator(
         structuredClone(readA.value),
         structuredClone(readB.value),
-        replay.maybeLanded
+        replay.maybeLanded,
+        landed
       );
     } catch (error) {
       // A refusal is decided on the files as read. On a guessed head those are the text this
@@ -190,6 +221,7 @@ export async function commitRegistryFiles<A, B>(
     if (changedB) writes.push({ path: slotB.path, text: textB, previousSha: readB.sha });
 
     await replay.pause(options.sleep);
+    const nonce = randomUUID();
     try {
       // One request: GitHub builds the tree and the commit on `expectedHeadOid` and moves the
       // branch only if it still points there, the same compare-and-swap as a non-force ref update.
@@ -201,7 +233,7 @@ export async function commitRegistryFiles<A, B>(
               repositoryNameWithOwner: `${owner}/${repo}`,
               branchName: AGENT_REGISTRY_BRANCH,
             },
-            message: { headline: options.message },
+            message: { headline: options.message, body: `Attempt: ${nonce}` },
             expectedHeadOid: current.commitSha,
             fileChanges: {
               additions: writes.map((write) => ({
@@ -230,7 +262,10 @@ export async function commitRegistryFiles<A, B>(
         // longer be trusted, and the real one is read at once (the next pass asks whether the
         // files are as this commit wrote them).
         replay.failed(error, writes, attempt + 1 < maxWriteAttempts);
+        nonces.push(nonce);
+        firstBase ??= current.commitSha;
         const real = await replay.reread(readHead);
+        landed = await nonceLanded(real.commitSha, firstBase);
         // A head that moved on (this commit landed, or a rival's did) makes the one this process
         // remembers stale; one that did not is still the head to start the next commit from.
         if (real.commitSha !== current.commitSha) guard.forgetHead();

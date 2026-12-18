@@ -219,8 +219,17 @@ export class ClaimLifecycle {
       // What the pool read leaves for this caller. A rejected task is held for its author while
       // the window lasts: the pool does not offer it to anyone else (a direct assignment is
       // exempt).
+      // Board `review` alone is not a submission: the review queue offers only issues a
+      // `needs_review` agent record submitted.
+      const submitted = options.reviewQueue
+        ? new Set(
+            registry
+              .filter((a) => a.status === "needs_review" && a.currentTaskId !== undefined)
+              .map((a) => parseTaskId(a.currentTaskId as string))
+          )
+        : undefined;
       const offered = async (read: IssueWithProject[]): Promise<IssueWithProject[]> => {
-        let kept = read;
+        let kept = submitted ? read.filter((i) => submitted.has(i.number)) : read;
         if (!options.issueNumber) {
           const held = tasksReservedForOthers(registry, agentId, (await policyRead).stale);
           if (held.size > 0) kept = kept.filter((i) => !held.has(i.number));
@@ -255,6 +264,13 @@ export class ClaimLifecycle {
             const holder = live.has(listed.number)
               ? issueClaims.find((c) => c.issueNumber === listed.number)?.agentId
               : undefined;
+            if (!refusal && submitted && !submitted.has(listed.number)) {
+              return {
+                success: false,
+                code: "NOT_IN_REVIEW",
+                message: `Task #${listed.number} is not awaiting review: no agent submitted it (board status alone is not a submission)`,
+              };
+            }
             return {
               success: false,
               ...(refusal ?? {
@@ -972,9 +988,20 @@ export class ClaimLifecycle {
       // not the agent's to overwrite: only a budget change clears it.
       const registryChange = (current: Agent): { exhausted: boolean; next?: Agent } => {
         const exhausted = current.status === "budget_exhausted";
-        const status = exhausted ? current.status : heartbeat.status;
-        const coldChanged = current.status !== status;
         const holdsTask = (heartbeat.taskId ?? current.currentTaskId) !== undefined;
+        // Only an agent holding a task is `working`/`blocked`: a taskless beat must not flip an
+        // idle agent out of the assignable pool (it only proves liveness), and it repairs a
+        // taskless record left `working`/`blocked`/`offline` (it would never be assignable).
+        const status = exhausted
+          ? current.status
+          : holdsTask
+            ? heartbeat.status
+            : current.status === "offline" ||
+                current.status === "working" ||
+                current.status === "blocked"
+              ? "idle"
+              : current.status;
+        const coldChanged = current.status !== status;
         const idleStale = !holdsTask && ageMs(current.lastHeartbeat, Date.now()) >= staleMs;
         const holdStale =
           holdRefreshMs !== undefined &&

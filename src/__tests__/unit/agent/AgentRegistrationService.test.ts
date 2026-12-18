@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type Agent,
   DEFAULT_AGENT_BUDGET_TOKENS,
@@ -123,6 +123,106 @@ describe("AgentRegistrationService.deregister", () => {
 
     expect(result).toMatchObject({ ok: false, code: "BUDGET_EXHAUSTED" });
     expect(store.agents.has("spent")).toBe(true);
+  });
+
+  it("deregister is refused DEBITS_UNSETTLED while the root has an unpaid debit, and succeeds once it settles", async () => {
+    const store = cascadingStore([agent("boss"), agent("kid", { parentAgentId: "boss" })]);
+    const owed = {
+      id: "d1",
+      agentId: "kid",
+      budgetOwnerId: "boss",
+      tokens: 500,
+      error: "down",
+      recordedAt: "2026-12-07T00:00:00Z",
+      attempts: 2,
+    };
+    const settleUnpaidDebits = vi
+      .fn()
+      .mockResolvedValueOnce({ settledTokens: 0, outstanding: [owed] })
+      .mockResolvedValueOnce({ settledTokens: 500, outstanding: [] });
+    const service = new AgentRegistrationService(
+      store,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { settleUnpaidDebits, owedDebits: vi.fn() }
+    );
+
+    const refused = await service.deregister("boss");
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "DEBITS_UNSETTLED",
+      blockers: [{ agentId: "kid", reason: "unpaid_debits" }],
+    });
+    expect(store.agents.size).toBe(2);
+
+    expect(await service.deregister("boss")).toMatchObject({ ok: true });
+    expect(settleUnpaidDebits).toHaveBeenCalledWith("boss");
+    expect(store.agents.size).toBe(0);
+  });
+
+  const owedByKid = {
+    id: "d1",
+    agentId: "kid",
+    budgetOwnerId: "boss",
+    tokens: 500,
+    error: "down",
+    recordedAt: "2026-12-07T00:00:00Z",
+    attempts: 2,
+  };
+  const withDebits = (
+    store: ReturnType<typeof cascadingStore>,
+    debits: ConstructorParameters<typeof AgentRegistrationService>[8]
+  ) =>
+    new AgentRegistrationService(
+      store,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      debits
+    );
+
+  it("deregistering a subagent settles its root's debits and is refused while the subagent's stay unpaid", async () => {
+    const store = cascadingStore([agent("boss"), agent("kid", { parentAgentId: "boss" })]);
+    const settleUnpaidDebits = vi
+      .fn()
+      .mockResolvedValue({ settledTokens: 0, outstanding: [owedByKid] });
+    const service = withDebits(store, { settleUnpaidDebits, owedDebits: vi.fn() });
+
+    const result = await service.deregister("kid");
+
+    expect(settleUnpaidDebits).toHaveBeenCalledWith("boss");
+    expect(result).toMatchObject({
+      ok: false,
+      code: "DEBITS_UNSETTLED",
+      blockers: [{ agentId: "kid", reason: "unpaid_debits" }],
+    });
+    expect(store.agents.has("kid")).toBe(true);
+  });
+
+  it("deregister dryRun only inspects debits: it never settles (writes) and reports the blocker", async () => {
+    const store = cascadingStore([agent("boss"), agent("kid", { parentAgentId: "boss" })]);
+    const settleUnpaidDebits = vi.fn();
+    const owedDebits = vi.fn().mockResolvedValue([owedByKid]);
+    const service = withDebits(store, { settleUnpaidDebits, owedDebits });
+
+    const result = await service.deregister("boss", { dryRun: true });
+
+    expect(settleUnpaidDebits).not.toHaveBeenCalled();
+    expect(owedDebits).toHaveBeenCalledWith("boss");
+    expect(result).toMatchObject({
+      ok: false,
+      code: "DEBITS_UNSETTLED",
+      blockers: [{ agentId: "kid", reason: "unpaid_debits" }],
+    });
   });
 
   it("removes a subagent even while it holds its parent's task, leaving the parent's claim alone", async () => {

@@ -16,6 +16,7 @@ import { Logger } from "../../infrastructure/logger";
 import type { AgentBudgetService } from "./AgentBudgetService";
 import { isAgentStale, isExternalWorker, lastSeenAt } from "./AgentStaleness";
 import { isWorkContainer } from "./ClaimableWork";
+import { tasksReservedForOthers } from "./ClaimPool";
 import { labelPriorityScore } from "./priority";
 import { hasOpenBlocker } from "./TaskBlockers";
 
@@ -287,8 +288,12 @@ export class AgentAssignmentService {
         continue;
       }
 
+      // A rejected task is held for its author while the rework window lasts.
+      const heldForOthers = tasksReservedForOthers(registry, agent.id, stalePolicy);
       const scored = offered
-        .filter((i) => !taken.has(i.number) && !refused.has(i.number))
+        .filter(
+          (i) => !taken.has(i.number) && !refused.has(i.number) && !heldForOthers.has(i.number)
+        )
         .map((issue) => ({ issue, ...scoreIssue(agent, issue, budget) }))
         .sort((a, b) => b.score - a.score);
       // Anything that fits (a capability, the role, or urgency) is offered first; an agent

@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Agent, WorkProduct } from "../../../domain/agent-orchestration-types";
+import { defaultOpsPolicyDocument } from "../../../domain/policy";
+import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
+import type { AgentFieldProvisioner } from "../../../services/agent/AgentFieldProvisioner";
 import {
   COPILOT_ACTOR_LOGIN,
   CopilotWorkerService,
   copilotAgentId,
 } from "../../../services/agent/CopilotWorkerService";
+import { TaskCheckoutService } from "../../../services/agent/TaskCheckoutService";
+import { BoardFake } from "../../helpers/BoardFake";
+import { FakeGitHub } from "../../helpers/FakeGitHub";
 import { InMemoryAgentStore } from "../../helpers/InMemoryAgentStore";
 
 const BOT_ID = "BOT_copilot_id";
@@ -120,7 +126,11 @@ function makeCheckout(store: InMemoryAgentStore) {
     await store.updateAgent(agentId, (a) => ({ ...a, status: "needs_review" }));
     return { success: true, message: "submitted" };
   });
-  return { checkoutTask, releaseTask, completeTask, submitForReview };
+  const withdrawSubmission = vi.fn(async (_taskId: string, agentId: string) => {
+    await store.updateAgent(agentId, (a) => ({ ...a, status: "working" }));
+    return { success: true, message: "withdrawn" };
+  });
+  return { checkoutTask, releaseTask, completeTask, submitForReview, withdrawSubmission };
 }
 
 function setup(overrides: Partial<World> = {}, enabled = true) {
@@ -474,6 +484,27 @@ describe("CopilotWorkerService", () => {
       expect(agent42(ctx.store)).toBeUndefined();
     });
 
+    it("a submission withdrawn through the dead-submission path is already released: no second release (8s6.63)", async () => {
+      ctx.world.prs = [{ number: 7, state: "CLOSED" }];
+      await ctx.store.updateAgent("copilot-42", (a) => ({ ...a, status: "needs_review" }));
+      // Withdrawing a submission whose PR is dead releases the task itself.
+      ctx.checkout.withdrawSubmission.mockImplementationOnce(async (_taskId, agentId) => {
+        await ctx.store.updateAgent(agentId, (a) => ({
+          ...a,
+          currentTaskId: undefined,
+          status: "idle",
+        }));
+        return { success: true, message: "dead submission released" };
+      });
+
+      const result = await ctx.service.sync(42);
+
+      expect(result).toMatchObject({ ok: true, applied: expect.arrayContaining(["released"]) });
+      expect(result.ok && result.failures).toEqual([]);
+      expect(ctx.checkout.releaseTask).not.toHaveBeenCalled();
+      expect(agent42(ctx.store)).toBeUndefined();
+    });
+
     it("never reports success for a failed completion: the claim stays so the next sync retries", async () => {
       ctx.world.prs = [{ number: 7, state: "MERGED" }];
       ctx.checkout.completeTask.mockResolvedValueOnce({
@@ -503,5 +534,103 @@ describe("CopilotWorkerService", () => {
       expect(fresh.checkout.completeTask).not.toHaveBeenCalled();
       expect(fresh.products).toHaveLength(0);
     });
+  });
+});
+
+describe("CopilotWorkerService over the real claim lifecycle", () => {
+  function realWorld(prs: PrFixture[]) {
+    const ctx = setup({ prs });
+    const github = new FakeGitHub();
+    const board = new BoardFake();
+    board.addIssue({ number: 42, items: [{ id: "item-42", projectId: "P1" }] });
+    const factory = board.factory(github);
+    vi.mocked(factory.getOctokit).mockReturnValue({
+      rest: {
+        ...github.rest,
+        issues: {
+          ...github.rest.issues,
+          update: vi.fn(async () => ({ data: {} })),
+          get: vi.fn(async () => ({ data: { state: "open" } })),
+          createComment: vi.fn(async () => ({ data: {} })),
+        },
+      },
+    } as never);
+    const checkout = new TaskCheckoutService(
+      factory,
+      ctx.store as unknown as AgentStore,
+      undefined,
+      undefined,
+      undefined,
+      { ensure: vi.fn(async () => undefined) } as unknown as AgentFieldProvisioner,
+      {
+        get: async () => {
+          const policy = defaultOpsPolicyDocument(new Date());
+          return { ...policy, workLoop: { ...policy.workLoop, requireLinkedPr: false } };
+        },
+      }
+    );
+    const service = new CopilotWorkerService({
+      factory: ctx.github as never,
+      store: ctx.store as never,
+      checkout,
+      workProducts: ctx.workProducts as never,
+      enabled: true,
+      now: () => new Date("2026-02-01T00:00:00Z"),
+    });
+    return { ...ctx, board, checkout, service };
+  }
+
+  it("a submitted Copilot task whose PR closes unmerged returns to the pool", async () => {
+    const w = realWorld([{ number: 7, state: "OPEN" }]);
+    await w.store.createAgent({
+      id: copilotAgentId(42),
+      name: "GitHub Copilot (#42)",
+      role: "engineer",
+      runtime: "custom",
+      capabilities: [],
+      status: "idle",
+      registeredAt: "2026-01-01T00:00:00Z",
+      lastHeartbeat: new Date().toISOString(),
+    });
+    expect(
+      (await w.checkout.checkoutTask(copilotAgentId(42), { projectId: "P1", issueNumber: 42 }))
+        .success
+    ).toBe(true);
+    const submitted = await w.service.sync(42);
+    expect(submitted).toMatchObject({
+      ok: true,
+      applied: expect.arrayContaining(["submitted_for_review"]),
+    });
+    expect(agent42(w.store)?.status).toBe("needs_review");
+
+    w.world.prs = [{ number: 7, state: "CLOSED" }];
+    const closed = await w.service.sync(42);
+
+    expect(closed).toMatchObject({
+      ok: true,
+      applied: expect.arrayContaining(["released"]),
+      failures: [],
+    });
+    expect(w.board.field("item-42", "agent_status")).toBe("unclaimed");
+    expect(agent42(w.store)).toBeUndefined();
+  });
+
+  it("records no work product for a PR that was closed without merging", async () => {
+    const w = setup({ prs: [{ number: 7, state: "CLOSED" }] });
+    await w.store.createAgent({
+      id: copilotAgentId(42),
+      name: "c",
+      role: "engineer",
+      runtime: "custom",
+      capabilities: [],
+      status: "working",
+      currentTaskId: "42",
+      registeredAt: "2026-01-01T00:00:00Z",
+    });
+
+    const result = await w.service.sync(42);
+
+    expect(w.workProducts.submitWorkProduct).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, failures: [] });
   });
 });

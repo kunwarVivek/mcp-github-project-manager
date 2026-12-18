@@ -73,7 +73,7 @@ describe("WorkProductService", () => {
   let agents: InMemoryAgentStore;
   let workLoop: WorkLoopPolicy;
   /** The pull request the fake GitHub returns for `pullRequest(number:)`; null = no such PR. */
-  let pullRequest: { body: string; linked: number[] } | null;
+  let pullRequest: { body: string; linked: number[]; state?: string } | null;
   let mockFactory: Mocked<GitHubRepositoryFactory>;
   let mockStore: {
     submit: Mock<() => Promise<void>>;
@@ -114,6 +114,7 @@ describe("WorkProductService", () => {
               ? {
                   number: vars.number,
                   url: `https://github.com/o/r/pull/${vars.number}`,
+                  state: pullRequest.state ?? "OPEN",
                   body: pullRequest.body,
                   closingIssuesReferences: {
                     nodes: pullRequest.linked.map((number) => ({ number })),
@@ -300,6 +301,15 @@ describe("WorkProductService", () => {
 
       expect(result).toMatchObject({ success: false, code: "PR_NOT_LINKED" });
       expect(result).toMatchObject({ message: expect.stringContaining("Closes #42") });
+      expect(mockStore.submit).not.toHaveBeenCalled();
+    });
+
+    it("a PR closed without merging is refused PR_CLOSED", async () => {
+      pullRequest = { body: "", linked: [42], state: "CLOSED" };
+
+      const result = await service.submitWorkProduct(makeProduct({ prNumber: 99 }));
+
+      expect(result).toMatchObject({ success: false, code: "PR_CLOSED" });
       expect(mockStore.submit).not.toHaveBeenCalled();
     });
 

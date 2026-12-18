@@ -178,6 +178,31 @@ describe("review handoff races", () => {
     });
   });
 
+  describe("submit racing the same agent's release", () => {
+    it("submit racing the same agent's release answers NOT_TASK_OWNER and leaves the board unclaimed", async () => {
+      let release: (() => Promise<unknown>) | undefined;
+      const w = world([agent("w")], [issue(5)], { requireLinkedPr: false }, async () => {
+        const run = release;
+        release = undefined;
+        await run?.();
+      });
+      expect((await w.service.checkoutTask("w", { projectId: PROJECT })).success).toBe(true);
+      // The release lands after submit's read of the agent (the policy read follows it).
+      release = () => w.service.releaseTask("w", "5", "switching");
+      const comments = vi.spyOn(w.factory.getOctokit().rest.issues, "createComment");
+
+      const submitted = await w.service.submitForReview("w", "5", "ready");
+
+      expect(submitted).toMatchObject({ success: false, code: "NOT_TASK_OWNER" });
+      expect(w.board.field("item-5", "agent_status")).toBe("unclaimed");
+      expect(w.board.field("item-5", "agent_claimed_by")).toBeUndefined();
+      expect((await w.store.getAgent("w"))?.currentTaskId).toBeUndefined();
+      expect(comments).not.toHaveBeenCalledWith(
+        expect.objectContaining({ body: expect.stringContaining("Work Submitted for Review") })
+      );
+    });
+  });
+
   describe("concurrent verdicts", () => {
     function submittedWork(gate?: () => Promise<void>) {
       return world(

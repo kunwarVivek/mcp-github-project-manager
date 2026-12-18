@@ -119,6 +119,26 @@ describe("OpsPolicyStore", () => {
     });
   });
 
+  it("rejects non-descending bands", () => {
+    for (const bands of [
+      { critical: 50, high: 50, medium: 25 },
+      { critical: 40, high: 60, medium: 25 },
+      { critical: 101, high: 50, medium: 25 },
+      { critical: 75, high: 50, medium: 0 },
+    ]) {
+      expect(OpsPolicyPatchSchema.safeParse({ insights: { bands } }).success).toBe(false);
+    }
+  });
+
+  it("stores a team's severity bands and keeps them across unrelated updates", async () => {
+    const fake = seeded();
+    const s = store(fake);
+    const bands = { critical: 60, high: 40, medium: 20 };
+    expect((await s.update({ insights: { bands } })).insights.bands).toEqual(bands);
+    const after = await s.update({ insights: { ackTtlHours: 24 } });
+    expect(after.insights.bands).toEqual(bands);
+  });
+
   it("a patch that changes nothing writes nothing", async () => {
     const fake = seeded();
     const s = store(fake);

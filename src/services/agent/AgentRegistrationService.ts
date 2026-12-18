@@ -27,6 +27,7 @@ import {
   PrincipalAgentLimitError,
 } from "../../infrastructure/agent/AgentStore";
 import { currentPrincipal } from "../../infrastructure/mcp/caller-context";
+import type { AgentBudgetService } from "./AgentBudgetService";
 import type { AgentHeartbeatResolver } from "./AgentHeartbeatResolver";
 import { isAgentStale, isBudgetExhausted, staleThresholdMs } from "./AgentStaleness";
 import { PROCESS_INSTANCE_ID } from "./ProcessInstance";
@@ -39,6 +40,7 @@ export type RegistrationRefusalCode =
   | "AGENT_NOT_FOUND"
   | "AGENT_HOLDS_CLAIM"
   | "BUDGET_EXHAUSTED"
+  | "DEBITS_UNSETTLED"
   | "AGENT_KEY_IN_USE"
   | "PRINCIPAL_AGENT_LIMIT";
 
@@ -68,7 +70,7 @@ export type DeregisterResult =
       agentId: string;
       message: string;
       /** The agents that block it, with the reason each one does. */
-      blockers: Array<{ agentId: string; reason: "holds_claim" | "budget_exhausted" }>;
+      blockers: DeregisterBlocker[];
     };
 
 /**
@@ -108,7 +110,12 @@ export class AgentRegistrationService {
     private readonly budgetCapTokens: () => number = getAgentRegisterBudgetCapTokens,
     private readonly orchestrators: () => readonly string[] = getRemoteOrchestratorPrincipals,
     /** Most live agents a remote principal that is not an orchestrator may own. */
-    private readonly maxAgents: () => number = getPrincipalMaxAgents
+    private readonly maxAgents: () => number = getPrincipalMaxAgents,
+    /**
+     * Pays the unpaid metered debits a root owes before it is removed. Without it, deregistering
+     * a root sheds its parked debits: they would sit unpaid, owed to nobody who can ever pay them.
+     */
+    private readonly debits?: Pick<AgentBudgetService, "settleUnpaidDebits" | "owedDebits">
   ) {}
 
   /**
@@ -354,6 +361,29 @@ export class AgentRegistrationService {
       };
     }
 
+    // Parked debits belong to the budget of the subtree's root: removing the subtree would strand
+    // those its agents spent (a re-registration mints a new id; a gone spender's debit is dropped).
+    // A dry run only inspects them; a real call pays them first and refuses while any stays unpaid.
+    const owing: DeregisterBlocker[] = [];
+    if (this.debits) {
+      const inSubtree = new Set(subtree.map((a) => a.id));
+      const rootId = (await this.rootOf(target, agents)).id;
+      const unpaid = dryRun
+        ? await this.debits.owedDebits(rootId)
+        : (await this.debits.settleUnpaidDebits(rootId)).outstanding;
+      const spenders = new Set(unpaid.map((d) => d.agentId).filter((id) => inSubtree.has(id)));
+      for (const id of spenders) owing.push({ agentId: id, reason: "unpaid_debits" });
+    }
+    if (owing.length > 0) {
+      return {
+        ok: false,
+        code: "DEBITS_UNSETTLED",
+        agentId,
+        blockers: owing,
+        message: `Agent ${agentId} owes token debits the registry has not accepted yet: removing it would strand them. Retry deregister shortly, once the registry is writable.`,
+      };
+    }
+
     const removed = subtree.map((a) => a.id);
     if (dryRun) {
       return {
@@ -391,6 +421,20 @@ export class AgentRegistrationService {
     };
   }
 
+  /** The root of `agent`'s hierarchy, from the listing already read; cycle-safe. */
+  private async rootOf(agent: Agent, agents: Agent[]): Promise<Agent> {
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    const seen = new Set<string>([agent.id]);
+    let current = agent;
+    while (current.parentAgentId && !seen.has(current.parentAgentId)) {
+      const parent = byId.get(current.parentAgentId);
+      if (!parent) break;
+      seen.add(parent.id);
+      current = parent;
+    }
+    return current;
+  }
+
   /** Levels between `agent` and its root; bounded and cycle-safe so a malformed registry terminates. */
   private async depthOf(agent: Agent): Promise<number> {
     const seen = new Set<string>([agent.id]);
@@ -411,7 +455,10 @@ export class AgentRegistrationService {
 /** In-flight registrations by identity key (see {@link AgentRegistrationService.register}). */
 const registrationLocks = new Map<string, Promise<void>>();
 
-type DeregisterBlocker = { agentId: string; reason: "holds_claim" | "budget_exhausted" };
+type DeregisterBlocker = {
+  agentId: string;
+  reason: "holds_claim" | "budget_exhausted" | "unpaid_debits";
+};
 
 function collectSubtree(root: Agent, agents: Agent[]): Agent[] {
   const out: Agent[] = [root];

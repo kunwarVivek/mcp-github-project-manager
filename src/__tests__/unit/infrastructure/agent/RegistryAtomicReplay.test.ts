@@ -58,17 +58,20 @@ function world(maxWriteAttempts = 10) {
   };
   /** Mutators that record the `maybeLanded` flag each attempt was given. */
   const flags: boolean[] = [];
+  /** The commit evidence (`landed`) each attempt was given. */
+  const evidence: Array<boolean | undefined> = [];
   const commit = (mutator: (a: Doc, b: Doc, maybeLanded: boolean) => { a: Doc; b: Doc } = bump) =>
     commitRegistryFiles(
       options,
       slot(fake, "claims.json"),
       slot(fake, "registry.json"),
-      (a, b, maybeLanded) => {
+      (a, b, maybeLanded, landed) => {
         flags.push(maybeLanded);
+        evidence.push(landed);
         return mutator(a, b, maybeLanded);
       }
     );
-  return { fake, factory, waits, during, flags, commit };
+  return { fake, factory, waits, during, flags, evidence, commit };
 }
 
 const bump = (a: Doc, b: Doc) => ({ a: { n: a.n + 1 }, b: { n: b.n + 10 } });
@@ -214,5 +217,25 @@ describe("commitRegistryFiles: a commit answered with an error that may have app
       sha: blobSha('{"n":10}'),
       text: '{"n":10}',
     });
+  });
+
+  it("tells a replay whether its own commit is in the history: a rival writing the same files is no evidence", async () => {
+    // Landed, a rival on top: the nonce of the failed attempt is in the history.
+    const landed = world();
+    landed.fake.failCommits(badGateway(), {
+      times: 1,
+      landed: true,
+      afterLanding: () => landed.fake.rivalWrite("claims.json", '{"n":50}'),
+    });
+    await landed.commit((a, b, maybeLanded) => (maybeLanded && b.n >= 10 ? { a, b } : bump(a, b)));
+    expect(landed.evidence).toEqual([undefined, true]);
+
+    // Not landed, a rival wrote while the loop waited: no commit of this call is in the history,
+    // even though the rival's files could have been byte for byte the ones this call would write.
+    const rival = world();
+    rival.during.wait = () => rival.fake.rivalWrite("claims.json", '{"n":1}');
+    rival.fake.failCommits(badGateway(), { times: 1, landed: false });
+    await rival.commit(bump);
+    expect(rival.evidence[1]).toBe(false);
   });
 });

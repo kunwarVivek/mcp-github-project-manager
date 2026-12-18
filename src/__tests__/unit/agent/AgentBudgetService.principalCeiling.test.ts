@@ -4,6 +4,7 @@ import type { AgentStore } from "../../../infrastructure/agent/AgentStore";
 import { runAsCaller } from "../../../infrastructure/mcp/caller-context";
 import {
   AgentBudgetService,
+  AgentNotRegisteredError,
   PrincipalBudgetExhaustedError,
   SPEND_RESERVATION_TOKENS,
 } from "../../../services/agent/AgentBudgetService";
@@ -82,6 +83,19 @@ describe("reserveSpend: per-principal token ceiling", () => {
 
     const reservation = await runAsCaller("p-mine", () => serviceFor(store).reserveSpend("b1"));
     reservation.release();
+  });
+
+  it("a remote principal naming an unregistered agent is refused, not admitted uncharged", async () => {
+    const store = new InMemoryAgentStore([rootAgent("a1", "p-ghost", 1_000)]);
+
+    await expect(
+      runAsCaller("p-ghost", () => serviceFor(store).reserveSpend("agent-ghost"))
+    ).rejects.toBeInstanceOf(AgentNotRegisteredError);
+    // stdio and orchestrators have no ceiling to enforce: the unknown agent stays a no-op.
+    (await serviceFor(store).reserveSpend("agent-ghost")).release();
+    (
+      await runAsCaller("p-ghost", () => serviceFor(store, ["p-ghost"]).reserveSpend("agent-ghost"))
+    ).release();
   });
 
   it("exempts orchestrator principals and the local stdio operator", async () => {

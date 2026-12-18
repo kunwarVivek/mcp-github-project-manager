@@ -1251,6 +1251,21 @@ describe("TaskCheckoutService", () => {
       expect(mockAgentStore.agents.get("agent-1")?.status).toBe("budget_exhausted");
     });
 
+    it("a taskless beat repairs a record left working or blocked with no task (8s6.64)", async () => {
+      for (const status of ["working", "blocked"] as const) {
+        mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { status }));
+
+        const result = await service.processHeartbeat({
+          agentId: "agent-1",
+          status: "working",
+          timestamp: new Date().toISOString(),
+        });
+
+        expect(result.success).toBe(true);
+        expect(mockAgentStore.agents.get("agent-1")?.status).toBe("idle");
+      }
+    });
+
     it("a heartbeat naming a task the agent does not hold is refused and invents no claim", async () => {
       mockAgentStore.agents.set("agent-1", makeAgent("agent-1", { status: "idle" }));
 
@@ -1345,6 +1360,26 @@ describe("TaskCheckoutService", () => {
         makeAgent("agent-1", { currentTaskId: "42", status: "working" })
       );
       mockAgentStore.agents.set("reviewer-1", makeAgent("reviewer-1", { role: "reviewer" }));
+    });
+
+    describe("submit_for_review undo", () => {
+      it("puts the agent's record back when the board clear fails and the end had dropped no claim (8s6.62)", async () => {
+        issueComments = [workProductComment({ prNumber: 9 })];
+        // The registry holds no claim for the task (a replay found it already gone), only the pointer.
+        const base = graphqlMock.getMockImplementation() as (q: string, v: GraphqlVars) => unknown;
+        graphqlMock.mockImplementation(async (query: string, vars: GraphqlVars) => {
+          if (query.includes("updateProjectV2ItemFieldValue")) throw new Error("board down");
+          return base(query, vars);
+        });
+
+        await expect(serviceWith({}).submitForReview("agent-1", "42", "ready")).rejects.toThrow();
+
+        expect(mockAgentStore.agents.get("agent-1")).toMatchObject({
+          status: "working",
+          currentTaskId: "42",
+        });
+        expect(mockAgentStore.agents.get("agent-1")?.reviewSubmittedAt).toBeUndefined();
+      });
     });
 
     describe("review hand-over timestamp", () => {
@@ -2356,6 +2391,7 @@ describe("TaskCheckoutService", () => {
     it("review queue checkout returns a task in review state", async () => {
       issuesFixture = [makeIssue({ number: 1 }), makeIssue({ number: 2, status: "review" })];
       seedAgent(makeAgent("agent-r", { role: "reviewer" }));
+      seedAgent(makeAgent("agent-s", { currentTaskId: "2", status: "needs_review" }));
 
       const result = await service.checkoutTask("agent-r", {
         projectId: "project-1",
@@ -2364,6 +2400,37 @@ describe("TaskCheckoutService", () => {
 
       expect(result.success).toBe(true);
       expect(result.issueNumber).toBe(2);
+    });
+
+    it("review queue skips a board-review item nobody submitted", async () => {
+      issuesFixture = [
+        makeIssue({ number: 3, status: "review", createdAt: "2026-01-01T00:00:00Z" }),
+        makeIssue({ number: 4, status: "review", createdAt: "2026-02-01T00:00:00Z" }),
+      ];
+      seedAgent(makeAgent("agent-r", { role: "reviewer" }));
+      seedAgent(makeAgent("agent-s", { currentTaskId: "4", status: "needs_review" }));
+
+      const picked = await service.checkoutTask("agent-r", {
+        projectId: "project-1",
+        reviewQueue: true,
+      });
+      expect(picked).toMatchObject({ success: true, issueNumber: 4 });
+
+      mockAgentStore.agents.delete("agent-s");
+      mockAgentStore.agents.set("agent-r", makeAgent("agent-r", { role: "reviewer" }));
+      persistedClaims.clear();
+      issuesFixture = [makeIssue({ number: 3, status: "review" })];
+      const none = await service.checkoutTask("agent-r", {
+        projectId: "project-1",
+        reviewQueue: true,
+      });
+      expect(none).toMatchObject({ success: false, code: "NO_TASK_AVAILABLE" });
+      const direct = await service.checkoutTask("agent-r", {
+        projectId: "project-1",
+        reviewQueue: true,
+        issueNumber: 3,
+      });
+      expect(direct).toMatchObject({ success: false, code: "NOT_IN_REVIEW" });
     });
 
     it("reviewer checkout succeeds after submit_for_review clears submitter project claim", async () => {
@@ -2646,6 +2713,24 @@ describe("TaskCheckoutService", () => {
       expect(mockAgentStore.writes).toHaveLength(1);
       expect(mockAgentStore.writes[0].lastHeartbeat).toBe(fresh);
       expect(graphqlMock).not.toHaveBeenCalled();
+    });
+
+    it("a working beat from an agent holding no task keeps it idle", async () => {
+      mockAgentStore.agents.set("idle-3", makeAgent("idle-3", { lastHeartbeat: minutesAgo(45) }));
+      const fresh = new Date().toISOString();
+      await service.processHeartbeat({ agentId: "idle-3", status: "working", timestamp: fresh });
+
+      expect(mockAgentStore.writes).toHaveLength(1);
+      expect(mockAgentStore.writes[0]).toMatchObject({ status: "idle", lastHeartbeat: fresh });
+
+      mockAgentStore.writes.length = 0;
+      mockAgentStore.agents.set("idle-3", makeAgent("idle-3", { lastHeartbeat: minutesAgo(5) }));
+      await service.processHeartbeat({
+        agentId: "idle-3",
+        status: "working",
+        timestamp: new Date().toISOString(),
+      });
+      expect(mockAgentStore.writes).toHaveLength(0);
     });
 
     it("stores the first beat of an idle agent that never had one", async () => {

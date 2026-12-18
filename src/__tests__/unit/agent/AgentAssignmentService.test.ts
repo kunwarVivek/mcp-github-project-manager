@@ -95,6 +95,25 @@ describe("AgentAssignmentService.smartAssign", () => {
     expect(checkout.checkoutTask).toHaveBeenCalledTimes(1);
   });
 
+  it("smart_assign does not hand a task held for its author's rework to another agent", async () => {
+    const author = agent("a", {
+      status: "working",
+      reworkReservation: { taskId: "5", until: new Date(Date.now() + 30 * 60_000).toISOString() },
+    });
+    const { service, checkout } = setup(
+      [author, agent("b")],
+      [issue(5, { labels: ["backend", "urgent"] }), issue(6, { labels: [] })]
+    );
+
+    const result = await service.smartAssign({ projectId: "p" });
+
+    expect(checkout.checkoutTask).not.toHaveBeenCalledWith(
+      "b",
+      expect.objectContaining({ issueNumber: 5 })
+    );
+    expect(result.assignments.map((a) => a.issueNumber)).toEqual([6]);
+  });
+
   it("tells the orchestrator why each agent was passed over", async () => {
     const { service } = setup(
       [

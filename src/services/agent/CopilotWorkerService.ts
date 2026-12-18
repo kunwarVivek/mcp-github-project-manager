@@ -272,7 +272,7 @@ export interface CopilotWorkerDeps {
   store: Pick<AgentStore, "getAgent" | "createAgent" | "updateAgent" | "removeAgent">;
   checkout: Pick<
     TaskCheckoutService,
-    "checkoutTask" | "releaseTask" | "submitForReview" | "completeTask"
+    "checkoutTask" | "releaseTask" | "submitForReview" | "completeTask" | "withdrawSubmission"
   >;
   workProducts: Pick<WorkProductService, "submitWorkProduct" | "listWorkProducts">;
   /** `COPILOT_AGENT_ENABLED`. */
@@ -527,12 +527,15 @@ export class CopilotWorkerService {
 
       if (!status.claimed || !pr) return { ok: true, status, applied, failures };
 
-      try {
-        if (await this.recordWorkProduct(agentId, issueNumber, pr)) {
-          applied.push("work_product_recorded");
+      // A PR closed without merging is no evidence (`PR_CLOSED`): nothing to record, the task goes back.
+      if (pr.state !== "closed") {
+        try {
+          if (await this.recordWorkProduct(agentId, issueNumber, pr)) {
+            applied.push("work_product_recorded");
+          }
+        } catch (error) {
+          failures.push({ target: `work product for PR #${pr.number}`, reason: reasonOf(error) });
         }
-      } catch (error) {
-        failures.push({ target: `work product for PR #${pr.number}`, reason: reasonOf(error) });
       }
 
       switch (status.pendingTransition) {
@@ -564,6 +567,26 @@ export class CopilotWorkerService {
           break;
         }
         case "release": {
+          // A submitted task is not released: the submission is taken back first. A reviewer who
+          // holds it refuses that, and their verdict decides.
+          if ((await this.deps.store.getAgent(agentId))?.status === "needs_review") {
+            const withdrawn = await this.deps.checkout.withdrawSubmission(taskId, agentId);
+            if (!withdrawn.success) {
+              failures.push({
+                target: `withdraw submission of #${issueNumber}`,
+                reason: withdrawn.message,
+              });
+              break;
+            }
+            // A submission whose PR is already dead is withdrawn by releasing the task: the claim
+            // is gone with it and there is nothing left for `releaseTask` to release.
+            if ((await this.deps.store.getAgent(agentId))?.currentTaskId !== taskId) {
+              applied.push("released");
+              const leftover = await this.removeAgent(agentId);
+              if (leftover) failures.push(leftover);
+              break;
+            }
+          }
           const result = await this.deps.checkout.releaseTask(
             agentId,
             taskId,

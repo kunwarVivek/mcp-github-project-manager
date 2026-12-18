@@ -9,6 +9,7 @@ import { domainEventBus } from "../../domain/events/DomainEventBus";
 import { SUBMISSION_MARKER } from "../../domain/insights/delivery";
 import { AgentNotFoundError } from "../../infrastructure/agent/AgentStore";
 import { MissingAgentFieldError } from "../../infrastructure/agent/BoardGateway";
+import type { Refuse } from "../../infrastructure/agent/ClaimTransitions";
 import type { IssueClaim } from "../../infrastructure/agent/IssueClaimStore";
 import { RegistryContentionError } from "../../infrastructure/agent/WriteConflict";
 import type { GitHubRepositoryFactory } from "../../infrastructure/github/GitHubRepositoryFactory";
@@ -128,7 +129,10 @@ export class ReviewWorkflow {
 
       const submittedAt = new Date().toISOString();
       try {
-        await this.ctx.endClaim({
+        // Guarded: the registry decides first, on the fresh record. A release or reclaim that
+        // landed since the read above moved the pointer; then nothing is submitted and the board
+        // is not touched. Not refused on `needs_review`: a replay finds the submission's own write.
+        const end = await this.ctx.endClaim({
           issueNumber,
           holders: [agentId],
           agentIds: [agentId],
@@ -142,8 +146,42 @@ export class ReviewWorkflow {
                   // The hand-over is a sign of life: the silence of a submitter is measured from it.
                   lastHeartbeat: submittedAt,
                 }
-              : fresh,
+              : undefined,
+          guarded: {
+            undo: async ({ claim }) => {
+              const restore = (fresh: Agent): Agent | Refuse =>
+                fresh.currentTaskId === taskId
+                  ? {
+                      ...fresh,
+                      status: agent.status,
+                      reviewSubmittedAt: agent.reviewSubmittedAt,
+                      lastHeartbeat: agent.lastHeartbeat,
+                    }
+                  : {
+                      refuse: {
+                        code: "TASK_ALREADY_HELD",
+                        message: `${fresh.id} no longer holds ${taskId}`,
+                      },
+                    };
+              if (claim) await this.agentStore.acquireIssueClaimWithAgent(claim, restore);
+              // The end dropped no claim (a replay found it already gone): the submission's own
+              // record is still put back, or the agent would stay `needs_review` on a task whose
+              // board clear failed.
+              else
+                await this.agentStore.updateAgent(agentId, (fresh) => {
+                  const restored = restore(fresh);
+                  return "refuse" in restored ? fresh : restored;
+                });
+            },
+          },
         });
+        if (!end.ended) {
+          return {
+            success: false,
+            code: "NOT_TASK_OWNER",
+            message: `Agent ${agentId} no longer holds task ${taskId}: nothing was submitted`,
+          };
+        }
       } catch (error) {
         if (error instanceof RegistryContentionError) {
           return {
@@ -366,8 +404,7 @@ export class ReviewWorkflow {
         const refusal = await this.checkLinkedWorkProduct(
           reviewable.submitterIds,
           taskId,
-          issueNumber,
-          true
+          issueNumber
         );
         if (refusal) return { success: false, ...refusal };
       }
@@ -603,14 +640,13 @@ export class ReviewWorkflow {
   /**
    * Why a task cannot be submitted (or, at verdict time, approved) when the policy requires a
    * linked PR, or `undefined` when it can: one of `authorIds` (the submitter and its subagents)
-   * must have recorded a work product that names a PR existing and closing the issue. At
-   * `verdict` time the PR must also not have been closed without merging.
+   * must have recorded a work product that names a PR existing, closing the issue and not
+   * closed without merging.
    */
   private async checkLinkedWorkProduct(
     authorIds: readonly string[],
     taskId: string,
-    issueNumber: number,
-    verdict = false
+    issueNumber: number
   ): Promise<Refusal | undefined> {
     const authors = new Set(authorIds);
     const newest = (await this.ctx.workProducts.listForIssue(issueNumber))
@@ -624,7 +660,7 @@ export class ReviewWorkflow {
           `record it with agent_work submit_work_product (prNumber), then submit again.`,
       };
     }
-    const link = await checkPrLinksIssue(this.factory, issueNumber, newest.prNumber, { verdict });
+    const link = await checkPrLinksIssue(this.factory, issueNumber, newest.prNumber);
     return link.ok ? undefined : { code: link.code, message: link.message };
   }
 

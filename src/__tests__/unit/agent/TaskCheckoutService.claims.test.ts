@@ -329,7 +329,11 @@ describe("task claims", () => {
     it("a claimed review item does not block the queue, and the oldest free one comes first", async () => {
       const review = { agent_status: "review" };
       const w = world(
-        [agent("r")],
+        [
+          agent("r"),
+          agent("s2", { status: "needs_review", currentTaskId: "2" }),
+          agent("s3", { status: "needs_review", currentTaskId: "3" }),
+        ],
         [
           issue(1, {
             createdAt: "2026-01-01T00:00:00Z",

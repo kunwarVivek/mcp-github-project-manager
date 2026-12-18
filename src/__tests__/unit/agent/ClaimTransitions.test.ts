@@ -107,4 +107,57 @@ describe("atomic claim transitions", () => {
     expect(claims.claims["7"]).toBeUndefined();
     expect(agents[0]).toMatchObject({ status: "idle", currentTaskId: undefined });
   });
+
+  it("a replay that finds its own landed end answers the earlier end, not a refusal", () => {
+    const guard = (fresh: Agent) =>
+      fresh.currentTaskId === "7"
+        ? { ...fresh, currentTaskId: undefined, status: "idle" as const }
+        : undefined;
+    const claims = docWith(claimFor("a"));
+    const agents = [agent("a", { currentTaskId: "7", status: "working" })];
+    const first = applyAtomicEnd(claims, agents, 7, ["a"], ["a"], guard);
+    expect(first.ended).toBe(true);
+
+    // Same state again (the commit landed): the guard now refuses, the replay still reports the end.
+    const replay = applyAtomicEnd(claims, agents, 7, ["a"], ["a"], guard, first);
+    expect(replay).toEqual(first);
+
+    // A rival that changed the agent since is not our landing.
+    const moved = [agent("a", { currentTaskId: "9", status: "working" })];
+    expect(applyAtomicEnd(claims, moved, 7, ["a"], ["a"], guard, first).ended).toBe(false);
+
+    // Nor is a claim that holders hold again.
+    const reclaimed = docWith(claimFor("a"));
+    expect(applyAtomicEnd(reclaimed, agents, 7, ["a"], ["a"], guard, first).ended).toBe(false);
+  });
+
+  it("commit evidence decides the landing: a rival that wrote the same records is not our end (8s6.60)", () => {
+    const guard = (fresh: Agent) =>
+      fresh.currentTaskId === "7"
+        ? { ...fresh, currentTaskId: undefined, status: "idle" as const }
+        : undefined;
+    const claims = docWith(claimFor("a"));
+    const agents = [agent("a", { currentTaskId: "7", status: "working" })];
+    const first = applyAtomicEnd(claims, agents, 7, ["a"], ["a"], guard);
+
+    // The state equals what the end wrote, but no commit of ours is in the history.
+    expect(applyAtomicEnd(claims, agents, 7, ["a"], ["a"], guard, first, false).ended).toBe(false);
+    // Ours is in the history: answered even though the record moved on since.
+    const moved = [agent("a", { currentTaskId: "9", status: "working" })];
+    expect(applyAtomicEnd(claims, moved, 7, ["a"], ["a"], guard, first, true)).toEqual(first);
+  });
+
+  it("without evidence only the keys the end changed are compared (8s6.61)", () => {
+    const guard = (fresh: Agent) =>
+      fresh.currentTaskId === "7"
+        ? { ...fresh, currentTaskId: undefined, status: "idle" as const }
+        : undefined;
+    const claims = docWith(claimFor("a"));
+    const agents = [agent("a", { currentTaskId: "7", status: "working" })];
+    const first = applyAtomicEnd(claims, agents, 7, ["a"], ["a"], guard);
+
+    // A heartbeat touched another key of the record after the end landed.
+    const beaten = [{ ...agents[0], lastHeartbeat: "2030-01-01T00:00:00.000Z" } as Agent];
+    expect(applyAtomicEnd(claims, beaten, 7, ["a"], ["a"], guard, first).ended).toBe(true);
+  });
 });

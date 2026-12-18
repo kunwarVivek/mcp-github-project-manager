@@ -51,7 +51,7 @@ describe("read-your-writes on agent-registry branch files", () => {
       now: () => NOW,
     });
     // Seed an unrelated ack first so the snooze overwrites an existing blob (stale read = real old doc).
-    await state.update(ackOf("seed:project:x", "seed"));
+    await state.update("PVT_1", ackOf("seed:project:x", "seed"));
 
     const snoozed = await service.snooze({
       projectId: "PVT_1",
@@ -69,8 +69,8 @@ describe("read-your-writes on agent-registry branch files", () => {
   it("the first-ever write is visible although GitHub still answers 404 for the new file", async () => {
     const fake = lagging();
     const state = new InsightStateStore(fake.asFactory(), { sleep, now: () => NOW });
-    await state.update(ackOf("a:project:x", "alice"));
-    expect((await state.read()).acks["a:project:x"]?.by).toBe("alice");
+    await state.update("PVT_1", ackOf("a:project:x", "alice"));
+    expect((await state.read("PVT_1")).acks["a:project:x"]?.by).toBe("alice");
   });
 
   it("a policy read after update returns the new value even when the cache is off", async () => {
@@ -94,10 +94,10 @@ describe("read-your-writes on agent-registry branch files", () => {
     const mine = new InsightStateStore(fake.asFactory(), { sleep, now: () => NOW });
     const theirs = new InsightStateStore(fake.asFactory(), { sleep, now: () => NOW });
 
-    await mine.update(ackOf("a:project:x", "alice"));
-    await theirs.update(ackOf("b:project:x", "bob"));
+    await mine.update("PVT_1", ackOf("a:project:x", "alice"));
+    await theirs.update("PVT_1", ackOf("b:project:x", "bob"));
 
-    const seen = await mine.read();
+    const seen = await mine.read("PVT_1");
     expect(Object.keys(seen.acks).sort()).toEqual(["a:project:x", "b:project:x"]);
   });
 
@@ -105,12 +105,12 @@ describe("read-your-writes on agent-registry branch files", () => {
     const fake = lagging(1);
     const mine = new InsightStateStore(fake.asFactory(), { sleep, now: () => NOW });
     const theirs = new InsightStateStore(fake.asFactory(), { sleep, now: () => NOW });
-    await mine.update(ackOf("a:project:x", "alice")); // lag: next read is stale
-    await mine.read(); // stale read served from our write
-    await mine.read(); // GitHub caught up; pin dropped
+    await mine.update("PVT_1", ackOf("a:project:x", "alice")); // lag: next read is stale
+    await mine.read("PVT_1"); // stale read served from our write
+    await mine.read("PVT_1"); // GitHub caught up; pin dropped
     fake.serveStaleReadsAfterWrite(0); // the foreign write is served fresh
-    await theirs.update(ackOf("b:project:x", "bob"));
-    expect(Object.keys((await mine.read()).acks).sort()).toContain("b:project:x");
+    await theirs.update("PVT_1", ackOf("b:project:x", "bob"));
+    expect(Object.keys((await mine.read("PVT_1")).acks).sort()).toContain("b:project:x");
   });
 
   it("a write racing a stale base conflicts and converges without losing either update", async () => {

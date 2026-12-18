@@ -29,12 +29,14 @@ const solo: Agent = {
 interface Process {
   store: AgentStore;
   budget: AgentBudgetService;
+  ledger: UnpaidDebitLedger;
 }
 
 /** A new process: its own ledger cache and services, the same GitHub. */
 function freshProcess(github: FakeGitHub): Process {
   const store = new AgentStore(github.asFactory(), { sleep: instantly });
-  return { store, budget: new AgentBudgetService(store, new UnpaidDebitLedger()) };
+  const ledger = new UnpaidDebitLedger();
+  return { store, budget: new AgentBudgetService(store, ledger), ledger };
 }
 
 describe("unpaid budget debits survive a restart and are shared by replicas", () => {
@@ -98,6 +100,18 @@ describe("unpaid budget debits survive a restart and are shared by replicas", ()
 
     expect(settlement).toEqual({ settledTokens: 0, outstanding: [] });
     expect((await first.budget.getBudgetStatus("solo")).meteredTokens).toBe(120);
+  });
+
+  it("reserveSpend does not count a parked debit another replica already paid", async () => {
+    await failFirstDebit();
+    const replicaB = freshProcess(github);
+    await replicaB.budget.settleUnpaidDebits("solo");
+    expect(first.ledger.pending()).toHaveLength(1);
+
+    const reservation = await first.budget.reserveSpend("solo");
+    reservation.release();
+
+    expect(first.ledger.pending()).toHaveLength(0);
   });
 
   it("keeps the debits on the registry branch next to registry.json", async () => {
