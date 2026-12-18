@@ -2,7 +2,7 @@ import { isRecord, type Json } from "../runtime/client";
 import type { SeedContext } from "../runtime/context";
 import { openPullRequest } from "../runtime/github";
 import { defineJourney, type JourneyRunner } from "../runtime/journey";
-import { sleep } from "../runtime/util";
+import { pollUntil, sleep } from "../runtime/util";
 import { maybe, need } from "../state";
 import {
   act,
@@ -18,15 +18,18 @@ import {
   int,
   listAll,
   type NextAction,
+  type Outcome,
   outcome,
   rec,
   registerAgent,
+  StepRefused,
   send,
   str,
   submitWorkProduct,
   submitWorkProductRaw,
   teardown,
 } from "./support";
+import { completeAfterGitHubFault, materializeRecorder } from "./support-materialize";
 
 const JOURNEY = "loop-e2e";
 const FEEDBACK = "Cover the over-limit refund with a test that asserts the typed error";
@@ -141,6 +144,7 @@ export const journey = defineJourney({
           title: `Task: enforce the refund limit [${ctx.runId}]`,
           description: "Reject refunds above the charge with a typed error.",
           acceptanceCriteria: [{ description: "Over-limit refund returns REFUND_OVER_LIMIT" }],
+          dependencies: [],
         },
         {
           id: "t2",
@@ -152,20 +156,52 @@ export const journey = defineJourney({
       ];
       let tasks: Task[] = [];
 
+      // Everything a materialize call wrote has a way out, whatever its outcome (see materializeRecorder).
+      const recordWritten = materializeRecorder(ctx.manifest, {
+        domain: `journey:${JOURNEY}`,
+        projectId,
+      });
+      /** A call whose outcome the caller judges, ok or not, with whatever it wrote already on record. */
+      const call = async (tool: string, args: Record<string, unknown>): Promise<Outcome> => {
+        const result = outcome(await send(ctx, tool, args));
+        recordWritten(result.data);
+        return result;
+      };
+      const materialize = (extra: Record<string, unknown>) =>
+        call("ai_generate", {
+          action: "materialize_tasks",
+          projectId,
+          tasks: plan,
+          labelPrefix: label,
+          prd: String(prd.number),
+          ...extra,
+        });
+      /** The plan's issues as GitHub lists them: the label of the plan, the PRD itself left out. */
+      const planIssues = async () =>
+        (
+          await listAll(ctx, "manage_issues", {
+            action: "list",
+            labels: [label],
+            status: "all",
+            limit: 100,
+          })
+        ).items.filter((i) => i.number !== prd.number);
+      /** GitHub lists a new iteration a moment late; a re-run must find what the earlier call made. */
+      const sprintsListed = (ids: readonly unknown[]) =>
+        pollUntil(
+          "the sprints the first run created are listed",
+          async () =>
+            (
+              await listAll(ctx, "manage_sprints", { action: "list", projectId, limit: 100 })
+            ).items.map((s) => s.id),
+          (listed) => ids.every((id) => listed.includes(id)),
+          { timeoutMs: 45_000, everyMs: 3_000 }
+        );
+
       await j.step(
         "materialize_tasks (hand-written plan): a dry run writes nothing, the real run links every task to the PRD and the dependency",
         async () => {
-          const dry = dataOf(
-            await act(ctx, "ai_generate", {
-              action: "materialize_tasks",
-              projectId,
-              tasks: plan,
-              labelPrefix: label,
-              prd: String(prd.number),
-              dryRun: true,
-            }),
-            "materialize dry run"
-          );
+          const dry = dataOf(await materialize({ dryRun: true }), "materialize dry run");
           j.equal(dry.dryRun, true, "the preview says it is a dry run");
           const planned = arr(dry.plan, "plan");
           j.equal(planned.length, 2, "the preview plans both tasks");
@@ -180,44 +216,25 @@ export const journey = defineJourney({
             "a dry run must not create sub-issues of the PRD"
           );
 
-          const real = dataOf(
-            await act(ctx, "ai_generate", {
-              action: "materialize_tasks",
-              projectId,
-              tasks: plan,
-              labelPrefix: label,
-              prd: String(prd.number),
-            }),
-            "materialize"
-          );
-          for (const m of arr(real.milestones, "milestones").map((x) => rec(x, "milestone"))) {
-            ctx.manifest.record({
-              domain: `journey:${JOURNEY}`,
-              kind: "milestone",
-              id: String(m.number),
-              number: int(m.number, "milestone number"),
-              cleanup: {
-                tool: "manage_milestones",
-                args: { action: "delete", milestoneId: String(m.number) },
-              },
-            });
-          }
-          for (const s of arr(real.sprints, "sprints").map((x) => rec(x, "sprint"))) {
-            ctx.manifest.record({
-              domain: `journey:${JOURNEY}`,
-              kind: "sprint",
-              id: str(s.id, "sprint id"),
-              cleanup: {
-                tool: "manage_sprints",
-                args: {
-                  action: "delete",
+          // A GitHub-side fault part-way leaves the call's creations on record and is completed once by the
+          // call the outcome offers; any other failure is the step's.
+          const attempt = await materialize({});
+          const real = attempt.ok
+            ? dataOf(attempt, "materialize")
+            : await completeAfterGitHubFault(
+                {
+                  j,
                   projectId,
-                  sprintId: str(s.id, "sprint id"),
-                  confirm: true,
+                  prd: String(prd.number),
+                  labelPrefix: label,
+                  tasks: plan,
+                  call,
+                  sprintsListed,
+                  planIssues,
+                  log: ctx.log,
                 },
-              },
-            });
-          }
+                attempt
+              );
           const created = arr(real.issues, "issues").map((x) => rec(x, "materialized issue"));
           j.equal(created.length, 2, "both tasks became issues");
           const byTitle = new Map(created.map((c) => [String(c.title), int(c.number, "number")]));
@@ -267,16 +284,9 @@ export const journey = defineJourney({
           }
 
           // The same plan again finds its issues instead of creating a second set.
-          const again = dataOf(
-            await act(ctx, "ai_generate", {
-              action: "materialize_tasks",
-              projectId,
-              tasks: plan,
-              labelPrefix: label,
-              prd: String(prd.number),
-            }),
-            "materialize again"
-          );
+          const repeat = await materialize({});
+          if (!repeat.ok) throw new StepRefused(repeat);
+          const again = dataOf(repeat, "materialize again");
           j.equal(arr(again.issues, "issues").length, 0, "re-running the plan creates no issue");
           j.equal(
             arr(again.skipped, "skipped").length,
