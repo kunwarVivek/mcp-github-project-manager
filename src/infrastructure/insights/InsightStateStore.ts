@@ -10,6 +10,7 @@ import {
   isRuleRejection,
   RegistryContentionError,
 } from "../agent/WriteConflict";
+import { WriteReplay } from "../agent/WriteReplay";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory";
 
 /** Path of the insight ack/snooze state on the `agent-registry` orphan branch. */
@@ -47,6 +48,9 @@ interface StateRead {
  * Writes go through {@link update}: the mutator runs on the FRESH document on every
  * attempt, so a concurrent writer's ack survives a conflict. A mutator that changes
  * nothing writes nothing (so reads never create the file). A corrupt file fails closed (it is never overwritten).
+ * A write GitHub answers with a 5xx (it may have landed) is replayed a few times like a lost race
+ * (`WriteReplay`); the mutators set entries by key with a fixed clock, so the replay finds its own
+ * write already in and changes nothing.
  */
 export class InsightStateStore {
   private readonly factory: GitHubRepositoryFactory;
@@ -135,21 +139,37 @@ export class InsightStateStore {
    * Applies `mutator` to the fresh document and commits it with sha compare-and-swap.
    * Resolves to the document as written (or as found, when the mutator changed nothing).
    * Throws when {@link InsightStateStoreOptions.maxWriteAttempts} writes in a row lose
-   * the swap, or when GitHub rejects the write outright.
+   * the swap, or when GitHub rejects the write outright. `maybeLanded` is true on a replay
+   * after a failure that left open whether the write applied (see `WriteReplay`).
    */
   async update(
-    mutator: (fresh: InsightStateDocument) => InsightStateDocument
+    mutator: (fresh: InsightStateDocument, maybeLanded: boolean) => InsightStateDocument
   ): Promise<InsightStateDocument> {
+    const replay = new WriteReplay();
+    const guard = registryReadGuard(this.factory);
     let state = await this.fetch();
     let branchEnsured = false;
 
     for (let attempt = 0; attempt < this.maxWriteAttempts; attempt++) {
-      const next = mutator(structuredClone(state.document));
-      if (InsightStateStore.serialize(next) === InsightStateStore.serialize(state.document)) {
-        return state.document;
-      }
+      if (replay.landed(guard, () => state.sha)) return state.document;
 
-      const outcome = await this.write(next, state.sha);
+      const next = mutator(structuredClone(state.document), replay.maybeLanded);
+      const text = InsightStateStore.serialize(next);
+      if (text === InsightStateStore.serialize(state.document)) return state.document;
+
+      await replay.pause(this.sleep);
+      let outcome: "committed" | "conflict" | "no_branch";
+      try {
+        outcome = await this.write(text, state.sha);
+      } catch (error) {
+        replay.failed(
+          error,
+          [{ path: INSIGHT_STATE_FILE, text, previousSha: state.sha }],
+          attempt + 1 < this.maxWriteAttempts
+        );
+        state = await replay.reread(() => this.fetch());
+        continue;
+      }
       if (outcome === "committed") return next;
 
       if (outcome === "no_branch") {
@@ -183,14 +203,13 @@ export class InsightStateStore {
   }
 
   private async write(
-    document: InsightStateDocument,
+    text: string,
     sha: string | undefined
   ): Promise<"committed" | "conflict" | "no_branch"> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
 
     try {
-      const text = InsightStateStore.serialize(document);
       const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,

@@ -35,6 +35,7 @@ import {
   isRuleRejection,
   RegistryContentionError,
 } from "./WriteConflict.js";
+import { WriteReplay } from "./WriteReplay.js";
 
 const AgentRegistrySchema = AgentSchema.array();
 
@@ -137,6 +138,11 @@ export function agentKeyOf(agent: Agent): string {
  * re-applied to the FRESH list (so a concurrent writer's changes are kept) and
  * the write retried with jittered backoff, a bounded number of times;
  * exhaustion throws. A mutator that changes nothing writes nothing.
+ *
+ * A write GitHub answers with a 5xx (or whose connection broke) may have landed. It is replayed
+ * through the same loop, a few times (see {@link WriteReplay}); the replay's mutator then runs on a
+ * state that may already hold its own write, so a mutator that can tell (create, remove) treats
+ * that as done.
  *
  * Verified live against the GitHub API (the evidence behind the design):
  * - 8 parallel `PUT`s presenting the same sha: exactly one 200 and a 409 for
@@ -497,7 +503,7 @@ export class AgentStore {
   /** Commit `claims.json` and `registry.json` together in one Git commit. */
   private async commitClaimsAndRegistry<R>(
     message: string,
-    mutator: (claims: ClaimsDocument, agents: Agent[]) => R
+    mutator: (claims: ClaimsDocument, agents: Agent[], maybeLanded: boolean) => R
   ): Promise<R> {
     let result: R | undefined;
     const claims = this.claimStore();
@@ -512,8 +518,8 @@ export class AgentStore {
         },
         claims.slot(),
         this.registrySlot(),
-        (doc, agents) => {
-          result = mutator(doc, agents);
+        (doc, agents, maybeLanded) => {
+          result = mutator(doc, agents, maybeLanded);
           return { a: doc, b: agents };
         }
       );
@@ -541,10 +547,19 @@ export class AgentStore {
     claim: IssueClaim,
     mutateAgent: (fresh: Agent) => Agent | Refuse
   ): Promise<AtomicAcquisition> {
-    return this.commitClaimsAndRegistry("Claim issue and update agent", (doc, agents) =>
-      applyAtomicAcquire(doc, agents, claim, mutateAgent, () => {
-        throw new AgentNotFoundError(claim.agentId);
-      })
+    return this.commitClaimsAndRegistry(
+      "Claim issue and update agent",
+      (doc, agents, maybeLanded) =>
+        applyAtomicAcquire(
+          doc,
+          agents,
+          claim,
+          mutateAgent,
+          () => {
+            throw new AgentNotFoundError(claim.agentId);
+          },
+          maybeLanded
+        )
     );
   }
 
@@ -582,8 +597,19 @@ export class AgentStore {
     // and re-registration must not reset a hard stop.
     const remembered = agent.agentKey ? (await this.spendFile().read())[agent.agentKey] : undefined;
     const record = remembered ? { ...agent, budget: budgetOf(remembered) } : agent;
-    await this.mutateAgents((agents) => {
-      if (agents.some((a) => a.id === record.id)) {
+    await this.mutateAgents((agents, maybeLanded) => {
+      const existing = agents.find((a) => a.id === record.id);
+      // This call's own record, left by an earlier attempt that GitHub answered with an error
+      // after committing it: decided first, because it would also trip the identity and limit
+      // checks below. The id and `registeredAt` make a record this call's, not a rival's.
+      if (
+        maybeLanded &&
+        existing?.registeredAt === record.registeredAt &&
+        agentKeyOf(existing) === agentKeyOf(record)
+      ) {
+        return agents;
+      }
+      if (existing) {
         throw new AgentAlreadyExistsError(record.id);
       }
       const holder = record.agentKey
@@ -633,9 +659,10 @@ export class AgentStore {
   /** Remove an agent by ID. Returns `true` if found and removed. */
   async removeAgent(agentId: string): Promise<boolean> {
     let removed = false;
-    await this.mutateAgents((agents) => {
+    await this.mutateAgents((agents, maybeLanded) => {
       const filtered = agents.filter((a) => a.id !== agentId);
-      removed = filtered.length !== agents.length;
+      // After a replay the agent being gone may be this call's own doing: it still removed it.
+      removed = filtered.length !== agents.length || (maybeLanded && removed);
       return filtered;
     });
     return removed;
@@ -678,8 +705,10 @@ export class AgentStore {
       await this.spendFile().update((current) => ({ ...current, [key]: remembered }));
     }
     let removedCount = 0;
-    await this.mutateAgents((agents) => {
-      removedCount = 0;
+    await this.mutateAgents((agents, maybeLanded) => {
+      // After a replay, a target already gone may be this call's own doing: it keeps the count of
+      // the attempt that removed it.
+      if (!maybeLanded) removedCount = 0;
       if (!agents.some((a) => a.id === agentId)) return agents;
 
       const toRemove = new Set([agentId]);
@@ -694,6 +723,7 @@ export class AgentStore {
         }
       }
 
+      removedCount = 0;
       return agents.filter((a) => {
         if (!toRemove.has(a.id)) return true;
         removedCount++;
@@ -706,8 +736,7 @@ export class AgentStore {
   /** Remove every descendant of an agent (not the agent itself) in ONE commit. Returns how many were removed. */
   async removeSubagents(agentId: string): Promise<number> {
     let removedCount = 0;
-    await this.mutateAgents((agents) => {
-      removedCount = 0;
+    await this.mutateAgents((agents, maybeLanded) => {
       const doomed = new Set<string>();
       let grew = true;
       while (grew) {
@@ -720,7 +749,8 @@ export class AgentStore {
           }
         }
       }
-      removedCount = doomed.size;
+      // After a replay, subagents already gone may be this call's own doing: it keeps what it counted.
+      if (doomed.size > 0 || !maybeLanded) removedCount = doomed.size;
       return agents.filter((a) => !doomed.has(a.id));
     });
     return removedCount;
@@ -741,18 +771,40 @@ export class AgentStore {
    * it returns an identical list nothing is written.
    *
    * Throws when {@link AgentStoreOptions.maxWriteAttempts} writes in a row lose
-   * the compare-and-swap, or when GitHub rejects the write outright.
+   * the compare-and-swap, or when GitHub rejects the write outright. A write that fails
+   * ambiguously (5xx, broken connection) is replayed like a lost race, a few times (see
+   * {@link WriteReplay}); `maybeLanded` tells the mutator the state it is given may already hold its
+   * own write. The last such failure is thrown unchanged once the replays are used up.
    */
-  private async mutateAgents(mutator: (agents: Agent[]) => Agent[]): Promise<void> {
+  private async mutateAgents(
+    mutator: (agents: Agent[], maybeLanded: boolean) => Agent[]
+  ): Promise<void> {
+    const replay = new WriteReplay();
+    const guard = registryReadGuard(this.factory);
     let state = await this.readRegistry();
 
     for (let attempt = 0; attempt < this.maxWriteAttempts; attempt++) {
-      const next = mutator(structuredClone(state.agents));
-      if (AgentStore.serialize(next) === AgentStore.serialize(state.agents)) return;
+      if (replay.landed(guard, () => state.sha)) return;
 
-      if (await this.writeRegistry(next, state.sha)) return;
+      const next = mutator(structuredClone(state.agents), replay.maybeLanded);
+      const text = AgentStore.serialize(next);
+      if (text === AgentStore.serialize(state.agents)) return;
 
-      if (attempt + 1 < this.maxWriteAttempts) {
+      const attemptLeft = attempt + 1 < this.maxWriteAttempts;
+      await replay.pause(this.sleep);
+      try {
+        if (await this.writeRegistry(text, state.sha)) return;
+      } catch (error) {
+        replay.failed(
+          error,
+          [{ path: AGENT_REGISTRY_FILE, text, previousSha: state.sha }],
+          attemptLeft
+        );
+        state = await replay.reread(() => this.readRegistry());
+        continue;
+      }
+
+      if (attemptLeft) {
         await this.sleep(
           Math.random() *
             Math.min(AgentStore.BACKOFF_CAP_MS, AgentStore.BACKOFF_BASE_MS * 2 ** attempt)
@@ -767,18 +819,17 @@ export class AgentStore {
   }
 
   /**
-   * Commit `agents` to the registry file, presenting `sha` as the version it
+   * Commit the registry file's new `text`, presenting `sha` as the version it
    * replaces.
    *
    * @returns `true` when committed, `false` when `sha` is stale (another
    *   writer committed first) so the caller re-reads and re-applies.
    */
-  private async writeRegistry(agents: Agent[], sha: string): Promise<boolean> {
+  private async writeRegistry(text: string, sha: string): Promise<boolean> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
 
     try {
-      const text = AgentStore.serialize(agents);
       const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,

@@ -1,4 +1,12 @@
+import { createHash } from "node:crypto";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
+
+/** Git's own object id of a blob: what GitHub assigns to `text` committed as a file. */
+export function blobSha(text: string): string {
+  return createHash("sha1")
+    .update(`blob ${Buffer.byteLength(text)}\0${text}`)
+    .digest("hex");
+}
 
 /** How long a write is remembered; GitHub's read lag after a commit is seconds at worst. */
 const PIN_TTL_MS = 60_000;

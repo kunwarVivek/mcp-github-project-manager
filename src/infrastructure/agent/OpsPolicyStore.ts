@@ -16,6 +16,7 @@ import {
   isRuleRejection,
   RegistryContentionError,
 } from "./WriteConflict";
+import { WriteReplay } from "./WriteReplay";
 
 /** Path of the team process policy on the `agent-registry` orphan branch. */
 export const OPS_POLICY_FILE = "ops/policy.json";
@@ -89,21 +90,38 @@ export class OpsPolicyStore implements OpsPolicyProvider {
   /**
    * Applies `patch` to the FRESH stored document (re-applied on every compare-and-swap retry, so a
    * concurrent writer's other fields survive) and returns the document as written. A patch that
-   * changes nothing writes nothing.
+   * changes nothing writes nothing, which also makes a write GitHub answered with a 5xx (it may
+   * have landed) safe to replay: the replay finds the patch already in and returns.
    */
   async update(patch: OpsPolicyPatch): Promise<OpsPolicyDocument> {
     this.cached = undefined;
+    const replay = new WriteReplay();
+    const guard = registryReadGuard(this.factory);
     let state = await this.fetch();
     let branchEnsured = false;
 
     for (let attempt = 0; attempt < this.maxWriteAttempts; attempt++) {
-      const next = applyOpsPolicyPatch(state.document, patch, this.now());
+      const landed = replay.landed(guard, () => state.sha);
+      const next = landed ? state.document : applyOpsPolicyPatch(state.document, patch, this.now());
       if (next === state.document) {
         this.cached = { document: next, expiresAt: Date.now() + this.cacheTtlMs };
         return next;
       }
 
-      const outcome = await this.write(next, state.sha);
+      const text = OpsPolicyStore.serialize(next);
+      await replay.pause(this.sleep);
+      let outcome: "committed" | "conflict" | "no_branch";
+      try {
+        outcome = await this.write(text, state.sha);
+      } catch (error) {
+        replay.failed(
+          error,
+          [{ path: OPS_POLICY_FILE, text, previousSha: state.sha }],
+          attempt + 1 < this.maxWriteAttempts
+        );
+        state = await replay.reread(() => this.fetch());
+        continue;
+      }
       if (outcome === "committed") {
         this.cached = { document: next, expiresAt: Date.now() + this.cacheTtlMs };
         return next;
@@ -191,14 +209,13 @@ export class OpsPolicyStore implements OpsPolicyProvider {
   }
 
   private async write(
-    document: OpsPolicyDocument,
+    text: string,
     sha: string | undefined
   ): Promise<"committed" | "conflict" | "no_branch"> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
 
     try {
-      const text = OpsPolicyStore.serialize(document);
       const response = await octokit.rest.repos.createOrUpdateFileContents({
         owner,
         repo,

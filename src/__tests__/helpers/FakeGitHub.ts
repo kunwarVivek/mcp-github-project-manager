@@ -316,6 +316,17 @@ export class FakeGitHub {
   private readonly commits = new Map<string, FakeCommit>();
   private readonly branches = new Map<string, string>();
   private contentWriteFailure: { status: number; message: string } | undefined;
+  private flakyContentWrites:
+    | {
+        failure: { status: number; message: string };
+        remaining: number;
+        landed: boolean;
+        afterLanding: (() => void) | undefined;
+      }
+    | undefined;
+  private flakyCommits:
+    | { failure: Error; remaining: number; landed: boolean; afterLanding: (() => void) | undefined }
+    | undefined;
   private gitDataFailure: { status: number; message: string } | undefined;
   private refUpdateFailure: { status: number; message: string } | undefined;
   /** Runs on the server right before each content write is decided — a rival committing first. */
@@ -380,6 +391,19 @@ export class FakeGitHub {
     return this.branches.has(name);
   }
 
+  /**
+   * Another process's commit on top of `branch` that sets one file (`text` as it is stored) and
+   * leaves the rest of the tree alone. Synchronous, so a `beforeContentWrite` or `afterLanding`
+   * hook can make the rival win at an exact point.
+   */
+  rivalWrite(path: string, text: string, branch: string = AGENT_REGISTRY_BRANCH): void {
+    const tip = this.branches.get(branch);
+    if (!tip) throw new Error(`no branch ${branch} for a rival to write on`);
+    const entries = this.treeEntries(tip).filter((candidate) => candidate.path !== path);
+    const tree = this.storeTree([...entries, { path, sha: this.storeBlob(text) }]);
+    this.branches.set(branch, this.storeCommit({ tree, parents: [tip], message: "rival" }));
+  }
+
   /** Raw text of a file at the tip of a branch, or `undefined`. */
   fileText(branch: string, path: string): string | undefined {
     const tip = this.branches.get(branch);
@@ -419,6 +443,44 @@ export class FakeGitHub {
   /** Make `git.updateRef` fail with `failure` until cleared — a write dying before it becomes visible. */
   rejectRefUpdates(failure: { status: number; message: string } | undefined): void {
     this.refUpdateFailure = failure;
+  }
+
+  /**
+   * Fail the next `times` `repos.createOrUpdateFileContents` calls with `failure` (a 5xx, say),
+   * then behave normally. With `landed` the write is committed first and only its answer is an
+   * error, as when a gateway fails after the commit; without it the write never applies. A write
+   * that would conflict still answers its 409 and uses none of the `times`. `afterLanding` runs on
+   * the server once a `landed` write has applied and before its answer is lost: a rival committing
+   * on top before the caller reads again.
+   */
+  failContentWrites(
+    failure: { status: number; message: string },
+    options: { times: number; landed: boolean; afterLanding?: () => void }
+  ): void {
+    this.flakyContentWrites = {
+      failure,
+      remaining: options.times,
+      landed: options.landed,
+      afterLanding: options.afterLanding,
+    };
+  }
+
+  /**
+   * Fail the next `times` `createCommitOnBranch` calls with `failure` (typically a `GitHubApiError`
+   * as the request executor types a 5xx or an internal GraphQL error), then behave normally. With
+   * `landed` the branch has moved when the error is thrown; without it nothing was written.
+   * `afterLanding` runs once a `landed` commit has applied and before its answer is lost.
+   */
+  failCommits(
+    failure: Error,
+    options: { times: number; landed: boolean; afterLanding?: () => void }
+  ): void {
+    this.flakyCommits = {
+      failure,
+      remaining: options.times,
+      landed: options.landed,
+      afterLanding: options.afterLanding,
+    };
   }
 
   /**
@@ -741,6 +803,12 @@ export class FakeGitHub {
               this.contentWriteFailure.message
             );
           }
+          const flaky = this.flakyContentWrites;
+          if (flaky && flaky.remaining > 0 && !flaky.landed) {
+            flaky.remaining--;
+            record("rejected");
+            throw new FakeHttpError(flaky.failure.status, flaky.failure.message);
+          }
 
           const entries = this.treeEntries(tip);
           const current = entries.find((candidate) => candidate.path === params.path);
@@ -769,6 +837,11 @@ export class FakeGitHub {
             this.staleReads.set(params.path, { remaining: this.staleReadCount, sha: current?.sha });
           }
           record("committed");
+          if (flaky && flaky.remaining > 0 && flaky.landed) {
+            flaky.remaining--;
+            flaky.afterLanding?.();
+            throw new FakeHttpError(flaky.failure.status, flaky.failure.message);
+          }
           return {
             data: { content: { sha: blobSha }, commit: { sha: commitSha, tree: { sha: treeSha } } },
           };
@@ -946,6 +1019,11 @@ export class FakeGitHub {
   async commitOnBranch(input: CommitOnBranchInput): Promise<{
     createCommitOnBranch: { commit: { oid: string } };
   }> {
+    const flaky = this.flakyCommits;
+    if (flaky && flaky.remaining > 0 && !flaky.landed) {
+      flaky.remaining--;
+      throw flaky.failure;
+    }
     const head = this.commits.get(input.expectedHeadOid);
     if (!head) {
       throw new Error(`GitHub GraphQL error [NOT_FOUND]: no commit ${input.expectedHeadOid}`);
@@ -985,6 +1063,11 @@ export class FakeGitHub {
         );
       }
       throw error;
+    }
+    if (flaky && flaky.remaining > 0 && flaky.landed) {
+      flaky.remaining--;
+      flaky.afterLanding?.();
+      throw flaky.failure;
     }
     return { createCommitOnBranch: { commit: { oid: commit.sha } } };
   }

@@ -8,6 +8,7 @@ import {
   isContentsWriteConflict,
   RegistryContentionError,
 } from "./WriteConflict.js";
+import { WriteReplay } from "./WriteReplay.js";
 
 export interface RegistryBranchFileOptions<T> {
   /** File name on the `agent-registry` branch, e.g. `unpaid-debits.json`. */
@@ -45,6 +46,11 @@ interface FileState<T> {
  * FRESH value on a lost race, bounded and jittered; a mutator that changes
  * nothing writes nothing. Durable decision state that must survive a restart
  * and be shared by replicas lives in such files.
+ *
+ * A write GitHub answers with a 5xx (or whose connection broke) may have landed: it is replayed
+ * like a lost race, a few times ({@link WriteReplay}), and when the file already reads exactly as
+ * that write left it nothing is written again. A mutator must therefore be idempotent (set by key,
+ * dedup by id): it may be handed a value that already holds its own earlier write.
  */
 export class RegistryBranchFile<T> {
   private readonly maxWriteAttempts: number;
@@ -66,19 +72,37 @@ export class RegistryBranchFile<T> {
   /**
    * Apply `mutator` to the stored value and commit the result. Returns the
    * committed value (or the unchanged one when the mutator changed nothing).
-   * Throws when GitHub rejects the write or every attempt loses the race.
+   * Throws when GitHub rejects the write or every attempt loses the race; a write that keeps
+   * failing ambiguously throws its last failure unchanged.
    */
   async update(mutator: (current: T) => T): Promise<T> {
+    const replay = new WriteReplay();
+    const guard = registryReadGuard(this.factory);
     let state = await this.fetch();
     // The file is created on first write; make sure the branch it lives on exists.
     if (state.sha === undefined) await this.options.ensureBranch();
     for (let attempt = 0; attempt < this.maxWriteAttempts; attempt++) {
+      if (replay.landed(guard, () => state.sha)) return state.value;
+
       const next = mutator(structuredClone(state.value));
       if (state.sha !== undefined && JSON.stringify(next) === JSON.stringify(state.value)) {
         return state.value;
       }
-      if (await this.write(next, state.sha)) return next;
-      if (attempt + 1 < this.maxWriteAttempts) {
+      const text = this.encode(next);
+      const attemptLeft = attempt + 1 < this.maxWriteAttempts;
+      await replay.pause(this.sleep);
+      try {
+        if (await this.write(text, state.sha)) return next;
+      } catch (error) {
+        replay.failed(
+          error,
+          [{ path: this.options.path, text, previousSha: state.sha }],
+          attemptLeft
+        );
+        state = await replay.reread(() => this.fetch());
+        continue;
+      }
+      if (attemptLeft) {
         await this.sleep(Math.random() * Math.min(2_000, 50 * 2 ** attempt));
         state = await this.fetch();
       }
@@ -170,10 +194,9 @@ export class RegistryBranchFile<T> {
   }
 
   /** @returns true when committed, false when the sha is stale (re-read and retry). */
-  private async write(value: T, sha: string | undefined): Promise<boolean> {
+  private async write(text: string, sha: string | undefined): Promise<boolean> {
     const octokit = this.factory.getOctokit();
     const { owner, repo } = this.factory.getConfig();
-    const text = this.encode(value);
     const request = {
       owner,
       repo,

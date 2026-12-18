@@ -52,8 +52,13 @@ export interface SnapshotSource {
 /** What the service needs from the state storage (`InsightStateStore` satisfies it). */
 export interface InsightStatePort {
   read(): Promise<InsightStateDocument>;
+  /**
+   * Applies `mutator` to the fresh document. `maybeLanded` is true when the call is a replay of a
+   * write GitHub failed ambiguously, so the document may already hold the mutator's own write; a
+   * state that cannot replay leaves it out.
+   */
   update(
-    mutator: (fresh: InsightStateDocument) => InsightStateDocument
+    mutator: (fresh: InsightStateDocument, maybeLanded?: boolean) => InsightStateDocument
   ): Promise<InsightStateDocument>;
 }
 
@@ -461,7 +466,7 @@ export class InsightService {
   }): Promise<ActionOutcome<{ removed: boolean }>> {
     const now = this.clock();
     const outcome = { removed: false };
-    await this.store.update((fresh) => {
+    await this.store.update((fresh, maybeLanded) => {
       const doomed = Object.entries(fresh.snoozes)
         .filter(
           ([key, s]) =>
@@ -471,8 +476,9 @@ export class InsightService {
               s.role === undefined)
         )
         .map(([key]) => key);
-      outcome.removed = doomed.length > 0;
-      if (!outcome.removed) return fresh;
+      // After a replay the snoozes being gone may be this call's own doing: it still removed them.
+      outcome.removed = doomed.length > 0 || (maybeLanded === true && outcome.removed);
+      if (doomed.length === 0) return fresh;
       const rest = Object.fromEntries(
         Object.entries(fresh.snoozes).filter(([key]) => !doomed.includes(key))
       );

@@ -702,10 +702,11 @@ describe("commitRegistryFiles", () => {
     const w = world();
     const guard = registryReadGuard(w.factory);
 
+    // A refusal: unlike a 5xx, which is replayed, it fails the call on the first attempt.
     w.override(
       "updateRef",
       async () => {
-        throw Object.assign(new Error("boom"), { status: 500 });
+        throw Object.assign(new Error("boom"), { status: 403 });
       },
       true
     );

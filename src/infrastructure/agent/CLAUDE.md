@@ -17,6 +17,22 @@ Budget, checkout and staleness logic: `src/services/agent/CLAUDE.md`.
   concurrency); 422 `"sha" wasn't supplied` on a create. A rule/protection message
   is never retried. When every attempt loses, the store throws
   `RegistryContentionError`; callers turn it into a typed refusal (`CLAIM_CONFLICT`).
+- **A write GitHub answered with a 5xx may have landed: it is replayed, not surfaced.**
+  `isAmbiguousWriteFailure` (same file) says a failure leaves that open: a 5xx,
+  `GITHUB_SERVER_ERROR` / `GITHUB_OUTCOME_UNKNOWN`, or a connection that broke after the
+  request left. Every CAS loop handles it through one `WriteReplay` like a lost race:
+  re-read at once, `landed()` compares each written file's blob sha with the sha of the
+  text the failed attempt wrote (a match returns without running the mutator again),
+  a 125-250 / 250-500 / 500-1000 ms backoff before the next write. At most
+  `MAX_AMBIGUOUS_REPLAYS` (3) replays, inside the loop's own attempt budget; the last
+  error is rethrown unchanged, so a typed -31006 / -31008 stays typed. The precondition
+  (blob sha, `expectedHeadOid`) is what makes it safe: a write that landed cannot land
+  twice. A mutator can therefore be run on state that already holds its own write
+  (`maybeLanded` is its extra argument; `RegistryBranchFile` mutators get none and must
+  be idempotent): it must treat that as done (own record by id + `registeredAt`, own
+  claim by agent + `claimedAt`, counts kept across the replay), and a refusal guard must
+  not read its own landed state as a rival's. A new loop that writes the branch goes
+  through `WriteReplay`, never a local status check.
 - `commitRegistryFiles` (claim + agent in one commit) is ONE GraphQL
   `createCommitOnBranch` and starts from the head this process last wrote
   (`RegistryReadGuard.knownHead`, fed by every write): a stale guess loses the commit,

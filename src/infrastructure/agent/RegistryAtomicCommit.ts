@@ -1,14 +1,14 @@
-import { createHash } from "node:crypto";
 import { AGENT_REGISTRY_BRANCH } from "../../domain/agent-orchestration-types.js";
 import type { GitHubRepositoryFactory } from "../github/GitHubRepositoryFactory.js";
 import { readRegistryHead } from "./RegistryHeadRead.js";
-import { type KnownHead, registryReadGuard } from "./RegistryReadGuard.js";
+import { blobSha, type KnownHead, registryReadGuard } from "./RegistryReadGuard.js";
 import {
   errorMessage,
   httpStatus,
   isRefUpdateConflict,
   RegistryContentionError,
 } from "./WriteConflict.js";
+import { WriteReplay } from "./WriteReplay.js";
 
 /** A file on the registry branch as seen by {@link commitRegistryFiles}. */
 export interface RegistryFileSlot<T> {
@@ -49,13 +49,6 @@ interface CreateCommitOnBranchResult {
   createCommitOnBranch: { commit: { oid: string } };
 }
 
-/** Git's own object id of a blob: what GitHub assigns to `content` committed as a file. */
-function blobSha(text: string): string {
-  return createHash("sha1")
-    .update(`blob ${Buffer.byteLength(text)}\0${text}`)
-    .digest("hex");
-}
-
 /**
  * Change two files of the registry branch in ONE Git commit.
  *
@@ -77,9 +70,19 @@ function blobSha(text: string): string {
  * its own and both files at the commit it names. A stale guess loses the commit like any race
  * and is retried at once from the real head, without using up an attempt.
  *
+ * A commit GitHub answers with an error that leaves open whether it applied (a 5xx, a GraphQL
+ * failure on GitHub's side, a connection that broke after the request left) is replayed like a
+ * lost race: the head and both files are read again (at once, before any wait), and when the files
+ * are exactly as the failed commit wrote them it landed and nothing is written; otherwise the
+ * mutator runs again after a small backoff, up to a few such replays (see {@link WriteReplay}),
+ * and the last error is then thrown unchanged. `expectedHeadOid` is what makes the replay safe: a
+ * commit that did land has moved the head, so writing it again loses the swap.
+ *
  * `mutator` MUST be a pure function of its arguments (it runs once per
  * attempt, on private copies). A file whose serialized text did not change is
- * not rewritten; when neither changed nothing is committed.
+ * not rewritten; when neither changed nothing is committed. Its third argument, `maybeLanded`, is
+ * true on a replay after such an error: the files it is given may already hold the failed
+ * attempt's own write, which a mutator able to tell its own write from a rival's treats as done.
  *
  * @returns the committed (or unchanged) values.
  * @throws {RegistryContentionError} when every attempt lost the compare-and-swap.
@@ -88,13 +91,14 @@ export async function commitRegistryFiles<A, B>(
   options: RegistryAtomicCommitOptions,
   slotA: RegistryFileSlot<A>,
   slotB: RegistryFileSlot<B>,
-  mutator: (a: A, b: B) => { a: A; b: B }
+  mutator: (a: A, b: B, maybeLanded: boolean) => { a: A; b: B }
 ): Promise<{ a: A; b: B }> {
   const { factory, maxWriteAttempts } = options;
   const octokit = factory.getOctokit();
   const { owner, repo } = factory.getConfig();
   const ref = `heads/${AGENT_REGISTRY_BRANCH}`;
   const guard = registryReadGuard(factory);
+  const replay = new WriteReplay();
 
   /**
    * The branch head as GitHub has it NOW, with the files at it when one request can give both.
@@ -133,9 +137,18 @@ export async function commitRegistryFiles<A, B>(
         : slot.readAt(current.commitSha);
     };
     const [readA, readB] = await Promise.all([readSlot(slotA), readSlot(slotB)]);
+    // An earlier attempt GitHub answered with an error may have landed: then both files read
+    // exactly as it wrote them, and there is nothing left to write.
+    if (replay.landed(guard, (path) => (path === slotA.path ? readA.sha : readB.sha))) {
+      return { a: readA.value, b: readB.value };
+    }
     let next: { a: A; b: B };
     try {
-      next = mutator(structuredClone(readA.value), structuredClone(readB.value));
+      next = mutator(
+        structuredClone(readA.value),
+        structuredClone(readB.value),
+        replay.maybeLanded
+      );
     } catch (error) {
       // A refusal is decided on the files as read. On a guessed head those are the text this
       // process last wrote, which another process may have changed since (an agent it registered):
@@ -176,6 +189,7 @@ export async function commitRegistryFiles<A, B>(
     if (changedA) writes.push({ path: slotA.path, text: textA, previousSha: readA.sha });
     if (changedB) writes.push({ path: slotB.path, text: textB, previousSha: readB.sha });
 
+    await replay.pause(options.sleep);
     try {
       // One request: GitHub builds the tree and the commit on `expectedHeadOid` and moves the
       // branch only if it still points there, the same compare-and-swap as a non-force ref update.
@@ -211,7 +225,19 @@ export async function commitRegistryFiles<A, B>(
       );
       return { a: next.a, b: next.b };
     } catch (error) {
-      if (!isRefUpdateConflict(error)) throw error;
+      if (!isRefUpdateConflict(error)) {
+        // The commit may or may not have moved the branch: the head this process remembers can no
+        // longer be trusted, and the real one is read at once (the next pass asks whether the
+        // files are as this commit wrote them).
+        replay.failed(error, writes, attempt + 1 < maxWriteAttempts);
+        const real = await replay.reread(readHead);
+        // A head that moved on (this commit landed, or a rival's did) makes the one this process
+        // remembers stale; one that did not is still the head to start the next commit from.
+        if (real.commitSha !== current.commitSha) guard.forgetHead();
+        fromGuess = false;
+        current = real;
+        continue;
+      }
     }
 
     guard.forgetHead();

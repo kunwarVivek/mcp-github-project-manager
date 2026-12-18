@@ -44,6 +44,12 @@ function isRefuse(value: Agent | Refuse): value is Refuse {
  * longer holds it (deregistered, or pointing at another task) is taken over: claim and pointer
  * are one commit, so such a claim is an orphan by construction.
  *
+ * `maybeLanded` (a replay after GitHub answered an earlier attempt of this commit with an error)
+ * recognises that attempt's own landing: a claim record that is exactly `claim` (same holder, same
+ * `claimedAt`, which every acquisition stamps afresh) means the commit applied, and the pointer
+ * with it. `mutateAgent` is then not asked again: its guard ("still in review", "no task yet")
+ * would read the agent's new state as a rival's and refuse the acquisition it just made.
+ *
  * @throws via `onMissingAgent` when `claim.agentId` is not registered.
  */
 export function applyAtomicAcquire(
@@ -51,11 +57,19 @@ export function applyAtomicAcquire(
   agents: Agent[],
   claim: IssueClaim,
   mutateAgent: (fresh: Agent) => Agent | Refuse,
-  onMissingAgent: () => never
+  onMissingAgent: () => never,
+  maybeLanded = false
 ): AtomicAcquisition {
   const idx = agents.findIndex((a) => a.id === claim.agentId);
   const current = agents[idx];
   if (!current) return onMissingAgent();
+
+  if (maybeLanded) {
+    const held = claims.claims[String(claim.issueNumber)];
+    if (held?.agentId === claim.agentId && held.claimedAt === claim.claimedAt) {
+      return { acquired: true, claim };
+    }
+  }
 
   const mutated = mutateAgent(structuredClone(current));
   if (isRefuse(mutated)) return { acquired: false, refused: mutated.refuse };

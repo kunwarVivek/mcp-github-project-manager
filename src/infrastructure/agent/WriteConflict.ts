@@ -15,7 +15,19 @@
  *   as observed on github.com under concurrent updates, `422` "Reference cannot be updated"
  *   (docs.github.com/rest/git/refs#update-a-reference lists only the status codes, not the texts).
  * A rule or protection rejection can answer 409/422 too but never resolves by retrying.
+ *
+ * GitHub's answers to a write that may or may not have applied (see {@link isAmbiguousWriteFailure}):
+ * a 5xx on any request, a GraphQL "Something went wrong while executing your query" on a mutation
+ * (`GITHUB_OUTCOME_UNKNOWN`), and a connection that broke or timed out after the request may have
+ * left. Both write forms are preconditioned (the blob sha, or the `expectedHeadOid`), so replaying
+ * one cannot apply it twice; `WriteReplay` carries the rules.
  */
+
+import { GitHubApiError } from "../../domain/errors.js";
+import { MCPErrorCode } from "../../domain/mcp-types.js";
+import { GitHubErrorHandler } from "../github/GitHubErrorHandler.js";
+
+const networkErrors = new GitHubErrorHandler();
 
 /** A rule/protection rejection looks like a conflict but never resolves by retrying. */
 export const RULE_REJECTION =
@@ -65,6 +77,32 @@ export function isContentsWriteConflict(error: unknown, context: WriteConflictCo
   const message = errorMessage(error);
   // The Contents API moves the branch ref itself, so it can lose the same race a ref update does.
   return REF_MOVED.test(message) || (!context.presentedSha && SHA_REQUIRED.test(message));
+}
+
+/**
+ * Whether `error` from a registry write leaves open whether GitHub APPLIED it: a 5xx (it may have
+ * committed before failing), a GraphQL mutation GitHub failed on its side or any failure already
+ * typed `GITHUB_OUTCOME_UNKNOWN` / `GITHUB_SERVER_ERROR`, and a connection that broke or hit the
+ * request deadline after the request may have been sent. Not ambiguous, because the answer says
+ * the write did not happen: a rate limit, a refusal (401/403/404/422, a rule or protection), a
+ * lost compare-and-swap ({@link isContentsWriteConflict}, {@link isRefUpdateConflict}), and a
+ * failure that provably happened before the request left (`GITHUB_UNREACHABLE`).
+ */
+export function isAmbiguousWriteFailure(error: unknown): boolean {
+  if (error instanceof GitHubApiError) {
+    if (
+      error.mcpErrorCode === MCPErrorCode.GITHUB_OUTCOME_UNKNOWN ||
+      error.mcpErrorCode === MCPErrorCode.GITHUB_SERVER_ERROR
+    ) {
+      return true;
+    }
+    return error.mcpErrorCode !== MCPErrorCode.GITHUB_UNREACHABLE && (error.status ?? 0) >= 500;
+  }
+  // Octokit reports a failed connection as a status-500 error whose cause holds the network code:
+  // whether the request left decides, not the status.
+  if (networkErrors.unreachableCodeOf(error) !== undefined) return !networkErrors.isPreSend(error);
+  const status = httpStatus(error);
+  return status !== undefined && status >= 500;
 }
 
 /**

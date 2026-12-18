@@ -166,3 +166,77 @@ describe("InsightStateStore", () => {
     });
   });
 });
+
+describe("InsightStateStore: a write GitHub answered with a 5xx", () => {
+  const SERVER_ERROR = { status: 500, message: "Internal Server Error" };
+  const seeded = () => {
+    const fake = new FakeGitHub();
+    fake.seedRegistry([]);
+    return fake;
+  };
+  const outcomes = (fake: FakeGitHub) => fake.contentWrites.map((write) => write.outcome);
+
+  it("that landed is a success, and the state holds the ack once", async () => {
+    const fake = seeded();
+    fake.failContentWrites(SERVER_ERROR, { times: 1, landed: true });
+
+    const doc = await store(fake).update(ackOf("agent_stale:agent:a1", "alice"));
+
+    expect(doc.acks["agent_stale:agent:a1"]?.by).toBe("alice");
+    expect(outcomes(fake)).toEqual(["committed"]);
+    expect(Object.keys((await store(fake).read()).acks)).toEqual(["agent_stale:agent:a1"]);
+  });
+
+  it("that did not land is replayed and lands", async () => {
+    const fake = seeded();
+    fake.failContentWrites(SERVER_ERROR, { times: 1, landed: false });
+
+    await store(fake).update(ackOf("agent_stale:agent:a1", "alice"));
+
+    expect(outcomes(fake)).toEqual(["rejected", "committed"]);
+    expect((await store(fake).read()).acks["agent_stale:agent:a1"]?.by).toBe("alice");
+  });
+
+  it("that keeps failing surfaces GitHub's error after the replays", async () => {
+    const fake = seeded();
+    fake.rejectContentWrites(SERVER_ERROR);
+
+    await expect(store(fake).update(ackOf("agent_stale:agent:a1", "alice"))).rejects.toMatchObject({
+      status: 500,
+    });
+
+    expect(outcomes(fake)).toEqual(["rejected", "rejected", "rejected", "rejected"]);
+  });
+
+  it("that landed, with another writer on top, hands the mutator the state with its own write in it", async () => {
+    const fake = seeded();
+    fake.failContentWrites(SERVER_ERROR, {
+      times: 1,
+      landed: true,
+      afterLanding: () => {
+        // Another writer acks a different insight on top of this call's own commit.
+        const document = JSON.parse(fake.fileText(AGENT_REGISTRY_BRANCH, INSIGHT_STATE_FILE) ?? "");
+        const theirs = applyAck(
+          document,
+          { insightId: "pr_stale:pr:#2", by: "carol", scoreAtAck: 40 },
+          NOW
+        );
+        fake.rivalWrite(INSIGHT_STATE_FILE, JSON.stringify(theirs, null, 2));
+      },
+    });
+    const flags: boolean[] = [];
+
+    const doc = await store(fake).update((fresh, maybeLanded) => {
+      flags.push(maybeLanded);
+      return ackOf("agent_stale:agent:a1", "alice")(fresh);
+    });
+
+    // The replay was given the state with its own ack next to the rival's; neither is lost or doubled.
+    expect(flags).toEqual([false, true]);
+    expect(Object.keys(doc.acks).sort()).toEqual(["agent_stale:agent:a1", "pr_stale:pr:#2"]);
+    expect(Object.keys((await store(fake).read()).acks).sort()).toEqual([
+      "agent_stale:agent:a1",
+      "pr_stale:pr:#2",
+    ]);
+  });
+});

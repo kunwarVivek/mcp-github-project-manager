@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { GitHubApiError, RateLimitError } from "../../../../domain/errors";
+import { MCPErrorCode } from "../../../../domain/mcp-types";
 import {
+  isAmbiguousWriteFailure,
   isContentsWriteConflict,
   isRefUpdateConflict,
 } from "../../../../infrastructure/agent/WriteConflict";
+import { REQUEST_TIMEOUT_CODE } from "../../../../infrastructure/github/RequestResilience";
 
 const answer = (status: number, message: string) => Object.assign(new Error(message), { status });
 
@@ -102,5 +106,80 @@ describe("isContentsWriteConflict (Contents API PUT)", () => {
     [404, "Not Found"],
   ])("%i %s is never retried", (status, message) => {
     expect(isContentsWriteConflict(answer(status, message), { presentedSha: false })).toBe(false);
+  });
+});
+
+describe("isAmbiguousWriteFailure (a write that may have applied)", () => {
+  it.each([500, 502, 503, 504])("a raw HTTP %i could have been committed first", (status) => {
+    expect(isAmbiguousWriteFailure(answer(status, "Server Error"))).toBe(true);
+  });
+
+  it.each([
+    [400, "Bad Request"],
+    [401, "Bad credentials"],
+    [403, "Resource not accessible by integration"],
+    [404, "Not Found"],
+    [409, "registry.json does not match 3f2a"],
+    [422, "Reference cannot be updated"],
+    [429, "You have exceeded a secondary rate limit"],
+  ])("a %i answer says the write did not happen", (status, message) => {
+    expect(isAmbiguousWriteFailure(answer(status, message))).toBe(false);
+  });
+
+  it("answers typed by the request executor: a 5xx, a GraphQL failure on GitHub's side", () => {
+    const serverError = new GitHubApiError(
+      "Bad Gateway",
+      502,
+      "API_ERROR",
+      MCPErrorCode.GITHUB_SERVER_ERROR
+    );
+    const unknown = new GitHubApiError(
+      "Something went wrong while executing your query",
+      undefined,
+      "GITHUB_OUTCOME_UNKNOWN",
+      MCPErrorCode.GITHUB_OUTCOME_UNKNOWN,
+      { outcomeUnknown: true, githubRequestId: "ABCD:1234" }
+    );
+    expect(isAmbiguousWriteFailure(serverError)).toBe(true);
+    expect(isAmbiguousWriteFailure(unknown)).toBe(true);
+  });
+
+  it("a typed 5xx that never left this machine is not ambiguous, and neither is a rate limit", () => {
+    const unreachable = new GitHubApiError(
+      "GitHub is unreachable (ENOTFOUND)",
+      500,
+      "GITHUB_UNREACHABLE",
+      MCPErrorCode.GITHUB_UNREACHABLE
+    );
+    expect(isAmbiguousWriteFailure(unreachable)).toBe(false);
+    expect(isAmbiguousWriteFailure(new RateLimitError())).toBe(false);
+  });
+
+  it("a connection that broke, or hit the request deadline, after the request may have left is", () => {
+    const reset = Object.assign(new Error("fetch failed"), {
+      status: 500,
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    });
+    const deadline = Object.assign(new Error("GitHub did not answer within 20000ms"), {
+      code: REQUEST_TIMEOUT_CODE,
+    });
+    expect(isAmbiguousWriteFailure(reset)).toBe(true);
+    expect(isAmbiguousWriteFailure(deadline)).toBe(true);
+  });
+
+  it("a failure that provably happened before the request left is not: it cannot have applied", () => {
+    const dns = Object.assign(new Error("fetch failed"), {
+      status: 500,
+      cause: Object.assign(new Error("getaddrinfo ENOTFOUND api.github.com"), {
+        code: "ENOTFOUND",
+      }),
+    });
+    expect(isAmbiguousWriteFailure(dns)).toBe(false);
+  });
+
+  it("an error with no status and no network cause (a bug, a refusal raised locally) is not", () => {
+    expect(isAmbiguousWriteFailure(new Error("boom"))).toBe(false);
+    expect(isAmbiguousWriteFailure(undefined)).toBe(false);
+    expect(isAmbiguousWriteFailure("500")).toBe(false);
   });
 });

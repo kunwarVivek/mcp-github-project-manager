@@ -173,3 +173,61 @@ describe("OpsPolicyStore", () => {
     }
   });
 });
+
+describe("OpsPolicyStore: a write GitHub answered with a 5xx", () => {
+  const SERVER_ERROR = { status: 500, message: "Internal Server Error" };
+  const patch: OpsPolicyPatch = { stale: { defaultMinutes: 90 } };
+  const outcomes = (fake: FakeGitHub) => fake.contentWrites.map((write) => write.outcome);
+
+  it("that landed is a success, and the policy holds the patch once", async () => {
+    const fake = seeded();
+    fake.failContentWrites(SERVER_ERROR, { times: 1, landed: true });
+
+    const updated = await store(fake).update(patch);
+
+    expect(updated.stale.defaultMinutes).toBe(90);
+    expect(outcomes(fake)).toEqual(["committed"]);
+    expect((await store(fake).get()).stale.defaultMinutes).toBe(90);
+  });
+
+  it("that did not land is replayed and lands", async () => {
+    const fake = seeded();
+    fake.failContentWrites(SERVER_ERROR, { times: 1, landed: false });
+
+    const updated = await store(fake).update(patch);
+
+    expect(updated.stale.defaultMinutes).toBe(90);
+    expect(outcomes(fake)).toEqual(["rejected", "committed"]);
+  });
+
+  it("that keeps failing surfaces GitHub's error after the replays", async () => {
+    const fake = seeded();
+    fake.rejectContentWrites(SERVER_ERROR);
+
+    await expect(store(fake).update(patch)).rejects.toMatchObject({ status: 500 });
+
+    expect(outcomes(fake)).toEqual(["rejected", "rejected", "rejected", "rejected"]);
+  });
+
+  it("that landed, with another writer on top, is not applied a second time", async () => {
+    const fake = seeded();
+    fake.failContentWrites(SERVER_ERROR, {
+      times: 1,
+      landed: true,
+      afterLanding: () => {
+        // Another writer turns the review requirement off on top of this call's own commit.
+        const text = fake.fileText(AGENT_REGISTRY_BRANCH, OPS_POLICY_FILE) ?? "";
+        const document = JSON.parse(text);
+        document.workLoop = { ...document.workLoop, requireReview: false };
+        fake.rivalWrite(OPS_POLICY_FILE, JSON.stringify(document, null, 2));
+      },
+    });
+
+    const updated = await store(fake).update(patch);
+
+    // The patch is already in: nothing more is written, and the rival's change stays.
+    expect(updated.stale.defaultMinutes).toBe(90);
+    expect(updated.workLoop.requireReview).toBe(false);
+    expect(outcomes(fake)).toEqual(["committed"]);
+  });
+});
