@@ -8,6 +8,7 @@ import {
   act,
   arr,
   checkNextActions,
+  createIssue,
   dataOf,
   entity,
   expectRefusal,
@@ -501,6 +502,16 @@ export const journey = defineJourney({
     });
 
     await j.step("Decision: who gets the unowned high-priority work - it is findable", async () => {
+      // Its own fixture: the run's other priority:high issues may already be closed or claimed by
+      // the time this runs (the smoke tier delivers its only one).
+      const staged = await createIssue(
+        ctx,
+        "pm-standup",
+        "unowned-high",
+        "Unowned high-priority work",
+        "An open, unassigned priority:high issue the PM has to hand out.",
+        ["priority:high"]
+      );
       const page = listPage(
         (
           await ctx.client.call("manage_issues", {
@@ -521,13 +532,15 @@ export const journey = defineJourney({
           `#${String(issue.number)} is assigned but came back for assignee=none`
         );
       }
-      const highUnowned = page.items.filter((i) => {
-        const labels = stringList(i.labels);
-        return labels.includes(runTag) && labels.some((l) => /^priority[:/ -]?high$/i.test(l));
-      });
+      const found = page.items.find((i) => i.number === staged.number);
       j.expect(
-        highUnowned.length >= 1,
-        `no open, unassigned, priority:high issue of run ${runTag} among ${page.items.length} unassigned issues`
+        found !== undefined,
+        `#${staged.number} (open, unassigned, priority:high) is not among the ${page.items.length} newest unassigned issues`
+      );
+      const labels = stringList(found?.labels);
+      j.expect(
+        labels.includes(runTag) && labels.some((l) => /^priority[:/ -]?high$/i.test(l)),
+        `#${staged.number} lists its labels: [${labels.join(", ")}]`
       );
     });
 

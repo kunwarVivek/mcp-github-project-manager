@@ -5,8 +5,8 @@
  */
 
 import { existsSync } from "node:fs";
-import { access, constants, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { access, constants, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import {
   A2A_PROJECT_ID,
   AUDIT_LOG_ENABLED,
@@ -79,14 +79,32 @@ interface FieldNamesResponse {
   node: { fields: { nodes: Array<{ name?: string | null } | null> } } | null;
 }
 
+/**
+ * Whether the server could write `path`, decided without creating anything (doctor writes
+ * nothing): the directory itself when it exists, else its nearest existing ancestor, under which
+ * the server creates the rest on its first write.
+ */
 async function probeDirectory(
   label: string,
   envVar: string,
   path: string
 ): Promise<DoctorStorageProbe> {
   try {
-    await mkdir(path, { recursive: true });
-    await access(path, constants.W_OK);
+    let current = resolve(path);
+    for (;;) {
+      const found = await stat(current).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (found !== undefined) {
+        if (!found.isDirectory()) throw new Error(`${current} exists and is not a directory`);
+        break;
+      }
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    await access(current, constants.W_OK);
     return { label, envVar, path };
   } catch (error) {
     return { label, envVar, path, error: error instanceof Error ? error.message : String(error) };
