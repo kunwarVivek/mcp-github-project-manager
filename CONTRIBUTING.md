@@ -264,47 +264,54 @@ npm test             # Vitest
 
 ```
 src/
-  domain/          — Types, schemas, interfaces, entities, domain events
+  domain/          — Types, zod schemas, errors, domain events, value objects, rule functions (no entity classes)
   services/        — Business logic
+    a2a/           — A2A task pool mapping
     agent/         — Agent orchestration services
     ai/            — AI provider services
+    briefs/        — Role briefs
     context/       — Context generation
+    dashboard/     — Dashboard state
     feature/       — Feature lifecycle services
-    templates/     — Template engine
+    history/       — Project history and trends
+    insights/      — Insight detection and delivery
+    ops/           — Action policy, doctor, setup readiness
+    project/       — Default project resolution
     utils/         — Shared utilities
     validation/    — Context quality validation
   infrastructure/  — External integrations
+    a2a/           — A2A adapter
     agent/         — Agent registry stores
-    cache/         — Caching layer
+    dashboard/     — Dashboard API
     events/        — Webhooks + event store
     github/        — GitHub API repositories
-    health/        — Health checks
-    http/          — Webhook HTTP server
+    health/        — Health checks and doctor
+    history/       — Registry-branch history and calibration stores
+    http/          — The one HTTP listener and its routes
+    idempotency/   — idempotencyKey replay
+    insights/      — Insight state and push baseline stores
     lifecycle/     — Graceful shutdown
     logger/        — Structured logging
-    mcp/           — MCP resources, prompts, response/error shaping
+    mcp/           — Tool dispatch, MCP resources, prompts, response/error shaping
     observability/ — Correlation context, tracing, audit log
-    persistence/   — File-backed persistence
+    ops/           — Setup-readiness, audit-summary and doctor services
     resilience/    — Circuit breaker, AI resilience policy
-    resource/      — Resource manager + optimistic locking
     secrets/       — Layered secret resolution
     tools/         — MCP tool definitions
       compound/    — The <!-- count:tools -->21<!-- /count --> public compound tool schemas + executors
-      schemas/     — Domain-specific granular schemas
-    validation/    — Validation rule engine
+      schemas/     — Role and sprint/roadmap schemas
   container.ts     — DI configuration (tsyringe)
   index.ts         — MCP server entry point
   env.ts           — Configuration + secret resolution + startup validation
   cli.ts           — Command-line flag parsing
-tests/             — Legacy test tree (still in the Vitest include list)
-src/__tests__/     — Current test tree
+  __tests__/       — Test tree
 docs/              — Documentation
 ```
 
 ### Architecture Notes
 
 - **Dependency Injection**: Uses `tsyringe` for IoC. `container.ts` registers the repository factory, services, and infrastructure.
-- **Compound Tool API**: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) are what MCP clients see. Each compound tool has a schema definition and a `CompoundExecutor` that routes `action` values to internal granular executors. See [docs/TOOLS.md](docs/TOOLS.md).
+- **Compound Tool API**: <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) are what MCP clients see. Each compound tool is built from per-action specs (`schema.ts` and `executor.ts` under `src/infrastructure/tools/compound/tools/<tool>/`) that route `action` values to the service layer; there is no granular tool layer. See [docs/TOOLS.md](docs/TOOLS.md).
 - **MCP v2**: the server runs on `@modelcontextprotocol/server` v2. Arguments are validated against the declared `inputSchema` before the handler runs, and a tool that runs and fails returns `{ content, isError: true }` — JSON-RPC errors are reserved for protocol faults. See [ADR-003](docs/adr/003-mcp-sdk-v2-migration.md).
 - **Test Structure**: Tests live in `src/__tests__/` (unit, integration, E2E; see [ADR-012](docs/adr/012-test-tree-consolidation.md)). `npm test` runs everything; `npm run test:e2e:tools` runs the tool-level E2E suites.
 
@@ -314,7 +321,7 @@ docs/              — Documentation
 * Run the full quality gate (build → typecheck → lint → test) before submitting a PR
 * Follow the existing testing patterns and conventions
 * Include both positive and negative test cases
-* New test files go under `src/__tests__/` with a `.test.ts` suffix; the root `tests/` tree is legacy
+* New test files go under `src/__tests__/` with a `.test.ts` suffix
 
 See [docs/TESTING.md](docs/TESTING.md) for the suite layout and
 [docs/testing-guide.md](docs/testing-guide.md) for AI-feature specifics.

@@ -10,7 +10,7 @@ Everything is a `GET` except acknowledging and snoozing insights (below). Every 
 | Endpoint | Returns |
 |---|---|
 | `/meta` | owner, repo, default `projectId`, version, roles, enabled features, `authMode` (`token`, `oauth`, `none`) and `actor` (how a write is attributed) |
-| `/projects` | the repository's GitHub Projects (`status=active\|closed\|all`); the ids `?projectId=` takes |
+| `/projects` | the repository's GitHub Projects (`status=active\|closed\|all`); the ids `?projectId=` takes. Projects owned outside `GITHUB_OWNER` and the `GITHUB_REPO_ALLOWLIST` owners are left out; naming one in `?projectId=` answers `403` `PROJECT_NOT_ALLOWED` |
 | `/attention?role=` | ranked attention digest for `exec`, `pm`, `em`, `orchestrator`, `worker` or `reviewer`; optional `limit`, `cursor`, `minSeverity`, `types` (comma list), `agentId` |
 | `/insights`, `/insights/{id}` | every raised insight, strongest first (`ListResult`); one insight (404 when no longer raised) |
 | `/briefs/{name}` | `sprint_health`, `milestone_health`, `release_readiness` (no `milestone`: the nearest-due open one), `status_draft` (with `delta`: what shipped, slipped or became a new or resolved risk since the last posted update, when there is one), `sprint_plan_preview`, `swarm_attention`, `fleet_budget`, `exec_summary`, `standup`, `capacity`, `assignment_plan`, `agent_scorecards`, `trends`, `backlog_health`, `prd_funnel`, `critical_path`, `bottlenecks`, `inflight_etas` (expected finish per in-flight item and agent from claim-to-close p50/p85 of the last 30 days), `policy_vs_actual` (the team's WIP, stale-agent, review-SLA, stalled-work, claim, rejection and stale-PR limits against what is measured now; changed limits marked), `velocity_chart` (committed vs completed per recent sprint), `burndown_chart` (remaining per day vs the ideal line, scope added marked), `cycle_time_chart` (claimed-to-closed durations for the team or one agent); optional `sprintId` (also the burndown), `milestone`, `capacity`, `days` (scorecards, trends, cycle-time window, default 30), `agentIds` (assignment plan, comma list), `agentId` (cycle-time chart), `lastN` (velocity chart, 1 to 24, default 6) |
@@ -27,7 +27,10 @@ Everything is a `GET` except acknowledging and snoozing insights (below). Every 
 
 ## Writes
 
-The only writes are the insight actions below. They need the same credential as a read, obey
+The only writes are the insight actions below. They need the same credential as a read (with OAuth
+also the write scope `DASHBOARD_WRITE_SCOPE`, default `dashboard:write`: a token without it gets `403`
+`INSUFFICIENT_SCOPE` with an RFC 6750 challenge and nothing is written; the shared `EVENTS_AUTH_TOKEN`
+keeps write access), obey
 `MCP_READ_ONLY` and `MCP_DENY_ACTIONS` exactly like the `insights` tool (`403` with
 `"code": "PolicyDenied"`, the attempt is audited), and are recorded in the audit log as tool
 `insights` with the viewer as actor: the JWT `sub`, else `shared-token`. Bodies are JSON

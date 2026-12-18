@@ -19,19 +19,19 @@ You bring the agents (Claude Code, Codex, Cursor, Windsurf, Roo, OpenCode, any M
 | Storage | GitHub issues, project fields, comments — no external infra |
 | Runtime | Node >= 22.15.0 · MIT license |
 
-## What's new in 6.0
+## What's new in 7.0
 
-6.0 is a breaking release; upgrading from 5.x? Read the **[6.0 migration guide](docs/MIGRATION-6.0.md)** first.
+7.0 is a breaking release; upgrading from 6.x? Read the **[7.0 migration guide](docs/MIGRATION-7.0.md)** first. Coming from 5.x, read the [6.0 guide](docs/MIGRATION-6.0.md) before it.
 
-- **Strict, typed tool contract.** Every action declares its inputs (unknown parameters are refused), lists are `ListResult`s with cursor paging, mutations are `ActionOutcome`s with stable refusal codes, per-target failures and ready-to-send `nextActions`. Destructive and bulk actions take `dryRun`; AI writers preview unless `apply: true`.
-- **A work loop that arbitrates and reviews.** Claims are arbitrated on the registry branch, `complete_task` needs a different agent's approval, and a work product must name a PR that closes the issue. Both gates are team policy: `system update_policy`.
-- **Role-ranked attention.** The new `insights` tool, `analytics` briefs and the `github://attention/{role}` resource tell an exec, PM, EM, orchestrator, worker or reviewer what needs attention now, with the calls to act on it.
-- **More ways in.** Optional remote MCP over HTTP, an A2A v1 adapter, an AG-UI stream, a read-only dashboard API with a web UI, and the GitHub Copilot coding agent as an external worker.
-- **Pay only for the tools your role uses.** `MCP_TOOL_PRESET` (or `/mcp?preset=` per remote session) lists a role's tools: a worker connects with 34 KB of tool schema instead of 248 KB. Set `PROJECT_ID` once and project-scoped actions stop needing `projectId`.
-- **Operable.** `system doctor`, a queryable audit log (on by default), `MCP_READ_ONLY` / `MCP_DENY_ACTIONS`, a repository allow-list, and decision state kept on GitHub rather than in the process.
-- **Renamed:** `manage_iterations` is part of `manage_sprints`; `WEBHOOK_*` HTTP variables are `HTTP_*`; `AGENT_STALE_AFTER_MINUTES` is team policy.
+- **Decision-first briefs and preventive insights.** `analytics` adds `exec_summary`, `standup`, `capacity`, `assignment_plan`, `agent_scorecards`, `trends`, `critical_path`, `bottlenecks` and more; `insights` warns before a claim goes stale, a review misses its SLA or a release slips, and an insight push announces `high` and above every 5 minutes when `PROJECT_ID` is set.
+- **A dashboard with a page per role.** Exec, PM, EM, Orchestrator and Reviewer pages open on their own verdict, with charts (velocity, burndown, cycle time), a project switcher, and insight acknowledge/snooze in place.
+- **Stable agent identity and exact accounting.** `register` resumes the same agent after a restart, a registered budget is always explicit, a remote principal has an aggregate budget and agent limit, and project history, calibrated estimates and per-agent scorecards are kept on the registry branch.
+- **Native GitHub only.** Issue types, sub-issues and blocking dependencies use GitHub's own fields (github.com only); the label emulation is gone.
+- **Subscription AI.** `AI_<ROLE>_PROVIDER=claude-cli` or `codex-cli` runs a role's AI calls through your own Claude or Codex subscription.
+- **Hardened remote surfaces.** An unauthenticated remote caller is the `anonymous` principal, projects are fenced to `GITHUB_OWNER` and the allow-list, dashboard writes need a write scope, A2A writes obey read-only mode and the deny list, and the CLI providers run with an allow-listed environment.
+- **Breaking:** `submit_work_product` is an `agent_work` action; `status` is `open` / `closed`; unknown labels, milestones with open items and unknown sprints answer typed refusals; insight state is per project (`insights.unsnooze` takes `projectId`); `MCP_DENY_ACTIONS` is validated at startup; `AUTO_DEPENDENCY_DETECTION` and `DEFAULT_COMPLEXITY_THRESHOLD` are gone.
 
-Full list: [CHANGELOG](CHANGELOG.md#600---2026-12-08).
+Full list: [CHANGELOG](CHANGELOG.md#700---2026-12-18).
 
 ## Why this exists
 
@@ -132,7 +132,7 @@ Every tool takes an `action` string that routes to the underlying operation, so 
 | `agent_work` | agents | <!-- count:actions:agent_work -->15<!-- /count --> | Register, my state, checkout, release, complete, heartbeat, review (submit, approve, reject), task context, handoff |
 | `agent_manage` | agents | <!-- count:actions:agent_manage -->23<!-- /count --> | Registry, activity, work products, budgets, usage, attention and fleet budget, claims, PM coordination, convergence, Copilot delegation |
 | `system` | system | <!-- count:actions:system -->7<!-- /count --> | Health check, doctor, setup readiness, audit query and summary, team policy (read and update) |
-| `analytics` | core | <!-- count:actions:analytics -->22<!-- /count --> | Read-only velocity, burndown, cycle time, throughput, project summary, plus milestone / sprint health, release readiness, status draft, sprint plan preview briefs |
+| `analytics` | core | <!-- count:actions:analytics -->22<!-- /count --> | Read-only velocity, burndown, cycle time, throughput, project summary, plus decision briefs: executive summary, standup, capacity, assignment plan, scorecards, trends, critical path, bottlenecks, milestone / sprint health, release readiness, status draft, sprint plan preview |
 | `insights` | core | <!-- count:actions:insights -->5<!-- /count --> | What needs attention, ranked for a role: list, list all, ack, snooze, unsnooze |
 | `discover_tools` | system | meta | Runtime discovery of tools, actions, and parameters |
 
@@ -155,7 +155,7 @@ Full parameter reference: [docs/TOOLS.md](docs/TOOLS.md).
 
 ## What it can do
 
-**AI generation** (`ai_generate`) — generate a PRD from an idea, enhance an existing one, parse a PRD into tasks, add a feature with impact analysis, recommend the next task, analyze complexity and risk, expand a task into subtasks, build a traceability matrix, and materialize tasks into real GitHub issues.
+**AI generation** (`ai_generate`) — draft a PRD from an idea and store it as an issue, revise it, generate tasks from a PRD, add a feature with impact analysis, recommend the next task, analyze complexity and risk, expand a task into subtasks, build a traceability matrix, and materialize tasks into real GitHub issues.
 
 **AI analysis** (`ai_analyze`) — enrich one or many issues, triage (single or bulk), suggest labels, detect duplicates, find related issues.
 
@@ -211,6 +211,7 @@ Where the state lives — no external database:
 | `MCP_HTTP_ENABLED`, `A2A_ENABLED` (+ `A2A_PROJECT_ID`), `AGUI_ENABLED`, `DASHBOARD_ENABLED`, `COPILOT_AGENT_ENABLED` | no | Opt-in HTTP surfaces and the Copilot worker (all default off; the HTTP ones need inbound auth) |
 | `MCP_READ_ONLY`, `MCP_DENY_ACTIONS`, `GITHUB_REPO_ALLOWLIST` | no | Refuse writes or named actions; allow extra repositories |
 | `REMOTE_ORCHESTRATOR_PRINCIPALS`, `PROJECT_ID`, `INSIGHT_PUSH_INTERVAL_MS` | no | Remote principals that may act as any agent; the default project (used when `projectId` is omitted); the insight push |
+| `AGENT_REGISTER_BUDGET_CAP_TOKENS`, `PRINCIPAL_BUDGET_TOKENS`, `PRINCIPAL_MAX_AGENTS`, `DASHBOARD_WRITE_SCOPE` | no | Per-principal limits on remote callers (new-agent budget cap, aggregate AI budget, live agent count) and the OAuth scope that dashboard writes need |
 | `HTTP_HOST`, `EVENTS_AUTH_TOKEN`, `HTTP_TRUSTED_PROXIES` | no | HTTP hardening: binds `127.0.0.1` by default; `/events/*` needs the bearer token (or OAuth 2.1 settings below); `X-Forwarded-For` trusted only from listed proxies |
 | `CACHE_DIRECTORY` | no | Event store directory (`<dir>/events`, default `.mcp-cache`) |
 | `RATE_LIMIT_FLOOR` | no | Remaining GraphQL points below which requests back off proactively (default 100) |
@@ -261,7 +262,7 @@ Deployment and MCP-client setup: [docs/deployment.md](docs/deployment.md). When 
 
 Four layers, dependencies pointing inward:
 
-1. **Domain** (`src/domain/`) — types, Zod schemas, errors, and rich entities (`entities/`) that carry their own invariants and state-transition logic. Orchestration and I/O live in services.
+1. **Domain** (`src/domain/`) — types, Zod schemas, errors, events, value objects and pure rule functions (no entity classes). Orchestration and I/O live in services.
 2. **Services** (`src/services/`) — business logic; `ProjectManagementService` orchestrates per-feature services, `src/services/ai/` holds the AI SDK providers.
 3. **Infrastructure** (`src/infrastructure/`) — `github/` (Octokit GraphQL/REST), `tools/` (tool definitions, registry, validators, `compound/`), plus resilience, events, secrets, logger, MCP resources and prompts.
 4. **MCP** (`src/index.ts`) — boots `McpServer` (MCP v2) over stdio; every tool is registered with `registerTool` and shares one `dispatchTool` carrying the shutdown gate, in-flight tracking, and result formatting.
@@ -295,6 +296,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/contributing/index.md](d
 
 | Guide | What it covers |
 |---|---|
+| [Migrating to 7.0](docs/MIGRATION-7.0.md) | Breaking and security changes from 6.x with before/after examples |
 | [Migrating to 6.0](docs/MIGRATION-6.0.md) | Breaking changes from 5.x with before/after examples |
 | [Tool Reference](docs/TOOLS.md) | <!-- count:tools -->21<!-- /count --> compound tools, <!-- count:actions -->210<!-- /count --> actions, per-action parameters |
 | [Configuration](docs/CONFIGURATION.md) | Every environment variable and per-role AI setup |

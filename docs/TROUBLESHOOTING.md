@@ -251,7 +251,7 @@ none. Credentials are resolved in one place, `resolveGitHubAuth()`.
 
 3. **Check Node.js version:**
    ```bash
-   # Requires Node.js 22.15+ (24 is the supported target)
+   # Requires Node.js 22.15+ (26 is the supported target)
    node --version
    ```
 
@@ -553,7 +553,8 @@ runs, so a malformed call never reaches business logic. See
 
 An AI tool refused with `BudgetExhausted` means the calling agent's token budget
 has `hardStop` set and is used up. Check it with `agent_manage` `get_budget`;
-raise it with `set_budget` or wait for its reset period. This is the **per-agent**
+raise it with `set_budget` (orchestrator principals and the local stdio operator
+only; any other remote caller gets `PolicyDenied`) or wait for its reset period. This is the **per-agent**
 budget; it is unrelated to `AI_SESSION_TOKEN_LIMIT`, which only makes optional AI
 steps of one task-generation run fall back.
 
@@ -580,7 +581,56 @@ The event routes require `EVENTS_AUTH_TOKEN` (sent as `Authorization: Bearer …
 with no token configured they fail closed with 503. For trusted local development
 only, `EVENTS_ALLOW_UNAUTHENTICATED=true` disables the check. The listener binds
 `127.0.0.1` unless `HTTP_HOST` says otherwise — inside a container publishing
-the port, set `HTTP_HOST=0.0.0.0`.
+the port, set `HTTP_HOST=0.0.0.0`. An OAuth token without a `sub` claim is also
+rejected with 401: have the authorization server issue `sub`.
+
+### The Server Stops at Startup with `Invalid MCP_DENY_ACTIONS entry`
+
+Every `MCP_DENY_ACTIONS` entry must name a registered tool and, after the dot,
+one of its actions (or `*`). The message names the first bad entry and says
+whether the tool or the action is unknown (for an action it lists the tool's
+actions); fix the typo, or run `discover_tools` for the names. A2A writes
+are `a2a.send_message` and `a2a.cancel_task`.
+
+### `PROJECT_NOT_ALLOWED`
+
+The `projectId` (or `manage_project` `owner` / `org`) belongs to an owner other
+than `GITHUB_OWNER` and the owners in `GITHUB_REPO_ALLOWLIST`. Add `owner/*` to
+`GITHUB_REPO_ALLOWLIST` and restart. `system doctor` warns when `PROJECT_ID` or
+`A2A_PROJECT_ID` is outside the fence. The dashboard and the AG-UI stream answer
+`403` with the same code.
+
+### `PRINCIPAL_BUDGET_EXHAUSTED` or `PRINCIPAL_AGENT_LIMIT`
+
+A remote principal is bounded across all its agents: `PRINCIPAL_BUDGET_TOKENS`
+of AI spend in the budget period (deregistered agents count) and
+`PRINCIPAL_MAX_AGENTS` live agents. Resume an existing agent by name instead of
+registering a new identity, deregister agents you no longer need, or have the
+operator raise the setting. Principals in `REMOTE_ORCHESTRATOR_PRINCIPALS` and
+local stdio are exempt.
+
+### `INSUFFICIENT_SCOPE` on the Dashboard
+
+With OAuth, acknowledging, snoozing and unsnoozing insights need the
+`DASHBOARD_WRITE_SCOPE` scope (default `dashboard:write`) in the token. Request
+it from the authorization server; reads need only the read scopes.
+
+### `LABEL_NOT_FOUND`, `UNKNOWN_ISSUE_TYPE` or `MILESTONE_HAS_OPEN_ITEMS`
+
+`manage_issues` create / update did not drop anything silently: the issue was
+written, but a label that is not in the repository was not set (`LABEL_NOT_FOUND`:
+create it with `manage_labels create`, then update). An unknown issue `type` is
+refused before anything is written; `list_issue_types` shows the repository's
+types. Closing a milestone that still has open issues needs `confirm: true`
+(`dryRun: true` lists them).
+
+### `GITHUB_UNREACHABLE` or `GITHUB_OUTCOME_UNKNOWN`
+
+Every GitHub request has a deadline (`GITHUB_REQUEST_TIMEOUT_MS`, default 20 s).
+`GITHUB_UNREACHABLE` means a DNS, connection or TLS failure, or a read that hit
+the deadline twice; it is transient. `GITHUB_OUTCOME_UNKNOWN` means a write may
+have been sent: read the resource back before retrying. `GITHUB_REQUEST_TRACE=1`
+prints one stderr line per request with its latency.
 
 ---
 

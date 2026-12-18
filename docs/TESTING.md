@@ -212,7 +212,7 @@ src/__tests__/
 
 ### For All Tests
 
-- Node.js 22.15+ (24 is the supported target)
+- Node.js 22.15+ (26 is the supported target)
 - Dependencies installed (`npm install` or `pnpm install`)
 - A successful build for the E2E suites that spawn a server process
   (`npm run build`)

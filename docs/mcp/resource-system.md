@@ -13,7 +13,7 @@ are produced and stored.
 ## Overview
 
 The resource system consists of three parts:
-1. **Resource types** — `ResourceType` / `ResourceStatus` and the Zod schemas that validate resources (`src/domain/resource-types.ts`, `src/domain/resource-schemas.ts`)
+1. **Resource types** — `ResourceType` / `ResourceStatus` and the base `Resource` type (`src/domain/resource-types.ts`)
 2. **MCP resources** — read-only `github://` snapshots that read GitHub and the agent registry through the services on every read (`src/infrastructure/mcp/resources.ts`)
 3. **Events** — `GitHubWebhookHandler` → `EventStore` → `EventSubscriptionManager` (`src/infrastructure/events/`), exposed through the `manage_events` tool and the SSE endpoint
 
@@ -111,7 +111,7 @@ type CreateNewResourceData = Omit<NewResource, 'id' | 'type' | /* ... */>;
 type UpdateNewResourceData = Partial<CreateNewResourceData>;
 ```
 
-4. Add the schema to `src/domain/resource-schemas.ts` and the repository / service that reads and writes it.
+4. Add the repository / service that reads and writes it.
 
 ## Monitoring
 

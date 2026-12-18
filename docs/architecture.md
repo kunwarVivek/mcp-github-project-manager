@@ -31,8 +31,8 @@ MCP GitHub Project Manager follows Clean Architecture principles with clear sepa
 ├──────────────────────────────────────────────────────────────────┤
 │                       Domain Layer                               │
 │  ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌──────────────┐  │
-│  │ Entities   │ │ Interfaces │ │ Zod Schemas│ │ AI & Agent   │  │
-│  │ & Types    │ │ (Repos)    │ │            │ │ Type System  │  │
+│  │ Types &    │ │ Interfaces │ │ Zod Schemas│ │ AI & Agent   │  │
+│  │ Rules      │ │ (Repos)    │ │            │ │ Type System  │  │
 │  └────────────┘ └────────────┘ └────────────┘ └──────────────┘  │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -51,16 +51,6 @@ Core business entities, type definitions, validation schemas, and repository int
 | `errors.ts` | Domain-specific error types (`DomainError`, `ValidationError`, `ResourceNotFoundError`, `UnauthorizedError`, `GitHubApiError`, `RateLimitError`, `ConfigurationError`, …) |
 | `resource-types.ts` | Resource type, status and event-type enums and the base resource types |
 | `mcp-types.ts` | MCP tool/resource descriptor types and request/response shapes |
-
-**Rich Domain Entities** (`entities/`)
-
-| Entity | Purpose |
-|--------|---------|
-| `IssueEntity` | Rich domain entity for GitHub Issues with computed properties (`isOpen`, `priority`, `isStale`, `isBlocked`) and business logic (`addLabel`, `assignTo`, `close`, `blockBy`) |
-| `MilestoneEntity` | Rich domain entity for GitHub Milestones with computed properties (`isOverdue`, `daysUntilDue`, `progressPercent`) and business logic (`updateProgress`, `close`, `addIssue`) |
-| `SprintEntity` | Rich domain entity for Sprints with computed properties (`durationInDays`, `daysRemaining`, `isCurrent`, `velocity`) and business logic (`start`, `complete`, `addIssue`, `moveIssueTo`) |
-| `ProjectEntity` | Rich domain entity for GitHub Projects with computed properties (`health`, `activityLevel`, `isStale`) and business logic (`addField`, `close`, `archive`) |
-| `PullRequestEntity` | Rich domain entity for GitHub Pull Requests |
 
 **AI types**
 
@@ -94,15 +84,14 @@ Core business entities, type definitions, validation schemas, and repository int
 
 | File | Purpose |
 |------|---------|
-| `resource-schemas.ts` | Zod schemas for issue, milestone, project, and sprint validation |
-| `type-guards.ts` | Runtime type-guard functions for domain entities |
+| `type-guards.ts` | Runtime type-guard functions for domain types |
 | `config-schema.ts` | Zod schemas for server configuration; validates env vars at startup |
 
 **Domain events and value objects**
 
 | Directory / File | Purpose |
 |------------------|---------|
-| `events/` | `DomainEvent`, `AgentEvents`, `DomainEventBus` — in-process domain event plumbing |
+| `events/` | `DomainEvent`, `AgentEvents`, `PoolEvents`, `DomainEventBus` — in-process domain event plumbing |
 | `value-objects/` | `SprintMetrics`, `MilestoneMetrics` — computed metric value objects |
 | `pull-requests/` | `mergeability.ts` — the one merge predicate |
 
@@ -131,7 +120,7 @@ External integrations and technical concerns. 18 subdirectories:
 | `idempotency/` | `IdempotencyStore` — `idempotencyKey` replay for create actions (24 h TTL, request fingerprint, audit-log recovery) |
 | `history/` | Registry-branch series: `RegistryHistoryStore` (daily project digests behind trends and deltas) and `RegistryCalibrationStore` + `calibrationLedgers` (estimate-vs-actual records behind calibrated capacity) |
 | `insights/` | `InsightStateStore` (acks and snoozes) and `InsightPushBaselineStore` (what the preventive push last announced), both on the `agent-registry` branch; `PrdIssueReader` (one bounded page of open PRD issues for the PRD detectors) |
-| `dashboard/` | `DashboardApi` / `createDashboardApi` — the read-mostly JSON API behind `/api/v1` and the UI; its only writes are insight ack and snooze (ADR-019) |
+| `dashboard/` | `DashboardApi` / `createDashboardApi` — the read-mostly JSON API behind `/api/v1` and the UI; its only writes are insight ack, snooze and unsnooze, which need `DASHBOARD_WRITE_SCOPE` under OAuth (ADR-019) |
 | `a2a/` | A2A adapter: agent card and `PoolRequestHandler`, which maps A2A tasks onto the task pool (ADR-017) |
 | `ops/` | `createOpsServices` — builds the setup-readiness, audit-summary and doctor services for `system` and the CLI |
 
@@ -144,15 +133,13 @@ exposes each through a typed getter (`pms.issues`, `pms.sprints`, …). It adds 
 
 **Services return plain interfaces** — CRUD services return plain domain interfaces
 (`Issue`, `Milestone`, `Sprint`, `Project`) for direct MCP serialization compatibility.
-Rich domain entities (`IssueEntity`, `MilestoneEntity`, `SprintEntity`, `ProjectEntity`)
-in `src/domain/entities/` are available for use cases that need computed properties
-and business logic, but service-layer consumers work with the lightweight interfaces:
+There are no entity classes; a rule that needs a computed value is a pure function
+over these interfaces in `src/domain/`:
 
 ```typescript
 const issue = await service.createIssue({ title: 'Bug', description: '...' });
 console.log(issue.title);        // plain interface field
 console.log(issue.labels);       // string[]
-// For business logic, wrap: const entity = IssueEntity.fromData(issue);
 ```
 
 **Facade**
@@ -247,12 +234,12 @@ Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 - **Compound tool API** — <!-- count:tools -->21<!-- /count --> compound tools (<!-- count:actions -->210<!-- /count --> actions) registered via `ToolRegistry`; each routes by `action` to its executor in `compound/tools/<tool>/executor.ts`
 - **Progressive disclosure** — `discover_tools` meta-tool lets agents explore available actions and schemas at runtime; `tools/list` carries only a compact result-envelope `outputSchema` per tool, the full per-action output schema comes from `discover_tools` and is enforced on every result
 - **Capability profiles** — the `MCP_TOOL_GROUPS` env var selects which compound tool **groups** are exposed (default: `all`); only `discover_tools` is always exposed
-- **Resources** — 6 registered resources (github://config, github://projects, github://sprints/current, github://milestones, github://agents, github://tools)
-- **Prompts** — 6 registered prompts for consistent AI interaction templates
+- **Resources** — 6 registered resources (github://config, github://projects, github://sprints/current, github://milestones, github://agents, github://tools) plus the attention digests `github://attention/{role}` and `github://attention/worker/{agentId}`. Each honours the connection's tool preset and the remote-principal ownership rule; `github://projects` answers `{items, truncated, omittedOutsideFence?}` with projects outside the owner fence left out
+- **Prompts** — 12 registered prompts: 6 AI interaction templates and 6 role rituals (`pm_standup`, `sprint_planning`, `exec_status`, `fleet_triage`, `review_queue`, `worker_loop`)
 - **Argument validation** — MCP v2 validates arguments against the declared `inputSchema` *before* the handler runs, so `ToolValidator` never sees a missing required field
 - **Error contract** — a tool that runs and fails returns `{ content, isError: true }` with a stable code in `_meta.error` so the model can see and recover from it: invalid arguments (field-level messages), GitHub API errors (`ToolValidator.mapGitHubError`: 401/403/404/422/rate-limit/5xx), and an exhausted agent budget (`BudgetExhausted`). A JSON-RPC error (`MethodNotFound`) is reserved for an unknown tool and protocol faults. See [ADR-007](adr/007-tool-error-contract.md)
 - **Request tracking and shutdown** — every tool call goes through one `dispatchTool` that carries the shutdown gate and in-flight tracking, then `ToolDispatcher`; `GracefulShutdown` tracks in-flight requests, installs SIGTERM/SIGINT handlers, drains active work, and flushes the audit log and telemetry before exit
-- **Contract versioning** — every tool advertises `_meta.schemaVersion` (all `1.0.0`, rolled up); a snapshot test fails when a tool's input schema changes without a version bump
+- **Contract versioning** — every tool advertises its own semver in `_meta.schemaVersion` (`compound/schema-version.ts`); a snapshot test fails when a tool's input schema changes without a version bump
 - **Idempotency and pagination** — create actions accept `idempotencyKey`; paged list actions accept `cursor` and return an additive `nextCursor` (see [TOOLS.md](TOOLS.md#cross-cutting-parameters))
 
 ### Entry Points and Composition
@@ -266,7 +253,7 @@ Model Context Protocol integration, on `@modelcontextprotocol/server` v2
 
 ## Bounded Contexts
 
-The domain is organized into distinct bounded contexts, each with its own ubiquitous language, entities, and business rules. These contexts align with the service layer decomposition and the domain entity model.
+The domain is organized into distinct bounded contexts, each with its own ubiquitous language and business rules. These contexts align with the service layer decomposition.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -305,43 +292,36 @@ The domain is organized into distinct bounded contexts, each with its own ubiqui
 
 #### 1. Project Management Context
 **Ubiquitous Language:** Project, Field, View, Item, Template
-**Entities:** `ProjectEntity`
 **Services:** `ProjectStatusService`, `ProjectTemplateService`, `ProjectLinkingService`, `FieldValueService`
 **Responsibility:** Managing GitHub Projects, custom fields, views, and project-level configuration.
 
 #### 2. Issue Management Context
 **Ubiquitous Language:** Issue, Label, Assignee, Status, Priority, Type
-**Entities:** `IssueEntity`
 **Services:** `IssueService`, `SubIssueService`, `LabelService`
 **Responsibility:** Issue CRUD, hierarchical relationships, labeling, and assignment.
 
 #### 3. Milestone Management Context
 **Ubiquitous Language:** Milestone, Due Date, Progress, State
-**Entities:** `MilestoneEntity`
 **Services:** `MilestoneService`
 **Responsibility:** Milestone lifecycle, progress tracking, and deadline management.
 
 #### 4. Sprint Planning Context
 **Ubiquitous Language:** Sprint, Capacity, Velocity, Duration, Status
-**Entities:** `SprintEntity`
 **Services:** `SprintPlanningService`, `IterationService`
 **Responsibility:** Sprint planning, capacity analysis, velocity tracking, and iteration fields.
 
 #### 5. Pull Request Context
 **Ubiquitous Language:** Pull Request, Review, Merge, Draft, Branch
-**Entities:** `PullRequestEntity`
 **Services:** `PullRequestService`
 **Responsibility:** PR lifecycle, reviews, merge operations, and branch management.
 
 #### 6. AI Services Context
 **Ubiquitous Language:** PRD, Task, Complexity, Confidence, Traceability, Enrichment
-**Entities:** None (stateless services)
 **Services:** `PRDGenerationService`, `TaskGenerationService`, `IssueTriagingService`, `IssueEnrichmentService`, `RequirementsTraceabilityService`, `FeatureManagementService`, `TaskContextGenerationService`
 **Responsibility:** AI-powered generation, analysis, and enrichment across all domains.
 
 #### 7. Agent Orchestration Context
 **Ubiquitous Language:** Agent, Task, Checkout, Heartbeat, Work Product, Budget, Review
-**Entities:** Agent (in registry)
 **Services:** `TaskCheckoutService`, `AgentContextService`, `WorkProductService`, `AgentBudgetService`, `AgentMetricsService`
 **Responsibility:** Autonomous agent lifecycle, task claiming, progress tracking, and review workflow.
 

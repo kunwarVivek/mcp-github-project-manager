@@ -47,10 +47,11 @@ reviewer against a live server, `--plan` prints the sequence — and the exporte
    - `view: "<name>"` — claims from a named project view: the view's own order decides which task is handed out first (`manage_project/list_views` shows the filter and the order the view stores)
 3. **`agent_work/get_task_context`** — pull enriched context (issue, parent, milestone, related issues, coding standards from `CLAUDE.md`/`AGENTS.md`, acceptance criteria, and — when AI is configured — suggested criteria, complexity estimate, and implementation guidance).
 4. **`agent_work/heartbeat`** — report liveness/progress. Stored as `agent_heartbeat_at` / `agent_progress` / `agent_work_branch` on the claimed project item (no registry commit per beat); surfaced in `get_activity` with `heartbeatSource`. Projects created before these fields existed are healed automatically: the first `checkout_task` or heartbeat per server process creates any missing `agent_*` field (additive; a field of the wrong type is a hard error). If the token lacks project admin rights, the call fails with a message telling you to run `agent_manage setup_fields` with an admin token.
-5. **`agent_work/submit_for_review`** — move the task into the review queue.
-6. **Reviewer agents** claim from the queue with `checkout_task { reviewQueue: true }` and either **`approve_task`** (completes + closes) or **`reject_task`** (returns to the pool with feedback recorded on the issue).
-7. **`agent_manage/record_usage`** — report token spend so budgets stay accurate and hard stops trigger.
-8. **`agent_manage/get_metrics`** — observe swarm health (throughput, cycle time, budget burn, staleness).
+5. **`agent_work/submit_work_product`** — record the branch and PR. With the default team policy (`workLoop.requireLinkedPr`) the PR must exist and close the issue.
+6. **`agent_work/submit_for_review`** — move the task into the review queue (`withdraw_submission` takes it back).
+7. **Reviewer agents** claim from the queue with `checkout_task { reviewQueue: true }` and either **`approve_task`** (completes + closes; a different agent than the submitter) or **`reject_task`** (feedback required; the task is held for its author, who takes it back with `checkout_task { issueNumber }` and receives `reworkFeedback`). `complete_task` closes directly only when `workLoop.requireReview` is off.
+8. **`agent_manage/record_usage`** — report token spend so budgets stay accurate and hard stops trigger.
+9. **`agent_manage/get_metrics`** — observe swarm health (throughput, cycle time, budget burn, staleness).
 
 
 ## PM coordination
@@ -62,8 +63,8 @@ without relying on self-service checkout:
 
 The `ai_generate/materialize_tasks` action bridges PRD→GitHub:
 
-1. **`ai_generate/generate_prd`** — produce a PRD from a project idea.
-2. **`ai_generate/parse_prd`** — break the PRD into tasks with dependencies.
+1. **`ai_generate/draft_prd`** — produce a PRD from a project idea (`apply: true` stores it as a `prd` issue).
+2. **`ai_generate/generate_tasks`** — break the stored PRD into tasks with dependencies.
 3. **`ai_generate/materialize_tasks`** — create milestones, sprints, and issues
    on the target project, sequenced bottom-up by the dependency graph.
 
@@ -91,8 +92,10 @@ This bypasses checkout strategies and atomically claims the issue for the agent.
 {"tool": "agent_manage", "arguments": {"action": "get_swarm_status"}}
 ```
 
-Returns every agent's current task, heartbeat age, budget status, and
-blocked/stale flags.
+Returns counts per state (`exhausted`, `stale`, `blocked`, `working`, `idle`,
+`offline`; each agent is in exactly one, and the counts sum to `totalAgents`) and
+a page of agents, most urgent first, each with its `health`, current task and
+heartbeat age.
 
 ### Workload rebalancing
 
@@ -157,7 +160,7 @@ Before agents can claim tasks, the project needs the agent custom fields
 `agent_pr_number`). Provision them idempotently:
 
 ```json
-{"tool": "manage_project", "arguments": {"action": "setup_agent_fields", "projectId": "PVT_..."}}
+{"tool": "agent_manage", "arguments": {"action": "setup_fields", "projectId": "PVT_..."}}
 ```
 
 ### Review workflow roles
@@ -222,13 +225,20 @@ task context and budget; deregistering a parent cascades to all descendants.
 Budgets live on the agent record. Spend the server itself incurs is metered
 server-side: `AIServiceFactory.getModel` wraps every model with middleware that
 accumulates provider-reported usage, and the dispatcher debits the calling agent's
-budget **once per tool call** (not per AI call). A failed debit is retried once,
-then parked in an in-memory ledger, logged, and flagged on the result as
-`_meta.budgetDebitFailed`; the next `checkout_task` settles it first. An agent's own
+budget **once per tool call** (not per AI call); tokens spent by a call that throws
+or times out are debited too. A failed debit is retried once, then parked as an
+unpaid debit (`unpaid-debits.json` on the registry branch), logged, and flagged on
+the result as `_meta.budgetDebitFailed`; the next `checkout_task` settles it first,
+and `deregister` is refused `DEBITS_UNSETTLED` while debits are owed. An agent's own
 runtime spend never reaches the server, so agents report it via `record_usage`.
 `get_budget` returns remaining tokens and warning/exhaustion flags. With `hardStop`
 set, an exhausted budget flips the agent to `budget_exhausted` and AI tools refuse
 with `BudgetExhausted` (`isError` result, `_meta.error` carries remaining/limit).
+For a remote caller the budget is also bounded per principal: `register` caps a new
+agent's budget (`AGENT_REGISTER_BUDGET_CAP_TOKENS`), a principal's agents together
+may spend `PRINCIPAL_BUDGET_TOKENS` (`PRINCIPAL_BUDGET_EXHAUSTED`) and own
+`PRINCIPAL_MAX_AGENTS` live agents, and only orchestrator principals or the local
+stdio operator may `set_budget`.
 This per-agent budget is distinct from `AI_SESSION_TOKEN_LIMIT`, the per-operation cap
 on one task-generation run.
 

@@ -69,7 +69,7 @@ parameter, so a "create project" call is `manage_project` with
 - `create`, `list`, `get_current`, `update`, `add_issues`, `remove_issues`, `get_metrics`, `plan`
 
 **Roadmap and planning tools**:
-- `ai_generate/parse_prd`, `ai_generate/materialize_tasks`
+- `ai_generate/generate_tasks`, `ai_generate/materialize_tasks`
 - `manage_milestones/get_metrics`, `manage_sprints/get_metrics`
 - `manage_milestones/get_overdue`, `manage_milestones/get_upcoming`
 
@@ -295,9 +295,9 @@ await utils.stopServer();
 ### Workflow Testing
 ```typescript
 // Test complete workflow
-const prdResponse = await utils.callTool('ai_generate', { action: 'generate_prd' /* args */ });
-const parseResponse = await utils.callTool('ai_generate', {
-  action: 'parse_prd',
+const prdResponse = await utils.callTool('ai_generate', { action: 'draft_prd' /* args */ });
+const tasksResponse = await utils.callTool('ai_generate', {
+  action: 'generate_tasks',
   prdContent: MCPToolTestUtils.extractContent(prdResponse)
 });
 const projectResponse = await utils.callTool('manage_project', { action: 'create' /* args */ });

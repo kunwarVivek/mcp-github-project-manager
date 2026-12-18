@@ -7,7 +7,7 @@ and driving the first project-management operations.
 
 Before you begin, make sure you have:
 
-- Node.js 22.15+ (24 recommended)
+- Node.js 22.15+ (26 recommended)
 - npm or pnpm
 - A GitHub account with appropriate permissions
 - A GitHub Personal Access Token with required scopes:
@@ -98,11 +98,11 @@ parameter schemas at runtime:
 ```
 
 ```json
-{"tool": "discover_tools", "arguments": {"group": "manage_project"}}
+{"tool": "discover_tools", "arguments": {"tool": "manage_project"}}
 ```
 
 ```json
-{"tool": "discover_tools", "arguments": {"group": "manage_project", "action": "create", "includeSchemas": true}}
+{"tool": "discover_tools", "arguments": {"tool": "manage_project", "action": "create"}}
 ```
 
 ## Step 5: Create Your First Project

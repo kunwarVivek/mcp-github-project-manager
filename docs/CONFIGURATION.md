@@ -453,7 +453,7 @@ in `src/infrastructure/secrets/` and add it to the resolver chain.
 
 ### Events, Webhooks & HTTP Surfaces
 
-The old `WEBHOOK_PORT`, `WEBHOOK_HOST` and `WEBHOOK_TRUSTED_PROXIES` are gone: the webhook route shares the HTTP listener and uses `HTTP_PORT`, `HTTP_HOST` and `HTTP_TRUSTED_PROXIES`. `SYNC_ENABLED`, `SYNC_TIMEOUT_MS`, `SYNC_INTERVAL_MS`, `SYNC_RESOURCES`, `MAX_CACHE_ENTRIES` and `AUTO_DEPENDENCY_DETECTION` are no longer read; remove them from your environment.
+The old `WEBHOOK_PORT`, `WEBHOOK_HOST` and `WEBHOOK_TRUSTED_PROXIES` are gone: the webhook route shares the HTTP listener and uses `HTTP_PORT`, `HTTP_HOST` and `HTTP_TRUSTED_PROXIES`. `SYNC_ENABLED`, `SYNC_TIMEOUT_MS`, `SYNC_INTERVAL_MS`, `SYNC_RESOURCES`, `MAX_CACHE_ENTRIES` and `AUTO_DEPENDENCY_DETECTION` (dependency validation always runs) are no longer read; `DEFAULT_COMPLEXITY_THRESHOLD` (it was never applied) is gone too. Remove them from your environment.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -521,12 +521,14 @@ Two modes; if both are configured, either is accepted.
 | `OAUTH_AUDIENCE` | **Required with `OAUTH_ISSUER`.** Tokens minted for other audiences are rejected |
 | `OAUTH_JWKS_URI` | Optional. Otherwise discovered from `<issuer>/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`; the discovered issuer must match |
 | `OAUTH_REQUIRED_SCOPES` | Space-separated scopes the token must carry (`scope` string or `scp` array) |
-| `OAUTH_RESOURCE_URL` | Canonical resource URL for RFC 9728 metadata; defaults to `OAUTH_AUDIENCE` when that is a URL |
+| `OAUTH_RESOURCE_URL` | Canonical resource URL for RFC 9728 metadata; defaults to `OAUTH_AUDIENCE` when that is a URL. Its host is also one the same-origin CORS shortcut answers to (with loopback, `HTTP_HOST` and `A2A_PUBLIC_URL`) |
 | `DASHBOARD_WRITE_SCOPE` | Default `dashboard:write`. With OAuth, a dashboard write (insight ack, snooze, unsnooze) needs this scope on top of the read scopes; without it the API answers `403` `INSUFFICIENT_SCOPE` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` and writes nothing. The shared `EVENTS_AUTH_TOKEN` keeps write access. Published in the resource metadata `scopes_supported` while the dashboard is enabled |
 
 JWTs must use asymmetric algorithms (no `HS*`, no `none`), carry `exp`, and are
 checked with 30 s clock tolerance. Invalid OAuth config (e.g. issuer without
 audience) aborts boot.
+
+A token must carry `exp` and `sub`; a JWT without `sub` is rejected `401`. `sub` is the caller's principal and the audit actor. With the dev opt-out `EVENTS_ALLOW_UNAUTHENTICATED=true`, a remote `/mcp` caller is the `anonymous` principal: it may act only as agents it registers itself and is subject to the per-principal budget and agent limit, never treated as the local stdio operator.
 
 | Response | When |
 |----------|------|
@@ -558,7 +560,7 @@ ignored when any credentials are configured.
 |----------|---------|-------------|
 | `AUDIT_LOG_ENABLED` | `true` | Write a JSONL record of every mutating tool call (actor = agent id, token login or `token`); set `false` to turn it off |
 | `MCP_READ_ONLY` | `false` | Refuse every write and destructive action (reads still work), including A2A `SendMessage`/`CancelTask`; a refused call returns a `PolicyDenied` error naming the policy |
-| `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*`; A2A writes are `a2a.send_message` / `a2a.cancel_task` (or `a2a.*`) |
+| `MCP_DENY_ACTIONS` | _(empty)_ | Comma-separated `tool.action` or `tool.*` entries refused regardless of effect, e.g. `manage_milestones.delete,manage_releases.*`; A2A writes are `a2a.send_message` / `a2a.cancel_task` (or `a2a.*`). Every entry is checked at startup: one naming an unknown tool or action stops the server with an error naming the entry |
 | `REMOTE_ORCHESTRATOR_PRINCIPALS` | _(empty)_ | Comma-separated principals (the authenticated `sub` of a remote `/mcp` caller) allowed to act as **any** agent. A caller authenticated by the shared secret (`EVENTS_AUTH_TOKEN`) has the fixed principal `shared-token`: it is not an orchestrator unless `shared-token` is listed here, so it may act only as agents it registered itself. Every other remote caller may act only as agents it registered itself (the agent record stores its `ownerPrincipal`); acting as another principal's agent, or as an agent registered over stdio, is refused `PolicyDenied`. stdio is unchanged. Audit records carry both `principal` and the agent id (`actor`) |
 | `AGENT_REGISTER_BUDGET_CAP_TOKENS` | `500000` | Most tokens a remote caller that is not an orchestrator may grant a **new** agent identity with `agent_work register budgetTokens` (larger requests are capped to it). `budgetTokens` never applies to an identity that already has a record: `register` resumes it with its budget and spend, and a deregistered identity gets its remembered spend back. `agent_manage set_budget` is for orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio only |
 | `PRINCIPAL_BUDGET_TOKENS` | `4 ×` `AGENT_REGISTER_BUDGET_CAP_TOKENS` (`2000000`) | Aggregate token ceiling of one remote principal across **all** agents it owns, deregistered ones included (their remembered spend counts until their budget period resets). An AI-spending call whose principal's spend in the current budget period plus the call's reservation would exceed it is refused `PRINCIPAL_BUDGET_EXHAUSTED`, even when the calling agent has budget left; only the operator can raise it (edit this variable and restart), `agent_manage set_budget` does not. Orchestrator principals (`REMOTE_ORCHESTRATOR_PRINCIPALS`) and stdio are exempt. In-flight reservations are held per process: across replicas the ceiling can be overshot by at most the calls in flight at once (`20000` tokens each) |
@@ -580,7 +582,7 @@ Insight thresholds are team policy too: `insights.thresholds` overrides any subs
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CACHE_DIRECTORY` | `.mcp-cache` | Directory for persistent cache/event state |
+| `CACHE_DIRECTORY` | `.mcp-cache` | Directory for the event store (`<dir>/events`) |
 
 ### Agent Orchestration
 
@@ -623,7 +625,7 @@ The remaining agent constants are compile-time (defined in
 Agent orchestration custom fields (`agent_claimed_by`, `agent_claimed_at`, `agent_started_at`,
 `agent_status`, `agent_work_branch`, `agent_pr_number`) are auto-provisioned in your GitHub Project by
 `ProjectFieldSetup` when `AUTO_CREATE_PROJECT_FIELDS=true` (the default), or on demand via
-the `manage_project/setup_agent_fields` (or `agent_manage/setup_fields`) action.
+the `agent_manage/setup_fields` action.
 They use the field types GitHub's `ProjectV2CustomFieldType` accepts: `text`
 (`agent_claimed_by`, `agent_claimed_at`, `agent_started_at`, `agent_work_branch`), `single_select`
 (`agent_status`) and `number` (`agent_pr_number`).
@@ -1104,7 +1106,7 @@ LOG_FORMAT=text
 MCP_TOOL_GROUPS=all
 
 # Role preset: worker | reviewer | orchestrator | pm | exec | all (default).
-# Lists only that role's tools (~34 KB for worker instead of ~148 KB for all).
+# Lists only that role's tools (~39 KB for worker instead of ~166 KB for all).
 MCP_TOOL_PRESET=all
 ```
 

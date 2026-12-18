@@ -11,7 +11,7 @@ See [TOOLS.md](TOOLS.md) for the full reference.
 
 ### Prerequisites
 
-- Node.js 22.15+ (24 is the supported target)
+- Node.js 22.15+ (26 is the supported target)
 - npm or pnpm
 - A GitHub account with appropriate permissions
 - A GitHub Personal Access Token with the following scopes:
@@ -21,7 +21,7 @@ See [TOOLS.md](TOOLS.md) for the full reference.
 
 > A working `gh` CLI login is enough on its own — the server falls back to
 > `gh auth token` when no token is configured. See
-> [CONFIGURATION.md](CONFIGURATION.md#credential-chain).
+> [CONFIGURATION.md](CONFIGURATION.md#github-credential-chain).
 
 ### Installation
 
@@ -149,21 +149,22 @@ actions, and their parameter schemas at runtime.
    ```json
    {"tool": "manage_sprints", "arguments": {
      "action": "create",
+     "projectId": "PVT_kwHO...",
      "title": "Sprint 1",
      "startDate": "2026-01-01",
      "endDate": "2026-01-14",
-     "goals": ["Complete initial project setup"]
+     "description": "Complete initial project setup"
    }}
    ```
 
 3. **Track Progress** — `manage_sprints`
    ```json
-   {"tool": "manage_sprints", "arguments": {"action": "get_metrics", "sprintId": "sprint_1"}}
+   {"tool": "manage_sprints", "arguments": {"action": "get_metrics", "projectId": "PVT_kwHO...", "sprintId": "sprint_1"}}
    ```
 
 4. **Discover the surface** — `discover_tools`
    ```json
-   {"tool": "discover_tools", "arguments": {"group": "manage_project", "includeSchemas": true}}
+   {"tool": "discover_tools", "arguments": {"tool": "manage_project"}}
    ```
 
 ## Error Handling

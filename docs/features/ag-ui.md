@@ -23,7 +23,7 @@ The body is an AG-UI `RunAgentInput`; `forwardedProps` selects what to watch:
 
 - `role`: `exec`, `pm`, `em`, `orchestrator`, `worker` or `reviewer` (required).
 - `projectId`: the GitHub Project (v2 node id). Optional when `PROJECT_ID` is set.
-- Invalid body, role or missing project: `400` with `{ "error": ... }`. No or bad credential: `401`.
+- Invalid body, role or missing project: `400` with `{ "error": ... }`. No or bad credential: `401`. A project owned outside `GITHUB_OWNER` and the `GITHUB_REPO_ALLOWLIST` owners: `403` `PROJECT_NOT_ALLOWED`.
 
 ## Stream
 

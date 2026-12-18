@@ -232,7 +232,7 @@ if ('degraded' in result) {
 
 ### ProjectManagementService
 
-Thin composition facade (121 lines, getters only) over 13 injected per-feature services. It has no methods of its own: callers go straight to the owning service.
+Thin composition facade (getters only) over 12 injected per-feature services. It has no methods of its own: callers go straight to the owning service.
 
 **Location:** `src/services/ProjectManagementService.ts`
 
@@ -247,7 +247,6 @@ constructor(
   templateService: ProjectTemplateService,
   linkingService: ProjectLinkingService,
   issueService: IssueService,
-  roadmapService: RoadmapService,
   automationService: ProjectAutomationService,
   pullRequestService: PullRequestService,
   fieldValueService: FieldValueService,
@@ -267,7 +266,6 @@ constructor(
 | `projects` | `ProjectStatusService` |
 | `templates` | `ProjectTemplateService` |
 | `linking` | `ProjectLinkingService` |
-| `roadmap` | `RoadmapService` |
 | `automation` | `ProjectAutomationService` |
 | `pullRequests` | `PullRequestService` |
 | `fieldValues` | `FieldValueService` |
@@ -323,7 +321,7 @@ Services supporting autonomous agent workflows (all under `src/services/agent/`)
 
 **Location:** `src/services/agent/TaskCheckoutService.ts`
 
-Manages agent task checkout/checkin lifecycle: checkout task, checkin task, get checkout status, list active checkouts.
+Facade over the claim pool, claim lifecycle, review workflow and stale reaper: checkout, release, complete, submit for review, approve and reject, reclaim stale claims.
 
 #### AgentContextService
 
@@ -758,20 +756,7 @@ type CircuitBreakerState = 'closed' | 'open' | 'half-open';
 
 ### ResourceType
 
-Supported resource types for caching.
-
-```typescript
-type ResourceType =
-  | 'project'
-  | 'issue'
-  | 'pull_request'
-  | 'milestone'
-  | 'sprint'
-  | 'label'
-  | 'user'
-  | 'comment'
-  | 'review';
-```
+The enum in `src/domain/resource-types.ts`: `project`, `issue`, `milestone`, `sprint`, `relationship`, `pull_request`, `label`, `view`, `field`, `project_item`, `comment`, `workflow`, plus the AI types (`prd`, `ai_task`, `feature_request`, `task_lifecycle`, `project_roadmap`, `requirement`, `use_case`, `traceability_matrix`, `traceability_link`).
 
 ---
 
@@ -839,4 +824,4 @@ AI_FALLBACK_MODEL=gpt-4o-mini
 
 ---
 
-*Refreshed: 2026-11-02 — MCP GitHub Project Manager v3.0.0*
+*Refreshed: 2026-12-18 — MCP GitHub Project Manager v7.0.0*

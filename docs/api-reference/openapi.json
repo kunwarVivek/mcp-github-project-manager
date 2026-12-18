@@ -291,7 +291,8 @@
                         "const": "delete_view"
                       },
                       "projectId": {},
-                      "viewId": {}
+                      "viewId": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -328,7 +329,8 @@
                         "const": "remove_item"
                       },
                       "projectId": {},
-                      "itemId": {}
+                      "itemId": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -582,7 +584,8 @@
                       },
                       "projectId": {},
                       "owner": {},
-                      "repo": {}
+                      "repo": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -618,7 +621,8 @@
                       },
                       "projectId": {},
                       "org": {},
-                      "teamSlug": {}
+                      "teamSlug": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -811,9 +815,19 @@
                     ]
                   },
                   "dryRun": {
-                    "default": false,
-                    "description": "Preview only: report what would be deleted",
-                    "type": "boolean"
+                    "anyOf": [
+                      {
+                        "default": false,
+                        "description": "Preview only: report what would be deleted",
+                        "type": "boolean"
+                      },
+                      {
+                        "default": false,
+                        "description": "Preview only; change nothing",
+                        "type": "boolean"
+                      }
+                    ],
+                    "default": false
                   },
                   "readme": {
                     "type": "string",
@@ -1376,7 +1390,8 @@
                       },
                       "commentId": {},
                       "owner": {},
-                      "repo": {}
+                      "repo": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -1453,7 +1468,8 @@
                         "const": "delete_draft"
                       },
                       "projectId": {},
-                      "itemId": {}
+                      "itemId": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -1573,7 +1589,8 @@
                       "parentIssueNumber": {},
                       "subIssueNumber": {},
                       "owner": {},
-                      "repo": {}
+                      "repo": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -1633,7 +1650,8 @@
                       "issueId": {},
                       "blockingIssueId": {},
                       "owner": {},
-                      "repo": {}
+                      "repo": {},
+                      "dryRun": {}
                     },
                     "required": [
                       "action",
@@ -1912,6 +1930,11 @@
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991,
                     "description": "Comment id, from create_comment or list_comments"
+                  },
+                  "dryRun": {
+                    "default": false,
+                    "description": "Preview only; change nothing",
+                    "type": "boolean"
                   },
                   "projectId": {
                     "anyOf": [
@@ -7377,7 +7400,8 @@
                         "type": "string",
                         "const": "get_task_context"
                       },
-                      "taskId": {}
+                      "taskId": {},
+                      "agentId": {}
                     },
                     "required": [
                       "action",
@@ -9008,7 +9032,7 @@
                     "additionalProperties": false
                   },
                   "insights": {
-                    "description": "ackTtlHours: hours an acknowledged insight stays hidden when the ack names no ttl (default 168); thresholds: per-key overrides of the insight thresholds (e.g. stalledItemDays, prdUnplannedDays, unownedReadyMaxAgeDays, reviewQueueHours), a number sets one, null restores its default; an unknown key is refused with POLICY_INVALID",
+                    "description": "ackTtlHours: hours an acknowledged insight stays hidden when the ack names no ttl (default 168); thresholds: per-key overrides of the insight thresholds (e.g. stalledItemDays, prdUnplannedDays, unownedReadyMaxAgeDays, reviewQueueHours), a number sets one, null restores its default; an unknown key is refused with POLICY_INVALID; bands: {critical, high, medium} score cut-offs for the severity bands (default 75/50/25), replaced as a whole and strictly descending within (0, 100]",
                     "type": "object",
                     "properties": {
                       "ackTtlHours": {
@@ -9464,6 +9488,26 @@
                           }
                         },
                         "additionalProperties": false
+                      },
+                      "bands": {
+                        "type": "object",
+                        "properties": {
+                          "critical": {
+                            "type": "number"
+                          },
+                          "high": {
+                            "type": "number"
+                          },
+                          "medium": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "critical",
+                          "high",
+                          "medium"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "additionalProperties": false
@@ -9833,7 +9877,8 @@
                         "const": "unsnooze"
                       },
                       "insightId": {},
-                      "role": {}
+                      "role": {},
+                      "projectId": {}
                     },
                     "required": [
                       "action",
