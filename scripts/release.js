@@ -79,7 +79,8 @@ function preflight() {
   if (local !== remote) {
     throw new ReleaseError(`HEAD is not origin/${RELEASE_BRANCH}; pull or push first`);
   }
-  capture("gh", ["auth", "status"]);
+  // Only the active account publishes; a stale inactive keyring account must not block a release.
+  capture("gh", ["auth", "status", "--active"]);
   if (unreleasedBody(fs.readFileSync("CHANGELOG.md", "utf8")) === "") {
     throw new ReleaseError("CHANGELOG.md [Unreleased] is empty: write the release notes first");
   }
